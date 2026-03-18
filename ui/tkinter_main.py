@@ -172,10 +172,13 @@ class MainWindow:
         ttk.Radiobutton(message_type_frame, text="实时消息", variable=self.main_control_message_type_var, value="实时消息").pack(side=tk.LEFT, padx=5)
         
         # 载荷数据
-        ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.NW)
         self.main_control_payload_var = tk.StringVar(value="G1 X10")
-        payload_entry = ttk.Entry(config_frame, textvariable=self.main_control_payload_var, width=30)
-        payload_entry.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        # 改为多行文本框
+        payload_text = tk.Text(config_frame, height=5, width=30)
+        payload_text.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        payload_text.insert(tk.END, "G1 X10")
+        self.main_control_payload_text = payload_text
         
         # 序号设置
         ttk.Label(config_frame, text="消息序号 (十六进制):").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
@@ -199,6 +202,7 @@ class MainWindow:
         
         ttk.Button(button_frame, text="生成协议指令", command=self.generate_main_control_protocol, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="发送测试帧", command=self.send_main_control_test_frame).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="批量发送", command=self.batch_send_payloads, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=5)
         
@@ -1290,7 +1294,8 @@ class MainWindow:
             
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
-            payload = self.main_control_payload_var.get()
+            # 从多行文本框获取第一行作为载荷
+            payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
             sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 确定消息ID
@@ -1368,12 +1373,139 @@ class MainWindow:
             self.log(f"发送测试帧失败: {str(e)}")
             messagebox.showerror("错误", f"发送测试帧失败: {str(e)}")
     
+    def batch_send_payloads(self):
+        """批量发送载荷数据"""
+        try:
+            # 检查串口是否连接
+            if not self.serial_comm.is_connected():
+                self.main_control_result_text.delete(1.0, tk.END)
+                self.main_control_result_text.insert(tk.END, f"串口未连接，无法发送\n")
+                return
+            
+            # 清空结果文本框
+            self.main_control_result_text.delete(1.0, tk.END)
+            
+            # 获取当前消息序列号
+            current_seq = self.get_current_sequence()
+            if current_seq is None:
+                # 如果无法获取当前序列号，尝试从输入框获取
+                try:
+                    current_seq = int(self.main_control_sequence_var.get(), 16)
+                    self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                except ValueError:
+                    # 如果输入框中的值无效，使用默认值0
+                    current_seq = 0
+                    self.main_control_sequence_var.set(f"{current_seq}")
+                    self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+            else:
+                # 更新序列号输入框
+                self.main_control_sequence_var.set(f"{current_seq}")
+                self.main_control_result_text.insert(tk.END, f"已同步消息序列号: {current_seq}\n\n")
+            
+            # 获取测试配置
+            message_type = self.main_control_message_type_var.get()
+            
+            # 确定消息ID
+            if message_type == "队列消息":
+                message_id = 0x01
+            else:
+                message_id = 0x04
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            # 获取多行载荷数据
+            payloads = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')
+            # 过滤空行
+            payloads = [p.strip() for p in payloads if p.strip()]
+            
+            if not payloads:
+                self.main_control_result_text.insert(tk.END, "没有有效的载荷数据\n")
+                return
+            
+            # 生成所有协议帧并拼接
+            combined_frame = b''
+            sequence = current_seq
+            
+            for i, payload in enumerate(payloads):
+                # 处理载荷
+                payload_bytes = payload.encode('utf-8')
+                payload_length = len(payload_bytes)
+                
+                # 构建帧内容
+                frame = frame_header
+                frame += message_id.to_bytes(1, byteorder='big')
+                frame += sequence.to_bytes(1, byteorder='big')
+                frame += payload_length.to_bytes(1, byteorder='big')
+                frame += payload_bytes
+                
+                # 计算CRC
+                from utils.crc_utils import calculate_crc
+                crc = calculate_crc(frame)
+                frame += crc.to_bytes(2, byteorder='big')
+                frame += frame_tail
+                
+                # 拼接帧
+                combined_frame += frame
+                
+                # 显示当前帧信息
+                hex_frame = ' '.join(f'{b:02X}' for b in frame)
+                self.main_control_result_text.insert(tk.END, f"帧 {i+1} (十六进制):\n{hex_frame}\n")
+                self.main_control_result_text.insert(tk.END, f"  消息序号: 0x{sequence:02X}\n")
+                self.main_control_result_text.insert(tk.END, f"  载荷: {payload}\n\n")
+                
+                # 序列号自增
+                sequence = (sequence + 1) % 256
+            
+            # 显示组合帧
+            hex_combined = ' '.join(f'{b:02X}' for b in combined_frame)
+            self.main_control_result_text.insert(tk.END, f"组合帧 (十六进制):\n{hex_combined}\n\n")
+            
+            # 发送帧
+            if self.serial_comm.is_connected():
+                self.serial_comm.serial_port.write(combined_frame)
+                self.main_control_result_text.insert(tk.END, f"已发送 {len(payloads)} 个帧\n")
+                
+                # 等待响应
+                import time
+                response = b''
+                start_time = time.time()
+                while time.time() - start_time < 5.0:  # 增加等待时间以接收所有响应
+                    if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
+                        if self.serial_comm.serial_port.in_waiting > 0:
+                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                            response += data
+                            # 检查是否完整的帧（可能有多个响应）
+                            if b'\xFE\xFE' in response and b'\xFA' in response:
+                                break
+                    time.sleep(0.1)
+                
+                if response:
+                    # 显示原始响应数据
+                    hex_response = ' '.join(f'{b:02X}' for b in response)
+                    self.main_control_result_text.insert(tk.END, f"\n原始响应数据 (十六进制):\n{hex_response}\n\n")
+                    
+                    # 解析响应帧
+                    self._parse_frame(response, "响应数据")
+            else:
+                self.main_control_result_text.insert(tk.END, f"\n串口未连接，无法发送\n")
+            
+            # 更新序列号输入框为最后使用的序列号
+            self.main_control_sequence_var.set(f"{sequence}")
+            self.main_control_result_text.insert(tk.END, f"\n下次使用的序列号: 0x{sequence:02X}\n")
+            
+        except Exception as e:
+            self.log(f"批量发送失败: {str(e)}")
+            messagebox.showerror("错误", f"批量发送失败: {str(e)}")
+    
     def test_main_control_crc(self):
         """测试CRC校验"""
         try:
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
-            payload = self.main_control_payload_var.get()
+            # 从多行文本框获取第一行作为载荷
+            payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
             sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 确定消息ID
@@ -1559,7 +1691,8 @@ class MainWindow:
         try:
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
-            payload = self.main_control_payload_var.get()
+            # 从多行文本框获取第一行作为载荷
+            payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
             sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 确定消息ID
