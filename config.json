@@ -1,0 +1,87 @@
+{
+  "serial": {
+    "baudrate": 115200,
+    "data_bits": 8,
+    "stop_bits": 1,
+    "parity": "N",
+    "timeout": 3
+  },
+  "protocol": {
+    "frame_header": [
+      254,
+      254
+    ],
+    "frame_tail": [
+      250
+    ],
+    "message_type_queue": 1,
+    "message_type_realtime": 4,
+    "crc_poly": 33026,
+    "crc_init": 65535,
+    "sequence_min": 0,
+    "sequence_max": 255
+  },
+  "error_codes": {
+    "success": 0,
+    "queue_full": 2,
+    "sequence_error": 3
+  },
+  "log": {
+    "level": "INFO",
+    "format": "%(asctime)s - %(levelname)s - %(message)s"
+  },
+  "common_commands": {
+    "急停": "\u0018",
+    "解锁": "$X",
+    "回零": "$H",
+    "获取机器信息": "?",
+    "获取版本号": "$V",
+    "获取刀库信息": "$T",
+    "读取全部刀信息": "$A",
+    "开始手轮": "¶",
+    "关闭手轮": "·",
+    "gcode开始": "$BS",
+    "gcode结束": "$BE"
+  },
+  "ui": {
+    "window_title": "CNC4.0 串口测试工具",
+    "window_geometry": "1536x773",
+    "log_height": 20,
+    "theme": "light"
+  },
+  "themes": {
+    "light": {
+      "bg": "#f0f0f0",
+      "fg": "#000000",
+      "button_bg": "#e0e0e0",
+      "button_fg": "#000000",
+      "frame_bg": "#ffffff",
+      "frame_fg": "#000000",
+      "text_bg": "#ffffff",
+      "text_fg": "#000000",
+      "accent": "#0066cc"
+    },
+    "dark": {
+      "bg": "#2d2d2d",
+      "fg": "#e0e0e0",
+      "button_bg": "#404040",
+      "button_fg": "#e0e0e0",
+      "frame_bg": "#3a3a3a",
+      "frame_fg": "#e0e0e0",
+      "text_bg": "#2d2d2d",
+      "text_fg": "#e0e0e0",
+      "accent": "#4da6ff"
+    }
+  },
+  "test": {
+    "high_freq_count": 100,
+    "high_freq_interval": 100,
+    "realtime_duration": 10,
+    "mixed_count": 10,
+    "send_count": 1000,
+    "interval": 10,
+    "run_hours": 72,
+    "device_count": 3,
+    "tool_change_count": 100
+  }
+}
