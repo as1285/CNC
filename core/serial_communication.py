@@ -100,19 +100,12 @@ class SerialCommunication:
                 # 计算CRC（从帧头开始到载荷数据结束）
                 # 注意：根据文档，CRC计算范围是从帧头开始到载荷数据结束
                 crc = calculate_crc(frame)  # 从帧头开始计算
-                print(f"发送命令: {command}")
-                print(f"载荷: {payload}")
-                print(f"载荷长度: {payload_length}")
-                print(f"帧数据: {frame.hex().upper()}")
-                print(f"计算CRC: {crc:04X}")
                 
                 # CRC使用大端序
                 crc_bytes = crc.to_bytes(2, byteorder='big')
-                print(f"CRC字节 (大端): {crc_bytes.hex().upper()}")
                 
                 frame += crc_bytes
                 frame += FRAME_TAIL
-                print(f"完整帧: {frame.hex().upper()}")
                 
                 # 发送数据
                 self.serial_port.write(frame)
@@ -155,20 +148,22 @@ class SerialCommunication:
     def _receive_response(self):
         """接收响应"""
         try:
-            response = b''
+            response = bytearray()
             start_time = time.time()
             
             while time.time() - start_time < SERIAL_TIMEOUT:
                 if self.serial_port.in_waiting > 0:
+                    # 一次性读取所有可用数据
                     data = self.serial_port.read(self.serial_port.in_waiting)
-                    response += data
+                    response.extend(data)
                     
                     # 检查是否完整的帧
                     if FRAME_TAIL in response:
                         break
-                time.sleep(0.01)
+                # 使用更短的睡眠间隔，提高响应速度
+                time.sleep(0.001)
             
-            return response
+            return bytes(response)
         except Exception as e:
             return f"接收失败: {str(e)}"
     
@@ -182,16 +177,21 @@ class SerialCommunication:
         # 尝试分割多个帧
         frames = []
         i = 0
+        frame_header = FRAME_HEADER
+        frame_tail = FRAME_TAIL
+        header_len = len(frame_header)
+        tail_len = len(frame_tail)
+        
         while i < len(response):
             # 查找帧头
-            if i + 1 < len(response) and response[i] == 0xfe and response[i+1] == 0xfe:
+            if i + header_len <= len(response) and response[i:i+header_len] == frame_header:
                 # 帧头找到，开始查找帧尾
-                j = i + 2
+                j = i + header_len
                 while j < len(response):
-                    if response[j] == 0xfa:
+                    if j + tail_len <= len(response) and response[j:j+tail_len] == frame_tail:
                         # 找到帧尾
-                        frames.append(response[i:j+1])
-                        i = j + 1
+                        frames.append(response[i:j+tail_len])
+                        i = j + tail_len
                         break
                     j += 1
                 else:
@@ -202,6 +202,18 @@ class SerialCommunication:
         
         # 解析每个帧
         frame_info = []
+        # 预定义错误消息字典，避免每次解析都创建
+        error_messages = {
+            0x00: "一切正常",
+            0x01: "CRC校验失败",
+            0x02: "队列缓冲区满",
+            0x03: "消息序号错误",
+            0x04: "载荷超出255字节",
+            0x05: "帧尾丢失",
+            0x06: "载荷长度错误",
+            0x07: "消息类型错误"
+        }
+        
         for frame in frames:
             if len(frame) < 9:  # 至少需要帧头(2) + 消息ID(1) + 消息索引(1) + 载荷长度(1) + 载荷(至少1) + CRC(2) + 帧尾(1)
                 continue
@@ -221,26 +233,13 @@ class SerialCommunication:
                 "sequence": sequence,
                 "payload_length": payload_length,
                 "payload": payload,
-                "crc_valid": crc_valid,
-                "hex_representation": ' '.join(f'{b:02X}' for b in frame)
+                "crc_valid": crc_valid
             }
             
             # 解析错误码
             if len(payload) > 0:
                 error_code = payload[0]
                 frame_data["error_code"] = error_code
-                
-                # 错误码描述
-                error_messages = {
-                    0x00: "一切正常",
-                    0x01: "CRC校验失败",
-                    0x02: "队列缓冲区满",
-                    0x03: "消息序号错误",
-                    0x04: "载荷超出255字节",
-                    0x05: "帧尾丢失",
-                    0x06: "载荷长度错误",
-                    0x07: "消息类型错误"
-                }
                 frame_data["error_message"] = error_messages.get(error_code, f"未知错误: {error_code}")
             
             # 验证消息类型和序号
@@ -254,10 +253,7 @@ class SerialCommunication:
                     frame_data["response_type"] = "实时消息响应"
             
             # 验证序号
-            if sequence == expected_sequence:
-                frame_data["sequence_valid"] = True
-            else:
-                frame_data["sequence_valid"] = False
+            frame_data["sequence_valid"] = (sequence == expected_sequence)
             
             frame_info.append(frame_data)
         
