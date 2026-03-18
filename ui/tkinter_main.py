@@ -90,6 +90,9 @@ class MainWindow:
         # 创建首页标签页（模仿串口调试助手）
         self.create_home_tab()
         
+        # 创建工具标签页
+        self.create_tool_tab()
+        
         # 创建串口配置标签页
         self.create_serial_tab()
         
@@ -1364,8 +1367,16 @@ class MainWindow:
                     
                     # 解析响应帧
                     self._parse_frame(response, "响应数据")
+                    
+                    # 记录执行日志
+                    command_str = ' '.join(f'{b:02X}' for b in frame)
+                    response_str = hex_response
+                    self.record_execution(command_str, response_str, "成功")
             else:
                 self.main_control_result_text.insert(tk.END, f"\n串口未连接，无法发送\n")
+                # 记录执行日志
+                command_str = ' '.join(f'{b:02X}' for b in frame)
+                self.record_execution(command_str, "", "失败 - 串口未连接")
             
 
             
@@ -1488,8 +1499,16 @@ class MainWindow:
                     
                     # 解析响应帧
                     self._parse_frame(response, "响应数据")
+                    
+                    # 记录执行日志
+                    command_str = ' '.join(f'{b:02X}' for b in combined_frame)
+                    response_str = hex_response
+                    self.record_execution(command_str, response_str, f"成功 - 发送 {len(payloads)} 个帧")
             else:
                 self.main_control_result_text.insert(tk.END, f"\n串口未连接，无法发送\n")
+                # 记录执行日志
+                command_str = ' '.join(f'{b:02X}' for b in combined_frame)
+                self.record_execution(command_str, "", f"失败 - 串口未连接")
             
             # 更新序列号输入框为最后使用的序列号
             self.main_control_sequence_var.set(f"{sequence}")
@@ -3250,6 +3269,252 @@ class MainWindow:
     def home_send_command(self):
         """首页发送命令"""
         messagebox.showerror("错误", "指令发送功能已被删除")
+
+    def create_tool_tab(self):
+        """创建工具标签页"""
+        tool_tab = ttk.Frame(self.notebook)
+        self.notebook.add(tool_tab, text="工具")
+        
+        # 创建可滚动的主框架
+        main_frame = ttk.Frame(tool_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        
+        # 添加滚动条
+        canvas = tk.Canvas(main_frame)
+        scrollbar = ttk.Scrollbar(main_frame, orient=tk.VERTICAL, command=canvas.yview)
+        scrollable_frame = ttk.Frame(canvas)
+        
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(
+                scrollregion=canvas.bbox("all")
+            )
+        )
+        
+        canvas.create_window((0, 0), window=scrollable_frame, anchor=tk.NW)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # CRC校验功能
+        crc_frame = ttk.LabelFrame(scrollable_frame, text="CRC校验")
+        crc_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        ttk.Label(crc_frame, text="原始数据 (十六进制):").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        self.crc_input_var = tk.StringVar()
+        crc_input_entry = ttk.Entry(crc_frame, textvariable=self.crc_input_var, width=50)
+        crc_input_entry.grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        ttk.Button(crc_frame, text="计算CRC", command=self.calculate_crc).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(crc_frame, text="CRC校验值:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        self.crc_result_var = tk.StringVar()
+        crc_result_entry = ttk.Entry(crc_frame, textvariable=self.crc_result_var, width=20, state='readonly')
+        crc_result_entry.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # 执行记录功能
+        record_frame = ttk.LabelFrame(scrollable_frame, text="执行记录")
+        record_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # 执行记录开关
+        self.record_enabled_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(record_frame, text="开启执行记录", variable=self.record_enabled_var, command=self.toggle_record).grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        
+        # 记录管理按钮
+        button_frame = ttk.Frame(record_frame)
+        button_frame.grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Button(button_frame, text="查看记录", command=self.view_records).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="清空记录", command=self.clear_records).pack(side=tk.LEFT, padx=5)
+        
+        # 初始化数据库
+        self.init_database()
+    
+    def init_database(self):
+        """初始化数据库"""
+        try:
+            import sqlite3
+            import os
+            
+            # 数据库文件路径
+            db_path = os.path.join(os.getcwd(), 'execution_records.db')
+            
+            # 连接数据库
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+            
+            # 创建执行记录表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS execution_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT,
+                    command TEXT,
+                    response TEXT,
+                    status TEXT
+                )
+            ''')
+            
+            # 提交并关闭连接
+            conn.commit()
+            conn.close()
+            
+            self.log("数据库初始化成功")
+        except Exception as e:
+            self.log(f"数据库初始化失败: {str(e)}")
+    
+    def calculate_crc(self):
+        """计算CRC校验值"""
+        try:
+            # 获取输入的原始数据
+            input_data = self.crc_input_var.get().strip()
+            if not input_data:
+                self.crc_result_var.set("请输入原始数据")
+                return
+            
+            # 解析十六进制数据
+            hex_bytes = input_data.split()
+            data = bytearray()
+            for hex_byte in hex_bytes:
+                data.append(int(hex_byte, 16))
+            
+            # 计算CRC
+            from utils.crc_utils import calculate_crc
+            crc = calculate_crc(data)
+            
+            # 显示结果
+            self.crc_result_var.set(f"0x{crc:04X}")
+            self.log(f"CRC计算成功: 输入={input_data}, 结果=0x{crc:04X}")
+        except Exception as e:
+            self.crc_result_var.set(f"计算失败: {str(e)}")
+            self.log(f"CRC计算失败: {str(e)}")
+    
+    def toggle_record(self):
+        """切换执行记录功能"""
+        if self.record_enabled_var.get():
+            self.log("执行记录功能已开启")
+        else:
+            self.log("执行记录功能已关闭")
+    
+    def view_records(self):
+        """查看执行记录"""
+        try:
+            import sqlite3
+            import os
+            
+            # 数据库文件路径
+            db_path = os.path.join(os.getcwd(), 'execution_records.db')
+            
+            # 连接数据库
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+            
+            # 查询记录
+            cursor.execute('SELECT * FROM execution_records ORDER BY timestamp DESC LIMIT 100')
+            records = cursor.fetchall()
+            
+            # 关闭连接
+            conn.close()
+            
+            # 创建查看记录窗口
+            record_window = tk.Toplevel(self.root)
+            record_window.title("执行记录")
+            record_window.geometry("800x400")
+            
+            # 创建滚动条
+            canvas = tk.Canvas(record_window)
+            scrollbar = ttk.Scrollbar(record_window, orient=tk.VERTICAL, command=canvas.yview)
+            scrollable_frame = ttk.Frame(canvas)
+            
+            scrollable_frame.bind(
+                "<Configure>",
+                lambda e: canvas.configure(
+                    scrollregion=canvas.bbox("all")
+                )
+            )
+            
+            canvas.create_window((0, 0), window=scrollable_frame, anchor=tk.NW)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            
+            canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            
+            # 显示记录
+            if records:
+                for i, record in enumerate(records):
+                    record_frame = ttk.Frame(scrollable_frame, relief=tk.RAISED, borderwidth=1)
+                    record_frame.pack(padx=10, pady=5, fill=tk.X)
+                    
+                    ttk.Label(record_frame, text=f"时间: {record[1]}", font=('Consolas', 10)).pack(anchor=tk.W)
+                    ttk.Label(record_frame, text=f"命令: {record[2]}", font=('Consolas', 10)).pack(anchor=tk.W)
+                    ttk.Label(record_frame, text=f"响应: {record[3]}", font=('Consolas', 10)).pack(anchor=tk.W)
+                    ttk.Label(record_frame, text=f"状态: {record[4]}", font=('Consolas', 10)).pack(anchor=tk.W)
+            else:
+                ttk.Label(scrollable_frame, text="暂无执行记录", font=('微软雅黑', 12)).pack(padx=10, pady=20)
+                
+        except Exception as e:
+            self.log(f"查看执行记录失败: {str(e)}")
+            messagebox.showerror("错误", f"查看执行记录失败: {str(e)}")
+    
+    def clear_records(self):
+        """清空执行记录"""
+        try:
+            import sqlite3
+            import os
+            
+            # 确认清空
+            if messagebox.askyesno("确认", "确定要清空所有执行记录吗？"):
+                # 数据库文件路径
+                db_path = os.path.join(os.getcwd(), 'execution_records.db')
+                
+                # 连接数据库
+                conn = sqlite3.connect(db_path)
+                cursor = conn.cursor()
+                
+                # 清空表
+                cursor.execute('DELETE FROM execution_records')
+                
+                # 提交并关闭连接
+                conn.commit()
+                conn.close()
+                
+                self.log("执行记录已清空")
+                messagebox.showinfo("成功", "执行记录已清空")
+        except Exception as e:
+            self.log(f"清空执行记录失败: {str(e)}")
+            messagebox.showerror("错误", f"清空执行记录失败: {str(e)}")
+    
+    def record_execution(self, command, response, status):
+        """记录执行日志到数据库"""
+        try:
+            # 检查是否开启执行记录
+            if not self.record_enabled_var.get():
+                return
+            
+            import sqlite3
+            import os
+            from datetime import datetime
+            
+            # 数据库文件路径
+            db_path = os.path.join(os.getcwd(), 'execution_records.db')
+            
+            # 连接数据库
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+            
+            # 获取当前时间
+            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            
+            # 插入记录
+            cursor.execute('''
+                INSERT INTO execution_records (timestamp, command, response, status)
+                VALUES (?, ?, ?, ?)
+            ''', (timestamp, command, response, status))
+            
+            # 提交并关闭连接
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            self.log(f"记录执行日志失败: {str(e)}")
 
     def init_test_modules(self):
         """初始化测试模块"""
