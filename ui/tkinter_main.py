@@ -127,9 +127,44 @@ class MainWindow:
         self.status_var.set("未连接")
         self.status_bar = tk.Label(self.root, textvariable=self.status_var, bd=1, relief=tk.SUNKEN, anchor=tk.W)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
-    
+        
+        # 自动搜索并连接串口
+        self.auto_connect_serial()
 
-    
+    def auto_connect_serial(self):
+        """自动搜索并连接串口"""
+        try:
+            # 刷新串口列表
+            ports = self.serial_comm.get_available_ports()
+            self.port_combo['values'] = ports
+            
+            # 检查是否有可用串口
+            if ports:
+                # 选择第一个串口
+                port = ports[0]
+                self.port_var.set(port)
+                
+                # 获取当前配置
+                baudrate = int(self.baudrate_var.get())
+                data_bits = int(self.data_bits_var.get())
+                stop_bits = float(self.stop_bits_var.get())
+                parity = self.parity_var.get()[0]
+                flow_control = self.flow_control_var.get()
+                timeout = float(self.timeout_var.get())
+                
+                # 尝试连接
+                success, message = self.serial_comm.connect(port, baudrate, data_bits, stop_bits, parity, flow_control, timeout)
+                if success:
+                    self.connect_button.config(text="断开")
+                    self.status_var.set(f"已连接到 {port}")
+                    self.log(f"自动连接串口: {message}")
+                else:
+                    self.log(f"自动连接串口失败: {message}")
+            else:
+                self.log("未找到可用串口")
+        except Exception as e:
+            self.log(f"自动连接串口异常: {str(e)}")
+
     def create_main_control_test_tab(self):
         """创建主控测试标签页"""
         main_control_tab = ttk.Frame(self.notebook)
