@@ -12,6 +12,7 @@ class ConfigManager:
     def __init__(self, config_file="config.json"):
         self.config_file = config_file
         self.config = self.load_config()
+        self._modified = False
     
     def load_config(self):
         """加载配置文件"""
@@ -127,8 +128,11 @@ class ConfigManager:
             if k not in config:
                 config[k] = {}
             config = config[k]
-        config[keys[-1]] = value
-        return self.save_config()
+        # 检查值是否有变化
+        if config.get(keys[-1]) != value:
+            config[keys[-1]] = value
+            self._modified = True
+        return True
     
     def get_serial_config(self):
         """获取串口配置"""
@@ -167,3 +171,12 @@ class ConfigManager:
     def set_theme(self, theme):
         """设置主题"""
         return self.set("ui.theme", theme)
+    
+    def save_if_modified(self):
+        """当配置被修改时保存"""
+        if self._modified:
+            result = self.save_config()
+            if result:
+                self._modified = False
+            return result
+        return True

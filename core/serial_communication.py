@@ -157,9 +157,16 @@ class SerialCommunication:
                     data = self.serial_port.read(self.serial_port.in_waiting)
                     response.extend(data)
                     
-                    # 检查是否完整的帧
-                    if FRAME_TAIL in response:
-                        break
+                    # 检查是否完整的帧（至少包含一个完整的帧）
+                    if len(response) >= 8:  # 最小帧长度
+                        # 从后往前查找帧尾，提高效率
+                        tail_pos = response.rfind(FRAME_TAIL)
+                        if tail_pos != -1 and tail_pos >= 7:  # 确保帧尾位置合理
+                            # 检查帧头
+                            header_pos = response.rfind(FRAME_HEADER, 0, tail_pos)
+                            if header_pos != -1:
+                                # 提取完整帧
+                                return bytes(response[:tail_pos + len(FRAME_TAIL)])
                 # 使用更短的睡眠间隔，提高响应速度
                 time.sleep(0.001)
             
@@ -176,24 +183,30 @@ class SerialCommunication:
         
         # 尝试分割多个帧
         frames = []
-        i = 0
         frame_header = FRAME_HEADER
         frame_tail = FRAME_TAIL
         header_len = len(frame_header)
         tail_len = len(frame_tail)
+        response_len = len(response)
         
-        while i < len(response):
+        # 预分配帧列表
+        frames = []
+        i = 0
+        
+        while i < response_len:
             # 查找帧头
-            if i + header_len <= len(response) and response[i:i+header_len] == frame_header:
+            if i + header_len <= response_len and response[i:i+header_len] == frame_header:
                 # 帧头找到，开始查找帧尾
-                j = i + header_len
-                while j < len(response):
-                    if j + tail_len <= len(response) and response[j:j+tail_len] == frame_tail:
+                # 优化：根据最小帧长度计算搜索范围
+                min_frame_len = 8  # 最小帧长度
+                max_search = min(i + 264, response_len)  # 最大帧长度（255字节载荷）
+                
+                for j in range(i + header_len, max_search):
+                    if j + tail_len <= response_len and response[j:j+tail_len] == frame_tail:
                         # 找到帧尾
                         frames.append(response[i:j+tail_len])
                         i = j + tail_len
                         break
-                    j += 1
                 else:
                     # 没有找到帧尾
                     break
@@ -214,6 +227,8 @@ class SerialCommunication:
             0x07: "消息类型错误"
         }
         
+        # 预分配帧信息列表
+        frame_info = []
         for frame in frames:
             if len(frame) < 9:  # 至少需要帧头(2) + 消息ID(1) + 消息索引(1) + 载荷长度(1) + 载荷(至少1) + CRC(2) + 帧尾(1)
                 continue
@@ -221,11 +236,16 @@ class SerialCommunication:
             message_id = frame[2]
             sequence = frame[3]
             payload_length = frame[4]
-            payload = frame[5:-3]  # 去掉CRC和帧尾
+            
+            # 检查载荷长度是否合理
+            if payload_length > 255 or len(frame) < 8 + payload_length:
+                continue
+            
+            payload = frame[5:5+payload_length]  # 精确提取载荷
             
             # 验证CRC
-            crc_calculated = calculate_crc(frame[:-3])  # 从帧头开始到载荷数据结束
-            crc_received = int.from_bytes(frame[-3:-1], byteorder='big')
+            crc_calculated = calculate_crc(frame[:5+payload_length])  # 从帧头开始到载荷数据结束
+            crc_received = (frame[5+payload_length] << 8) | frame[5+payload_length+1]
             crc_valid = (crc_calculated == crc_received)
             
             frame_data = {
@@ -237,7 +257,7 @@ class SerialCommunication:
             }
             
             # 解析错误码
-            if len(payload) > 0:
+            if payload_length > 0:
                 error_code = payload[0]
                 frame_data["error_code"] = error_code
                 frame_data["error_message"] = error_messages.get(error_code, f"未知错误: {error_code}")
