@@ -141,3 +141,8 @@ ehthumbs.db
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Project specific files
+execution_records.db
+profile.out
+test_*.py

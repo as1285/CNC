@@ -2736,6 +2736,10 @@ class MainWindow:
         raw_data_hex = ' '.join(f'{b:02X}' for b in frame_data)
         self.log(f"协议解析: 开始解析{frame_type}，原始数据: {raw_data_hex}")
         
+        # 收集所有载荷
+        payloads = []
+        frames_info = []
+        
         # 寻找所有FE FE开头的指令
         index = 0
         frame_count = 0
@@ -2743,7 +2747,6 @@ class MainWindow:
             # 寻找FE FE帧头
             if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
                 frame_count += 1
-                self.main_control_result_text.insert(tk.END, f"\n=== 指令 {frame_count} ===\n")
                 self.log(f"协议解析: 找到第{frame_count}个帧，起始位置: {index}")
                 
                 # 提取帧数据
@@ -2751,7 +2754,6 @@ class MainWindow:
                 
                 # 检查最小帧长度
                 if index + 8 >= len(frame_data):
-                    self.main_control_result_text.insert(tk.END, "解析失败: 帧长度不足\n")
                     self.log(f"协议解析: 帧长度不足，当前位置: {index}, 剩余数据长度: {len(frame_data) - index}")
                     index += 2  # 跳过当前FE FE
                     continue
@@ -2768,7 +2770,6 @@ class MainWindow:
                 
                 # 检查帧长度
                 if index + expected_length > len(frame_data):
-                    self.main_control_result_text.insert(tk.END, "解析失败: 帧长度不足\n")
                     self.log(f"协议解析: 帧长度不足，期望长度: {expected_length}, 剩余数据长度: {len(frame_data) - index}")
                     index += 2  # 跳过当前FE FE
                     continue
@@ -2835,135 +2836,236 @@ class MainWindow:
                         error_code = f"0x{error_code:02X} ({error_message})"
                         self.log(f"协议解析: 错误码 - {error_code}")
                     
-                    # 显示载荷内容（优先显示）
+                    # 解析载荷内容
+                    payload_info = {}
                     if payload_length > 0:
                         try:
                             payload_str = payload.decode('utf-8')
                             # 检查是否为可打印字符
                             if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                                self.main_control_result_text.insert(tk.END, f"载荷: {payload_str}\n")
+                                payload_info['type'] = 'text'
+                                payload_info['content'] = payload_str
+                                payload_info['message_type'] = message_type
                                 self.log(f"协议解析: 载荷内容: {payload_str}")
-                                # 解析错误码
-                                if payload_str.startswith('error:'):
-                                    error_code_map = {
-                                        '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-                                        '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-                                        '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-                                        '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-                                        '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-                                        '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
-                                    }
-                                    error_num = payload_str.split(':')[1].strip()
-                                    if error_num in error_code_map:
-                                        self.main_control_result_text.insert(tk.END, f"错误解释: {error_code_map[error_num]}\n")
-                                        self.log(f"协议解析: 错误解释: {error_code_map[error_num]}")
-                                # 解析报警码
-                                elif payload_str.startswith('Alarm:'):
-                                    alarm_code_map = {
-                                        '0': '手动急停或硬急停松开后',
-                                        '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                                        '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                                        '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                                        '4': '探针在探测开始时就已经被触发',
-                                        '5': '超过探测距离后还没探测到',
-                                        '6': '回零过程中被重置',
-                                        '7': '回零过程中门被打开(当前系统没有)',
-                                        '8': '回零时已经在限位上',
-                                        '9': '超过回零距离后还没找到限位',
-                                        '10': '硬急停按下',
-                                        '11': '电机报警',
-                                        '12': '主轴通信异常',
-                                        '13': '刀库异常',
-                                        '14': '装卸刀报警',
-                                        '15': '对刀仪异常',
-                                        '16': '刀库舵机超时',
-                                        '17': '队列清理超时',
-                                        '18': 'RFID读取',
-                                        '19': 'RFID写入',
-                                        '20': 'RFID翻转超时',
-                                        '21': '探针升降超时'
-                                    }
-                                    alarm_num = payload_str.split(':')[1].strip()
-                                    if alarm_num in alarm_code_map:
-                                        self.main_control_result_text.insert(tk.END, f"报警解释: {alarm_code_map[alarm_num]}\n")
-                                        self.log(f"协议解析: 报警解释: {alarm_code_map[alarm_num]}")
-                                # 解析状态信息
-                                elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
-                                    status_map = {
-                                        'Ready': '空闲',
-                                        'Moving': '加工',
-                                        'Pause': '暂停',
-                                        'Homing': '回零'
-                                    }
-                                    if payload_str in status_map:
-                                        self.main_control_result_text.insert(tk.END, f"状态解释: {status_map[payload_str]}\n")
-                                        self.log(f"协议解析: 状态解释: {status_map[payload_str]}")
+                                # 解析错误码、报警码、状态信息等...
                             else:
                                 # 不可打印字符，显示为十六进制
                                 hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                self.main_control_result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                                payload_info['type'] = 'hex'
+                                payload_info['content'] = hex_str
+                                payload_info['message_type'] = message_type
                                 self.log(f"协议解析: 载荷 (十六进制): {hex_str}")
                         except:
                             # 解码失败，显示为十六进制
                             hex_str = ' '.join(f'{b:02X}' for b in payload)
-                            self.main_control_result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                            payload_info['type'] = 'hex'
+                            payload_info['content'] = hex_str
+                            payload_info['message_type'] = message_type
                             self.log(f"协议解析: 载荷解码失败，显示为十六进制: {hex_str}")
                     
-                    # 显示解析结果
-                    self.main_control_result_text.insert(tk.END, "解析结果:\n")
-                    self.main_control_result_text.insert(tk.END, f"帧头: FE FE\n")
-                    self.main_control_result_text.insert(tk.END, f"消息ID: 0x{message_id:02X} ({message_type})\n")
-                    self.main_control_result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
-                    self.main_control_result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
-                    self.main_control_result_text.insert(tk.END, f"CRC接收值: 0x{crc_received:04X}\n")
-                    self.main_control_result_text.insert(tk.END, f"CRC计算值: 0x{crc_calculated:04X}\n")
-                    self.main_control_result_text.insert(tk.END, f"CRC校验: {'通过' if crc_valid else '失败'}\n")
-                    self.main_control_result_text.insert(tk.END, f"帧尾: 0x{frame_tail:02X} {'(正确)' if frame_tail == 0xFA else '(错误)'}\n")
+                    # 存储帧信息
+                    frames_info.append({
+                        'frame_count': frame_count,
+                        'message_id': message_id,
+                        'message_type': message_type,
+                        'sequence': sequence,
+                        'payload_length': payload_length,
+                        'payload': payload,
+                        'payload_info': payload_info,
+                        'crc_received': crc_received,
+                        'crc_calculated': crc_calculated,
+                        'crc_valid': crc_valid,
+                        'frame_tail': frame_tail,
+                        'error_code': error_code
+                    })
                     
-                    if error_code:
-                        self.main_control_result_text.insert(tk.END, f"错误码: {error_code}\n")
+                    # 收集载荷
+                    if payload_length > 0:
+                        payloads.append(payload_info)
                     
-                    # 处理消息序号错误
-                    if payload_length > 0 and payload[0] == 0x03:
-                        # 消息序号错误，更新消息序号输入框为响应中的序号
-                        correct_sequence = sequence
-                        self.main_control_sequence_var.set(f"{correct_sequence:02X}")
-                        self.main_control_result_text.insert(tk.END, f"\n自动更新消息序号为: 0x{correct_sequence:02X}\n")
-                        self.log(f"协议解析: 消息序号错误，自动更新为: 0x{correct_sequence:02X}")
-                        
-                        # 同时更新输入指令框中的消息序号
-                        input_hex = self.main_control_input_var.get().strip()
-                        if input_hex:
-                            try:
-                                hex_bytes = input_hex.split()
-                                if len(hex_bytes) >= 4:  # 确保至少有4个字节（FE FE ID SEQ）
-                                    # 更新消息序号字段（第3个字节，索引为2）
-                                    hex_bytes[3] = f"{correct_sequence:02X}"
-                                    # 重新构建指令
-                                    updated_hex = ' '.join(hex_bytes)
-                                    # 更新输入框
-                                    self.main_control_input_var.set(updated_hex)
-                                    self.main_control_result_text.insert(tk.END, f"\n自动更新输入指令中的消息序号为: 0x{correct_sequence:02X}\n")
-                                    self.log(f"协议解析: 自动更新输入指令中的消息序号为: 0x{correct_sequence:02X}")
-                            except Exception as e:
-                                self.log(f"更新输入指令消息序号失败: {str(e)}")
-                    
-                    # 显示总体状态
-                    if crc_valid and frame_tail == 0xFA:
-                        self.main_control_result_text.insert(tk.END, f"\n{frame_type}解析成功，校验通过！\n")
-                        self.log(f"协议解析: {frame_type}解析成功，校验通过")
-                    else:
-                        self.main_control_result_text.insert(tk.END, f"\n{frame_type}解析成功，但校验失败！\n")
-                        self.log(f"协议解析: {frame_type}解析成功，但校验失败")
+                    # 处理消息序号错误等其他逻辑...
                     
                     # 移动到下一个帧
                     index += expected_length
                 else:
-                    self.main_control_result_text.insert(tk.END, "解析失败: 帧尾错误\n")
                     self.log(f"协议解析: 帧尾错误，期望0xFA，实际0x{frame_tail:02X}")
                     index += 2  # 跳过当前FE FE
             else:
                 index += 1  # 移动到下一个字节
+        
+        # 显示所有载荷（优先显示）
+        if payloads:
+            self.main_control_result_text.insert(tk.END, "=== 所有载荷 ===\n")
+            for i, payload_info in enumerate(payloads):
+                if payload_info['type'] == 'text':
+                    self.main_control_result_text.insert(tk.END, f"载荷 {i+1} ({payload_info['message_type']}): {payload_info['content']}\n")
+                    # 显示错误解释、报警解释、状态解释等...
+                    payload_str = payload_info['content']
+                    if payload_str.startswith('error:'):
+                        error_code_map = {
+                            '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
+                            '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
+                            '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
+                            '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
+                            '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
+                            '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
+                        }
+                        error_num = payload_str.split(':')[1].strip()
+                        if error_num in error_code_map:
+                            self.main_control_result_text.insert(tk.END, f"  错误解释: {error_code_map[error_num]}\n")
+                            self.log(f"协议解析: 错误解释: {error_code_map[error_num]}")
+                    elif payload_str.startswith('Alarm:'):
+                        alarm_code_map = {
+                            '0': '手动急停或硬急停松开后',
+                            '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
+                            '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
+                            '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
+                            '4': '探针在探测开始时就已经被触发',
+                            '5': '超过探测距离后还没探测到',
+                            '6': '回零过程中被重置',
+                            '7': '回零过程中门被打开(当前系统没有)',
+                            '8': '回零时已经在限位上',
+                            '9': '超过回零距离后还没找到限位',
+                            '10': '硬急停按下',
+                            '11': '电机报警',
+                            '12': '主轴通信异常',
+                            '13': '刀库异常',
+                            '14': '装卸刀报警',
+                            '15': '对刀仪异常',
+                            '16': '刀库舵机超时',
+                            '17': '队列清理超时',
+                            '18': 'RFID读取',
+                            '19': 'RFID写入',
+                            '20': 'RFID翻转超时',
+                            '21': '探针升降超时'
+                        }
+                        alarm_num = payload_str.split(':')[1].strip()
+                        if alarm_num in alarm_code_map:
+                            self.main_control_result_text.insert(tk.END, f"  报警解释: {alarm_code_map[alarm_num]}\n")
+                            self.log(f"协议解析: 报警解释: {alarm_code_map[alarm_num]}")
+                    elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
+                        status_map = {
+                            'Ready': '空闲',
+                            'Moving': '加工',
+                            'Pause': '暂停',
+                            'Homing': '回零'
+                        }
+                        if payload_str in status_map:
+                            self.main_control_result_text.insert(tk.END, f"  状态解释: {status_map[payload_str]}\n")
+                            self.log(f"协议解析: 状态解释: {status_map[payload_str]}")
+                            # 更新系统状态页面的机器状态
+                            if '机器状态' in self.status_labels:
+                                self.status_labels['机器状态'].config(text=status_map[payload_str])
+                                self.log(f"协议解析: 更新系统状态 - 机器状态: {status_map[payload_str]}")
+                    elif '<' in payload_str and '>' in payload_str:
+                        status_data = payload_str.split('<')[1].split('>')[0]
+                        status_parts = status_data.split('|')
+                        
+                        for part in status_parts:
+                            if ':' in part:
+                                key, value = part.split(':', 1)
+                                key = key.strip()
+                                value = value.strip()
+                                
+                                # 映射状态键到系统状态页面的标签
+                                status_map = {
+                                    'MPos': '机械坐标',
+                                    'WPos': '工件坐标',
+                                    'LD': '激光测距',
+                                    'T': '当前刀号',
+                                    'F': '进给速度',
+                                    'ST': '主轴温度',
+                                    'LFT': '左风扇温度',
+                                    'RFT': '右风扇温度',
+                                    'LW': '左水箱',
+                                    'RW': '右水箱',
+                                    'R': '是否执行Gcode',
+                                    'TD': '刀库门状态',
+                                    'D': '防护门状态',
+                                    'DR': '抽屉状态',
+                                    'C': '喷洒状态',
+                                    'L': '照明灯状态',
+                                    'AF': '空气过滤状态',
+                                    'H': '是否回零',
+                                    'SF': '主轴风扇状态',
+                                    'FB': '吹渣风扇状态',
+                                    'S': '主轴转速',
+                                    'M': '主轴状态',
+                                    'G': '当前坐标系'
+                                }
+                                
+                                if key in status_map:
+                                    status_label = status_map[key]
+                                    if status_label in self.status_labels:
+                                        # 更新系统状态页面的标签
+                                        self.status_labels[status_label].config(text=value)
+                                        self.log(f"协议解析: 更新系统状态 - {status_label}: {value}")
+                else:
+                    self.main_control_result_text.insert(tk.END, f"载荷 {i+1} ({payload_info['message_type']}) (十六进制): {payload_info['content']}\n")
+            self.main_control_result_text.insert(tk.END, "\n")
+        
+        # 显示每个帧的详细信息
+        for frame_info in frames_info:
+            frame_count = frame_info['frame_count']
+            message_id = frame_info['message_id']
+            message_type = frame_info['message_type']
+            sequence = frame_info['sequence']
+            payload_length = frame_info['payload_length']
+            crc_received = frame_info['crc_received']
+            crc_calculated = frame_info['crc_calculated']
+            crc_valid = frame_info['crc_valid']
+            frame_tail = frame_info['frame_tail']
+            error_code = frame_info['error_code']
+            
+            self.main_control_result_text.insert(tk.END, f"=== 指令 {frame_count} ===\n")
+            
+            # 显示解析结果
+            self.main_control_result_text.insert(tk.END, "解析结果:\n")
+            self.main_control_result_text.insert(tk.END, f"帧头: FE FE\n")
+            self.main_control_result_text.insert(tk.END, f"消息ID: 0x{message_id:02X} ({message_type})\n")
+            self.main_control_result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
+            self.main_control_result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
+            self.main_control_result_text.insert(tk.END, f"CRC接收值: 0x{crc_received:04X}\n")
+            self.main_control_result_text.insert(tk.END, f"CRC计算值: 0x{crc_calculated:04X}\n")
+            self.main_control_result_text.insert(tk.END, f"CRC校验: {'通过' if crc_valid else '失败'}\n")
+            self.main_control_result_text.insert(tk.END, f"帧尾: 0x{frame_tail:02X} {'(正确)' if frame_tail == 0xFA else '(错误)'}\n")
+            
+            if error_code:
+                self.main_control_result_text.insert(tk.END, f"错误码: {error_code}\n")
+            
+            # 处理消息序号错误
+            payload = frame_info['payload']
+            if payload_length > 0 and payload[0] == 0x03:
+                # 消息序号错误，更新消息序号输入框为响应中的序号
+                correct_sequence = sequence
+                self.main_control_sequence_var.set(f"{correct_sequence:02X}")
+                self.main_control_result_text.insert(tk.END, f"\n自动更新消息序号为: 0x{correct_sequence:02X}\n")
+                self.log(f"协议解析: 消息序号错误，自动更新为: 0x{correct_sequence:02X}")
+                
+                # 同时更新输入指令框中的消息序号
+                input_hex = self.main_control_input_var.get().strip()
+                if input_hex:
+                    try:
+                        hex_bytes = input_hex.split()
+                        if len(hex_bytes) >= 4:  # 确保至少有4个字节（FE FE ID SEQ）
+                            # 更新消息序号字段（第3个字节，索引为2）
+                            hex_bytes[3] = f"{correct_sequence:02X}"
+                            # 重新构建指令
+                            updated_hex = ' '.join(hex_bytes)
+                            # 更新输入框
+                            self.main_control_input_var.set(updated_hex)
+                            self.main_control_result_text.insert(tk.END, f"\n自动更新输入指令中的消息序号为: 0x{correct_sequence:02X}\n")
+                            self.log(f"协议解析: 自动更新输入指令中的消息序号为: 0x{correct_sequence:02X}")
+                    except Exception as e:
+                        self.log(f"更新输入指令消息序号失败: {str(e)}")
+            
+            # 显示总体状态
+            if crc_valid and frame_tail == 0xFA:
+                self.main_control_result_text.insert(tk.END, f"\n{frame_type}解析成功，校验通过！\n")
+                self.log(f"协议解析: {frame_type}解析成功，校验通过")
+            else:
+                self.main_control_result_text.insert(tk.END, f"\n{frame_type}解析成功，但校验失败！\n")
+                self.log(f"协议解析: {frame_type}解析成功，但校验失败")
         
         if frame_count == 0:
             self.main_control_result_text.insert(tk.END, "解析失败: 未找到FE FE开头的指令\n")
