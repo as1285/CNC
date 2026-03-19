@@ -231,7 +231,7 @@ class MainWindow:
         button_frame.pack(padx=10, pady=10, fill=tk.X)
         
         ttk.Button(button_frame, text="生成协议指令", command=self.generate_main_control_protocol, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="发送测试帧", command=self.send_main_control_test_frame).pack(side=tk.LEFT, padx=5)
+
         ttk.Button(button_frame, text="批量发送", command=self.batch_send_payloads, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=5)
@@ -1209,123 +1209,7 @@ class MainWindow:
         # 记录日志
         self.log(f"主题已切换为: {new_theme}")
     
-    def send_main_control_test_frame(self):
-        """发送主控测试帧"""
-        try:
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                self.main_control_result_text.delete(1.0, tk.END)
-                self.main_control_result_text.insert(tk.END, f"串口未连接，无法发送\n")
-                return
-            
-            # 清空结果文本框
-            self.main_control_result_text.delete(1.0, tk.END)
-            
-            # 获取当前消息序列号
-            current_seq = self.get_current_sequence()
-            if current_seq is None:
-                # 如果无法获取当前序列号，尝试从输入框获取
-                try:
-                    current_seq = int(self.main_control_sequence_var.get(), 16)
-                    self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
-                except ValueError:
-                    # 如果输入框中的值无效，使用默认值0
-                    current_seq = 0
-                    self.main_control_sequence_var.set(f"{current_seq}")
-                    self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
-            else:
-                # 更新序列号输入框
-                self.main_control_sequence_var.set(f"{current_seq}")
-                self.main_control_result_text.insert(tk.END, f"已同步消息序列号: {current_seq}\n\n")
-            
-            # 获取测试配置
-            message_type = self.main_control_message_type_var.get()
-            # 从多行文本框获取第一行作为载荷
-            payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
-            sequence = int(self.main_control_sequence_var.get(), 16)
-            
-            # 确定消息ID
-            if message_type == "队列消息":
-                message_id = 0x01
-            else:
-                message_id = 0x04
-            
-            # 构建帧
-            frame_header = b'\xFE\xFE'
-            frame_tail = b'\xFA'
-            
-            # 处理载荷
-            payload_bytes = payload.encode('utf-8')
-            payload_length = len(payload_bytes)
-            
-            # 构建帧内容
-            frame = frame_header
-            frame += message_id.to_bytes(1, byteorder='big')
-            frame += sequence.to_bytes(1, byteorder='big')
-            frame += payload_length.to_bytes(1, byteorder='big')
-            frame += payload_bytes
-            
-            # 计算CRC
-            from utils.crc_utils import calculate_crc
-            crc = calculate_crc(frame)
-            frame += crc.to_bytes(2, byteorder='big')
-            frame += frame_tail
-            
-            # 显示测试结果
-            hex_frame = ' '.join(f'{b:02X}' for b in frame)
-            self.main_control_result_text.insert(tk.END, f"测试帧 (十六进制):\n{hex_frame}\n\n")
-            
-            # 显示各个部分
-            self.main_control_result_text.insert(tk.END, f"帧头: FE FE\n")
-            self.main_control_result_text.insert(tk.END, f"消息ID: 0x{message_id:02X}\n")
-            self.main_control_result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
-            self.main_control_result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
-            self.main_control_result_text.insert(tk.END, f"载荷: {payload}\n")
-            self.main_control_result_text.insert(tk.END, f"CRC: 0x{crc:04X}\n")
-            self.main_control_result_text.insert(tk.END, f"帧尾: FA\n")
-            
-            # 发送帧
-            if self.serial_comm.is_connected():
-                self.serial_comm.serial_port.write(frame)
-                self.main_control_result_text.insert(tk.END, f"\n已发送测试帧\n")
-                
-                # 等待响应
-                import time
-                response = b''
-                start_time = time.time()
-                while time.time() - start_time < 2.0:
-                    if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                        if self.serial_comm.serial_port.in_waiting > 0:
-                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                            response += data
-                            # 检查是否完整的帧
-                            if b'\xFE\xFE' in response and b'\xFA' in response:
-                                break
-                    time.sleep(0.1)
-                
-                if response:
-                    # 显示原始响应数据
-                    hex_response = ' '.join(f'{b:02X}' for b in response)
-                    self.main_control_result_text.insert(tk.END, f"\n原始响应数据 (十六进制):\n{hex_response}\n\n")
-                    
-                    # 解析响应帧
-                    self._parse_frame(response, "响应数据")
-                    
-                    # 记录执行日志
-                    command_str = ' '.join(f'{b:02X}' for b in frame)
-                    response_str = hex_response
-                    self.record_execution(command_str, response_str, "成功")
-            else:
-                self.main_control_result_text.insert(tk.END, f"\n串口未连接，无法发送\n")
-                # 记录执行日志
-                command_str = ' '.join(f'{b:02X}' for b in frame)
-                self.record_execution(command_str, "", "失败 - 串口未连接")
-            
 
-            
-        except Exception as e:
-            self.log(f"发送测试帧失败: {str(e)}")
-            messagebox.showerror("错误", f"发送测试帧失败: {str(e)}")
     
     def batch_send_payloads(self):
         """批量发送载荷数据"""
@@ -3227,21 +3111,7 @@ class MainWindow:
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         
-        # CRC校验功能
-        crc_frame = ttk.LabelFrame(scrollable_frame, text="CRC校验")
-        crc_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Label(crc_frame, text="原始数据 (十六进制):").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
-        self.crc_input_var = tk.StringVar()
-        crc_input_entry = ttk.Entry(crc_frame, textvariable=self.crc_input_var, width=50)
-        crc_input_entry.grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
-        
-        ttk.Button(crc_frame, text="计算CRC", command=self.calculate_crc).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(crc_frame, text="CRC校验值:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
-        self.crc_result_var = tk.StringVar()
-        crc_result_entry = ttk.Entry(crc_frame, textvariable=self.crc_result_var, width=20, state='readonly')
-        crc_result_entry.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+
         
         # 执行记录功能
         record_frame = ttk.LabelFrame(scrollable_frame, text="执行记录")
@@ -3322,31 +3192,7 @@ class MainWindow:
         except Exception as e:
             self.log(f"数据库初始化失败: {str(e)}")
     
-    def calculate_crc(self):
-        """计算CRC校验值"""
-        try:
-            # 获取输入的原始数据
-            input_data = self.crc_input_var.get().strip()
-            if not input_data:
-                self.crc_result_var.set("请输入原始数据")
-                return
-            
-            # 解析十六进制数据
-            hex_bytes = input_data.split()
-            data = bytearray()
-            for hex_byte in hex_bytes:
-                data.append(int(hex_byte, 16))
-            
-            # 计算CRC
-            from utils.crc_utils import calculate_crc
-            crc = calculate_crc(data)
-            
-            # 显示结果
-            self.crc_result_var.set(f"0x{crc:04X}")
-            self.log(f"CRC计算成功: 输入={input_data}, 结果=0x{crc:04X}")
-        except Exception as e:
-            self.crc_result_var.set(f"计算失败: {str(e)}")
-            self.log(f"CRC计算失败: {str(e)}")
+
     
     def toggle_record(self):
         """切换执行记录功能"""
@@ -3528,6 +3374,129 @@ class MainWindow:
         
         # 创建效率标签页（放在外设测试后面）
         self.create_tool_tab()
+        
+        # 创建自动用例标签页
+        self.create_auto_case_tab()
+
+    def create_auto_case_tab(self):
+        """创建自动用例标签页"""
+        auto_case_tab = ttk.Frame(self.notebook)
+        self.notebook.add(auto_case_tab, text="自动用例")
+        
+        # 常用功能选择区域
+        function_frame = ttk.LabelFrame(auto_case_tab, text="常用功能")
+        function_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # 功能列表
+        self.functions_var = []
+        functions = [
+            ("移动", "G1 X10 Y10 Z10"),
+            ("换刀", "T1 M6"),
+            ("对刀", "M124"),
+            ("急停", "!"),
+            ("解锁", "$X"),
+            ("回零", "$H"),
+            ("主轴旋转", "M3 S1000"),
+            ("主轴停止", "M5"),
+            ("点动", "$J=G21G91X1"),
+            ("点动停止", "!"),
+            ("设置工件坐标", "G10 L2 P1 X0 Y0 Z0"),
+            ("工件回零", "G53 G90 G0 X0 Y0 Z0"),
+            ("获取机器信息", "?"),
+            ("获取刀库信息", "$T"),
+            ("探针使用", "G38.2 G91 Z-5 F100"),
+            ("更改刀号", "$200=1"),
+            ("主轴回零", "$HA"),
+            ("轴回零", "M102"),
+            ("空气净化风扇", "M103"),
+            ("照明开启", "M138"),
+            ("照明关闭", "M139"),
+            ("刀库门开启", "M117"),
+            ("刀库门关闭", "M118"),
+            ("左喷洒1开", "M7")
+        ]
+        
+        # 创建功能选择列表
+        function_list_frame = ttk.Frame(function_frame)
+        function_list_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 添加功能到列表
+        for i, (func_name, func_cmd) in enumerate(functions):
+            var = tk.BooleanVar()
+            self.functions_var.append((var, func_name, func_cmd))
+            ttk.Checkbutton(function_list_frame, text=func_name, variable=var).grid(row=i//2, column=i%2, sticky=tk.W, padx=10, pady=2)
+        
+
+        
+        # 测试用例显示区域
+        case_frame = ttk.LabelFrame(auto_case_tab, text="生成的用例")
+        case_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 测试用例文本框
+        self.auto_case_text = tk.Text(case_frame, height=10, wrap=tk.WORD)
+        self.auto_case_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 操作按钮
+        button_frame = ttk.Frame(auto_case_tab)
+        button_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        ttk.Button(button_frame, text="生成用例", command=self.generate_auto_case, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        
+    def generate_auto_case(self):
+        """生成自动测试用例"""
+        selected_functions = []
+        for var, func_name, func_cmd in self.functions_var:
+            if var.get():
+                selected_functions.append((func_name, func_cmd))
+        
+        if not selected_functions:
+            messagebox.showinfo("提示", "请至少选择一个功能")
+            return
+        
+        # 生成测试用例指令（带有协议格式）
+        case_commands = []
+        sequence = 0  # 初始序列号
+        
+        for i, (func_name, func_cmd) in enumerate(selected_functions):
+            # 构建协议帧
+            message_id = 0x01  # 队列消息
+            payload = func_cmd
+            
+            # 处理载荷
+            payload_bytes = payload.encode('utf-8')
+            payload_length = len(payload_bytes)
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            frame = frame_header
+            frame += message_id.to_bytes(1, byteorder='big')
+            frame += sequence.to_bytes(1, byteorder='big')
+            frame += payload_length.to_bytes(1, byteorder='big')
+            frame += payload_bytes
+            
+            # 计算CRC
+            from utils.crc_utils import calculate_crc
+            crc = calculate_crc(frame)
+            frame += crc.to_bytes(2, byteorder='big')
+            frame += frame_tail
+            
+            # 转换为十六进制字符串
+            hex_frame = ' '.join(f'{b:02X}' for b in frame)
+            case_commands.append(f"# {i+1}. {func_name}")
+            case_commands.append(hex_frame)
+            case_commands.append("")
+            
+            # 序列号递增
+            sequence = (sequence + 1) % 256
+        
+        # 显示生成的用例指令
+        case_str = "\n".join(case_commands)
+        self.auto_case_text.delete(1.0, tk.END)
+        self.auto_case_text.insert(tk.END, case_str)
+        
+        self.log(f"生成测试用例，包含 {len(selected_functions)} 个功能")
 
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
