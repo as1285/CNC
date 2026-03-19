@@ -9,12 +9,9 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from core.serial_communication import SerialCommunication
-from core.status_parser import StatusParser
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
-
-from ui.modules.performance_monitoring import PerformanceMonitoringModule
 
 class MainWindow:
     def __init__(self, root):
@@ -55,7 +52,6 @@ class MainWindow:
         
         # 初始化串口通信
         self.serial_comm = SerialCommunication()
-        self.status_parser = StatusParser()
         
         # 初始化线程池，根据CPU核心数动态调整
         import concurrent.futures
@@ -90,9 +86,6 @@ class MainWindow:
         # 创建首页标签页（模仿串口调试助手）
         self.create_home_tab()
         
-        # 创建工具标签页
-        self.create_tool_tab()
-        
         # 创建串口配置标签页
         self.create_serial_tab()
         
@@ -100,8 +93,7 @@ class MainWindow:
         
 
         
-        # 创建系统状态监控标签页
-        self.create_system_status_tab()
+
         
         # 创建日志标签页
         self.create_log_tab()
@@ -581,89 +573,7 @@ class MainWindow:
     
 
     
-    def create_system_status_tab(self):
-        """创建系统状态监控标签页"""
-        status_tab = ttk.Frame(self.notebook)
-        self.notebook.add(status_tab, text="系统状态")
-        
-        # 创建可滚动的主框架
-        main_frame = ttk.Frame(status_tab)
-        main_frame.pack(fill=tk.BOTH, expand=True)
-        
-        # 添加滚动条
-        canvas = tk.Canvas(main_frame)
-        scrollbar = ttk.Scrollbar(main_frame, orient=tk.VERTICAL, command=canvas.yview)
-        scrollable_frame = ttk.Frame(canvas)
-        
-        scrollable_frame.bind(
-            "<Configure>",
-            lambda e: canvas.configure(
-                scrollregion=canvas.bbox("all")
-            )
-        )
-        
-        canvas.create_window((0, 0), window=scrollable_frame, anchor=tk.NW)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        
-        # 状态信息
-        status_frame = ttk.LabelFrame(scrollable_frame, text="状态信息")
-        status_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        # 创建网格布局
-        status_frame.grid_columnconfigure(1, weight=1)
-        status_frame.grid_columnconfigure(3, weight=1)
-        
-        self.status_labels = {}
-        status_items = [
-            "机器状态", "机械坐标", "工件坐标", "激光测距",
-            "当前刀号", "进给速度", "主轴温度", "左风扇温度",
-            "右风扇温度", "左水箱", "右水箱", "是否执行Gcode",
-            "刀库门状态", "防护门状态", "抽屉状态", "喷洒状态",
-            "照明灯状态", "空气过滤状态", "是否回零", "主轴风扇状态",
-            "吹渣风扇状态", "主轴转速", "主轴状态", "当前坐标系"
-        ]
-        
-        for i, item in enumerate(status_items):
-            label = ttk.Label(status_frame, text=f"{item}:", font=('Arial', 10, 'bold'))
-            value_label = ttk.Label(status_frame, text="-", relief=tk.SUNKEN, width=30, font=('Consolas', 10))
-            label.grid(row=i//2, column=i%2*2, padx=10, pady=8, sticky=tk.W)
-            value_label.grid(row=i//2, column=i%2*2+1, padx=10, pady=8, sticky=tk.EW)
-            self.status_labels[item] = value_label
-        
-        # 刷新设置
-        refresh_frame = ttk.LabelFrame(scrollable_frame, text="刷新设置")
-        refresh_frame.pack(padx=10, pady=5, fill=tk.X)
-        
-        # 布局
-        refresh_frame.grid_columnconfigure(0, weight=1)
-        
-        # 自动刷新开关
-        self.auto_refresh_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(refresh_frame, text="自动刷新", variable=self.auto_refresh_var, command=self.toggle_auto_refresh).grid(row=0, column=0, padx=10, pady=10, sticky=tk.W)
-        
-        # 刷新间隔
-        ttk.Label(refresh_frame, text="刷新间隔 (秒):").grid(row=0, column=1, padx=10, pady=10, sticky=tk.W)
-        self.refresh_interval_var = tk.StringVar(value="2")
-        interval_combo = ttk.Combobox(refresh_frame, textvariable=self.refresh_interval_var, values=["1", "2", "3", "5", "10"], width=8)
-        interval_combo.grid(row=0, column=2, padx=10, pady=10, sticky=tk.W)
-        
-        # 手动刷新按钮
-        ttk.Button(refresh_frame, text="手动刷新", command=self.refresh_status).grid(row=0, column=3, padx=10, pady=10, sticky=tk.E)
-        
-        # 刷新状态按钮
-        self.refresh_status_button = ttk.Button(scrollable_frame, text="刷新状态", 
-                                              command=self.refresh_status)
-        self.refresh_status_button.pack(padx=10, pady=10, fill=tk.X)
-        
-        # 自动刷新线程控制
-        self.auto_refresh_thread = None
-        self.auto_refresh_running = False
-        
-        # 添加底部空间，确保所有内容都能滚动到
-        ttk.Frame(scrollable_frame, height=20).pack()
+
     
     def create_log_tab(self):
         """创建日志标签页"""
@@ -855,8 +765,7 @@ class MainWindow:
         self.root.bind('<Control-7>', lambda event: self.toggle_connection())  # Ctrl+7 连接/断开串口
         self.root.bind('<Control-8>', lambda event: self.refresh_ports())  # Ctrl+8 刷新串口列表
         
-        # 系统状态标签页快捷键
-        self.root.bind('<Control-9>', lambda event: self.refresh_status())  # Ctrl+9 刷新状态
+
 
     
     def __init__(self, root):
@@ -930,7 +839,6 @@ class MainWindow:
         
         # 创建标签页
         self.create_serial_tab()
-        self.create_system_status_tab()
         self.create_log_tab()
         
         # 创建高级测试标签页
@@ -2953,10 +2861,7 @@ class MainWindow:
                         if payload_str in status_map:
                             self.main_control_result_text.insert(tk.END, f"  状态解释: {status_map[payload_str]}\n")
                             self.log(f"协议解析: 状态解释: {status_map[payload_str]}")
-                            # 更新系统状态页面的机器状态
-                            if '机器状态' in self.status_labels:
-                                self.status_labels['机器状态'].config(text=status_map[payload_str])
-                                self.log(f"协议解析: 更新系统状态 - 机器状态: {status_map[payload_str]}")
+
                     elif '<' in payload_str and '>' in payload_str:
                         status_data = payload_str.split('<')[1].split('>')[0]
                         status_parts = status_data.split('|')
@@ -2994,12 +2899,7 @@ class MainWindow:
                                     'G': '当前坐标系'
                                 }
                                 
-                                if key in status_map:
-                                    status_label = status_map[key]
-                                    if status_label in self.status_labels:
-                                        # 更新系统状态页面的标签
-                                        self.status_labels[status_label].config(text=value)
-                                        self.log(f"协议解析: 更新系统状态 - {status_label}: {value}")
+
                 else:
                     self.main_control_result_text.insert(tk.END, f"载荷 {i+1} ({payload_info['message_type']}) (十六进制): {payload_info['content']}\n")
             self.main_control_result_text.insert(tk.END, "\n")
@@ -3085,114 +2985,7 @@ class MainWindow:
         # 可以在这里添加其他响应式布局调整逻辑
         # 例如根据窗口尺寸调整控件大小、位置等
     
-    def refresh_status(self):
-        """手动刷新状态"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "请先连接串口")
-            return
-        
-        # 发送状态查询指令（使用与主控测试相同的协议帧格式）
-        try:
-            # 获取当前消息序列号
-            current_seq = self.get_current_sequence()
-            if current_seq is None:
-                # 如果无法获取当前序列号，尝试从输入框获取
-                try:
-                    current_seq = int(self.main_control_sequence_var.get(), 16)
-                except ValueError:
-                    # 如果输入框中的值无效，使用默认值0
-                    current_seq = 0
-                    self.main_control_sequence_var.set(f"{current_seq}")
-            
-            # 构建状态查询指令（实时消息）
-            message_id = 0x04  # 实时消息
-            test_payload = "?"
-            payload_bytes = test_payload.encode('utf-8')
-            payload_length = len(payload_bytes)
-            
-            # 构建帧
-            frame_header = b'\xFE\xFE'
-            frame_tail = b'\xFA'
-            
-            frame = frame_header
-            frame += message_id.to_bytes(1, byteorder='big')
-            frame += current_seq.to_bytes(1, byteorder='big')
-            frame += payload_length.to_bytes(1, byteorder='big')
-            frame += payload_bytes
-            
-            # 计算CRC
-            from utils.crc_utils import calculate_crc
-            crc = calculate_crc(frame)
-            frame += crc.to_bytes(2, byteorder='big')
-            frame += frame_tail
-            
-            # 发送指令
-            if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                # 清空串口缓冲区
-                while self.serial_comm.serial_port.in_waiting > 0:
-                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                
-                # 发送指令
-                self.serial_comm.serial_port.write(frame)
-                
-                # 显示发送结果
-                hex_frame = ' '.join(f'{b:02X}' for b in frame)
-                self.log(f"发送状态查询指令: {hex_frame}")
-                
-                # 等待响应
-                import time
-                response = b''
-                start_time = time.time()
-                while time.time() - start_time < 2.0:
-                    if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                        if self.serial_comm.serial_port.in_waiting > 0:
-                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                            response += data
-                            # 检查是否完整的帧
-                            if b'\xFE\xFE' in response and b'\xFA' in response:
-                                break
-                    time.sleep(0.1)
-                
-                if response:
-                    # 记录响应
-                    resp_hex = response.hex(' ').upper()
-                    self.log(f"状态响应: {resp_hex}")
-                    
-                    # 解析响应帧
-                    self._parse_frame(response, "状态响应")
-                    
-                    # 从响应中提取序列号并更新
-                    if len(response) >= 8:
-                        # 解析响应帧结构
-                        resp_msg_id = response[2]
-                        resp_seq = response[3]
-                        payload_length = response[4]
-                        
-                        # 检查响应是否成功（错误码为0）
-                        error_code = None
-                        if len(response) >= 5 + payload_length:
-                            if payload_length > 0:
-                                error_code = response[5]
-                            else:
-                                error_code = 0
-                        else:
-                            error_code = 0
-                        
-                        if error_code == 0:
-                            # 如果响应成功，更新序列号为发送的序列号 + 1
-                            current_seq = (current_seq + 1) % 256
-                            self.main_control_sequence_var.set(f"{current_seq}")
-                        else:
-                            # 如果响应失败（消息序号错误），使用响应中的序列号 + 1
-                            current_seq = (resp_seq + 1) % 256
-                            self.main_control_sequence_var.set(f"{current_seq}")
-                else:
-                    self.log("状态查询无响应")
-                    # 如果没有收到响应，序列号仍然递增
-                    current_seq = (current_seq + 1) % 256
-                    self.main_control_sequence_var.set(f"{current_seq}")
-        except Exception as e:
-            self.log(f"状态查询错误: {str(e)}")
+
 
     def create_home_tab(self):
         """创建首页标签页（模仿串口调试助手）"""
@@ -3408,9 +3201,9 @@ class MainWindow:
         messagebox.showerror("错误", "指令发送功能已被删除")
 
     def create_tool_tab(self):
-        """创建工具标签页"""
+        """创建效率标签页"""
         tool_tab = ttk.Frame(self.notebook)
-        self.notebook.add(tool_tab, text="工具")
+        self.notebook.add(tool_tab, text="效率")
         
         # 创建可滚动的主框架
         main_frame = ttk.Frame(tool_tab)
@@ -3466,6 +3259,36 @@ class MainWindow:
         
         # 初始化数据库
         self.init_database()
+        
+        # 16进制和ASCII码互相转化功能
+        hex_ascii_frame = ttk.LabelFrame(scrollable_frame, text="16进制和ASCII码转换")
+        hex_ascii_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # 16进制转ASCII
+        ttk.Label(hex_ascii_frame, text="16进制转ASCII:").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        self.hex_to_ascii_var = tk.StringVar()
+        hex_to_ascii_entry = ttk.Entry(hex_ascii_frame, textvariable=self.hex_to_ascii_var, width=50)
+        hex_to_ascii_entry.grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        ttk.Button(hex_ascii_frame, text="转换", command=self.hex_to_ascii).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(hex_ascii_frame, text="结果:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        self.hex_to_ascii_result_var = tk.StringVar()
+        hex_to_ascii_result_entry = ttk.Entry(hex_ascii_frame, textvariable=self.hex_to_ascii_result_var, width=50, state='readonly')
+        hex_to_ascii_result_entry.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # ASCII转16进制
+        ttk.Label(hex_ascii_frame, text="ASCII转16进制:").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
+        self.ascii_to_hex_var = tk.StringVar()
+        ascii_to_hex_entry = ttk.Entry(hex_ascii_frame, textvariable=self.ascii_to_hex_var, width=50)
+        ascii_to_hex_entry.grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        ttk.Button(hex_ascii_frame, text="转换", command=self.ascii_to_hex).grid(row=2, column=2, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(hex_ascii_frame, text="结果:").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
+        self.ascii_to_hex_result_var = tk.StringVar()
+        ascii_to_hex_result_entry = ttk.Entry(hex_ascii_frame, textvariable=self.ascii_to_hex_result_var, width=50, state='readonly')
+        ascii_to_hex_result_entry.grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
     
     def init_database(self):
         """初始化数据库"""
@@ -3652,16 +3475,59 @@ class MainWindow:
             conn.close()
         except Exception as e:
             self.log(f"记录执行日志失败: {str(e)}")
+    
+    def hex_to_ascii(self):
+        """16进制转ASCII"""
+        try:
+            # 获取输入的16进制数据
+            input_data = self.hex_to_ascii_var.get().strip()
+            if not input_data:
+                self.hex_to_ascii_result_var.set("请输入16进制数据")
+                return
+            
+            # 解析16进制数据
+            hex_bytes = input_data.split()
+            data = bytearray()
+            for hex_byte in hex_bytes:
+                data.append(int(hex_byte, 16))
+            
+            # 转换为ASCII
+            ascii_str = data.decode('utf-8', errors='replace')
+            
+            # 显示结果
+            self.hex_to_ascii_result_var.set(ascii_str)
+            self.log(f"16进制转ASCII成功: 输入={input_data}, 结果={ascii_str}")
+        except Exception as e:
+            self.hex_to_ascii_result_var.set(f"转换失败: {str(e)}")
+            self.log(f"16进制转ASCII失败: {str(e)}")
+    
+    def ascii_to_hex(self):
+        """ASCII转16进制"""
+        try:
+            # 获取输入的ASCII数据
+            input_data = self.ascii_to_hex_var.get().strip()
+            if not input_data:
+                self.ascii_to_hex_result_var.set("请输入ASCII数据")
+                return
+            
+            # 转换为16进制
+            hex_str = ' '.join(f'{ord(c):02X}' for c in input_data)
+            
+            # 显示结果
+            self.ascii_to_hex_result_var.set(hex_str)
+            self.log(f"ASCII转16进制成功: 输入={input_data}, 结果={hex_str}")
+        except Exception as e:
+            self.ascii_to_hex_result_var.set(f"转换失败: {str(e)}")
+            self.log(f"ASCII转16进制失败: {str(e)}")
 
     def init_test_modules(self):
         """初始化测试模块"""
-        # 性能监控模块
-        self.performance_monitoring_module = PerformanceMonitoringModule(self, self.notebook, None, self.log)
-        self.performance_monitoring_module.create_performance_tab()
-        
         # 外设测试模块（使用新的send_command方法）
         self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self.send_command, self.log)
         self.peripheral_test_module.create_peripheral_tab()
+        
+        # 创建效率标签页（放在外设测试后面）
+        self.create_tool_tab()
 
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
@@ -3751,10 +3617,8 @@ class MainWindow:
     def on_close(self):
         """窗口关闭处理"""
         # 停止所有测试
-        if hasattr(self, 'performance_monitoring_module'):
-            self.performance_monitoring_module.stop_all_tests()
         
-
+        
         
         # 断开串口连接
         if hasattr(self, 'serial_comm'):
