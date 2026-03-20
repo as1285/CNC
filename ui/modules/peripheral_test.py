@@ -511,7 +511,14 @@ class PeripheralTestModule:
                     self.result_text.insert(tk.END, f"消息ID: 0x{message_id:02X} ({message_type})\n")
                     self.result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
                     self.result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
-                    if payload_length > 0:
+                    
+                    # 解析外设协议
+                    if message_id == 0x01:  # 刀库相关指令
+                        self._parse_tool_changer_command(payload, payload_length)
+                    elif message_id == 0x05:  # 实时消息响应
+                        self._parse_realtime_response(payload, payload_length)
+                    else:
+                        # 其他指令解析
                         try:
                             payload_str = payload.decode('utf-8')
                             # 检查是否为可打印字符
@@ -577,6 +584,7 @@ class PeripheralTestModule:
                             # 解码失败，显示为十六进制
                             hex_str = ' '.join(f'{b:02X}' for b in payload)
                             self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                    
                     self.result_text.insert(tk.END, f"CRC接收值: 0x{crc_received:04X}\n")
                     self.result_text.insert(tk.END, f"CRC计算值: 0x{crc_calculated:04X}\n")
                     self.result_text.insert(tk.END, f"CRC校验: {'通过' if crc_valid else '失败'}\n")
@@ -601,3 +609,228 @@ class PeripheralTestModule:
         
         if frame_count == 0:
             self.result_text.insert(tk.END, "解析失败: 未找到FE FE开头的指令\n")
+    
+    def _parse_tool_changer_command(self, payload, payload_length):
+        """解析刀库相关指令"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 刀库指令\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体命令
+        if cmd == 0x01:
+            # 控制刀库舵机转指定电位值
+            if len(content) >= 2:
+                position_high = content[0]
+                position_low = content[1]
+                position = (position_high << 8) | position_low
+                self.result_text.insert(tk.END, f"功能: 控制刀库舵机转指定电位值\n")
+                self.result_text.insert(tk.END, f"舵机位置: {position} (0x{position_high:02X}{position_low:02X})\n")
+        elif cmd == 0x02:
+            # 读取刀库舵机的电位值
+            if len(content) >= 2:
+                position_high = content[0]
+                position_low = content[1]
+                position = (position_high << 8) | position_low
+                self.result_text.insert(tk.END, f"功能: 读取刀库舵机的电位值\n")
+                self.result_text.insert(tk.END, f"当前电位值: {position} (0x{position_high:02X}{position_low:02X})\n")
+                if position == 0:
+                    self.result_text.insert(tk.END, "说明: 未接舵机\n")
+        elif cmd == 0x03:
+            # 重置舵机零位
+            self.result_text.insert(tk.END, f"功能: 重置舵机零位\n")
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, "状态: 重置成功\n")
+        elif cmd == 0x04:
+            # 控制刀库LED灯
+            if len(content) >= 15:
+                leds = []
+                for i in range(5):
+                    g = content[i*3]
+                    r = content[i*3+1]
+                    b = content[i*3+2]
+                    leds.append(f"灯{i+1}: G={g}, R={r}, B={b}")
+                self.result_text.insert(tk.END, f"功能: 控制刀库LED灯\n")
+                for led in leds:
+                    self.result_text.insert(tk.END, f"{led}\n")
+                if len(content) >= 16 and content[15] == 0x01:
+                    self.result_text.insert(tk.END, "状态: 设置成功\n")
+        elif cmd == 0x05:
+            # 控制刀库舵机转指定电位值(带速度)
+            if len(content) >= 4:
+                position_high = content[0]
+                position_low = content[1]
+                speed_high = content[2]
+                speed_low = content[3]
+                position = (position_high << 8) | position_low
+                speed = (speed_high << 8) | speed_low
+                self.result_text.insert(tk.END, f"功能: 控制刀库舵机转指定电位值(带速度)\n")
+                self.result_text.insert(tk.END, f"舵机位置: {position} (0x{position_high:02X}{position_low:02X})\n")
+                self.result_text.insert(tk.END, f"舵机速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+        elif cmd == 0x06:
+            # 空指令（用于检测是否有刀库）
+            self.result_text.insert(tk.END, f"功能: 空指令（用于检测是否有刀库）\n")
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, "状态: 检测到刀库\n")
+        elif cmd == 0x07:
+            # 舵机+灯光+RFID功率设置
+            if len(content) >= 12:
+                reset_zero = content[0]
+                position_high = content[1]
+                position_low = content[2]
+                speed_high = content[3]
+                speed_low = content[4]
+                led1 = content[5]
+                led2 = content[6]
+                led3 = content[7]
+                led4 = content[8]
+                led5 = content[9]
+                brightness = content[10]
+                rfid_power = content[11]
+                
+                position = (position_high << 8) | position_low
+                speed = (speed_high << 8) | speed_low
+                
+                led_colors = {
+                    0: "不亮",
+                    1: "绿",
+                    2: "红",
+                    3: "蓝",
+                    4: "白"
+                }
+                
+                self.result_text.insert(tk.END, f"功能: 舵机+灯光+RFID功率设置\n")
+                self.result_text.insert(tk.END, f"重置舵机零位: {'校准' if reset_zero == 1 else '不校准'}\n")
+                self.result_text.insert(tk.END, f"舵机位置: {position} (0x{position_high:02X}{position_low:02X})\n")
+                self.result_text.insert(tk.END, f"舵机速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+                self.result_text.insert(tk.END, f"灯1颜色: {led_colors.get(led1, '未知')}\n")
+                self.result_text.insert(tk.END, f"灯2颜色: {led_colors.get(led2, '未知')}\n")
+                self.result_text.insert(tk.END, f"灯3颜色: {led_colors.get(led3, '未知')}\n")
+                self.result_text.insert(tk.END, f"灯4颜色: {led_colors.get(led4, '未知')}\n")
+                self.result_text.insert(tk.END, f"灯5颜色: {led_colors.get(led5, '未知')}\n")
+                self.result_text.insert(tk.END, f"亮度: {brightness}\n")
+                self.result_text.insert(tk.END, f"RFID功率: {rfid_power}\n")
+        elif cmd == 0x08:
+            # RFID读取指令
+            if len(content) >= 3:
+                antenna = content[0]
+                read_count = content[1]
+                threshold = content[2]
+                self.result_text.insert(tk.END, f"功能: RFID读取指令\n")
+                self.result_text.insert(tk.END, f"天线通道: {antenna}\n")
+                self.result_text.insert(tk.END, f"读取次数: {read_count}\n")
+                self.result_text.insert(tk.END, f"读取阈值: {threshold}\n")
+        elif cmd == 0x09:
+            # RFID写入指令
+            if len(content) >= 9:
+                tool_type = content[0]
+                angle = content[1]
+                diameter = content[2]
+                pitch = content[3]
+                blade_count = content[4]
+                blade_length = content[5]
+                handle_diameter = content[6]
+                total_length = content[7]
+                usage_time = content[8]
+                
+                self.result_text.insert(tk.END, f"功能: RFID写入指令\n")
+                self.result_text.insert(tk.END, f"刀类: {tool_type}\n")
+                self.result_text.insert(tk.END, f"角度: {angle}\n")
+                self.result_text.insert(tk.END, f"刀具直径: {diameter}\n")
+                self.result_text.insert(tk.END, f"刀具螺距: {pitch}\n")
+                self.result_text.insert(tk.END, f"刀刃数: {blade_count}\n")
+                self.result_text.insert(tk.END, f"刃长: {blade_length}\n")
+                self.result_text.insert(tk.END, f"刀柄直径: {handle_diameter}\n")
+                self.result_text.insert(tk.END, f"总长: {total_length}\n")
+                self.result_text.insert(tk.END, f"使用时间: {usage_time}\n")
+    
+    def _parse_realtime_response(self, payload, payload_length):
+        """解析实时消息响应"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 实时消息响应\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体响应
+        if cmd == 0x01:
+            # 控制刀库舵机转指定电位值响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 控制刀库舵机转指定电位值响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x02:
+            # 读取刀库舵机的电位值响应
+            if len(content) >= 2:
+                position_high = content[0]
+                position_low = content[1]
+                position = (position_high << 8) | position_low
+                self.result_text.insert(tk.END, f"功能: 读取刀库舵机的电位值响应\n")
+                self.result_text.insert(tk.END, f"当前电位值: {position} (0x{position_high:02X}{position_low:02X})\n")
+        elif cmd == 0x03:
+            # 重置舵机零位响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 重置舵机零位响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x04:
+            # 控制刀库LED灯响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 控制刀库LED灯响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x05:
+            # 控制刀库舵机转指定电位值(带速度)响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 控制刀库舵机转指定电位值(带速度)响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x06:
+            # 空指令响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空指令响应\n")
+                self.result_text.insert(tk.END, f"状态: 检测到刀库\n")
+        elif cmd == 0x07:
+            # 舵机+灯光+RFID功率设置响应
+            if len(content) >= 7:
+                position_high = content[0]
+                position_low = content[1]
+                status = content[2]
+                rfid_power = content[3]
+                version1 = content[4]
+                version2 = content[5]
+                version3 = content[6]
+                
+                position = (position_high << 8) | position_low
+                
+                self.result_text.insert(tk.END, f"功能: 舵机+灯光+RFID功率设置响应\n")
+                self.result_text.insert(tk.END, f"当前舵机位置: {position} (0x{position_high:02X}{position_low:02X})\n")
+                self.result_text.insert(tk.END, f"舵机状态码: {status}\n")
+                self.result_text.insert(tk.END, f"当前RFID功率: {rfid_power}\n")
+                self.result_text.insert(tk.END, f"版本号: {version1}.{version2}.{version3}\n")
+        elif cmd == 0x08:
+            # RFID读取指令响应
+            if len(content) >= 16:
+                tool_type = content[0]
+                angle = content[1]
+                diameter = (content[2] << 24) | (content[3] << 16) | (content[4] << 8) | content[5]
+                pitch = (content[6] << 24) | (content[7] << 16) | (content[8] << 8) | content[9]
+                blade_count = content[10]
+                blade_length = content[11]
+                handle_diameter = content[12]
+                total_length = content[13]
+                usage_time = (content[14] << 8) | content[15]
+                
+                self.result_text.insert(tk.END, f"功能: RFID读取指令响应\n")
+                self.result_text.insert(tk.END, f"刀类: {tool_type}\n")
+                self.result_text.insert(tk.END, f"角度: {angle}\n")
+                self.result_text.insert(tk.END, f"刀具直径: {diameter}\n")
+                self.result_text.insert(tk.END, f"刀具螺距: {pitch}\n")
+                self.result_text.insert(tk.END, f"刀刃数: {blade_count}\n")
+                self.result_text.insert(tk.END, f"刃长: {blade_length}\n")
+                self.result_text.insert(tk.END, f"刀柄直径: {handle_diameter}\n")
+                self.result_text.insert(tk.END, f"总长: {total_length}\n")
+                self.result_text.insert(tk.END, f"使用时间: {usage_time}\n")
