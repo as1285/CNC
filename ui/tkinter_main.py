@@ -1833,63 +1833,56 @@ class MainWindow:
                         payload = frame_data[5:5+payload_length]
                         
                         # 发送命令
-                        success, response_info = self.serial_comm.send_command(payload, message_type=frame_data[2])
+                        success, response_info = self.serial_comm.send_command(frame_data)
+                        response = response_info.get('raw', b'') if success else b''
                         
-                        if success:
-                            # 提取响应数据
-                            response = response_info.get('raw', b'')
-                            if response:
-                                # 显示原始响应数据
-                                hex_response = ' '.join(f'{b:02X}' for b in response)
-                                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                        if response:
+                            # 显示原始响应数据
+                            hex_response = ' '.join(f'{b:02X}' for b in response)
+                            self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                            
+                            # 解析响应帧
+                            self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                            
+                            # 从响应中提取序列号并更新
+                            if len(response) >= 8:
+                                # 解析响应帧结构
+                                resp_msg_id = response[2]
+                                resp_seq = response[3]
+                                payload_length = response[4]
                                 
-                                # 解析响应帧
-                                self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                                self.main_control_result_text.insert(tk.END, f"响应序列号: {resp_seq}\n")
                                 
-                                # 从响应中提取序列号并更新
-                                if len(response) >= 8:
-                                    # 解析响应帧结构
-                                    resp_msg_id = response[2]
-                                    resp_seq = response[3]
-                                    payload_length = response[4]
-                                    
-                                    self.main_control_result_text.insert(tk.END, f"响应序列号: {resp_seq}\n")
-                                    
-                                    # 检查响应是否成功（错误码为0）
-                                    error_code = None
-                                    if len(response) >= 5 + payload_length:
-                                        if payload_length > 0:
-                                            error_code = response[5]
-                                            self.main_control_result_text.insert(tk.END, f"错误码: {error_code}\n")
-                                        else:
-                                            error_code = 0
-                                            self.main_control_result_text.insert(tk.END, f"错误码: 0 (无错误)\n")
+                                # 检查响应是否成功（错误码为0）
+                                error_code = None
+                                if len(response) >= 5 + payload_length:
+                                    if payload_length > 0:
+                                        error_code = response[5]
+                                        self.main_control_result_text.insert(tk.END, f"错误码: {error_code}\n")
                                     else:
                                         error_code = 0
                                         self.main_control_result_text.insert(tk.END, f"错误码: 0 (无错误)\n")
-                                    
-                                    if error_code == 0:
-                                        # 如果响应成功，下一条指令的序列号应该是发送的序列号 + 1
-                                        if current_seq is not None:
-                                            current_seq = (current_seq + 1) % 256
-                                            self.main_control_sequence_var.set(f"{current_seq}")
-                                            self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
-                                    else:
-                                        # 如果响应失败（消息序号错误），使用响应中的序列号 + 1作为下一条指令的序列号
-                                        if current_seq is not None:
-                                            current_seq = (resp_seq + 1) % 256
-                                            self.main_control_sequence_var.set(f"{current_seq}")
-                                            self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
+                                else:
+                                    error_code = 0
+                                    self.main_control_result_text.insert(tk.END, f"错误码: 0 (无错误)\n")
                                 
-                                responses.append(response)
-                            else:
-                                self.main_control_result_text.insert(tk.END, "未收到响应\n")
-                                # 如果没有收到响应，序列号仍然递增
-                                if current_seq is not None:
-                                    current_seq = (current_seq + 1) % 256
+                                if error_code == 0:
+                                    # 如果响应成功，下一条指令的序列号应该是发送的序列号 + 1
+                                    if current_seq is not None:
+                                        current_seq = (current_seq + 1) % 256
+                                        self.main_control_sequence_var.set(f"{current_seq}")
+                                        self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
+                                else:
+                                    # 如果响应失败（消息序号错误），使用响应中的序列号 + 1作为下一条指令的序列号
+                                    if current_seq is not None:
+                                        current_seq = (resp_seq + 1) % 256
+                                        self.main_control_sequence_var.set(f"{current_seq}")
+                                        self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
+                            
+                            responses.append(response)
                         else:
-                            self.main_control_result_text.insert(tk.END, f"发送失败: {response_info}\n")
-                            # 如果发送失败，序列号仍然递增
+                            self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                            # 如果没有收到响应，序列号仍然递增
                             if current_seq is not None:
                                 current_seq = (current_seq + 1) % 256
                     
@@ -2095,7 +2088,17 @@ class MainWindow:
             
             # 发送测试指令
             # 初始化当前序列号
-            current_sequence = int(self.main_control_sequence_var.get(), 16)
+            try:
+                # 尝试将输入框中的值解析为十六进制
+                current_sequence = int(self.main_control_sequence_var.get(), 16)
+            except ValueError:
+                try:
+                    # 如果十六进制解析失败，尝试解析为十进制
+                    current_sequence = int(self.main_control_sequence_var.get())
+                except ValueError:
+                    # 如果都失败，使用默认值0
+                    current_sequence = 0
+                    self.main_control_sequence_var.set(f"{current_sequence}")
             
             for i in range(test_count):
                 # 使用当前序列号
@@ -2120,48 +2123,29 @@ class MainWindow:
                 
                 last_frame = frame
                 
-                # 清空串口缓冲区
-                if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                    while self.serial_comm.serial_port.in_waiting > 0:
-                        self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                
                 # 发送指令
                 import time
                 t0 = time.perf_counter()
-                if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                    self.serial_comm.serial_port.write(frame)
-                    
-                    # 等待响应
-                    response = b''
-                    start_time = time.time()
-                    while time.time() - start_time < 0.2:
-                        if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                            if self.serial_comm.serial_port.in_waiting > 0:
-                                data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                                response += data
-                                # 检查是否完整的帧
-                                if b'\xFE\xFE' in response and b'\xFA' in response:
-                                    break
-                        time.sleep(0.01)
-                    
-                    t1 = time.perf_counter()
-                    
-                    if response:
-                        response_times.append(t1 - t0)
-                        last_response = response
-                        # 更新当前序列号为响应中的序列号 + 1
-                        if len(response) >= 4:
-                            # 响应中的序列号
-                            resp_seq = response[3]
-                            # 下一条指令的序列号应该是响应序列号 + 1
-                            current_sequence = (resp_seq + 1) % 256
-                    else:
-                        # 如果没有收到响应，序列号仍然递增
-                        current_sequence = (current_sequence + 1) % 256
-                        timeouts += 1
+                
+                # 使用send_command方法发送命令和获取响应
+                success, response_info = self.serial_comm.send_command(frame)
+                response = response_info.get('raw', b'') if success else b''
+                
+                t1 = time.perf_counter()
+                
+                if response:
+                    response_times.append(t1 - t0)
+                    last_response = response
+                    # 更新当前序列号为响应中的序列号 + 1
+                    if len(response) >= 4:
+                        # 响应中的序列号
+                        resp_seq = response[3]
+                        # 下一条指令的序列号应该是响应序列号 + 1
+                        current_sequence = (resp_seq + 1) % 256
                 else:
-                    # 如果串口未连接，序列号仍然递增
+                    # 如果没有收到响应，序列号仍然递增
                     current_sequence = (current_sequence + 1) % 256
+                    timeouts += 1
                 
                 # 显示前260条指令
                 if i < 260:
@@ -2446,73 +2430,154 @@ class MainWindow:
                     self.test_case_result_text.insert(tk.END, f"CRC值已重新计算\n")
                     
                     # 发送指令
-                    if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                        # 清空串口缓冲区
-                        while self.serial_comm.serial_port.in_waiting > 0:
-                            self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                    # 显示执行结果
+                    hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
+                    self.test_case_result_text.delete(1.0, tk.END)
+                    self.test_case_result_text.insert(tk.END, f"执行结果:\n")
+                    self.test_case_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
+                    
+                    # 使用send_command方法发送命令和获取响应
+                    success, response_info = self.serial_comm.send_command(frame_data)
+                    response = response_info.get('raw', b'') if success else b''
+                    
+                    if response:
+                        hex_response = ' '.join(f'{b:02X}' for b in response)
+                        self.test_case_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
                         
-                        # 发送指令
-                        self.serial_comm.serial_port.write(frame_data)
+                        # 解析响应帧
+                        self._parse_frame(response, "响应数据")
                         
-                        # 显示执行结果
-                        hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
-                        self.test_case_result_text.delete(1.0, tk.END)
-                        self.test_case_result_text.insert(tk.END, f"执行结果:\n")
-                        self.test_case_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
+                        # 在测试用例结果框中显示解析后的内容
+                        self.test_case_result_text.insert(tk.END, "\n=== 响应解析 ===\n")
                         
-                        # 等待响应
-                        import time
-                        response = b''
-                        start_time = time.time()
-                        while time.time() - start_time < 2.0:
-                            if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                                if self.serial_comm.serial_port.in_waiting > 0:
-                                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                                    response += data
-                                    # 检查是否完整的帧
-                                    if b'\xFE\xFE' in response and b'\xFA' in response:
-                                        break
-                            time.sleep(0.1)
-                        
-                        if response:
-                            hex_response = ' '.join(f'{b:02X}' for b in response)
-                            self.test_case_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                            
-                            # 解析响应帧
-                            self._parse_frame(response, "响应数据")
-                            
-                            # 从响应中提取序列号并更新
-                            if len(response) >= 8:
-                                # 解析响应帧结构
-                                resp_msg_id = response[2]
-                                resp_seq = response[3]
-                                payload_length = response[4]
+                        # 收集所有载荷
+                        payloads = []
+                        index = 0
+                        while index < len(response):
+                            # 寻找FE FE帧头
+                            if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                                # 提取帧数据
+                                if index + 8 >= len(response):
+                                    index += 2
+                                    continue
                                 
-                                # 检查响应是否成功（错误码为0）
-                                error_code = None
-                                if len(response) >= 5 + payload_length:
+                                message_id = response[index + 2]
+                                sequence = response[index + 3]
+                                payload_length = response[index + 4]
+                                expected_length = 8 + payload_length
+                                
+                                if index + expected_length > len(response):
+                                    index += 2
+                                    continue
+                                
+                                frame = response[index:index+expected_length]
+                                payload = frame[5:5+payload_length]
+                                frame_tail = frame[5+payload_length+2]
+                                
+                                if frame_tail == 0xFA:
+                                    # 解析消息类型
+                                    message_type = "未知"
+                                    if message_id == 0x01:
+                                        message_type = "队列消息"
+                                    elif message_id == 0x02:
+                                        message_type = "队列消息成功响应"
+                                    elif message_id == 0x03:
+                                        message_type = "队列消息失败响应"
+                                    elif message_id == 0x04:
+                                        message_type = "实时消息"
+                                    elif message_id == 0x05:
+                                        message_type = "实时消息响应"
+                                    elif message_id == 0x06:
+                                        message_type = "状态上报"
+                                    
+                                    # 解析错误码
+                                    error_code = ""
                                     if payload_length > 0:
-                                        error_code = response[5]
-                                    else:
-                                        error_code = 0
+                                        error_code = payload[0]
+                                        error_message = ""
+                                        if error_code == 0x00:
+                                            error_message = "一切正常"
+                                        elif error_code == 0x01:
+                                            error_message = "CRC校验失败"
+                                        elif error_code == 0x02:
+                                            error_message = "队列缓冲区满"
+                                        elif error_code == 0x03:
+                                            error_message = "消息序号错误"
+                                        elif error_code == 0x04:
+                                            error_message = "载荷超出255字节"
+                                        elif error_code == 0x05:
+                                            error_message = "帧尾丢失"
+                                        elif error_code == 0x06:
+                                            error_message = "载荷长度错误"
+                                        elif error_code == 0x07:
+                                            error_message = "消息类型错误"
+                                        error_code = f"0x{error_code:02X} ({error_message})"
+                                    
+                                    # 解析载荷内容
+                                    if payload_length > 0:
+                                        try:
+                                            payload_str = payload.decode('utf-8')
+                                            # 检查是否为可打印字符
+                                            if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
+                                                self.test_case_result_text.insert(tk.END, f"消息类型: {message_type}\n")
+                                                self.test_case_result_text.insert(tk.END, f"序列号: {sequence}\n")
+                                                if error_code:
+                                                    self.test_case_result_text.insert(tk.END, f"错误码: {error_code}\n")
+                                                self.test_case_result_text.insert(tk.END, f"载荷内容: {payload_str}\n")
+                                            else:
+                                                # 不可打印字符，显示为十六进制
+                                                hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                                self.test_case_result_text.insert(tk.END, f"消息类型: {message_type}\n")
+                                                self.test_case_result_text.insert(tk.END, f"序列号: {sequence}\n")
+                                                if error_code:
+                                                    self.test_case_result_text.insert(tk.END, f"错误码: {error_code}\n")
+                                                self.test_case_result_text.insert(tk.END, f"载荷内容 (十六进制): {hex_str}\n")
+                                        except:
+                                            # 解码失败，显示为十六进制
+                                            hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                            self.test_case_result_text.insert(tk.END, f"消息类型: {message_type}\n")
+                                            self.test_case_result_text.insert(tk.END, f"序列号: {sequence}\n")
+                                            if error_code:
+                                                self.test_case_result_text.insert(tk.END, f"错误码: {error_code}\n")
+                                            self.test_case_result_text.insert(tk.END, f"载荷内容 (十六进制): {hex_str}\n")
+                                    
+                                    # 移动到下一个帧
+                                    index += expected_length
+                                else:
+                                    index += 2
+                            else:
+                                index += 1
+                        
+                        # 从响应中提取序列号并更新
+                        if len(response) >= 8:
+                            # 解析响应帧结构
+                            resp_msg_id = response[2]
+                            resp_seq = response[3]
+                            payload_length = response[4]
+                            
+                            # 检查响应是否成功（错误码为0）
+                            error_code = None
+                            if len(response) >= 5 + payload_length:
+                                if payload_length > 0:
+                                    error_code = response[5]
                                 else:
                                     error_code = 0
-                                
-                                if error_code == 0:
-                                    # 如果响应成功，更新序列号为发送的序列号 + 1
-                                    current_seq = (current_seq + 1) % 256
-                                    self.main_control_sequence_var.set(f"{current_seq}")
-                                else:
-                                    # 如果响应失败（消息序号错误），使用响应中的序列号 + 1
-                                    current_seq = (resp_seq + 1) % 256
-                                    self.main_control_sequence_var.set(f"{current_seq}")
-                        else:
-                            self.test_case_result_text.insert(tk.END, "未收到响应\n")
-                            # 如果没有收到响应，序列号仍然递增
-                            current_seq = (current_seq + 1) % 256
-                            self.main_control_sequence_var.set(f"{current_seq}")
+                            else:
+                                error_code = 0
+                            
+                            if error_code == 0:
+                                # 如果响应成功，更新序列号为发送的序列号 + 1
+                                current_seq = (current_seq + 1) % 256
+                                self.main_control_sequence_var.set(f"{current_seq}")
+                            else:
+                                # 如果响应失败（消息序号错误），使用响应中的序列号 + 1
+                                current_seq = (resp_seq + 1) % 256
+                                self.main_control_sequence_var.set(f"{current_seq}")
                     else:
-                        messagebox.showerror("错误", "串口未连接")
+                        self.test_case_result_text.insert(tk.END, "未收到响应\n")
+                        # 如果没有收到响应，序列号仍然递增
+                        current_seq = (current_seq + 1) % 256
+                        self.main_control_sequence_var.set(f"{current_seq}")
                 else:
                     messagebox.showerror("错误", "协议帧为空")
             else:
@@ -2603,29 +2668,30 @@ class MainWindow:
                     
                     # 解析错误码
                     error_code = ""
+                    error_message = ""
                     if payload_length > 0:
-                        error_code = payload[0]
-                        error_message = ""
-                        if error_code == 0x00:
+                        error_code_value = payload[0]
+                        if error_code_value == 0x00:
                             error_message = "一切正常"
-                        elif error_code == 0x01:
+                        elif error_code_value == 0x01:
                             error_message = "CRC校验失败"
-                        elif error_code == 0x02:
+                        elif error_code_value == 0x02:
                             error_message = "队列缓冲区满"
-                        elif error_code == 0x03:
+                        elif error_code_value == 0x03:
                             error_message = "消息序号错误"
-                        elif error_code == 0x04:
+                        elif error_code_value == 0x04:
                             error_message = "载荷超出255字节"
-                        elif error_code == 0x05:
+                        elif error_code_value == 0x05:
                             error_message = "帧尾丢失"
-                        elif error_code == 0x06:
+                        elif error_code_value == 0x06:
                             error_message = "载荷长度错误"
-                        elif error_code == 0x07:
+                        elif error_code_value == 0x07:
                             error_message = "消息类型错误"
-                        error_code = f"0x{error_code:02X} ({error_message})"
+                        error_code = f"0x{error_code_value:02X} ({error_message})"
                     
                     # 解析载荷内容
                     payload_info = {}
+                    payload_content = ""
                     if payload_length > 0:
                         try:
                             payload_str = payload.decode('utf-8')
@@ -2634,6 +2700,7 @@ class MainWindow:
                                 payload_info['type'] = 'text'
                                 payload_info['content'] = payload_str
                                 payload_info['message_type'] = message_type
+                                payload_content = payload_str
                                 # 解析错误码、报警码、状态信息等...
                             else:
                                 # 不可打印字符，显示为十六进制
@@ -2641,12 +2708,14 @@ class MainWindow:
                                 payload_info['type'] = 'hex'
                                 payload_info['content'] = hex_str
                                 payload_info['message_type'] = message_type
+                                payload_content = f"[十六进制] {hex_str}"
                         except:
                             # 解码失败，显示为十六进制
                             hex_str = ' '.join(f'{b:02X}' for b in payload)
                             payload_info['type'] = 'hex'
                             payload_info['content'] = hex_str
                             payload_info['message_type'] = message_type
+                            payload_content = f"[十六进制] {hex_str}"
                     
                     # 存储帧信息
                     frames_info.append({
@@ -2663,6 +2732,14 @@ class MainWindow:
                         'frame_tail': frame_tail,
                         'error_code': error_code
                     })
+                    
+                    # 记录详细的解析结果到日志
+                    self.log(f"协议解析: 帧 {frame_count} - 消息类型: {message_type}, 序列号: {sequence}, 载荷长度: {payload_length} 字节")
+                    if error_code:
+                        self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
+                    if payload_content:
+                        self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
+                    self.log(f"协议解析: 帧 {frame_count} - CRC验证: {'通过' if crc_valid else '失败'}")
                     
                     # 收集载荷
                     if payload_length > 0:
@@ -3224,13 +3301,68 @@ class MainWindow:
                 return
             
             # 解析16进制数据
-            hex_bytes = input_data.split()
             data = bytearray()
-            for hex_byte in hex_bytes:
-                data.append(int(hex_byte, 16))
+            if ' ' in input_data:
+                # 有空格分隔的情况
+                hex_bytes = input_data.split()
+                for hex_byte in hex_bytes:
+                    data.append(int(hex_byte, 16))
+            else:
+                # 没有空格分隔的情况，每两个字符分割
+                if len(input_data) % 2 != 0:
+                    self.hex_to_ascii_result_var.set("16进制数据长度必须为偶数")
+                    return
+                for i in range(0, len(input_data), 2):
+                    hex_byte = input_data[i:i+2]
+                    data.append(int(hex_byte, 16))
+            
+            # 尝试识别和去除帧头、帧尾、CRC等信息
+            processed_data = bytearray()
+            index = 0
+            while index < len(data):
+                # 寻找FE FE帧头
+                if index + 1 < len(data) and data[index] == 0xFE and data[index + 1] == 0xFE:
+                    # 检查最小帧长度
+                    if index + 8 >= len(data):
+                        index += 2  # 跳过当前FE FE
+                        continue
+                    
+                    # 提取各个字段
+                    message_id = data[index + 2]
+                    sequence = data[index + 3]
+                    payload_length = data[index + 4]
+                    
+                    # 计算期望的帧长度
+                    expected_length = 8 + payload_length
+                    
+                    # 检查帧长度
+                    if index + expected_length > len(data):
+                        index += 2  # 跳过当前FE FE
+                        continue
+                    
+                    # 提取载荷
+                    payload = data[index + 5:index + 5 + payload_length]
+                    frame_tail = data[index + 5 + payload_length + 2]
+                    
+                    # 验证帧尾
+                    if frame_tail == 0xFA:
+                        # 添加载荷到处理后的数据
+                        processed_data.extend(payload)
+                        # 移动到下一个帧
+                        index += expected_length
+                    else:
+                        index += 2  # 跳过当前FE FE
+                else:
+                    # 不是帧头，直接添加到处理后的数据
+                    processed_data.append(data[index])
+                    index += 1
+            
+            # 如果没有找到帧结构，使用原始数据
+            if not processed_data:
+                processed_data = data
             
             # 转换为ASCII
-            ascii_str = data.decode('utf-8', errors='replace')
+            ascii_str = processed_data.decode('utf-8', errors='replace')
             
             # 显示结果
             self.hex_to_ascii_result_var.set(ascii_str)
