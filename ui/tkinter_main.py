@@ -796,8 +796,7 @@ class MainWindow:
         self.serial_comm = SerialCommunication()
         
         # 状态解析器
-        from core.status_parser import StatusParser
-        self.status_parser = StatusParser()
+
         
         # 配置管理器
         from config.config_manager import ConfigManager

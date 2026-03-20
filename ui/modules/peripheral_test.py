@@ -513,10 +513,37 @@ class PeripheralTestModule:
                     self.result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
                     
                     # 解析外设协议
-                    if message_id == 0x01:  # 刀库相关指令
-                        self._parse_tool_changer_command(payload, payload_length)
-                    elif message_id == 0x05:  # 实时消息响应
+                    if message_id == 0x01:  # 刀库相关指令/副控制器指令（3月3日前）
+                        # 检查命令码判断是刀库还是副控制器
+                        if payload and payload[0] in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]:
+                            self._parse_sub_controller_command(payload, payload_length)
+                        else:
+                            self._parse_tool_changer_command(payload, payload_length)
+                    elif message_id == 0x02:  # 右龙门接口版指令
+                        self._parse_right_gantry_command(payload, payload_length)
+                    elif message_id == 0x03:  # 主轴末端板指令
+                        self._parse_spindle_end_command(payload, payload_length)
+                    elif message_id == 0x04:  # 第四轴指令
+                        self._parse_fourth_axis_command(payload, payload_length)
+                    elif message_id == 0x05:  # 电动虎钳指令
+                        self._parse_electric_vise_command(payload, payload_length)
+                    elif message_id == 0x06:  # 右龙门接口版响应/副控制器指令（3月3日后）
+                        # 检查命令码判断是右龙门还是副控制器
+                        if payload and payload[0] in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]:
+                            self._parse_sub_controller_command(payload, payload_length)
+                        else:
+                            self._parse_right_gantry_response(payload, payload_length)
+                    elif message_id == 0x07:  # 主轴末端板响应
+                        self._parse_spindle_end_response(payload, payload_length)
+                    elif message_id == 0x08:  # 第四轴响应
+                        self._parse_fourth_axis_response(payload, payload_length)
+                    elif message_id == 0x09:  # 电动虎钳响应
+                        self._parse_electric_vise_response(payload, payload_length)
+                    elif message_id == 0x0A:  # 实时消息响应
                         self._parse_realtime_response(payload, payload_length)
+                    # 副控制器响应（根据命令码判断）
+                    elif payload and payload[0] in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]:
+                        self._parse_sub_controller_response(payload, payload_length)
                     else:
                         # 其他指令解析
                         try:
@@ -748,6 +775,89 @@ class PeripheralTestModule:
                 self.result_text.insert(tk.END, f"总长: {total_length}\n")
                 self.result_text.insert(tk.END, f"使用时间: {usage_time}\n")
     
+    def _parse_right_gantry_command(self, payload, payload_length):
+        """解析右龙门接口版指令"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 右龙门接口版指令\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体命令
+        if cmd == 0x01:
+            # RFID步进翻转控制
+            if len(content) >= 3:
+                direction = content[0]
+                speed_high = content[1]
+                speed_low = content[2]
+                speed = (speed_high << 8) | speed_low
+                direction_str = "顺时针" if direction == 1 else "逆时针"
+                self.result_text.insert(tk.END, f"功能: RFID步进翻转控制\n")
+                self.result_text.insert(tk.END, f"方向: {direction_str}\n")
+                self.result_text.insert(tk.END, f"速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+        elif cmd == 0x02:
+            # RFID步进翻转指定位置控制
+            if len(content) >= 5:
+                direction = content[0]
+                distance_high = content[1]
+                distance_low = content[2]
+                speed_high = content[3]
+                speed_low = content[4]
+                distance = (distance_high << 8) | distance_low
+                speed = (speed_high << 8) | speed_low
+                direction_str = "外" if direction == 1 else "里"
+                self.result_text.insert(tk.END, f"功能: RFID步进翻转指定位置控制\n")
+                self.result_text.insert(tk.END, f"相对运动方向: {direction_str}\n")
+                self.result_text.insert(tk.END, f"相对运动距离: {distance} (0x{distance_high:02X}{distance_low:02X})\n")
+                self.result_text.insert(tk.END, f"速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+        elif cmd == 0x03:
+            # 电磁铁开关
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 电磁铁开关\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x04:
+            # RFID读取
+            if len(content) >= 2:
+                read_count = content[0]
+                threshold = content[1]
+                self.result_text.insert(tk.END, f"功能: RFID读取\n")
+                self.result_text.insert(tk.END, f"读取次数: {read_count}\n")
+                self.result_text.insert(tk.END, f"读取阈值: {threshold}\n")
+                self.result_text.insert(tk.END, f"说明: 没读到全返回0，将每次读到的数据储存起来，保留读到最多的值\n")
+        elif cmd == 0x05:
+            # 读取RFID功率
+            self.result_text.insert(tk.END, f"功能: 读取RFID功率\n")
+            self.result_text.insert(tk.END, f"说明: 没接RFID时，功率返回0\n")
+        elif cmd == 0x06:
+            # 设置RFID功率
+            if len(content) >= 1:
+                power = content[0]
+                self.result_text.insert(tk.END, f"功能: 设置RFID功率\n")
+                self.result_text.insert(tk.END, f"功率: {power}\n")
+        elif cmd == 0x07:
+            # 与RFID通信
+            self.result_text.insert(tk.END, f"功能: 与RFID通信\n")
+            self.result_text.insert(tk.END, f"说明: 收到的内容发送给RFID，把RFID返回的内容发送回来\n")
+            if len(content) > 0:
+                hex_str = ' '.join(f'{b:02X}' for b in content)
+                self.result_text.insert(tk.END, f"通信内容 (十六进制): {hex_str}\n")
+        elif cmd == 0x08:
+            # 查询电机是否在运动
+            self.result_text.insert(tk.END, f"功能: 查询电机是否在运动\n")
+        elif cmd == 0x09:
+            # 空指令（用于检测通信）
+            self.result_text.insert(tk.END, f"功能: 空指令（用于检测通信）\n")
+        elif cmd == 0x0A:
+            # OTA升级
+            if len(content) >= 1 and content[0] == 0xBB:
+                self.result_text.insert(tk.END, f"功能: OTA升级\n")
+                self.result_text.insert(tk.END, f"升级参数: 0xBB\n")
+    
     def _parse_realtime_response(self, payload, payload_length):
         """解析实时消息响应"""
         if payload_length == 0:
@@ -834,3 +944,618 @@ class PeripheralTestModule:
                 self.result_text.insert(tk.END, f"刀柄直径: {handle_diameter}\n")
                 self.result_text.insert(tk.END, f"总长: {total_length}\n")
                 self.result_text.insert(tk.END, f"使用时间: {usage_time}\n")
+    
+    def _parse_right_gantry_response(self, payload, payload_length):
+        """解析右龙门接口版响应"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 右龙门接口版响应\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体响应
+        if cmd == 0x01:
+            # RFID步进翻转控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: RFID步进翻转控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x02:
+            # RFID步进翻转指定位置控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: RFID步进翻转指定位置控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x03:
+            # 电磁铁开关响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 电磁铁开关响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x04:
+            # RFID读取响应
+            if len(content) >= 16:
+                tool_type = content[0]
+                angle = content[1]
+                diameter = (content[2] << 24) | (content[3] << 16) | (content[4] << 8) | content[5]
+                pitch = (content[6] << 24) | (content[7] << 16) | (content[8] << 8) | content[9]
+                blade_count = content[10]
+                blade_length = content[11]
+                handle_diameter = content[12]
+                total_length = content[13]
+                usage_time = (content[14] << 8) | content[15]
+                
+                self.result_text.insert(tk.END, f"功能: RFID读取响应\n")
+                self.result_text.insert(tk.END, f"刀类: {tool_type}\n")
+                self.result_text.insert(tk.END, f"角度: {angle}\n")
+                self.result_text.insert(tk.END, f"刀具直径: {diameter}\n")
+                self.result_text.insert(tk.END, f"刀具螺距: {pitch}\n")
+                self.result_text.insert(tk.END, f"刀刃数: {blade_count}\n")
+                self.result_text.insert(tk.END, f"刃长: {blade_length}\n")
+                self.result_text.insert(tk.END, f"刀柄直径: {handle_diameter}\n")
+                self.result_text.insert(tk.END, f"总长: {total_length}\n")
+                self.result_text.insert(tk.END, f"使用时间: {usage_time}\n")
+        elif cmd == 0x05:
+            # 读取RFID功率响应
+            if len(content) >= 1:
+                power = content[0]
+                self.result_text.insert(tk.END, f"功能: 读取RFID功率响应\n")
+                self.result_text.insert(tk.END, f"当前功率: {power}\n")
+                if power == 0:
+                    self.result_text.insert(tk.END, "说明: 未接RFID\n")
+        elif cmd == 0x06:
+            # 设置RFID功率响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 设置RFID功率响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x07:
+            # 与RFID通信响应
+            self.result_text.insert(tk.END, f"功能: 与RFID通信响应\n")
+            if len(content) > 0:
+                hex_str = ' '.join(f'{b:02X}' for b in content)
+                self.result_text.insert(tk.END, f"通信内容 (十六进制): {hex_str}\n")
+        elif cmd == 0x08:
+            # 查询电机是否在运动响应
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "运动中" if state == 1 else "未运动"
+                self.result_text.insert(tk.END, f"功能: 查询电机是否在运动响应\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x09:
+            # 空指令响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空指令响应\n")
+                self.result_text.insert(tk.END, f"状态: 通信正常\n")
+    
+    def _parse_spindle_end_command(self, payload, payload_length):
+        """解析主轴末端板指令"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 主轴末端板指令\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体命令
+        if cmd == 0x01:
+            # 探针步进升降控制
+            if len(content) >= 3:
+                direction = content[0]
+                speed_high = content[1]
+                speed_low = content[2]
+                speed = (speed_high << 8) | speed_low
+                direction_str = "降" if direction == 1 else "升"
+                self.result_text.insert(tk.END, f"功能: 探针步进升降控制\n")
+                self.result_text.insert(tk.END, f"方向: {direction_str}\n")
+                self.result_text.insert(tk.END, f"速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+        elif cmd == 0x02:
+            # 探针步进升降指定位置控制
+            if len(content) >= 5:
+                direction = content[0]
+                distance_high = content[1]
+                distance_low = content[2]
+                speed_high = content[3]
+                speed_low = content[4]
+                distance = (distance_high << 8) | distance_low
+                speed = (speed_high << 8) | speed_low
+                direction_str = "降" if direction == 1 else "升"
+                self.result_text.insert(tk.END, f"功能: 探针步进升降指定位置控制\n")
+                self.result_text.insert(tk.END, f"相对运动方向: {direction_str}\n")
+                self.result_text.insert(tk.END, f"相对运动距离: {distance} (0x{distance_high:02X}{distance_low:02X})\n")
+                self.result_text.insert(tk.END, f"速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+        elif cmd == 0x03:
+            # 激光器控制
+            if len(content) >= 1:
+                pwm = content[0]
+                self.result_text.insert(tk.END, f"功能: 激光器控制\n")
+                self.result_text.insert(tk.END, f"激光器PWM输出值: {pwm} (0~255)\n")
+        elif cmd == 0x04:
+            # 主轴灯光控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 主轴灯光控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x05:
+            # 激光测距开关
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 激光测距开关\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+                self.result_text.insert(tk.END, f"说明: 打开后一直读取\n")
+        elif cmd == 0x06:
+            # 机器状态读取
+            self.result_text.insert(tk.END, f"功能: 机器状态读取\n")
+            self.result_text.insert(tk.END, f"说明: 激光器没开返回0，温度传感器异常返回0\n")
+        elif cmd == 0x07:
+            # 查询电机是否在运动
+            self.result_text.insert(tk.END, f"功能: 查询电机是否在运动\n")
+        elif cmd == 0x08:
+            # 空指令（用于检测通信）
+            self.result_text.insert(tk.END, f"功能: 空指令（用于检测通信）\n")
+        elif cmd == 0x0A:
+            # OTA升级
+            if len(content) >= 1 and content[0] == 0xBB:
+                self.result_text.insert(tk.END, f"功能: OTA升级\n")
+                self.result_text.insert(tk.END, f"升级参数: 0xBB\n")
+    
+    def _parse_spindle_end_response(self, payload, payload_length):
+        """解析主轴末端板响应"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 主轴末端板响应\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体响应
+        if cmd == 0x01:
+            # 探针步进升降控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 探针步进升降控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x02:
+            # 探针步进升降指定位置控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 探针步进升降指定位置控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x03:
+            # 激光器控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 激光器控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x04:
+            # 主轴灯光控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 主轴灯光控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x05:
+            # 激光测距开关响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 激光测距开关响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x06:
+            # 机器状态读取响应
+            if len(content) >= 8:
+                brush_detect = content[0]
+                spindle_temp = content[1]
+                left_fan_temp = content[2]
+                right_fan_temp = content[3]
+                # 激光测距浮点型 (4字节)
+                laser_distance = (content[4] << 24) | (content[5] << 16) | (content[6] << 8) | content[7]
+                
+                self.result_text.insert(tk.END, f"功能: 机器状态读取响应\n")
+                self.result_text.insert(tk.END, f"毛刷脱落检测: {'正常' if brush_detect == 0 else '脱落'}\n")
+                self.result_text.insert(tk.END, f"主轴温度传感器: {spindle_temp}°C\n")
+                self.result_text.insert(tk.END, f"左风扇温度传感器: {left_fan_temp}°C\n")
+                self.result_text.insert(tk.END, f"右风扇温度传感器: {right_fan_temp}°C\n")
+                self.result_text.insert(tk.END, f"激光测距: {laser_distance}\n")
+                if all(b == 0 for b in content):
+                    self.result_text.insert(tk.END, "说明: 全返回00\n")
+        elif cmd == 0x07:
+            # 查询电机是否在运动响应
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "运动中" if state == 1 else "未运动"
+                self.result_text.insert(tk.END, f"功能: 查询电机是否在运动响应\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x08:
+            # 空指令响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空指令响应\n")
+                self.result_text.insert(tk.END, f"状态: 通信正常\n")
+    
+    def _parse_fourth_axis_command(self, payload, payload_length):
+        """解析第四轴指令"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 第四轴指令\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体命令
+        if cmd == 0x01:
+            # 空指令（用于检测是否有第四轴）
+            self.result_text.insert(tk.END, f"功能: 空指令（用于检测是否有第四轴）\n")
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "使能" if state == 1 else "失能"
+                self.result_text.insert(tk.END, f"步进使能控制: {state_str}\n")
+    
+    def _parse_fourth_axis_response(self, payload, payload_length):
+        """解析第四轴响应"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 第四轴响应\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体响应
+        if cmd == 0x01:
+            # 空指令响应
+            if len(content) == 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空指令响应\n")
+                self.result_text.insert(tk.END, f"状态: 检测到第四轴\n")
+            elif len(content) >= 4:
+                # 轮询数据发送（步进使能控制）响应
+                alarm = content[0]
+                version1 = content[1]
+                version2 = content[2]
+                version3 = content[3]
+                
+                self.result_text.insert(tk.END, f"功能: 轮询数据发送（步进使能控制）响应\n")
+                self.result_text.insert(tk.END, f"电机是否报警: {'报警' if alarm == 1 else '正常'}\n")
+                self.result_text.insert(tk.END, f"版本号: {version1}.{version2}.{version3}\n")
+    
+    def _parse_electric_vise_command(self, payload, payload_length):
+        """解析电动虎钳指令"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 电动虎钳指令\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体命令
+        if cmd == 0x01:
+            # 虎钳控制
+            if len(content) >= 1:
+                control = content[0]
+                control_str = "松" if control == 1 else "紧" if control == 0 else "停"
+                self.result_text.insert(tk.END, f"功能: 虎钳控制\n")
+                self.result_text.insert(tk.END, f"控制: {control_str}\n")
+                self.result_text.insert(tk.END, f"说明: 运动到堵转保护、收到停止指令后停止\n")
+        elif cmd == 0x02:
+            # 虎钳正负转
+            if len(content) >= 5:
+                direction = content[0]
+                distance_high = content[1]
+                distance_low = content[2]
+                speed_high = content[3]
+                speed_low = content[4]
+                distance = (distance_high << 8) | distance_low
+                speed = (speed_high << 8) | speed_low
+                direction_str = "开" if direction == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 虎钳正负转\n")
+                self.result_text.insert(tk.END, f"相对运动方向: {direction_str}\n")
+                self.result_text.insert(tk.END, f"相对运动距离: {distance} (0x{distance_high:02X}{distance_low:02X})\n")
+                self.result_text.insert(tk.END, f"速度: {speed} (0x{speed_high:02X}{speed_low:02X})\n")
+                self.result_text.insert(tk.END, f"说明: 控制正负转、如果堵转则不动\n")
+        elif cmd == 0x03:
+            # 空指令（用于检测是否有虎钳）
+            self.result_text.insert(tk.END, f"功能: 空指令（用于检测是否有虎钳）\n")
+    
+    def _parse_electric_vise_response(self, payload, payload_length):
+        """解析电动虎钳响应"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 电动虎钳响应\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体响应
+        if cmd == 0x01:
+            # 虎钳控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 虎钳控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+            elif len(content) >= 4:
+                # 轮询数据发送（步进运动控制）响应
+                moving = content[0]
+                version1 = content[1]
+                version2 = content[2]
+                version3 = content[3]
+                
+                self.result_text.insert(tk.END, f"功能: 轮询数据发送（步进运动控制）响应\n")
+                self.result_text.insert(tk.END, f"电机是否在运动: {'是' if moving == 1 else '否'}\n")
+                self.result_text.insert(tk.END, f"版本号: {version1}.{version2}.{version3}\n")
+        elif cmd == 0x02:
+            # 虎钳正负转响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 虎钳正负转响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x03:
+            # 空指令响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空指令响应\n")
+                self.result_text.insert(tk.END, f"状态: 检测到虎钳\n")
+    
+    def _parse_sub_controller_command(self, payload, payload_length):
+        """解析副控制器指令"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 副控制器指令\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体命令
+        if cmd == 0x01:
+            # 状态指示灯控制(全色)
+            if len(content) >= 3:
+                g = content[0]
+                r = content[1]
+                b = content[2]
+                self.result_text.insert(tk.END, f"功能: 状态指示灯控制(全色)\n")
+                self.result_text.insert(tk.END, f"颜色: G={g}, R={r}, B={b}\n")
+                self.result_text.insert(tk.END, f"说明: 点亮160个灯珠，颜色都一样\n")
+        elif cmd == 0x02:
+            # 状态指示灯控制(双色)
+            if len(content) >= 8:
+                light1_count = content[0]
+                light1_g = content[1]
+                light1_r = content[2]
+                light1_b = content[3]
+                light2_count = content[4]
+                light2_g = content[5]
+                light2_r = content[6]
+                light2_b = content[7]
+                self.result_text.insert(tk.END, f"功能: 状态指示灯控制(双色)\n")
+                self.result_text.insert(tk.END, f"灯1: 数量={light1_count}, 颜色=G={light1_g}, R={light1_r}, B={light1_b}\n")
+                self.result_text.insert(tk.END, f"灯2: 数量={light2_count}, 颜色=G={light2_g}, R={light2_r}, B={light2_b}\n")
+        elif cmd == 0x03:
+            # 照明灯控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 照明灯控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x04:
+            # 喷雾电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 喷雾电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x05:
+            # 真空吸盘电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 真空吸盘电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x06:
+            # 空气净化风扇控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 空气净化风扇控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x07:
+            # 主轴左风扇控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 主轴左风扇控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x08:
+            # 主轴右风扇控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 主轴右风扇控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x09:
+            # 左水箱电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 左水箱电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x0A:
+            # 右水箱电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 右水箱电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x0B:
+            # 前吹渣电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 前吹渣电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x0C:
+            # 中吹渣电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 中吹渣电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x0D:
+            # 后吹渣电磁阀控制
+            if len(content) >= 1:
+                state = content[0]
+                state_str = "开" if state == 1 else "关"
+                self.result_text.insert(tk.END, f"功能: 后吹渣电磁阀控制\n")
+                self.result_text.insert(tk.END, f"状态: {state_str}\n")
+        elif cmd == 0x0E:
+            # 机器状态读取
+            self.result_text.insert(tk.END, f"功能: 机器状态读取\n")
+        elif cmd == 0x0F:
+            # 空指令（用于检测通信）
+            self.result_text.insert(tk.END, f"功能: 空指令（用于检测通信）\n")
+        elif cmd == 0x10:
+            # 吹渣控制
+            if len(content) >= 1:
+                control = content[0]
+                control_str = "全关" if control == 0 else "前开" if control == 1 else "中开" if control == 2 else "后开"
+                self.result_text.insert(tk.END, f"功能: 吹渣控制\n")
+                self.result_text.insert(tk.END, f"控制: {control_str}\n")
+                self.result_text.insert(tk.END, f"说明: 其中一个开的时候要把其他的都关了\n")
+        elif cmd == 0x11:
+            # 水箱电磁阀控制
+            if len(content) >= 1:
+                control = content[0]
+                control_str = "全关" if control == 0 else "左开" if control == 1 else "右开"
+                self.result_text.insert(tk.END, f"功能: 水箱电磁阀控制\n")
+                self.result_text.insert(tk.END, f"控制: {control_str}\n")
+                self.result_text.insert(tk.END, f"说明: 其中一个开的时候要把其他的都关了\n")
+        elif cmd == 0x0A:
+            # OTA升级
+            if len(content) >= 1 and content[0] == 0xBB:
+                self.result_text.insert(tk.END, f"功能: OTA升级\n")
+                self.result_text.insert(tk.END, f"升级参数: 0xBB\n")
+    
+    def _parse_sub_controller_response(self, payload, payload_length):
+        """解析副控制器响应"""
+        if payload_length == 0:
+            return
+        
+        cmd = payload[0]
+        content = payload[1:]
+        
+        self.result_text.insert(tk.END, f"指令类型: 副控制器响应\n")
+        self.result_text.insert(tk.END, f"命令码: 0x{cmd:02X}\n")
+        
+        # 解析具体响应
+        if cmd == 0x01:
+            # 状态指示灯控制(全色)响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 状态指示灯控制(全色)响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+            elif len(content) >= 4:
+                # 轮询数据发送（灯光+电磁阀控制）响应
+                status = content[0]
+                version1 = content[1]
+                version2 = content[2]
+                version3 = content[3]
+                
+                door_open = (status & 0x01) != 0
+                drawer_open = (status & 0x02) != 0
+                left_level = (status & 0x04) != 0
+                right_level = (status & 0x08) != 0
+                
+                self.result_text.insert(tk.END, f"功能: 轮询数据发送（灯光+电磁阀控制）响应\n")
+                self.result_text.insert(tk.END, f"开门检测状态: {'开' if door_open else '关'}\n")
+                self.result_text.insert(tk.END, f"抽屉拉出检测: {'开' if drawer_open else '关'}\n")
+                self.result_text.insert(tk.END, f"液位检测左: {'有水' if left_level else '没水'}\n")
+                self.result_text.insert(tk.END, f"液位检测右: {'有水' if right_level else '没水'}\n")
+                self.result_text.insert(tk.END, f"版本号: {version1}.{version2}.{version3}\n")
+        elif cmd == 0x02:
+            # 状态指示灯控制(双色)响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 状态指示灯控制(双色)响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x03:
+            # 照明灯控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 照明灯控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x04:
+            # 喷雾电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 喷雾电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x05:
+            # 真空吸盘电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 真空吸盘电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x06:
+            # 空气净化风扇控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空气净化风扇控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x07:
+            # 主轴左风扇控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 主轴左风扇控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x08:
+            # 主轴右风扇控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 主轴右风扇控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x09:
+            # 左水箱电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 左水箱电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x0A:
+            # 右水箱电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 右水箱电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x0B:
+            # 前吹渣电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 前吹渣电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x0C:
+            # 中吹渣电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 中吹渣电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x0D:
+            # 后吹渣电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 后吹渣电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x0E:
+            # 机器状态读取响应
+            if len(content) >= 4:
+                door_open = content[0]
+                drawer_open = content[1]
+                left_level = content[2]
+                right_level = content[3]
+                
+                self.result_text.insert(tk.END, f"功能: 机器状态读取响应\n")
+                self.result_text.insert(tk.END, f"开门检测状态: {'开' if door_open == 1 else '关'}\n")
+                self.result_text.insert(tk.END, f"抽屉拉出检测: {'开' if drawer_open == 1 else '关'}\n")
+                self.result_text.insert(tk.END, f"液位检测左: {'有水' if left_level == 1 else '没水'}\n")
+                self.result_text.insert(tk.END, f"液位检测右: {'有水' if right_level == 1 else '没水'}\n")
+        elif cmd == 0x0F:
+            # 空指令响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 空指令响应\n")
+                self.result_text.insert(tk.END, f"状态: 通信正常\n")
+        elif cmd == 0x10:
+            # 吹渣控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 吹渣控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")
+        elif cmd == 0x11:
+            # 水箱电磁阀控制响应
+            if len(content) >= 1 and content[0] == 0x01:
+                self.result_text.insert(tk.END, f"功能: 水箱电磁阀控制响应\n")
+                self.result_text.insert(tk.END, f"状态: 成功\n")

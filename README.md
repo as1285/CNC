@@ -57,7 +57,7 @@ CNC4.0串口GUI测试工具是一个基于Python和Tkinter开发的串口测试�
 | config/config_manager.py | 181 行 |
 | config/__init__.py | 1 行 |
 | core/serial_communication.py | 283 行 |
-| core/status_parser.py | 150 行 |
+
 | ui/tkinter_main.py | 3413 行 |
 | ui/modules/peripheral_test.py | 579 行 |
 | utils/crc_utils.py | 69 行 |
@@ -132,7 +132,7 @@ cnc4_test_tool/
 │   └── config_manager.py # 配置管理器
 ├── core/
 │   ├── serial_communication.py  # 串口通信
-│   └── status_parser.py         # 状态解析
+
 ├── ui/
 │   ├── tkinter_main.py  # 主窗口
 │   └── modules/         # 测试模块目录
