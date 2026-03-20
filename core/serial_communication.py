@@ -1,12 +1,21 @@
 import serial
 import time
 import threading
+import logging
 from config.config import (
     SERIAL_TIMEOUT, FRAME_HEADER, FRAME_TAIL, 
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
     CRC_POLY, CRC_INIT
 )
 from utils.crc_utils import calculate_crc
+
+# 配置日志
+logging.basicConfig(
+    level=logging.INFO,
+    format='[%(asctime)s] [%(levelname)s] %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
+logger = logging.getLogger(__name__)
 
 class SerialCommunication:
     def __init__(self):
@@ -17,6 +26,18 @@ class SerialCommunication:
         self._buffer_lock = threading.Lock()
         self._response_event = threading.Event()
         self._response_data = None
+        self.log_callback = None
+    
+    def set_log_callback(self, callback):
+        """设置日志回调函数"""
+        self.log_callback = callback
+    
+    def _log(self, message, level="INFO"):
+        """记录日志"""
+        if self.log_callback:
+            self.log_callback(message, level)
+        else:
+            logger.info(message)
     
     def connect(self, port, baudrate, data_bits, stop_bits, parity, flow_control="None", timeout=None):
         """连接串口"""
@@ -54,14 +75,16 @@ class SerialCommunication:
                 if self.serial_port and self.serial_port.is_open:
                     if self.serial_port.in_waiting > 0:
                         data = self.serial_port.read(self.serial_port.in_waiting)
+                        self._log(f"接收数据: {data.hex().upper()}")
                         with self._buffer_lock:
                             self._response_buffer.extend(data)
                             # 检查是否有完整的帧
                             if self._has_complete_frame():
                                 self._response_event.set()
                 time.sleep(0.001)
-            except Exception:
-                pass
+            except Exception as e:
+                self._log(f"接收线程异常: {str(e)}", "ERROR")
+                time.sleep(0.1)
     
     def _has_complete_frame(self):
         """检查缓冲区是否有完整的帧"""
@@ -103,6 +126,12 @@ class SerialCommunication:
     def is_connected(self):
         """检查串口是否连接"""
         return self.serial_port and self.serial_port.is_open
+    
+    def clear_buffer(self):
+        """清空响应缓冲区"""
+        with self._buffer_lock:
+            self._response_buffer.clear()
+            self._response_event.clear()
     
     def determine_message_type(self, command):
         """根据命令长度确定消息类型"""
@@ -170,6 +199,7 @@ class SerialCommunication:
                 self._response_data = None
                 
                 # 发送数据
+                self._log(f"发送数据: {bytes(frame).hex().upper()}")
                 self.serial_port.write(frame)
                 
                 # 等待响应
