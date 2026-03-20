@@ -1,5 +1,6 @@
 import serial
 import time
+import threading
 from config.config import (
     SERIAL_TIMEOUT, FRAME_HEADER, FRAME_TAIL, 
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
@@ -12,6 +13,10 @@ class SerialCommunication:
         self.serial_port = None
         self.queue_sequence = 0
         self.realtime_sequence = 0
+        self._response_buffer = bytearray()
+        self._buffer_lock = threading.Lock()
+        self._response_event = threading.Event()
+        self._response_data = None
     
     def connect(self, port, baudrate, data_bits, stop_bits, parity, flow_control="None", timeout=None):
         """连接串口"""
@@ -30,13 +35,67 @@ class SerialCommunication:
                 rtscts=(flow_control == "RTS/CTS"),
                 dsrdtr=(flow_control == "DSR/DTR")
             )
+            # 启动接收线程
+            self._start_receive_thread()
             return True, "连接成功"
         except Exception as e:
             return False, f"连接失败: {str(e)}"
     
+    def _start_receive_thread(self):
+        """启动接收线程"""
+        self._stop_event = threading.Event()
+        self._receive_thread = threading.Thread(target=self._receive_loop, daemon=True)
+        self._receive_thread.start()
+    
+    def _receive_loop(self):
+        """接收循环"""
+        while not self._stop_event.is_set():
+            try:
+                if self.serial_port and self.serial_port.is_open:
+                    if self.serial_port.in_waiting > 0:
+                        data = self.serial_port.read(self.serial_port.in_waiting)
+                        with self._buffer_lock:
+                            self._response_buffer.extend(data)
+                            # 检查是否有完整的帧
+                            if self._has_complete_frame():
+                                self._response_event.set()
+                time.sleep(0.001)
+            except Exception:
+                pass
+    
+    def _has_complete_frame(self):
+        """检查缓冲区是否有完整的帧"""
+        if len(self._response_buffer) < 8:
+            return False
+        tail_pos = self._response_buffer.rfind(FRAME_TAIL)
+        if tail_pos != -1 and tail_pos >= 7:
+            header_pos = self._response_buffer.rfind(FRAME_HEADER, 0, tail_pos)
+            return header_pos != -1
+        return False
+    
+    def _extract_frame(self):
+        """从缓冲区提取完整的帧"""
+        with self._buffer_lock:
+            if len(self._response_buffer) < 8:
+                return None
+            tail_pos = self._response_buffer.rfind(FRAME_TAIL)
+            if tail_pos != -1 and tail_pos >= 7:
+                header_pos = self._response_buffer.rfind(FRAME_HEADER, 0, tail_pos)
+                if header_pos != -1:
+                    frame = bytes(self._response_buffer[header_pos:tail_pos + len(FRAME_TAIL)])
+                    # 移除已处理的部分
+                    del self._response_buffer[:tail_pos + len(FRAME_TAIL)]
+                    return frame
+            return None
+    
     def disconnect(self):
         """断开串口"""
         if self.serial_port and self.serial_port.is_open:
+            # 停止接收线程
+            if hasattr(self, '_stop_event'):
+                self._stop_event.set()
+                if hasattr(self, '_receive_thread'):
+                    self._receive_thread.join(timeout=1.0)
             self.serial_port.close()
             return True, "断开成功"
         return False, "串口未打开"
@@ -90,22 +149,25 @@ class SerialCommunication:
                 else:
                     sequence = self.realtime_sequence
                 
-                # 构建帧
-                frame = FRAME_HEADER
-                frame += message_type.to_bytes(1, byteorder='big')
-                frame += sequence.to_bytes(1, byteorder='big')
-                frame += payload_length.to_bytes(1, byteorder='big')  # 1字节载荷长度
-                frame += payload
+                # 构建帧 - 使用bytearray提高性能
+                frame = bytearray()
+                frame.extend(FRAME_HEADER)
+                frame.append(message_type)
+                frame.append(sequence)
+                frame.append(payload_length)  # 1字节载荷长度
+                frame.extend(payload)
                 
                 # 计算CRC（从帧头开始到载荷数据结束）
-                # 注意：根据文档，CRC计算范围是从帧头开始到载荷数据结束
-                crc = calculate_crc(frame)  # 从帧头开始计算
+                crc = calculate_crc(bytes(frame))  # 从帧头开始计算
                 
                 # CRC使用大端序
-                crc_bytes = crc.to_bytes(2, byteorder='big')
+                frame.append((crc >> 8) & 0xFF)
+                frame.append(crc & 0xFF)
+                frame.extend(FRAME_TAIL)
                 
-                frame += crc_bytes
-                frame += FRAME_TAIL
+                # 清空响应事件和数据
+                self._response_event.clear()
+                self._response_data = None
                 
                 # 发送数据
                 self.serial_port.write(frame)
@@ -118,14 +180,14 @@ class SerialCommunication:
                 
                 # 添加帧信息到响应
                 frame_info = {
-                    'frame': frame,
+                    'frame': bytes(frame),
                     'frame_header': FRAME_HEADER,
                     'message_type': message_type,
                     'sequence': sequence,
                     'payload_length': payload_length,
                     'payload': payload,
                     'crc': crc,
-                    'crc_bytes': crc_bytes,
+                    'crc_bytes': bytes(frame[-3:-1]),
                     'frame_tail': FRAME_TAIL
                 }
                 response_info['frame_info'] = frame_info
@@ -143,34 +205,23 @@ class SerialCommunication:
                 if retries >= max_retries:
                     return False, f"发送失败: {str(e)}"
                 # 短暂延迟后重试
-                time.sleep(0.5)
+                time.sleep(0.1)  # 减少重试延迟
     
     def _receive_response(self):
         """接收响应"""
         try:
-            response = bytearray()
             start_time = time.time()
             
             while time.time() - start_time < SERIAL_TIMEOUT:
-                if self.serial_port.in_waiting > 0:
-                    # 一次性读取所有可用数据
-                    data = self.serial_port.read(self.serial_port.in_waiting)
-                    response.extend(data)
-                    
-                    # 检查是否完整的帧（至少包含一个完整的帧）
-                    if len(response) >= 8:  # 最小帧长度
-                        # 从后往前查找帧尾，提高效率
-                        tail_pos = response.rfind(FRAME_TAIL)
-                        if tail_pos != -1 and tail_pos >= 7:  # 确保帧尾位置合理
-                            # 检查帧头
-                            header_pos = response.rfind(FRAME_HEADER, 0, tail_pos)
-                            if header_pos != -1:
-                                # 提取完整帧
-                                return bytes(response[:tail_pos + len(FRAME_TAIL)])
-                # 使用更短的睡眠间隔，提高响应速度
-                time.sleep(0.001)
-            
-            return bytes(response)
+                # 等待响应事件
+                if self._response_event.wait(timeout=0.01):
+                    frame = self._extract_frame()
+                    if frame:
+                        return frame
+                
+            # 超时，返回当前缓冲区内容
+            with self._buffer_lock:
+                return bytes(self._response_buffer)
         except Exception as e:
             return f"接收失败: {str(e)}"
     
@@ -182,7 +233,6 @@ class SerialCommunication:
         response_info = {"raw": response}
         
         # 尝试分割多个帧
-        frames = []
         frame_header = FRAME_HEADER
         frame_tail = FRAME_TAIL
         header_len = len(frame_header)
@@ -201,12 +251,12 @@ class SerialCommunication:
                 min_frame_len = 8  # 最小帧长度
                 max_search = min(i + 264, response_len)  # 最大帧长度（255字节载荷）
                 
-                for j in range(i + header_len, max_search):
-                    if j + tail_len <= response_len and response[j:j+tail_len] == frame_tail:
-                        # 找到帧尾
-                        frames.append(response[i:j+tail_len])
-                        i = j + tail_len
-                        break
+                # 快速查找帧尾
+                tail_pos = response.find(FRAME_TAIL, i + min_frame_len - 1, max_search)
+                if tail_pos != -1:
+                    # 找到帧尾
+                    frames.append(response[i:tail_pos+tail_len])
+                    i = tail_pos + tail_len
                 else:
                     # 没有找到帧尾
                     break
@@ -214,7 +264,6 @@ class SerialCommunication:
                 i += 1
         
         # 解析每个帧
-        frame_info = []
         # 预定义错误消息字典，避免每次解析都创建
         error_messages = {
             0x00: "一切正常",
@@ -305,3 +354,9 @@ class SerialCommunication:
         import serial.tools.list_ports
         ports = serial.tools.list_ports.comports()
         return [port.device for port in ports]
+    
+    def clear_buffer(self):
+        """清空响应缓冲区"""
+        with self._buffer_lock:
+            self._response_buffer.clear()
+        return True, "缓冲区已清空"
