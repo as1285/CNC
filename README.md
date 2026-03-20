@@ -11,6 +11,7 @@ CNC4.0串口GUI测试工具是一个基于Python和Tkinter开发的串口测试�
 - **主控测试**：支持生成协议指令、解析输入指令、CRC校验、响应解析
 - **日志记录**：记录发送和接收的指令，支持导出保存和过滤功能
 - **配置管理**：支持配置文件的加载和保存，方便用户自定义设置
+- **性能优化**：采用批处理方式更新UI，优化串口通信数据处理，减少内存分配和文件读写频率
 
 ### 外设测试功能
 - **刀库测试**：换刀、刀库门控制、RFID摆臂控制
@@ -52,15 +53,17 @@ CNC4.0串口GUI测试工具是一个基于Python和Tkinter开发的串口测试�
 | 文件路径 | 代码行数 |
 |---------|--------|
 | main.py | 10 行 |
-| config/config.py | 39 行 |
-| config/config_manager.py | 133 行 |
-| config/__init__.py | 0 行 |
-| core/serial_communication.py | 102 行 |
-| core/status_parser.py | 93 行 |
-| ui/tkinter_main.py | 3500 行 |
-| ui/modules/peripheral_test.py | 564 行 |
-| utils/crc_utils.py | 17 行 |
-| **总行数** | **4,458 行** |
+| config/config.py | 74 行 |
+| config/config_manager.py | 181 行 |
+| config/__init__.py | 1 行 |
+| core/serial_communication.py | 283 行 |
+| core/status_parser.py | 150 行 |
+| ui/tkinter_main.py | 3413 行 |
+| ui/modules/peripheral_test.py | 579 行 |
+| utils/crc_utils.py | 69 行 |
+| test_simple.py | 10 行 |
+| test_tool_tab.py | 38 行 |
+| **总行数** | **4,808 行** |
 
 ## 安装与使用
 
