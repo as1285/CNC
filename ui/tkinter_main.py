@@ -1576,8 +1576,10 @@ class MainWindow:
         try:
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
-            # 从多行文本框获取第一行作为载荷
-            payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
+            # 从多行文本框获取所有载荷行
+            payloads = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')
+            # 过滤空行
+            payloads = [p.strip() for p in payloads if p.strip()]
             sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 确定消息ID
@@ -1590,39 +1592,55 @@ class MainWindow:
             frame_header = b'\xFE\xFE'
             frame_tail = b'\xFA'
             
-            # 处理载荷
-            payload_bytes = payload.encode('utf-8')
-            payload_length = len(payload_bytes)
+            # 生成所有帧
+            frames = []
+            for i, payload in enumerate(payloads):
+                # 处理载荷
+                payload_bytes = payload.encode('utf-8')
+                payload_length = len(payload_bytes)
+                
+                # 构建帧内容
+                frame = frame_header
+                frame += message_id.to_bytes(1, byteorder='big')
+                current_sequence = (sequence + i) % 256
+                frame += current_sequence.to_bytes(1, byteorder='big')
+                frame += payload_length.to_bytes(1, byteorder='big')
+                frame += payload_bytes
+                
+                # 计算CRC
+                from utils.crc_utils import calculate_crc
+                crc = calculate_crc(frame)
+                frame += crc.to_bytes(2, byteorder='big')
+                frame += frame_tail
+                
+                frames.append(frame)
             
-            # 构建帧内容
-            frame = frame_header
-            frame += message_id.to_bytes(1, byteorder='big')
-            frame += sequence.to_bytes(1, byteorder='big')
-            frame += payload_length.to_bytes(1, byteorder='big')
-            frame += payload_bytes
-            
-            # 计算CRC
-            from utils.crc_utils import calculate_crc
-            crc = calculate_crc(frame)
-            frame += crc.to_bytes(2, byteorder='big')
-            frame += frame_tail
+            # 拼接所有帧
+            combined_frame = b''.join(frames)
             
             # 显示测试结果
-
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 显示帧信息
-            hex_frame = ' '.join(f'{b:02X}' for b in frame)
-            self.main_control_result_text.insert(tk.END, f"生成的协议指令 (十六进制):\n{hex_frame}\n\n")
+            # 显示完整的拼接后的帧
+            hex_combined = ' '.join(f'{b:02X}' for b in combined_frame)
+            self.main_control_result_text.insert(tk.END, f"生成的协议指令 (十六进制):\n{hex_combined}\n\n")
             
-            # 显示各个部分
-            self.main_control_result_text.insert(tk.END, f"帧头: FE FE\n")
-            self.main_control_result_text.insert(tk.END, f"消息ID: 0x{message_id:02X}\n")
-            self.main_control_result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
-            self.main_control_result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
-            self.main_control_result_text.insert(tk.END, f"载荷: {payload}\n")
-            self.main_control_result_text.insert(tk.END, f"CRC: 0x{crc:04X}\n")
-            self.main_control_result_text.insert(tk.END, f"帧尾: FA\n")
+            # 显示每个帧的详细信息
+            for i, frame in enumerate(frames):
+                current_sequence = (sequence + i) % 256
+                # 解析帧信息
+                payload_length = frame[4]
+                payload = frame[5:5+payload_length].decode('utf-8')
+                crc = (frame[-3] << 8) | frame[-2]
+                
+                self.main_control_result_text.insert(tk.END, f"帧 {i+1}:\n")
+                self.main_control_result_text.insert(tk.END, f"  帧头: FE FE\n")
+                self.main_control_result_text.insert(tk.END, f"  消息ID: 0x{message_id:02X}\n")
+                self.main_control_result_text.insert(tk.END, f"  消息序号: 0x{current_sequence:02X}\n")
+                self.main_control_result_text.insert(tk.END, f"  载荷长度: {payload_length}\n")
+                self.main_control_result_text.insert(tk.END, f"  载荷: {payload}\n")
+                self.main_control_result_text.insert(tk.END, f"  CRC: 0x{crc:04X}\n")
+                self.main_control_result_text.insert(tk.END, f"  帧尾: FA\n\n")
             
             # 显示生成成功信息
             self.main_control_result_text.insert(tk.END, f"\n协议指令生成成功，未发送\n")
@@ -2755,6 +2773,17 @@ class MainWindow:
         
         # 准备UI更新内容
         if frames_info:
+            # 先显示所有载荷
+            for i, frame_info in enumerate(frames_info):
+                if frame_info['payload_length'] > 0:
+                    payload_info = frame_info['payload_info']
+                    if payload_info['type'] == 'text':
+                        ui_updates.append(f"{payload_info['content']}\n")
+                    else:
+                        ui_updates.append(f"{payload_info['content']}\n")
+            ui_updates.append("\n")
+            
+            # 然后显示帧的详细信息
             ui_updates.append("=== 所有帧 ===\n")
             for i, frame_info in enumerate(frames_info):
                 # 显示帧信息
