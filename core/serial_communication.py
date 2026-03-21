@@ -154,80 +154,123 @@ class SerialCommunication:
         if not self.is_connected():
             return False, "串口未连接"
         
-        # 自动确定消息类型
-        if message_type is None:
-            message_type = self.determine_message_type(command)
-        
         retries = 0
         while retries < max_retries:
             try:
-                # 构建帧
-                if isinstance(command, str):
-                    payload = command.encode('utf-8')
+                # 检查是否已经是完整的帧（以FE FE开头，以FA结尾）
+                if isinstance(command, bytes) and len(command) >= 9 and command[:2] == FRAME_HEADER and command[-1:] == FRAME_TAIL:
+                    # 已经是完整的帧，直接发送
+                    frame = command
+                    
+                    # 解析帧信息
+                    message_type = frame[2]
+                    sequence = frame[3]
+                    payload_length = frame[4]
+                    payload = frame[5:5+payload_length]
+                    
+                    # 清空响应事件和数据
+                    self._response_event.clear()
+                    self._response_data = None
+                    
+                    # 发送数据
+                    hex_str = ' '.join(f'{b:02X}' for b in frame)
+                    self._log(f"发送数据: {hex_str}")
+                    self.serial_port.write(frame)
+                    
+                    # 等待响应
+                    response = self._receive_response()
+                    
+                    # 解析响应
+                    response_info = self._parse_response(response, message_type, sequence)
+                    
+                    # 添加帧信息到响应
+                    frame_info = {
+                        'frame': bytes(frame),
+                        'frame_header': FRAME_HEADER,
+                        'message_type': message_type,
+                        'sequence': sequence,
+                        'payload_length': payload_length,
+                        'payload': payload,
+                        'crc': (frame[-3] << 8) | frame[-2],
+                        'crc_bytes': frame[-3:-1],
+                        'frame_tail': FRAME_TAIL
+                    }
+                    response_info['frame_info'] = frame_info
+                    
                 else:
-                    payload = command
-                
-                # 检查载荷长度
-                payload_length = len(payload)
-                if payload_length > 255:
-                    return False, "载荷超出255字节"
-                
-                # 根据消息类型获取序号
-                if message_type == MESSAGE_TYPE_QUEUE:
-                    sequence = self.queue_sequence
-                else:
-                    sequence = self.realtime_sequence
-                
-                # 构建帧 - 使用bytearray提高性能
-                frame = bytearray()
-                frame.extend(FRAME_HEADER)
-                frame.append(message_type)
-                frame.append(sequence)
-                frame.append(payload_length)  # 1字节载荷长度
-                frame.extend(payload)
-                
-                # 计算CRC（从帧头开始到载荷数据结束）
-                crc = calculate_crc(bytes(frame))  # 从帧头开始计算
-                
-                # CRC使用大端序
-                frame.append((crc >> 8) & 0xFF)
-                frame.append(crc & 0xFF)
-                frame.extend(FRAME_TAIL)
-                
-                # 清空响应事件和数据
-                self._response_event.clear()
-                self._response_data = None
-                
-                # 发送数据
-                self._log(f"发送数据: {bytes(frame).hex().upper()}")
-                self.serial_port.write(frame)
-                
-                # 等待响应
-                response = self._receive_response()
-                
-                # 解析响应
-                response_info = self._parse_response(response, message_type, sequence)
-                
-                # 添加帧信息到响应
-                frame_info = {
-                    'frame': bytes(frame),
-                    'frame_header': FRAME_HEADER,
-                    'message_type': message_type,
-                    'sequence': sequence,
-                    'payload_length': payload_length,
-                    'payload': payload,
-                    'crc': crc,
-                    'crc_bytes': bytes(frame[-3:-1]),
-                    'frame_tail': FRAME_TAIL
-                }
-                response_info['frame_info'] = frame_info
-                
-                # 如果响应成功，更新序号
-                if response_info.get('error_code') == 0x00:
-                    if message_type == MESSAGE_TYPE_QUEUE:
-                        self.queue_sequence = (self.queue_sequence + 1) % 256
+                    # 不是完整的帧，需要构建帧
+                    # 自动确定消息类型
+                    if message_type is None:
+                        message_type = self.determine_message_type(command)
+                    
+                    # 构建帧
+                    if isinstance(command, str):
+                        payload = command.encode('utf-8')
                     else:
-                        self.realtime_sequence = (self.realtime_sequence + 1) % 256
+                        payload = command
+                    
+                    # 检查载荷长度
+                    payload_length = len(payload)
+                    if payload_length > 255:
+                        return False, "载荷超出255字节"
+                    
+                    # 根据消息类型获取序号
+                    if message_type == MESSAGE_TYPE_QUEUE:
+                        sequence = self.queue_sequence
+                    else:
+                        sequence = self.realtime_sequence
+                    
+                    # 构建帧 - 使用bytearray提高性能
+                    frame = bytearray()
+                    frame.extend(FRAME_HEADER)
+                    frame.append(message_type)
+                    frame.append(sequence)
+                    frame.append(payload_length)  # 1字节载荷长度
+                    frame.extend(payload)
+                    
+                    # 计算CRC（从帧头开始到载荷数据结束）
+                    crc = calculate_crc(bytes(frame))  # 从帧头开始计算
+                    
+                    # CRC使用大端序
+                    frame.append((crc >> 8) & 0xFF)
+                    frame.append(crc & 0xFF)
+                    frame.extend(FRAME_TAIL)
+                    
+                    # 清空响应事件和数据
+                    self._response_event.clear()
+                    self._response_data = None
+                    
+                    # 发送数据
+                    hex_str = ' '.join(f'{b:02X}' for b in frame)
+                    self._log(f"发送数据: {hex_str}")
+                    self.serial_port.write(frame)
+                    
+                    # 等待响应
+                    response = self._receive_response()
+                    
+                    # 解析响应
+                    response_info = self._parse_response(response, message_type, sequence)
+                    
+                    # 添加帧信息到响应
+                    frame_info = {
+                        'frame': bytes(frame),
+                        'frame_header': FRAME_HEADER,
+                        'message_type': message_type,
+                        'sequence': sequence,
+                        'payload_length': payload_length,
+                        'payload': payload,
+                        'crc': crc,
+                        'crc_bytes': bytes(frame[-3:-1]),
+                        'frame_tail': FRAME_TAIL
+                    }
+                    response_info['frame_info'] = frame_info
+                    
+                    # 如果响应成功，更新序号
+                    if response_info.get('error_code') == 0x00:
+                        if message_type == MESSAGE_TYPE_QUEUE:
+                            self.queue_sequence = (self.queue_sequence + 1) % 256
+                        else:
+                            self.realtime_sequence = (self.realtime_sequence + 1) % 256
                 
                 return True, response_info
             except Exception as e:
@@ -245,13 +288,23 @@ class SerialCommunication:
             while time.time() - start_time < SERIAL_TIMEOUT:
                 # 等待响应事件
                 if self._response_event.wait(timeout=0.01):
-                    frame = self._extract_frame()
-                    if frame:
-                        return frame
+                    # 直接返回完整的缓冲区内容
+                    with self._buffer_lock:
+                        response = bytes(self._response_buffer)
+                        # 清空缓冲区
+                        self._response_buffer.clear()
+                        # 清除响应事件
+                        self._response_event.clear()
+                        return response
                 
             # 超时，返回当前缓冲区内容
             with self._buffer_lock:
-                return bytes(self._response_buffer)
+                response = bytes(self._response_buffer)
+                # 清空缓冲区
+                self._response_buffer.clear()
+                # 清除响应事件
+                self._response_event.clear()
+                return response
         except Exception as e:
             return f"接收失败: {str(e)}"
     

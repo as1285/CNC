@@ -205,11 +205,11 @@ class MainWindow:
         
         # 载荷数据
         ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.NW)
-        self.main_control_payload_var = tk.StringVar(value="G1 X10")
+        self.main_control_payload_var = tk.StringVar(value="$X")
         # 改为多行文本框
         payload_text = tk.Text(config_frame, height=5, width=30)
         payload_text.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
-        payload_text.insert(tk.END, "G1 X10")
+        payload_text.insert(tk.END, "$X")
         self.main_control_payload_text = payload_text
         
         # 序号设置
@@ -243,12 +243,12 @@ class MainWindow:
         batch_test_frame.pack(padx=10, pady=10, fill=tk.X)
         
         ttk.Label(batch_test_frame, text="测试次数:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.main_control_batch_count_var = tk.StringVar(value="1000")
+        self.main_control_batch_count_var = tk.StringVar(value="10")
         self.main_control_batch_count_entry = ttk.Entry(batch_test_frame, textvariable=self.main_control_batch_count_var, width=10)
         self.main_control_batch_count_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         
         ttk.Label(batch_test_frame, text="测试指令:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.main_control_batch_command_var = tk.StringVar(value="G1 X10")
+        self.main_control_batch_command_var = tk.StringVar(value="$X")
         self.main_control_batch_command_entry = ttk.Entry(batch_test_frame, textvariable=self.main_control_batch_command_var, width=30)
         self.main_control_batch_command_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
         
@@ -1232,16 +1232,24 @@ class MainWindow:
                 # 如果无法获取当前序列号，尝试从输入框获取
                 try:
                     current_seq = int(self.main_control_sequence_var.get(), 16)
+                    # 确保序列号在0-255的范围内
+                    current_seq = current_seq % 256
                     self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                 except ValueError:
-                    # 如果输入框中的值无效，使用默认值0
-                    current_seq = 0
-                    self.main_control_sequence_var.set(f"{current_seq}")
-                    self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+                    try:
+                        # 如果十六进制解析失败，尝试解析为十进制
+                        current_seq = int(self.main_control_sequence_var.get())
+                        # 确保序列号在0-255的范围内
+                        current_seq = current_seq % 256
+                        self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                    except ValueError:
+                        # 如果都失败，使用默认值0
+                        current_seq = 0
+                        self.main_control_sequence_var.set(f"{current_seq}")
+                        self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
             else:
-                # 更新序列号输入框
-                self.main_control_sequence_var.set(f"{current_seq}")
-                self.main_control_result_text.insert(tk.END, f"已同步消息序列号: {current_seq}\n\n")
+                # 使用获取到的序列号
+                self.main_control_result_text.insert(tk.END, f"当前消息序列号: {current_seq}\n\n")
             
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
@@ -1314,9 +1322,26 @@ class MainWindow:
                 for i, payload in enumerate(payloads):
                     # 处理载荷
                     payload_bytes = payload.encode('utf-8')
+                    payload_length = len(payload_bytes)
                     
-                    # 发送命令
-                    success, response_info = self.serial_comm.send_command(payload_bytes, message_type=message_id)
+                    # 使用正确的序列号（从current_seq开始递增）
+                    frame_sequence = (current_seq + i) % 256
+                    
+                    # 构建完整的帧并发送，而不是只发送payload
+                    frame = frame_header
+                    frame += message_id.to_bytes(1, byteorder='big')
+                    frame += frame_sequence.to_bytes(1, byteorder='big')
+                    frame += payload_length.to_bytes(1, byteorder='big')
+                    frame += payload_bytes
+                    
+                    # 计算CRC
+                    from utils.crc_utils import calculate_crc
+                    crc = calculate_crc(frame)
+                    frame += crc.to_bytes(2, byteorder='big')
+                    frame += frame_tail
+                    
+                    # 发送完整的帧
+                    success, response_info = self.serial_comm.send_command(frame)
                     
                     if success:
                         # 显示响应信息
@@ -1671,12 +1696,18 @@ class MainWindow:
             # 转换为字节数据
             hex_bytes = input_hex.split()
             try:
-                frame_data = bytes([int(b, 16) for b in hex_bytes])
+                if len(hex_bytes) == 1 and len(hex_bytes[0]) % 2 == 0:
+                    # 处理连续的十六进制字符串
+                    hex_str = hex_bytes[0]
+                    frame_data = bytes.fromhex(hex_str)
+                else:
+                    # 处理空格分隔的十六进制字符串
+                    frame_data = bytes([int(b, 16) for b in hex_bytes])
             except ValueError:
-    
+
                 self.main_control_result_text.delete(1.0, tk.END)
                 self.main_control_result_text.insert(tk.END, "解析失败: 输入的十六进制格式错误\n")
-    
+
                 return
             
             # 显示原始输入数据
@@ -1713,16 +1744,24 @@ class MainWindow:
                 # 如果无法获取当前序列号，尝试从输入框获取
                 try:
                     current_seq = int(self.main_control_sequence_var.get(), 16)
+                    # 确保序列号在0-255的范围内
+                    current_seq = current_seq % 256
                     self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                 except ValueError:
-                    # 如果输入框中的值无效，使用默认值0
-                    current_seq = 0
-                    self.main_control_sequence_var.set(f"{current_seq}")
-                    self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+                    try:
+                        # 如果十六进制解析失败，尝试解析为十进制
+                        current_seq = int(self.main_control_sequence_var.get())
+                        # 确保序列号在0-255的范围内
+                        current_seq = current_seq % 256
+                        self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                    except ValueError:
+                        # 如果都失败，使用默认值0
+                        current_seq = 0
+                        self.main_control_sequence_var.set(f"{current_seq}")
+                        self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
             else:
-                # 更新序列号输入框
-                self.main_control_sequence_var.set(f"{current_seq}")
-                self.main_control_result_text.insert(tk.END, f"已同步消息序列号: {current_seq}\n\n")
+                # 使用获取到的序列号
+                self.main_control_result_text.insert(tk.END, f"当前消息序列号: {current_seq}\n\n")
             
             # 获取输入的十六进制字符串
             input_hex = self.main_control_input_var.get().strip()
@@ -1844,40 +1883,11 @@ class MainWindow:
                             # 解析响应帧
                             self._parse_frame(response, f"第 {i+1} 条指令的响应")
                             
-                            # 从响应中提取序列号并更新
-                            if len(response) >= 8:
-                                # 解析响应帧结构
-                                resp_msg_id = response[2]
-                                resp_seq = response[3]
-                                payload_length = response[4]
-                                
-                                self.main_control_result_text.insert(tk.END, f"响应序列号: {resp_seq}\n")
-                                
-                                # 检查响应是否成功（错误码为0）
-                                error_code = None
-                                if len(response) >= 5 + payload_length:
-                                    if payload_length > 0:
-                                        error_code = response[5]
-                                        self.main_control_result_text.insert(tk.END, f"错误码: {error_code}\n")
-                                    else:
-                                        error_code = 0
-                                        self.main_control_result_text.insert(tk.END, f"错误码: 0 (无错误)\n")
-                                else:
-                                    error_code = 0
-                                    self.main_control_result_text.insert(tk.END, f"错误码: 0 (无错误)\n")
-                                
-                                if error_code == 0:
-                                    # 如果响应成功，下一条指令的序列号应该是发送的序列号 + 1
-                                    if current_seq is not None:
-                                        current_seq = (current_seq + 1) % 256
-                                        self.main_control_sequence_var.set(f"{current_seq}")
-                                        self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
-                                else:
-                                    # 如果响应失败（消息序号错误），使用响应中的序列号 + 1作为下一条指令的序列号
-                                    if current_seq is not None:
-                                        current_seq = (resp_seq + 1) % 256
-                                        self.main_control_sequence_var.set(f"{current_seq}")
-                                        self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
+                            # 无论响应如何，序列号都按照用户输入的方式递增
+                            if current_seq is not None:
+                                current_seq = (current_seq + 1) % 256
+                                self.main_control_sequence_var.set(f"{current_seq}")
+                                self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
                             
                             responses.append(response)
                         else:
@@ -1885,6 +1895,8 @@ class MainWindow:
                             # 如果没有收到响应，序列号仍然递增
                             if current_seq is not None:
                                 current_seq = (current_seq + 1) % 256
+                                self.main_control_sequence_var.set(f"{current_seq}")
+                                self.main_control_result_text.insert(tk.END, f"更新序列号为: {current_seq}\n")
                     
                     # 添加到处理后的帧列表
                     processed_frames.append(frame_data)
@@ -1907,44 +1919,20 @@ class MainWindow:
     def get_current_sequence(self):
         """获取当前的消息序列号"""
         try:
-            # 构建一个简单的测试帧来获取当前序列号
-            message_id = 0x01  # 队列消息
-            test_payload = "G1 X0"
-            payload_bytes = test_payload.encode('utf-8')
-            payload_length = len(payload_bytes)
-            
-            # 使用0作为临时序列号
-            sequence = 0
-            
-            # 构建帧
-            frame_header = b'\xFE\xFE'
-            frame_tail = b'\xFA'
-            
-            frame = frame_header
-            frame += message_id.to_bytes(1, byteorder='big')
-            frame += sequence.to_bytes(1, byteorder='big')
-            frame += payload_length.to_bytes(1, byteorder='big')
-            frame += payload_bytes
-            
-            # 计算CRC
-            from utils.crc_utils import calculate_crc
-            crc = calculate_crc(frame)
-            frame += crc.to_bytes(2, byteorder='big')
-            frame += frame_tail
-            
-            # 发送测试帧
-            success, response_info = self.serial_comm.send_command(test_payload, message_type=message_id)
-            
-            # 解析响应中的序列号
-            if success:
-                response = response_info.get('raw', b'')
-                if response and len(response) >= 5:
-                    # 响应的消息ID可能是0x01（队列消息）或0x03（队列消息失败响应）
-                    resp_msg_id = response[2]
-                    if resp_msg_id in [0x01, 0x03, 0x05]:
-                        resp_seq = response[3]
-                        return resp_seq
-            return None
+            # 从输入框获取序列号
+            try:
+                current_seq = int(self.main_control_sequence_var.get(), 16)
+                # 确保序列号在0-255的范围内
+                return current_seq % 256
+            except ValueError:
+                try:
+                    # 如果十六进制解析失败，尝试解析为十进制
+                    current_seq = int(self.main_control_sequence_var.get())
+                    # 确保序列号在0-255的范围内
+                    return current_seq % 256
+                except ValueError:
+                    # 如果都失败，使用默认值0
+                    return 0
         except Exception as e:
             self.log(f"获取序列号失败: {str(e)}")
             return None
@@ -2038,6 +2026,14 @@ class MainWindow:
                 self.main_control_result_text.insert(tk.END, "CRC校验: 失败\n")
                 self.main_control_result_text.insert(tk.END, "\nCRC校验失败，计算值与接收值不匹配\n")
                 
+                # 使用正确的CRC值重新构建帧
+                corrected_frame = frame_data[:-3] + crc_calculated.to_bytes(2, byteorder='big') + frame_data[-1:]
+                # 转换为十六进制字符串，每个字节之间有空格
+                corrected_hex = ' '.join(f'{b:02X}' for b in corrected_frame)
+                # 更新输入指令输入框
+                self.main_control_input_var.set(corrected_hex)
+                self.main_control_result_text.insert(tk.END, f"\n已更新输入指令为正确的CRC值: {corrected_hex}\n")
+                
             # 记录日志
             self.log(f"CRC校验输入指令: {input_hex}, 接收值: 0x{crc_received:04X}, 计算值: 0x{crc_calculated:04X}, 结果: {'通过' if crc_received == crc_calculated else '失败'}")
         except Exception as e:
@@ -2091,10 +2087,14 @@ class MainWindow:
             try:
                 # 尝试将输入框中的值解析为十六进制
                 current_sequence = int(self.main_control_sequence_var.get(), 16)
+                # 确保序列号在0-255的范围内
+                current_sequence = current_sequence % 256
             except ValueError:
                 try:
                     # 如果十六进制解析失败，尝试解析为十进制
                     current_sequence = int(self.main_control_sequence_var.get())
+                    # 确保序列号在0-255的范围内
+                    current_sequence = current_sequence % 256
                 except ValueError:
                     # 如果都失败，使用默认值0
                     current_sequence = 0
@@ -2136,12 +2136,9 @@ class MainWindow:
                 if response:
                     response_times.append(t1 - t0)
                     last_response = response
-                    # 更新当前序列号为响应中的序列号 + 1
-                    if len(response) >= 4:
-                        # 响应中的序列号
-                        resp_seq = response[3]
-                        # 下一条指令的序列号应该是响应序列号 + 1
-                        current_sequence = (resp_seq + 1) % 256
+                    # 更新当前序列号为发送的序列号 + 1，确保序列号始终是累加的
+                    # 这样可以避免因响应中的序列号跳变而导致的问题
+                    current_sequence = (current_sequence + 1) % 256
                 else:
                     # 如果没有收到响应，序列号仍然递增
                     current_sequence = (current_sequence + 1) % 256
@@ -2403,6 +2400,8 @@ class MainWindow:
                         # 如果无法获取当前序列号，尝试从输入框获取
                         try:
                             current_seq = int(self.main_control_sequence_var.get(), 16)
+                            # 确保序列号在0-255的范围内
+                            current_seq = current_seq % 256
                             self.test_case_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n")
                         except ValueError:
                             # 如果输入框中的值无效，使用默认值0
@@ -2570,8 +2569,9 @@ class MainWindow:
                                 current_seq = (current_seq + 1) % 256
                                 self.main_control_sequence_var.set(f"{current_seq}")
                             else:
-                                # 如果响应失败（消息序号错误），使用响应中的序列号 + 1
-                                current_seq = (resp_seq + 1) % 256
+                                # 如果响应失败（消息序号错误），仍然使用发送的序列号 + 1
+                                # 这样可以确保序列号始终是累加的，避免跳变
+                                current_seq = (current_seq + 1) % 256
                                 self.main_control_sequence_var.set(f"{current_seq}")
                     else:
                         self.test_case_result_text.insert(tk.END, "未收到响应\n")
@@ -2754,58 +2754,76 @@ class MainWindow:
                 index += 1  # 移动到下一个字节
         
         # 准备UI更新内容
-        if payloads:
-            ui_updates.append("=== 所有载荷 ===\n")
-            for i, payload_info in enumerate(payloads):
-                if payload_info['type'] == 'text':
-                    ui_updates.append(f"载荷 {i+1} ({payload_info['message_type']}): {payload_info['content']}\n")
-                    # 显示错误解释、报警解释、状态解释等...
-                    payload_str = payload_info['content']
-                    if payload_str.startswith('error:'):
-                        error_code_map = {
-                            '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-                            '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-                            '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-                            '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-                            '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-                            '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
-                        }
-                        error_num = payload_str.split(':')[1].strip()
-                        if error_num in error_code_map:
-                            ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
-                    elif payload_str.startswith('Alarm:'):
-                        alarm_code_map = {
-                            '0': '手动急停或硬急停松开后',
-                            '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                            '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                            '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                            '4': '探针在探测开始时就已经被触发',
-                            '5': '超过探测距离后还没探测到',
-                            '6': '回零过程中被重置',
-                            '7': '回零过程中门被打开(当前系统没有)',
-                            '8': '回零时已经在限位上',
-                            '9': '超过回零距离后还没找到限位',
-                            '10': '硬急停按下',
-                            '11': '电机报警',
-                            '12': '主轴通信异常',
-                            '13': '刀库通信异常',
-                            '14': '冷却系统异常',
-                            '15': '润滑系统异常',
-                            '16': '气压异常',
-                            '17': '温度异常',
-                            '18': '电压异常',
-                            '19': '软件异常',
-                            '20': '未知报警'
-                        }
-                        alarm_num = payload_str.split(':')[1].strip()
-                        if alarm_num in alarm_code_map:
-                            ui_updates.append(f"  报警解释: {alarm_code_map[alarm_num]}\n")
-                    elif payload_str.startswith('<') and payload_str.endswith('>'):
-                        # 解析状态信息
-                        status_info = payload_str.strip('<>')
-                        ui_updates.append(f"  状态信息: {status_info}\n")
+        if frames_info:
+            ui_updates.append("=== 所有帧 ===\n")
+            for i, frame_info in enumerate(frames_info):
+                # 显示帧信息
+                ui_updates.append(f"帧 {i+1} (消息类型: {frame_info['message_type']}, 序列号: 0x{frame_info['sequence']:02X})\n")
+                
+                # 显示载荷内容
+                if frame_info['payload_length'] > 0:
+                    payload_info = frame_info['payload_info']
+                    if payload_info['type'] == 'text':
+                        ui_updates.append(f"  载荷: {payload_info['content']}\n")
+                        # 显示错误解释、报警解释、状态解释等...
+                        payload_str = payload_info['content']
+                        if payload_str.startswith('error:'):
+                            error_code_map = {
+                                '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
+                                '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
+                                '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
+                                '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
+                                '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
+                                '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
+                            }
+                            error_num = payload_str.split(':')[1].strip()
+                            if error_num in error_code_map:
+                                ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
+                        elif payload_str.startswith('Alarm:'):
+                            alarm_code_map = {
+                                '0': '手动急停或硬急停松开后',
+                                '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
+                                '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
+                                '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
+                                '4': '探针在探测开始时就已经被触发',
+                                '5': '超过探测距离后还没探测到',
+                                '6': '回零过程中被重置',
+                                '7': '回零过程中门被打开(当前系统没有)',
+                                '8': '回零时已经在限位上',
+                                '9': '超过回零距离后还没找到限位',
+                                '10': '硬急停按下',
+                                '11': '电机报警',
+                                '12': '主轴通信异常',
+                                '13': '刀库通信异常',
+                                '14': '冷却系统异常',
+                                '15': '润滑系统异常',
+                                '16': '气压异常',
+                                '17': '温度异常',
+                                '18': '电压异常',
+                                '19': '软件异常',
+                                '20': '未知报警'
+                            }
+                            alarm_num = payload_str.split(':')[1].strip()
+                            if alarm_num in alarm_code_map:
+                                ui_updates.append(f"  报警解释: {alarm_code_map[alarm_num]}\n")
+                        elif payload_str.startswith('<') and payload_str.endswith('>'):
+                            # 解析状态信息
+                            status_info = payload_str.strip('<>')
+                            ui_updates.append(f"  状态信息: {status_info}\n")
+                    else:
+                        ui_updates.append(f"  载荷: {payload_info['content']}\n")
                 else:
-                    ui_updates.append(f"载荷 {i+1} ({payload_info['message_type']}): {payload_info['content']}\n")
+                    ui_updates.append(f"  无载荷\n")
+                
+                # 显示错误码
+                if frame_info['error_code']:
+                    ui_updates.append(f"  错误码: {frame_info['error_code']}\n")
+                
+                # 显示CRC验证结果
+                ui_updates.append(f"  CRC验证: {'通过' if frame_info['crc_valid'] else '失败'}\n")
+                
+                # 空行
+                ui_updates.append("\n")
         
         # 批量更新UI
         if ui_updates:
