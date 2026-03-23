@@ -3739,8 +3739,10 @@ class MainWindow:
         cmd_frame = ttk.Frame(config_frame)
         cmd_frame.pack(padx=10, pady=5, fill=tk.X)
         ttk.Label(cmd_frame, text="测试命令:").pack(side=tk.LEFT, padx=5, pady=5)
-        self.stability_test_cmd_var = tk.StringVar(value="$X")
-        ttk.Entry(cmd_frame, textvariable=self.stability_test_cmd_var, width=30).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(cmd_frame, text="（每行一个命令）").pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_cmd_text = tk.Text(cmd_frame, height=3, width=30, wrap=tk.WORD)
+        self.stability_test_cmd_text.pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_cmd_text.insert(tk.END, "$X")
         
         # 发送间隔设置
         interval_frame = ttk.Frame(config_frame)
@@ -3823,13 +3825,15 @@ class MainWindow:
         # 获取测试配置
         try:
             test_hours = int(self.stability_test_hours_var.get())
-            test_cmd = self.stability_test_cmd_var.get().strip()
+            test_cmds = self.stability_test_cmd_text.get(1.0, tk.END).strip().split('\n')
+            # 过滤空命令
+            test_cmds = [cmd.strip() for cmd in test_cmds if cmd.strip()]
             test_interval = float(self.stability_test_interval_var.get())
         except ValueError:
             messagebox.showerror("错误", "测试配置参数无效")
             return
         
-        if not test_cmd:
+        if not test_cmds:
             messagebox.showerror("错误", "请输入测试命令")
             return
         
@@ -3839,12 +3843,14 @@ class MainWindow:
         self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600
         
         # 记录日志
-        self.log(f"开始稳定性测试，持续 {test_hours} 小时，测试命令: {test_cmd}")
+        self.log(f"开始稳定性测试，持续 {test_hours} 小时，测试命令: {', '.join(test_cmds)}")
         
         # 开始测试循环
-        self.run_stability_test(test_cmd, test_interval)
+        self.current_cmd_index = 0
+        self.test_cmds = test_cmds
+        self.run_stability_test(test_interval)
     
-    def run_stability_test(self, test_cmd, test_interval):
+    def run_stability_test(self, test_interval):
         """运行稳定性测试"""
         if not self.stability_test_running:
             return
@@ -3853,6 +3859,9 @@ class MainWindow:
         if time.time() > self.stability_test_end_time:
             self.stop_stability_test()
             return
+        
+        # 获取当前测试命令
+        test_cmd = self.test_cmds[self.current_cmd_index]
         
         # 发送测试命令
         start_time = time.time()
@@ -3958,8 +3967,11 @@ class MainWindow:
             self.stability_test_text.insert(tk.END, result_str)
             self.stability_test_text.see(tk.END)
         
+        # 更新命令索引，循环执行
+        self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
+        
         # 安排下一次测试
-        self.stability_test_timer = self.after(int(test_interval * 1000), self.run_stability_test, test_cmd, test_interval)
+        self.stability_test_timer = self.after(int(test_interval * 1000), self.run_stability_test, test_interval)
     
     def stop_stability_test(self):
         """停止稳定性测试"""
