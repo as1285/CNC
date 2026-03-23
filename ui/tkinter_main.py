@@ -3512,6 +3512,7 @@ class MainWindow:
         button_frame.pack(padx=10, pady=10, fill=tk.X)
         
         ttk.Button(button_frame, text="生成用例", command=self.generate_auto_case, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="生成随机用例", command=self.generate_random_case, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         
     def generate_auto_case(self):
         """生成自动测试用例"""
@@ -3568,6 +3569,60 @@ class MainWindow:
         self.auto_case_text.insert(tk.END, case_str)
         
         self.log(f"生成测试用例，包含 {len(selected_functions)} 个功能")
+    
+    def generate_random_case(self):
+        """生成随机测试用例"""
+        import random
+        
+        # 随机选择3-8个功能
+        num_functions = random.randint(3, 8)
+        all_functions = [ (func_name, func_cmd) for var, func_name, func_cmd in self.functions_var ]
+        selected_functions = random.sample(all_functions, num_functions)
+        
+        # 生成测试用例指令（带有协议格式）
+        case_commands = []
+        sequence = 0  # 初始序列号
+        
+        for i, (func_name, func_cmd) in enumerate(selected_functions):
+            # 构建协议帧
+            message_id = 0x01  # 队列消息
+            payload = func_cmd
+            
+            # 处理载荷
+            payload_bytes = payload.encode('utf-8')
+            payload_length = len(payload_bytes)
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            frame = frame_header
+            frame += message_id.to_bytes(1, byteorder='big')
+            frame += sequence.to_bytes(1, byteorder='big')
+            frame += payload_length.to_bytes(1, byteorder='big')
+            frame += payload_bytes
+            
+            # 计算CRC
+            from utils.crc_utils import calculate_crc
+            crc = calculate_crc(frame)
+            frame += crc.to_bytes(2, byteorder='big')
+            frame += frame_tail
+            
+            # 转换为十六进制字符串
+            hex_frame = ' '.join(f'{b:02X}' for b in frame)
+            case_commands.append(f"# {i+1}. {func_name}")
+            case_commands.append(hex_frame)
+            case_commands.append("")
+            
+            # 序列号递增
+            sequence = (sequence + 1) % 256
+        
+        # 显示生成的用例指令
+        case_str = "\n".join(case_commands)
+        self.auto_case_text.delete(1.0, tk.END)
+        self.auto_case_text.insert(tk.END, case_str)
+        
+        self.log(f"生成随机测试用例，包含 {len(selected_functions)} 个功能")
 
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
