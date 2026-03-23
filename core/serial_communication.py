@@ -72,8 +72,14 @@ class SerialCommunication:
         """接收循环"""
         while not self._stop_event.is_set():
             try:
-                if self.serial_port and self.serial_port.is_open:
-                    if self.serial_port.in_waiting > 0:
+                # 检查串口是否存在且打开
+                if not self.serial_port or not self.serial_port.is_open:
+                    time.sleep(0.1)
+                    continue
+                
+                # 检查是否有数据可读
+                if self.serial_port.in_waiting > 0:
+                    try:
                         data = self.serial_port.read(self.serial_port.in_waiting)
                         self._log(f"接收数据: {data.hex().upper()}")
                         with self._buffer_lock:
@@ -81,9 +87,15 @@ class SerialCommunication:
                             # 检查是否有完整的帧
                             if self._has_complete_frame():
                                 self._response_event.set()
+                    except PermissionError:
+                        # 处理权限错误，通常是因为串口被关闭
+                        self._log("接收线程: 串口权限错误，可能已被关闭", "WARNING")
+                        time.sleep(0.1)
                 time.sleep(0.001)
             except Exception as e:
-                self._log(f"接收线程异常: {str(e)}", "ERROR")
+                # 避免记录重复的权限错误
+                if not isinstance(e, PermissionError):
+                    self._log(f"接收线程异常: {str(e)}", "ERROR")
                 time.sleep(0.1)
     
     def _has_complete_frame(self):
