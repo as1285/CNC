@@ -1,9 +1,10 @@
 import tkinter as tk
-from tkinter import ttk, scrolledtext, messagebox
+from tkinter import ttk, scrolledtext, messagebox, filedialog
 import threading
 import time
 import sys
 import os
+import csv
 
 # 添加项目根目录到Python模块搜索路径
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -3448,6 +3449,9 @@ class MainWindow:
         
         # 创建自动用例标签页
         self.create_auto_case_tab()
+        
+        # 创建稳定性测试标签页
+        self.create_stability_test_tab()
 
     def create_auto_case_tab(self):
         """创建自动用例标签页"""
@@ -3645,6 +3649,339 @@ class MainWindow:
         self.auto_case_text.insert(tk.END, case_str)
         
         self.log(f"生成随机测试用例，包含 {len(selected_functions)} 个功能")
+    
+    def create_stability_test_tab(self):
+        """创建稳定性测试标签页"""
+        stability_tab = ttk.Frame(self.notebook)
+        self.notebook.add(stability_tab, text="稳定性测试")
+        
+        # 测试配置区域
+        config_frame = ttk.LabelFrame(stability_tab, text="测试配置")
+        config_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # 测试时间设置
+        time_frame = ttk.Frame(config_frame)
+        time_frame.pack(padx=10, pady=5, fill=tk.X)
+        ttk.Label(time_frame, text="测试时间（小时）:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_hours_var = tk.StringVar(value="24")
+        ttk.Entry(time_frame, textvariable=self.stability_test_hours_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(time_frame, text="小时").pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 测试命令设置
+        cmd_frame = ttk.Frame(config_frame)
+        cmd_frame.pack(padx=10, pady=5, fill=tk.X)
+        ttk.Label(cmd_frame, text="测试命令:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_cmd_var = tk.StringVar(value="$X")
+        ttk.Entry(cmd_frame, textvariable=self.stability_test_cmd_var, width=30).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 发送间隔设置
+        interval_frame = ttk.Frame(config_frame)
+        interval_frame.pack(padx=10, pady=5, fill=tk.X)
+        ttk.Label(interval_frame, text="发送间隔（秒）:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_interval_var = tk.StringVar(value="1")
+        ttk.Entry(interval_frame, textvariable=self.stability_test_interval_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(interval_frame, text="秒").pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 测试结果显示区域
+        result_frame = ttk.LabelFrame(stability_tab, text="测试结果")
+        result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 测试结果文本框
+        self.stability_test_text = tk.Text(result_frame, height=10, wrap=tk.WORD)
+        self.stability_test_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 统计数据显示区域
+        stats_frame = ttk.LabelFrame(stability_tab, text="统计数据")
+        stats_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # 统计数据网格
+        stats_grid = ttk.Frame(stats_frame)
+        stats_grid.pack(padx=10, pady=5, fill=tk.X)
+        
+        # 测试次数
+        ttk.Label(stats_grid, text="测试次数:").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_count_var = tk.StringVar(value="0")
+        ttk.Label(stats_grid, textvariable=self.stability_test_count_var).grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # 成功次数
+        ttk.Label(stats_grid, text="成功次数:").grid(row=0, column=2, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_success_var = tk.StringVar(value="0")
+        ttk.Label(stats_grid, textvariable=self.stability_test_success_var).grid(row=0, column=3, padx=10, pady=5, sticky=tk.W)
+        
+        # 成功率
+        ttk.Label(stats_grid, text="成功率:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_success_rate_var = tk.StringVar(value="0%")
+        ttk.Label(stats_grid, textvariable=self.stability_test_success_rate_var).grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # 平均响应时间
+        ttk.Label(stats_grid, text="平均响应时间:").grid(row=1, column=2, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_avg_time_var = tk.StringVar(value="0ms")
+        ttk.Label(stats_grid, textvariable=self.stability_test_avg_time_var).grid(row=1, column=3, padx=10, pady=5, sticky=tk.W)
+        
+        # 响应数据正确率
+        ttk.Label(stats_grid, text="响应数据正确率:").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_accuracy_var = tk.StringVar(value="0%")
+        ttk.Label(stats_grid, textvariable=self.stability_test_accuracy_var).grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # 操作按钮
+        button_frame = ttk.Frame(stability_tab)
+        button_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 测试状态
+        self.stability_test_running = False
+        self.stability_test_timer = None
+        self.stability_test_start_time = None
+        self.stability_test_results = []
+
+    def start_stability_test(self):
+        """开始稳定性测试"""
+        if self.stability_test_running:
+            messagebox.showinfo("提示", "测试已经在运行中")
+            return
+        
+        # 重置测试数据
+        self.stability_test_results = []
+        self.stability_test_count_var.set("0")
+        self.stability_test_success_var.set("0")
+        self.stability_test_success_rate_var.set("0%")
+        self.stability_test_avg_time_var.set("0ms")
+        self.stability_test_accuracy_var.set("0%")
+        self.stability_test_text.delete(1.0, tk.END)
+        
+        # 获取测试配置
+        try:
+            test_hours = int(self.stability_test_hours_var.get())
+            test_cmd = self.stability_test_cmd_var.get().strip()
+            test_interval = float(self.stability_test_interval_var.get())
+        except ValueError:
+            messagebox.showerror("错误", "测试配置参数无效")
+            return
+        
+        if not test_cmd:
+            messagebox.showerror("错误", "请输入测试命令")
+            return
+        
+        # 开始测试
+        self.stability_test_running = True
+        self.stability_test_start_time = time.time()
+        self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600
+        
+        # 记录日志
+        self.log(f"开始稳定性测试，持续 {test_hours} 小时，测试命令: {test_cmd}")
+        
+        # 开始测试循环
+        self.run_stability_test(test_cmd, test_interval)
+    
+    def run_stability_test(self, test_cmd, test_interval):
+        """运行稳定性测试"""
+        if not self.stability_test_running:
+            return
+        
+        # 检查测试是否超时
+        if time.time() > self.stability_test_end_time:
+            self.stop_stability_test()
+            return
+        
+        # 发送测试命令
+        start_time = time.time()
+        try:
+            # 构建协议帧
+            message_type = "队列消息"
+            payload = test_cmd
+            
+            # 确定消息ID
+            message_id = 0x01 if message_type == "队列消息" else 0x04
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            # 处理载荷
+            payload_bytes = payload.encode('utf-8')
+            payload_length = len(payload_bytes)
+            
+            # 构建帧内容
+            frame = bytearray(frame_header)
+            frame.extend(message_id.to_bytes(1, byteorder='big'))
+            # 使用当前消息序号
+            sequence = int(self.main_control_sequence_var.get(), 16)
+            frame.extend(sequence.to_bytes(1, byteorder='big'))
+            frame.extend(payload_length.to_bytes(1, byteorder='big'))
+            frame.extend(payload_bytes)
+            
+            # 计算CRC
+            from utils.crc_utils import calculate_crc
+            crc = calculate_crc(frame)
+            frame.extend(crc.to_bytes(2, byteorder='big'))
+            frame.extend(frame_tail)
+            
+            # 发送命令
+            if hasattr(self, 'serial_comm') and self.serial_comm and self.serial_comm.is_connected:
+                response, error = self.serial_comm.send_command(frame)
+                end_time = time.time()
+                response_time = (end_time - start_time) * 1000  # 转换为毫秒
+                
+                # 校验响应
+                success = error is None
+                accuracy = 100 if success else 0
+                
+                # 记录测试结果
+                self.stability_test_results.append({
+                    'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+                    'command': test_cmd,
+                    'success': success,
+                    'response_time': response_time,
+                    'accuracy': accuracy,
+                    'response': response
+                })
+                
+                # 更新统计数据
+                self.update_stability_test_stats()
+                
+                # 显示测试结果
+                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: {'成功' if success else '失败'} | 响应时间: {response_time:.2f}ms\n"
+                self.stability_test_text.insert(tk.END, result_str)
+                self.stability_test_text.see(tk.END)
+            else:
+                # 串口未连接
+                end_time = time.time()
+                response_time = (end_time - start_time) * 1000
+                
+                # 记录测试结果
+                self.stability_test_results.append({
+                    'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+                    'command': test_cmd,
+                    'success': False,
+                    'response_time': response_time,
+                    'accuracy': 0,
+                    'response': "串口未连接"
+                })
+                
+                # 更新统计数据
+                self.update_stability_test_stats()
+                
+                # 显示测试结果
+                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败（串口未连接） | 响应时间: {response_time:.2f}ms\n"
+                self.stability_test_text.insert(tk.END, result_str)
+                self.stability_test_text.see(tk.END)
+        except Exception as e:
+            end_time = time.time()
+            response_time = (end_time - start_time) * 1000
+            
+            # 记录测试结果
+            self.stability_test_results.append({
+                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'command': test_cmd,
+                'success': False,
+                'response_time': response_time,
+                'accuracy': 0,
+                'response': f"错误: {str(e)}"
+            })
+            
+            # 更新统计数据
+            self.update_stability_test_stats()
+            
+            # 显示测试结果
+            result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败（{str(e)}） | 响应时间: {response_time:.2f}ms\n"
+            self.stability_test_text.insert(tk.END, result_str)
+            self.stability_test_text.see(tk.END)
+        
+        # 安排下一次测试
+        self.stability_test_timer = self.after(int(test_interval * 1000), self.run_stability_test, test_cmd, test_interval)
+    
+    def stop_stability_test(self):
+        """停止稳定性测试"""
+        if not self.stability_test_running:
+            return
+        
+        # 取消定时器
+        if self.stability_test_timer:
+            self.after_cancel(self.stability_test_timer)
+            self.stability_test_timer = None
+        
+        # 停止测试
+        self.stability_test_running = False
+        
+        # 记录日志
+        test_duration = time.time() - self.stability_test_start_time
+        hours, remainder = divmod(test_duration, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        self.log(f"稳定性测试停止，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒")
+        
+        # 显示测试完成信息
+        completion_str = f"\n测试完成，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
+        self.stability_test_text.insert(tk.END, completion_str)
+        self.stability_test_text.see(tk.END)
+    
+    def update_stability_test_stats(self):
+        """更新稳定性测试统计数据"""
+        total_tests = len(self.stability_test_results)
+        if total_tests == 0:
+            return
+        
+        # 计算成功次数
+        success_count = sum(1 for result in self.stability_test_results if result['success'])
+        
+        # 计算成功率
+        success_rate = (success_count / total_tests) * 100
+        
+        # 计算平均响应时间
+        total_response_time = sum(result['response_time'] for result in self.stability_test_results)
+        avg_response_time = total_response_time / total_tests
+        
+        # 计算响应数据正确率
+        total_accuracy = sum(result['accuracy'] for result in self.stability_test_results)
+        avg_accuracy = total_accuracy / total_tests
+        
+        # 更新UI
+        self.stability_test_count_var.set(str(total_tests))
+        self.stability_test_success_var.set(str(success_count))
+        self.stability_test_success_rate_var.set(f"{success_rate:.2f}%")
+        self.stability_test_avg_time_var.set(f"{avg_response_time:.2f}ms")
+        self.stability_test_accuracy_var.set(f"{avg_accuracy:.2f}%")
+    
+    def export_stability_test(self):
+        """导出稳定性测试结果"""
+        if not self.stability_test_results:
+            messagebox.showinfo("提示", "没有测试结果可以导出")
+            return
+        
+        # 选择导出文件路径
+        file_path = filedialog.asksaveasfilename(
+            defaultextension=".csv",
+            filetypes=[("CSV文件", "*.csv"), ("所有文件", "*.*")],
+            title="导出测试结果"
+        )
+        
+        if not file_path:
+            return
+        
+        try:
+            # 写入CSV文件
+            with open(file_path, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                # 写入表头
+                writer.writerow(['时间', '命令', '是否成功', '响应时间(ms)', '正确率(%)', '响应'])
+                # 写入数据
+                for result in self.stability_test_results:
+                    writer.writerow([
+                        result['timestamp'],
+                        result['command'],
+                        '是' if result['success'] else '否',
+                        f"{result['response_time']:.2f}",
+                        f"{result['accuracy']:.2f}",
+                        str(result['response'])
+                    ])
+            
+            messagebox.showinfo("成功", f"测试结果已导出到: {file_path}")
+            self.log(f"稳定性测试结果已导出到: {file_path}")
+        except Exception as e:
+            messagebox.showerror("错误", f"导出失败: {str(e)}")
+            self.log(f"导出稳定性测试结果失败: {str(e)}")
 
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
