@@ -3527,6 +3527,7 @@ class MainWindow:
         
         # 生成测试用例指令（带有协议格式）
         case_commands = []
+        concatenated_frames = b''
         sequence = 0  # 初始序列号
         
         for i, (func_name, func_cmd) in enumerate(selected_functions):
@@ -3560,11 +3561,21 @@ class MainWindow:
             case_commands.append(hex_frame)
             case_commands.append("")
             
+            # 拼接帧
+            concatenated_frames += frame
+            
             # 序列号递增
             sequence = (sequence + 1) % 256
         
+        # 转换拼接的帧为十六进制字符串
+        concatenated_hex = ' '.join(f'{b:02X}' for b in concatenated_frames)
+        
         # 显示生成的用例指令
         case_str = "\n".join(case_commands)
+        case_str += "\n" + "="*50 + "\n"
+        case_str += "拼接的协议帧：\n"
+        case_str += concatenated_hex
+        
         self.auto_case_text.delete(1.0, tk.END)
         self.auto_case_text.insert(tk.END, case_str)
         
@@ -3581,6 +3592,7 @@ class MainWindow:
         
         # 生成测试用例指令（带有协议格式）
         case_commands = []
+        concatenated_frames = b''
         sequence = 0  # 初始序列号
         
         for i, (func_name, func_cmd) in enumerate(selected_functions):
@@ -3614,11 +3626,21 @@ class MainWindow:
             case_commands.append(hex_frame)
             case_commands.append("")
             
+            # 拼接帧
+            concatenated_frames += frame
+            
             # 序列号递增
             sequence = (sequence + 1) % 256
         
+        # 转换拼接的帧为十六进制字符串
+        concatenated_hex = ' '.join(f'{b:02X}' for b in concatenated_frames)
+        
         # 显示生成的用例指令
         case_str = "\n".join(case_commands)
+        case_str += "\n" + "="*50 + "\n"
+        case_str += "拼接的协议帧：\n"
+        case_str += concatenated_hex
+        
         self.auto_case_text.delete(1.0, tk.END)
         self.auto_case_text.insert(tk.END, case_str)
         
