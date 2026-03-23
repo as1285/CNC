@@ -3904,7 +3904,8 @@ class MainWindow:
                 response_time = (end_time - start_time) * 1000  # 转换为毫秒
                 
                 # 校验响应
-                success = error is None
+                # 只要有响应数据就是成功
+                success = error is None and response is not None
                 accuracy = 100 if success else 0
                 
                 # 记录测试结果
