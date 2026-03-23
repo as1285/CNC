@@ -3730,10 +3730,21 @@ class MainWindow:
         # 测试时间设置
         time_frame = ttk.Frame(config_frame)
         time_frame.pack(padx=10, pady=5, fill=tk.X)
-        ttk.Label(time_frame, text="测试时间（小时）:").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(time_frame, text="测试时间:").pack(side=tk.LEFT, padx=5, pady=5)
         self.stability_test_hours_var = tk.StringVar(value="24")
-        ttk.Entry(time_frame, textvariable=self.stability_test_hours_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Entry(time_frame, textvariable=self.stability_test_hours_var, width=5).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(time_frame, text="小时").pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_minutes_var = tk.StringVar(value="0")
+        ttk.Entry(time_frame, textvariable=self.stability_test_minutes_var, width=5).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(time_frame, text="分钟").pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 测试次数设置
+        count_frame = ttk.Frame(config_frame)
+        count_frame.pack(padx=10, pady=5, fill=tk.X)
+        ttk.Label(count_frame, text="测试次数:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.stability_test_max_count_var = tk.StringVar(value="0")
+        ttk.Entry(count_frame, textvariable=self.stability_test_max_count_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(count_frame, text="（0表示无限次）").pack(side=tk.LEFT, padx=5, pady=5)
         
         # 测试命令设置
         cmd_frame = ttk.Frame(config_frame)
@@ -3825,6 +3836,8 @@ class MainWindow:
         # 获取测试配置
         try:
             test_hours = int(self.stability_test_hours_var.get())
+            test_minutes = int(self.stability_test_minutes_var.get())
+            test_max_count = int(self.stability_test_max_count_var.get())
             test_cmds = self.stability_test_cmd_text.get(1.0, tk.END).strip().split('\n')
             # 过滤空命令
             test_cmds = [cmd.strip() for cmd in test_cmds if cmd.strip()]
@@ -3840,10 +3853,11 @@ class MainWindow:
         # 开始测试
         self.stability_test_running = True
         self.stability_test_start_time = time.time()
-        self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600
+        self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600 + test_minutes * 60
+        self.stability_test_max_count = test_max_count
         
         # 记录日志
-        self.log(f"开始稳定性测试，持续 {test_hours} 小时，测试命令: {', '.join(test_cmds)}")
+        self.log(f"开始稳定性测试，持续 {test_hours} 小时 {test_minutes} 分钟，测试命令: {', '.join(test_cmds)}")
         
         # 开始测试循环
         self.current_cmd_index = 0
@@ -3857,6 +3871,12 @@ class MainWindow:
         
         # 检查测试是否超时
         if time.time() > self.stability_test_end_time:
+            self.stop_stability_test()
+            return
+        
+        # 检查测试次数是否达到上限
+        current_count = len(self.stability_test_results)
+        if self.stability_test_max_count > 0 and current_count >= self.stability_test_max_count:
             self.stop_stability_test()
             return
         
@@ -3899,7 +3919,8 @@ class MainWindow:
             # 发送命令
             if hasattr(self, 'serial_comm') and self.serial_comm and self.serial_comm.is_connected:
                 # 将bytearray转换为bytes类型，避免被send_command方法重新构建帧
-                response, error = self.serial_comm.send_command(bytes(frame))
+                frame_bytes = bytes(frame)
+                response, error = self.serial_comm.send_command(frame_bytes)
                 end_time = time.time()
                 response_time = (end_time - start_time) * 1000  # 转换为毫秒
                 
@@ -3908,6 +3929,13 @@ class MainWindow:
                 success = error is None and response is not None
                 accuracy = 100 if success else 0
                 
+                # 格式化发送和响应数据
+                send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
+                if isinstance(response, bytes):
+                    response_data = ' '.join(f'{b:02X}' for b in response)
+                else:
+                    response_data = str(response)
+                
                 # 记录测试结果
                 self.stability_test_results.append({
                     'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -3915,20 +3943,37 @@ class MainWindow:
                     'success': success,
                     'response_time': response_time,
                     'accuracy': accuracy,
-                    'response': response
+                    'response': response,
+                    'send_data': send_data,
+                    'response_data': response_data,
+                    'error': error
                 })
                 
                 # 更新统计数据
                 self.update_stability_test_stats()
                 
                 # 显示测试结果
-                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: {'成功' if success else '失败'} | 响应时间: {response_time:.2f}ms\n"
+                if success:
+                    result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | 响应时间: {response_time:.2f}ms\n"
+                    result_str += f"发送数据: {send_data}\n"
+                    result_str += f"响应数据: {response_data}\n"
+                else:
+                    result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
+                    result_str += f"发送数据: {send_data}\n"
+                    result_str += f"响应数据: {response_data}\n"
+                    result_str += f"失败原因: {error if error else '无响应'}\n"
                 self.stability_test_text.insert(tk.END, result_str)
                 self.stability_test_text.see(tk.END)
             else:
                 # 串口未连接
                 end_time = time.time()
                 response_time = (end_time - start_time) * 1000
+                
+                # 格式化发送数据
+                frame_bytes = bytes(frame)
+                send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
+                response_data = "无"
+                error = "串口未连接"
                 
                 # 记录测试结果
                 self.stability_test_results.append({
@@ -3937,19 +3982,34 @@ class MainWindow:
                     'success': False,
                     'response_time': response_time,
                     'accuracy': 0,
-                    'response': "串口未连接"
+                    'response': "串口未连接",
+                    'send_data': send_data,
+                    'response_data': response_data,
+                    'error': error
                 })
                 
                 # 更新统计数据
                 self.update_stability_test_stats()
                 
                 # 显示测试结果
-                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败（串口未连接） | 响应时间: {response_time:.2f}ms\n"
+                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
+                result_str += f"发送数据: {send_data}\n"
+                result_str += f"响应数据: {response_data}\n"
+                result_str += f"失败原因: {error}\n"
                 self.stability_test_text.insert(tk.END, result_str)
                 self.stability_test_text.see(tk.END)
+                
+                # 串口未连接时自动停止测试
+                self.stop_stability_test()
         except Exception as e:
             end_time = time.time()
             response_time = (end_time - start_time) * 1000
+            
+            # 格式化发送数据
+            frame_bytes = bytes(frame)
+            send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
+            response_data = "无"
+            error = str(e)
             
             # 记录测试结果
             self.stability_test_results.append({
@@ -3958,14 +4018,20 @@ class MainWindow:
                 'success': False,
                 'response_time': response_time,
                 'accuracy': 0,
-                'response': f"错误: {str(e)}"
+                'response': f"错误: {error}",
+                'send_data': send_data,
+                'response_data': response_data,
+                'error': error
             })
             
             # 更新统计数据
             self.update_stability_test_stats()
             
             # 显示测试结果
-            result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败（{str(e)}） | 响应时间: {response_time:.2f}ms\n"
+            result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
+            result_str += f"发送数据: {send_data}\n"
+            result_str += f"响应数据: {response_data}\n"
+            result_str += f"失败原因: {error}\n"
             self.stability_test_text.insert(tk.END, result_str)
             self.stability_test_text.see(tk.END)
         
@@ -3973,7 +4039,7 @@ class MainWindow:
         self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
         
         # 安排下一次测试
-        self.stability_test_timer = self.after(int(test_interval * 1000), self.run_stability_test, test_interval)
+        self.stability_test_timer = self.root.after(int(test_interval * 1000), self.run_stability_test, test_interval)
     
     def stop_stability_test(self):
         """停止稳定性测试"""
@@ -3982,7 +4048,7 @@ class MainWindow:
         
         # 取消定时器
         if self.stability_test_timer:
-            self.after_cancel(self.stability_test_timer)
+            self.root.after_cancel(self.stability_test_timer)
             self.stability_test_timer = None
         
         # 停止测试
