@@ -3898,7 +3898,8 @@ class MainWindow:
             
             # 发送命令
             if hasattr(self, 'serial_comm') and self.serial_comm and self.serial_comm.is_connected:
-                response, error = self.serial_comm.send_command(frame)
+                # 将bytearray转换为bytes类型，避免被send_command方法重新构建帧
+                response, error = self.serial_comm.send_command(bytes(frame))
                 end_time = time.time()
                 response_time = (end_time - start_time) * 1000  # 转换为毫秒
                 
