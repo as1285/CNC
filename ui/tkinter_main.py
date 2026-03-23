@@ -3176,6 +3176,34 @@ class MainWindow:
         self.ascii_to_hex_result_var = tk.StringVar()
         ascii_to_hex_result_entry = ttk.Entry(hex_ascii_frame, textvariable=self.ascii_to_hex_result_var, width=50, state='readonly')
         ascii_to_hex_result_entry.grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # MOCK功能
+        mock_frame = ttk.LabelFrame(scrollable_frame, text="MOCK功能")
+        mock_frame.pack(padx=10, pady=10, fill=tk.X)
+        
+        # MOCK模式开关
+        self.mock_enabled_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(mock_frame, text="开启MOCK模式", variable=self.mock_enabled_var).grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        
+        # 模拟响应数据配置
+        ttk.Label(mock_frame, text="模拟响应数据:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        self.mock_response_var = tk.StringVar(value="FE FE 03 00 01 03 77 7F FA")
+        mock_response_entry = ttk.Entry(mock_frame, textvariable=self.mock_response_var, width=50)
+        mock_response_entry.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # 模拟发送和接收
+        ttk.Label(mock_frame, text="发送数据:").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
+        self.mock_send_var = tk.StringVar()
+        mock_send_entry = ttk.Entry(mock_frame, textvariable=self.mock_send_var, width=50)
+        mock_send_entry.grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        ttk.Button(mock_frame, text="模拟发送", command=self.mock_send).grid(row=2, column=2, padx=5, pady=5, sticky=tk.W)
+        
+        # MOCK结果显示
+        ttk.Label(mock_frame, text="MOCK结果:").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
+        self.mock_result_text = tk.Text(mock_frame, height=5, width=50, wrap=tk.WORD)
+        self.mock_result_text.grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
+        self.mock_result_text.config(state=tk.DISABLED)
     
     def init_database(self):
         """初始化数据库"""
@@ -3437,6 +3465,46 @@ class MainWindow:
         except Exception as e:
             self.ascii_to_hex_result_var.set(f"转换失败: {str(e)}")
             self.log(f"ASCII转16进制失败: {str(e)}")
+    
+    def mock_send(self):
+        """模拟发送数据"""
+        if not self.mock_enabled_var.get():
+            messagebox.showinfo("提示", "请先开启MOCK模式")
+            return
+        
+        # 获取发送数据
+        send_data = self.mock_send_var.get().strip()
+        if not send_data:
+            messagebox.showinfo("提示", "请输入发送数据")
+            return
+        
+        # 获取模拟响应数据
+        response_data = self.mock_response_var.get().strip()
+        if not response_data:
+            messagebox.showinfo("提示", "请配置模拟响应数据")
+            return
+        
+        # 显示结果
+        self.mock_result_text.config(state=tk.NORMAL)
+        self.mock_result_text.delete(1.0, tk.END)
+        
+        # 显示发送数据
+        timestamp = time.strftime('%H:%M:%S')
+        self.mock_result_text.insert(tk.END, f"[{timestamp}] 发送: {send_data}\n")
+        
+        # 模拟接收数据（延迟一下，模拟真实情况）
+        import threading
+        def simulate_response():
+            time.sleep(0.1)  # 模拟响应延迟
+            timestamp = time.strftime('%H:%M:%S')
+            self.mock_result_text.insert(tk.END, f"[{timestamp}] 接收: {response_data}\n")
+            self.mock_result_text.see(tk.END)
+            self.mock_result_text.config(state=tk.DISABLED)
+        
+        threading.Thread(target=simulate_response).start()
+        
+        # 记录日志
+        self.log(f"MOCK模式: 发送={send_data}, 接收={response_data}")
 
     def init_test_modules(self):
         """初始化测试模块"""
