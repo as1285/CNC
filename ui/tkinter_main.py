@@ -3731,10 +3731,10 @@ class MainWindow:
         time_frame = ttk.Frame(config_frame)
         time_frame.pack(padx=10, pady=5, fill=tk.X)
         ttk.Label(time_frame, text="测试时间:").pack(side=tk.LEFT, padx=5, pady=5)
-        self.stability_test_hours_var = tk.StringVar(value="24")
+        self.stability_test_hours_var = tk.StringVar(value="0")
         ttk.Entry(time_frame, textvariable=self.stability_test_hours_var, width=5).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(time_frame, text="小时").pack(side=tk.LEFT, padx=5, pady=5)
-        self.stability_test_minutes_var = tk.StringVar(value="0")
+        self.stability_test_minutes_var = tk.StringVar(value="1")
         ttk.Entry(time_frame, textvariable=self.stability_test_minutes_var, width=5).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(time_frame, text="分钟").pack(side=tk.LEFT, padx=5, pady=5)
         
@@ -3833,6 +3833,9 @@ class MainWindow:
         self.stability_test_accuracy_var.set("0%")
         self.stability_test_text.delete(1.0, tk.END)
         
+        # 初始化稳定性测试专用序列号
+        self.stability_test_sequence = 0
+        
         # 获取测试配置
         try:
             test_hours = int(self.stability_test_hours_var.get())
@@ -3904,8 +3907,8 @@ class MainWindow:
             # 构建帧内容
             frame = bytearray(frame_header)
             frame.extend(message_id.to_bytes(1, byteorder='big'))
-            # 使用当前消息序号
-            sequence = int(self.main_control_sequence_var.get(), 16)
+            # 使用稳定性测试专用序列号
+            sequence = self.stability_test_sequence
             frame.extend(sequence.to_bytes(1, byteorder='big'))
             frame.extend(payload_length.to_bytes(1, byteorder='big'))
             frame.extend(payload_bytes)
@@ -3920,21 +3923,21 @@ class MainWindow:
             if hasattr(self, 'serial_comm') and self.serial_comm and self.serial_comm.is_connected:
                 # 将bytearray转换为bytes类型，避免被send_command方法重新构建帧
                 frame_bytes = bytes(frame)
-                response, error = self.serial_comm.send_command(frame_bytes)
+                success_flag, response_data = self.serial_comm.send_command(frame_bytes)
                 end_time = time.time()
                 response_time = (end_time - start_time) * 1000  # 转换为毫秒
                 
                 # 校验响应
                 # 只要有响应数据就是成功
-                success = error is None and response is not None
+                success = success_flag and response_data is not None
                 accuracy = 100 if success else 0
                 
                 # 格式化发送和响应数据
                 send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
-                if isinstance(response, bytes):
-                    response_data = ' '.join(f'{b:02X}' for b in response)
+                if isinstance(response_data, bytes):
+                    response_hex = ' '.join(f'{b:02X}' for b in response_data)
                 else:
-                    response_data = str(response)
+                    response_hex = str(response_data)
                 
                 # 记录测试结果
                 self.stability_test_results.append({
@@ -3943,10 +3946,10 @@ class MainWindow:
                     'success': success,
                     'response_time': response_time,
                     'accuracy': accuracy,
-                    'response': response,
+                    'response': response_data,
                     'send_data': send_data,
-                    'response_data': response_data,
-                    'error': error
+                    'response_data': response_hex,
+                    'error': None if success_flag else response_data
                 })
                 
                 # 更新统计数据
@@ -3956,14 +3959,17 @@ class MainWindow:
                 if success:
                     result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | 响应时间: {response_time:.2f}ms\n"
                     result_str += f"发送数据: {send_data}\n"
-                    result_str += f"响应数据: {response_data}\n"
+                    result_str += f"响应数据: {response_hex}\n"
                 else:
                     result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
                     result_str += f"发送数据: {send_data}\n"
-                    result_str += f"响应数据: {response_data}\n"
-                    result_str += f"失败原因: {error if error else '无响应'}\n"
+                    result_str += f"响应数据: {response_hex}\n"
+                    result_str += f"失败原因: {response_data if not success_flag else '无响应'}\n"
                 self.stability_test_text.insert(tk.END, result_str)
                 self.stability_test_text.see(tk.END)
+                
+                # 序列号自增，0-FF循环
+                self.stability_test_sequence = (self.stability_test_sequence + 1) % 256
             else:
                 # 串口未连接
                 end_time = time.time()
@@ -4034,6 +4040,9 @@ class MainWindow:
             result_str += f"失败原因: {error}\n"
             self.stability_test_text.insert(tk.END, result_str)
             self.stability_test_text.see(tk.END)
+            
+            # 序列号自增，0-FF循环
+            self.stability_test_sequence = (self.stability_test_sequence + 1) % 256
         
         # 更新命令索引，循环执行
         self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
