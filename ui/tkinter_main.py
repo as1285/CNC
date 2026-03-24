@@ -4048,7 +4048,10 @@ class MainWindow:
         self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
         
         # 安排下一次测试
-        self.stability_test_timer = self.root.after(int(test_interval * 1000), self.run_stability_test, test_interval)
+        # 确保最小间隔时间为100毫秒，避免界面卡死
+        min_interval = 0.1  # 100毫秒
+        actual_interval = max(test_interval, min_interval)
+        self.stability_test_timer = self.root.after(int(actual_interval * 1000), self.run_stability_test, actual_interval)
     
     def stop_stability_test(self):
         """停止稳定性测试"""
