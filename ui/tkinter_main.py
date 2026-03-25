@@ -7,6 +7,7 @@ import os
 import csv
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from utils.crc_utils import calculate_crc
 
 # 添加项目根目录到Python模块搜索路径
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -243,6 +244,10 @@ class MainWindow:
         
         # 校验序列号按钮
         ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=5)
+        
+        # 解锁和急停按钮
+        ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="急停", command=self.emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
         
         # 测试结果
         result_frame = ttk.LabelFrame(scrollable_frame, text="测试结果")
@@ -910,17 +915,23 @@ class MainWindow:
                         if filtered_logs:
                             # 使用after方法在主线程更新UI
                             def update_ui(logs):
-                                self.log_text.config(state=tk.NORMAL)
-                                # 批量插入日志
-                                for log_message, level in logs:
-                                    # 根据日志级别使用不同的标签
-                                    self.log_text.insert(tk.END, log_message, level)
-                                # 限制日志文本框长度
-                                line_count = int(float(self.log_text.index('end-1c')))
-                                if line_count > self.log_max_length:
-                                    self.log_text.delete("1.0", f"{line_count - self.log_max_length + 50}.0")
-                                self.log_text.see(tk.END)
-                                self.log_text.config(state=tk.DISABLED)
+                                # 添加安全检查，确保log_text组件仍然存在
+                                if hasattr(self, 'log_text') and self.log_text.winfo_exists():
+                                    try:
+                                        self.log_text.config(state=tk.NORMAL)
+                                        # 批量插入日志
+                                        for log_message, level in logs:
+                                            # 根据日志级别使用不同的标签
+                                            self.log_text.insert(tk.END, log_message, level)
+                                        # 限制日志文本框长度
+                                        line_count = int(float(self.log_text.index('end-1c')))
+                                        if line_count > self.log_max_length:
+                                            self.log_text.delete("1.0", f"{line_count - self.log_max_length + 50}.0")
+                                        self.log_text.see(tk.END)
+                                        self.log_text.config(state=tk.DISABLED)
+                                    except Exception as e:
+                                        # 忽略UI更新错误，避免线程崩溃
+                                        pass
                             
                             self.root.after(0, update_ui, filtered_logs)
                     
@@ -936,13 +947,23 @@ class MainWindow:
     
     def clear_log(self):
         """清空日志"""
-        self.log_text.config(state=tk.NORMAL)
-        self.log_text.delete(1.0, tk.END)
-        self.log_text.config(state=tk.DISABLED)
-        self.original_log_content = []
+        # 添加安全检查，确保log_text组件仍然存在
+        if hasattr(self, 'log_text') and self.log_text.winfo_exists():
+            try:
+                self.log_text.config(state=tk.NORMAL)
+                self.log_text.delete(1.0, tk.END)
+                self.log_text.config(state=tk.DISABLED)
+                self.original_log_content = []
+            except Exception as e:
+                # 忽略UI更新错误，避免线程崩溃
+                pass
     
     def _filter_logs(self):
         """通用日志过滤方法"""
+        # 添加安全检查，确保相关组件仍然存在
+        if not (hasattr(self, 'search_var') and hasattr(self, 'filter_var') and hasattr(self, 'log_level_var') and hasattr(self, 'log_text') and self.log_text.winfo_exists()):
+            return
+        
         search_text = self.search_var.get().lower()
         filter_type = self.filter_var.get()
         log_level = self.log_level_var.get()
@@ -972,19 +993,31 @@ class MainWindow:
     
     def _update_log_display(self, filtered_logs):
         """更新日志显示"""
-        # 清空日志显示
-        self.log_text.config(state=tk.NORMAL)
-        self.log_text.delete(1.0, tk.END)
+        # 添加安全检查，确保log_text组件仍然存在
+        if not (hasattr(self, 'log_text') and self.log_text.winfo_exists()):
+            return 0
         
-        # 批量插入过滤后的日志
-        for log_message, level in filtered_logs:
-            self.log_text.insert(tk.END, log_message, level)
-        
-        self.log_text.config(state=tk.DISABLED)
-        return len(filtered_logs)
+        try:
+            # 清空日志显示
+            self.log_text.config(state=tk.NORMAL)
+            self.log_text.delete(1.0, tk.END)
+            
+            # 批量插入过滤后的日志
+            for log_message, level in filtered_logs:
+                self.log_text.insert(tk.END, log_message, level)
+            
+            self.log_text.config(state=tk.DISABLED)
+            return len(filtered_logs)
+        except Exception as e:
+            # 忽略UI更新错误，避免线程崩溃
+            return 0
     
     def search_log(self):
         """搜索日志"""
+        # 添加安全检查，确保相关组件仍然存在
+        if not (hasattr(self, 'search_var') and hasattr(self, 'log_text') and self.log_text.winfo_exists()):
+            return
+        
         search_text = self.search_var.get().lower()
         if not search_text:
             messagebox.showinfo("提示", "请输入搜索内容")
@@ -1902,7 +1935,15 @@ class MainWindow:
                     self.main_control_result_text.insert(tk.END, "串口未连接，跳过发送\n")
             
             # 所有指令处理完成后，更新序列号输入框（使用十六进制格式）
-            if current_seq is not None and processed_frames:
+            # 只有在没有因为序列号错误而更新序列号的情况下才更新
+            # 检查当前序列号输入框的值是否与current_seq不同，如果不同，说明已经被更新过了
+            current_seq_str = self.main_control_sequence_var.get()
+            try:
+                current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
+            except ValueError:
+                current_seq_input = 0
+            
+            if current_seq is not None and processed_frames and current_seq_input == current_seq:
                 self.main_control_sequence_var.set(f"{current_seq:X}")
                 self.main_control_result_text.insert(tk.END, f"\n更新序列号为: 0x{current_seq:02X}\n")
             
@@ -2030,6 +2071,144 @@ class MainWindow:
         except Exception as e:
             self.log(f"校验序列号失败: {str(e)}")
             messagebox.showerror("错误", f"校验序列号失败: {str(e)}")
+    
+    def unlock_machine(self):
+        """发送解锁指令"""
+        try:
+            # 检查串口是否连接
+            if not self.serial_comm.is_connected():
+                messagebox.showerror("错误", "串口未连接")
+                return
+            
+            # 清空测试结果文本框
+            self.main_control_result_text.delete(1.0, tk.END)
+            
+            # 解锁指令
+            unlock_cmd = "$X"
+            
+            # 生成协议指令
+            message_type = 1  # 队列消息
+            try:
+                current_seq = int(self.main_control_sequence_var.get(), 16)
+            except ValueError:
+                current_seq = 0
+            
+            # 构建帧
+            payload = unlock_cmd.encode('utf-8')
+            frame = bytearray()
+            frame.extend(b'\xFE\xFE')  # 帧头
+            frame.append(message_type)
+            frame.append(current_seq)
+            frame.append(len(payload))  # 载荷长度
+            frame.extend(payload)
+            
+            # 计算CRC
+            crc = calculate_crc(bytes(frame))
+            frame.append((crc >> 8) & 0xFF)
+            frame.append(crc & 0xFF)
+            frame.append(0xFA)  # 帧尾
+            
+            # 显示发送的指令
+            frame_hex = ' '.join(f'{b:02X}' for b in frame)
+            self.main_control_result_text.insert(tk.END, f"发送解锁指令: {unlock_cmd}\n")
+            self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
+            
+            # 发送命令
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            if response:
+                # 显示原始响应数据
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                
+                # 解析响应
+                self._parse_frame(response, "响应数据")
+                
+                # 更新序列号
+                current_seq = (current_seq + 1) % 256
+                self.main_control_sequence_var.set(f"{current_seq:X}")
+                
+                # 记录日志
+                self.log(f"发送解锁指令成功")
+            else:
+                # 显示失败结果
+                self.main_control_result_text.insert(tk.END, f"未收到响应\n")
+                
+                # 记录日志
+                self.log("发送解锁指令失败，未收到响应")
+        except Exception as e:
+            self.log(f"发送解锁指令失败: {str(e)}")
+            messagebox.showerror("错误", f"发送解锁指令失败: {str(e)}")
+    
+    def emergency_stop(self):
+        """发送急停指令"""
+        try:
+            # 检查串口是否连接
+            if not self.serial_comm.is_connected():
+                messagebox.showerror("错误", "串口未连接")
+                return
+            
+            # 清空测试结果文本框
+            self.main_control_result_text.delete(1.0, tk.END)
+            
+            # 急停指令
+            emergency_cmd = "!"
+            
+            # 生成协议指令
+            message_type = 1  # 队列消息
+            try:
+                current_seq = int(self.main_control_sequence_var.get(), 16)
+            except ValueError:
+                current_seq = 0
+            
+            # 构建帧
+            payload = emergency_cmd.encode('utf-8')
+            frame = bytearray()
+            frame.extend(b'\xFE\xFE')  # 帧头
+            frame.append(message_type)
+            frame.append(current_seq)
+            frame.append(len(payload))  # 载荷长度
+            frame.extend(payload)
+            
+            # 计算CRC
+            crc = calculate_crc(bytes(frame))
+            frame.append((crc >> 8) & 0xFF)
+            frame.append(crc & 0xFF)
+            frame.append(0xFA)  # 帧尾
+            
+            # 显示发送的指令
+            frame_hex = ' '.join(f'{b:02X}' for b in frame)
+            self.main_control_result_text.insert(tk.END, f"发送急停指令: {emergency_cmd}\n")
+            self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
+            
+            # 发送命令
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            if response:
+                # 显示原始响应数据
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                
+                # 解析响应
+                self._parse_frame(response, "响应数据")
+                
+                # 更新序列号
+                current_seq = (current_seq + 1) % 256
+                self.main_control_sequence_var.set(f"{current_seq:X}")
+                
+                # 记录日志
+                self.log(f"发送急停指令成功")
+            else:
+                # 显示失败结果
+                self.main_control_result_text.insert(tk.END, f"未收到响应\n")
+                
+                # 记录日志
+                self.log("发送急停指令失败，未收到响应")
+        except Exception as e:
+            self.log(f"发送急停指令失败: {str(e)}")
+            messagebox.showerror("错误", f"发送急停指令失败: {str(e)}")
     
     def check_input_crc(self):
         """校验输入指令的CRC值"""
@@ -2648,6 +2827,18 @@ class MainWindow:
                     if payload_content:
                         self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
                     self.log(f"协议解析: 帧 {frame_count} - CRC验证: {'通过' if crc_valid else '失败'}")
+                    
+                    # 处理序列号错误：当收到消息序号错误（0x03）时，使用响应中的序列号作为正确的序列号
+                    if message_id == 0x03 and payload_length > 0:
+                        error_code_value = payload[0]
+                        if error_code_value == 0x03:  # 消息序号错误
+                            # 响应中的序列号字段包含正确的序列号
+                            correct_sequence = sequence
+                            self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
+                            # 更新序列号输入框（使用十六进制格式）
+                            self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                            # 添加到UI更新
+                            ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
                     
                     # 收集载荷
                     if payload_length > 0:
@@ -3693,6 +3884,16 @@ class MainWindow:
         self.stability_test_accuracy_var = tk.StringVar(value="0%")
         ttk.Label(stats_grid, textvariable=self.stability_test_accuracy_var).grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
         
+        # 最长响应时间指令
+        ttk.Label(stats_grid, text="最长响应时间指令:").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_max_time_cmd_var = tk.StringVar(value="无")
+        ttk.Label(stats_grid, textvariable=self.stability_test_max_time_cmd_var).grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
+        
+        # 最长响应时间
+        ttk.Label(stats_grid, text="最长响应时间:").grid(row=3, column=2, padx=10, pady=5, sticky=tk.W)
+        self.stability_test_max_time_value_var = tk.StringVar(value="0ms")
+        ttk.Label(stats_grid, textvariable=self.stability_test_max_time_value_var).grid(row=3, column=3, padx=10, pady=5, sticky=tk.W)
+        
         # 操作按钮
         button_frame = ttk.Frame(stability_tab)
         button_frame.pack(padx=10, pady=10, fill=tk.X)
@@ -3721,6 +3922,8 @@ class MainWindow:
         self.stability_test_success_rate_var.set("0%")
         self.stability_test_avg_time_var.set("0ms")
         self.stability_test_accuracy_var.set("0%")
+        self.stability_test_max_time_cmd_var.set("无")
+        self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.delete(1.0, tk.END)
         
         # 先执行校验序列号功能，获取正确的序列号
@@ -3999,6 +4202,10 @@ class MainWindow:
     def generate_stability_test_charts(self):
         """生成稳定性测试结果图表"""
         try:
+            # 配置matplotlib使用中文字体
+            plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']  # 用来正常显示中文标签
+            plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
+            
             # 创建图表窗口
             chart_window = tk.Toplevel(self.root)
             chart_window.title("稳定性测试结果图表")
@@ -4063,8 +4270,20 @@ class MainWindow:
                 else:
                     command_counts[cmd] = 1
             
-            cmd_names = list(command_counts.keys())
-            cmd_counts = list(command_counts.values())
+            # 处理命令名称，确保特殊字符不会导致解析错误
+            cmd_names = []
+            cmd_counts = []
+            for cmd, count in command_counts.items():
+                # 清理命令字符串，确保它可以被正确显示
+                try:
+                    # 对命令字符串进行安全处理
+                    safe_cmd = str(cmd)[:20]  # 限制长度
+                    cmd_names.append(safe_cmd)
+                    cmd_counts.append(count)
+                except Exception:
+                    # 如果处理失败，使用占位符
+                    cmd_names.append("未知命令")
+                    cmd_counts.append(count)
             
             fig3, ax3 = plt.subplots(figsize=(10, 4))
             ax3.bar(range(len(cmd_names)), cmd_counts, color='g')
@@ -4105,6 +4324,31 @@ class MainWindow:
         # 计算响应数据正确率
         total_accuracy = sum(result['accuracy'] for result in self.stability_test_results)
         avg_accuracy = total_accuracy / total_tests
+        
+        # 按指令统计响应时间
+        command_response_times = {}
+        command_counts = {}
+        
+        for result in self.stability_test_results:
+            cmd = result['command']
+            if cmd not in command_response_times:
+                command_response_times[cmd] = 0
+                command_counts[cmd] = 0
+            command_response_times[cmd] += result['response_time']
+            command_counts[cmd] += 1
+        
+        # 计算每个指令的平均响应时间
+        command_avg_times = {}
+        for cmd, total_time in command_response_times.items():
+            command_avg_times[cmd] = total_time / command_counts[cmd]
+        
+        # 找出响应时间最长的指令
+        if command_avg_times:
+            max_time_cmd = max(command_avg_times, key=command_avg_times.get)
+            max_time_value = command_avg_times[max_time_cmd]
+            # 更新UI显示最长响应时间的指令
+            self.stability_test_max_time_cmd_var.set(max_time_cmd)
+            self.stability_test_max_time_value_var.set(f"{max_time_value:.2f}ms")
         
         # 更新UI
         self.stability_test_count_var.set(str(total_tests))
