@@ -2083,35 +2083,17 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 解锁指令
+            # 固定的解锁指令
             unlock_cmd = "$X"
+            fixed_command = "FE FE 01 00 02 24 58 28 2F FA"
             
-            # 生成协议指令
-            message_type = 1  # 队列消息
-            try:
-                current_seq = int(self.main_control_sequence_var.get(), 16)
-            except ValueError:
-                current_seq = 0
-            
-            # 构建帧
-            payload = unlock_cmd.encode('utf-8')
-            frame = bytearray()
-            frame.extend(b'\xFE\xFE')  # 帧头
-            frame.append(message_type)
-            frame.append(current_seq)
-            frame.append(len(payload))  # 载荷长度
-            frame.extend(payload)
-            
-            # 计算CRC
-            crc = calculate_crc(bytes(frame))
-            frame.append((crc >> 8) & 0xFF)
-            frame.append(crc & 0xFF)
-            frame.append(0xFA)  # 帧尾
+            # 解析十六进制指令
+            hex_bytes = fixed_command.split()
+            frame = bytes([int(b, 16) for b in hex_bytes])
             
             # 显示发送的指令
-            frame_hex = ' '.join(f'{b:02X}' for b in frame)
             self.main_control_result_text.insert(tk.END, f"发送解锁指令: {unlock_cmd}\n")
-            self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
+            self.main_control_result_text.insert(tk.END, f"帧数据: {fixed_command}\n")
             
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
@@ -2124,10 +2106,6 @@ class MainWindow:
                 
                 # 解析响应
                 self._parse_frame(response, "响应数据")
-                
-                # 更新序列号
-                current_seq = (current_seq + 1) % 256
-                self.main_control_sequence_var.set(f"{current_seq:X}")
                 
                 # 记录日志
                 self.log(f"发送解锁指令成功")
