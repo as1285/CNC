@@ -5,6 +5,8 @@ import time
 import sys
 import os
 import csv
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 # 添加项目根目录到Python模块搜索路径
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -3989,6 +3991,100 @@ class MainWindow:
         completion_str = f"\n测试完成，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
         self.stability_test_text.insert(tk.END, completion_str)
         self.stability_test_text.see(tk.END)
+        
+        # 生成测试结果图表
+        if self.stability_test_results:
+            self.generate_stability_test_charts()
+    
+    def generate_stability_test_charts(self):
+        """生成稳定性测试结果图表"""
+        try:
+            # 创建图表窗口
+            chart_window = tk.Toplevel(self.root)
+            chart_window.title("稳定性测试结果图表")
+            chart_window.geometry("1200x800")
+            
+            # 提取测试数据
+            timestamps = []
+            response_times = []
+            success_status = []
+            commands = []
+            
+            for result in self.stability_test_results:
+                timestamps.append(result['timestamp'])
+                response_times.append(result['response_time'])
+                success_status.append(1 if result['success'] else 0)
+                commands.append(result['command'])
+            
+            # 创建主框架
+            main_frame = ttk.Frame(chart_window)
+            main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            
+            # 1. 响应时间趋势图
+            response_time_frame = ttk.LabelFrame(main_frame, text="响应时间趋势")
+            response_time_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+            
+            fig1, ax1 = plt.subplots(figsize=(10, 4))
+            ax1.plot(range(len(response_times)), response_times, marker='o', markersize=2, linestyle='-', color='b')
+            ax1.set_xlabel('测试次数')
+            ax1.set_ylabel('响应时间 (ms)')
+            ax1.set_title('响应时间趋势')
+            ax1.grid(True, alpha=0.3)
+            
+            canvas1 = FigureCanvasTkAgg(fig1, master=response_time_frame)
+            canvas1.draw()
+            canvas1.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            
+            # 2. 成功率饼图
+            success_rate_frame = ttk.LabelFrame(main_frame, text="测试结果分布")
+            success_rate_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+            
+            success_count = sum(success_status)
+            failure_count = len(success_status) - success_count
+            
+            fig2, ax2 = plt.subplots(figsize=(6, 6))
+            ax2.pie([success_count, failure_count], labels=['成功', '失败'], autopct='%1.1f%%', startangle=90)
+            ax2.axis('equal')  # 保证饼图是正圆形
+            ax2.set_title('测试结果分布')
+            
+            canvas2 = FigureCanvasTkAgg(fig2, master=success_rate_frame)
+            canvas2.draw()
+            canvas2.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            
+            # 3. 命令执行频率柱状图
+            command_frame = ttk.LabelFrame(main_frame, text="命令执行频率")
+            command_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+            
+            # 统计命令执行次数
+            command_counts = {}
+            for cmd in commands:
+                if cmd in command_counts:
+                    command_counts[cmd] += 1
+                else:
+                    command_counts[cmd] = 1
+            
+            cmd_names = list(command_counts.keys())
+            cmd_counts = list(command_counts.values())
+            
+            fig3, ax3 = plt.subplots(figsize=(10, 4))
+            ax3.bar(range(len(cmd_names)), cmd_counts, color='g')
+            ax3.set_xlabel('命令')
+            ax3.set_ylabel('执行次数')
+            ax3.set_title('命令执行频率')
+            ax3.set_xticks(range(len(cmd_names)))
+            ax3.set_xticklabels(cmd_names, rotation=45, ha='right')
+            ax3.grid(True, alpha=0.3, axis='y')
+            
+            canvas3 = FigureCanvasTkAgg(fig3, master=command_frame)
+            canvas3.draw()
+            canvas3.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            
+            # 调整布局
+            plt.tight_layout()
+            
+        except Exception as e:
+            self.log(f"生成图表失败: {str(e)}")
+            messagebox.showerror("错误", f"生成图表失败: {str(e)}")
     
     def update_stability_test_stats(self):
         """更新稳定性测试统计数据"""
