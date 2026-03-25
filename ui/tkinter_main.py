@@ -4412,49 +4412,29 @@ class MainWindow:
                 self.log(f"发送指令失败: 串口未连接 - {command}")
                 return
             
-            # 发送指令
-            if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                # 清空串口缓冲区
-                if self.serial_comm.serial_port.in_waiting > 0:
-                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                # 发送指令
-                self.serial_comm.serial_port.write(frame)
-                
-                # 记录日志
-                hex_frame = ' '.join(f'{b:02X}' for b in frame)
-                self.log(f"发送外设指令: {command} -> {hex_frame}")
-                
-                # 等待并读取响应
-                import time
-                response = bytearray()
-                start_time = time.time()
-                while time.time() - start_time < 2.0:
-                    if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                        if self.serial_comm.serial_port.in_waiting > 0:
-                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                            response.extend(data)
-                            # 检查是否完整的帧
-                            if b'\xFE\xFE' in response and b'\xFA' in response:
-                                break
-                    time.sleep(0.05)  # 减少睡眠间隔，提高响应速度
-                
-                if response:
-                    # 转换为bytes
-                    response = bytes(response)
-                    # 计算一次十六进制字符串
-                    hex_response = ' '.join(f'{b:02X}' for b in response)
-                    # 显示原始响应数据
-                    if hasattr(self, 'peripheral_test_module') and hasattr(self.peripheral_test_module, 'result_text'):
-                        self.peripheral_test_module.result_text.delete(1.0, tk.END)
-                        self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
-                        # 解析响应帧
-                        self.peripheral_test_module._parse_frame(response, "外设响应数据")
-                    else:
-                        # 回退到主控测试模块的解析
-                        self._parse_frame(response, "外设响应数据")
-                    self.log(f"接收外设响应: {hex_response}")
+            # 记录日志
+            hex_frame = ' '.join(f'{b:02X}' for b in frame)
+            self.log(f"发送外设指令: {command} -> {hex_frame}")
+            
+            # 使用SerialCommunication的send_command方法发送指令
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            if response:
+                # 计算一次十六进制字符串
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                # 显示原始响应数据
+                if hasattr(self, 'peripheral_test_module') and hasattr(self.peripheral_test_module, 'result_text'):
+                    self.peripheral_test_module.result_text.delete(1.0, tk.END)
+                    self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
+                    # 解析响应帧
+                    self.peripheral_test_module._parse_frame(response, "外设响应数据")
                 else:
-                    self.log(f"未收到外设响应: {command}")
+                    # 回退到主控测试模块的解析
+                    self._parse_frame(response, "外设响应数据")
+                self.log(f"接收外设响应: {hex_response}")
+            else:
+                self.log(f"未收到外设响应: {command}")
         except Exception as e:
             self.log(f"发送外设指令失败: {str(e)} - {command}")
 
