@@ -4473,6 +4473,9 @@ class MainWindow:
                 # 显示原始响应数据
                 if hasattr(self, 'peripheral_test_module') and hasattr(self.peripheral_test_module, 'result_text'):
                     self.peripheral_test_module.result_text.delete(1.0, tk.END)
+                    # 显示发送的原始帧
+                    self.peripheral_test_module.result_text.insert(tk.END, f"发送的原始帧 (十六进制):\n{hex_frame}\n\n")
+                    # 显示原始响应数据
                     self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
                     # 解析响应帧
                     self.peripheral_test_module._parse_frame(response, "外设响应数据")
@@ -4482,6 +4485,10 @@ class MainWindow:
                 self.log(f"接收外设响应: {hex_response}")
             else:
                 self.log(f"未收到外设响应: {command}")
+            
+            # 更新序列号，与主控测试一致
+            sequence = (sequence + 1) % 256
+            self.main_control_sequence_var.set(f"{sequence:X}")
         except Exception as e:
             self.log(f"发送外设指令失败: {str(e)} - {command}")
 
