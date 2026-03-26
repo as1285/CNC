@@ -296,27 +296,29 @@ class SerialCommunication:
         """接收响应"""
         try:
             start_time = time.time()
+            response_data = bytearray()
             
             while time.time() - start_time < SERIAL_TIMEOUT:
                 # 等待响应事件
                 if self._response_event.wait(timeout=0.01):
-                    # 直接返回完整的缓冲区内容
+                    # 收集缓冲区内容
                     with self._buffer_lock:
-                        response = bytes(self._response_buffer)
+                        response_data.extend(self._response_buffer)
                         # 清空缓冲区
                         self._response_buffer.clear()
                         # 清除响应事件
                         self._response_event.clear()
-                        return response
+                        # 等待一小段时间，确保所有响应都能被接收
+                        time.sleep(0.1)  # 等待100ms，让后续数据有时间到达
                 
-            # 超时，返回当前缓冲区内容
+            # 检查是否还有剩余数据
             with self._buffer_lock:
-                response = bytes(self._response_buffer)
-                # 清空缓冲区
-                self._response_buffer.clear()
-                # 清除响应事件
+                if self._response_buffer:
+                    response_data.extend(self._response_buffer)
+                    self._response_buffer.clear()
                 self._response_event.clear()
-                return response
+            
+            return bytes(response_data)
         except Exception as e:
             return f"接收失败: {str(e)}"
     

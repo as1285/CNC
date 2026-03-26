@@ -3570,6 +3570,10 @@ class MainWindow:
         self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self.send_command, self.log)
         self.peripheral_test_module.create_peripheral_tab()
         
+        # 创建OTA升级标签页
+        from ui.modules.ota_upgrade import OTAUpgradeModule
+        self.ota_upgrade_module = OTAUpgradeModule(self, self.notebook, self.serial_comm, self.log)
+        
         # 创建效率标签页（放在外设测试后面）
         self.create_tool_tab()
         
