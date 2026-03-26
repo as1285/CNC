@@ -245,9 +245,9 @@ class MainWindow:
         # 校验序列号按钮
         ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=5)
         
-        # 解锁和急停按钮
+        # 解锁和回零按钮
         ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="急停", command=self.emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
         
         # 测试结果
         result_frame = ttk.LabelFrame(scrollable_frame, text="测试结果")
@@ -2119,8 +2119,8 @@ class MainWindow:
             self.log(f"发送解锁指令失败: {str(e)}")
             messagebox.showerror("错误", f"发送解锁指令失败: {str(e)}")
     
-    def emergency_stop(self):
-        """发送急停指令"""
+    def home_machine(self):
+        """发送回零指令"""
         try:
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
@@ -2130,8 +2130,8 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 急停指令
-            emergency_cmd = "!"
+            # 回零指令
+            home_cmd = "$H"
             
             # 生成协议指令
             message_type = 1  # 队列消息
@@ -2141,7 +2141,7 @@ class MainWindow:
                 current_seq = 0
             
             # 构建帧
-            payload = emergency_cmd.encode('utf-8')
+            payload = home_cmd.encode('utf-8')
             frame = bytearray()
             frame.extend(b'\xFE\xFE')  # 帧头
             frame.append(message_type)
@@ -2157,7 +2157,7 @@ class MainWindow:
             
             # 显示发送的指令
             frame_hex = ' '.join(f'{b:02X}' for b in frame)
-            self.main_control_result_text.insert(tk.END, f"发送急停指令: {emergency_cmd}\n")
+            self.main_control_result_text.insert(tk.END, f"发送回零指令: {home_cmd}\n")
             self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
             
             # 发送命令
@@ -2177,16 +2177,16 @@ class MainWindow:
                 self.main_control_sequence_var.set(f"{current_seq:X}")
                 
                 # 记录日志
-                self.log(f"发送急停指令成功")
+                self.log(f"发送回零指令成功")
             else:
                 # 显示失败结果
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
                 
                 # 记录日志
-                self.log("发送急停指令失败，未收到响应")
+                self.log("发送回零指令失败，未收到响应")
         except Exception as e:
-            self.log(f"发送急停指令失败: {str(e)}")
-            messagebox.showerror("错误", f"发送急停指令失败: {str(e)}")
+            self.log(f"发送回零指令失败: {str(e)}")
+            messagebox.showerror("错误", f"发送回零指令失败: {str(e)}")
     
     def check_input_crc(self):
         """校验输入指令的CRC值"""
