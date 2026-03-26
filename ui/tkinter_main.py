@@ -3878,6 +3878,7 @@ class MainWindow:
         
         ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         
@@ -3886,6 +3887,52 @@ class MainWindow:
         self.stability_test_timer = None
         self.stability_test_start_time = None
         self.stability_test_results = []
+
+    def stability_test_unlock(self):
+        """在稳定性测试页面发送解锁指令"""
+        try:
+            # 检查串口是否连接
+            if not self.serial_comm.is_connected():
+                messagebox.showerror("错误", "串口未连接")
+                return
+            
+            # 固定的解锁指令
+            unlock_cmd = "$X"
+            fixed_command = "FE FE 01 00 02 24 58 28 2F FA"
+            
+            # 解析十六进制指令
+            hex_bytes = fixed_command.split()
+            frame = bytes([int(b, 16) for b in hex_bytes])
+            
+            # 记录日志
+            self.log(f"发送解锁指令: {unlock_cmd} -> {fixed_command}")
+            
+            # 显示解锁操作
+            self.stability_test_text.insert(tk.END, f"正在发送解锁指令...\n")
+            self.stability_test_text.see(tk.END)
+            self.root.update_idletasks()
+            
+            # 发送命令
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            if response:
+                # 计算一次十六进制字符串
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                # 显示响应
+                self.stability_test_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                self.stability_test_text.see(tk.END)
+                # 记录日志
+                self.log(f"解锁指令发送成功，收到响应: {hex_response}")
+            else:
+                # 显示失败结果
+                self.stability_test_text.insert(tk.END, f"未收到响应\n")
+                self.stability_test_text.see(tk.END)
+                # 记录日志
+                self.log("发送解锁指令失败，未收到响应")
+        except Exception as e:
+            self.log(f"发送解锁指令失败: {str(e)}")
+            messagebox.showerror("错误", f"发送解锁指令失败: {str(e)}")
 
     def start_stability_test(self):
         """开始稳定性测试"""
