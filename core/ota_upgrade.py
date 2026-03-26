@@ -68,7 +68,8 @@ class OTAUpgrade:
             # 序列号自增，0-255循环
             self.sequence = (self.sequence + 1) % 256
             
-            success, response_info = self.serial_comm.send_command(frame)
+            # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
+            success, response_info = self.serial_comm.send_command(bytes(frame))
             if success:
                 response = response_info.get('raw', b'')
                 # 解析响应
@@ -106,7 +107,8 @@ class OTAUpgrade:
             # 序列号自增，0-255循环
             self.sequence = (self.sequence + 1) % 256
             
-            success, response_info = self.serial_comm.send_command(frame)
+            # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
+            success, response_info = self.serial_comm.send_command(bytes(frame))
             if success:
                 response = response_info.get('raw', b'')
                 # 解析响应
@@ -145,12 +147,17 @@ class OTAUpgrade:
         try:
             # 打开文件
             with open(file_path, 'rb') as f:
-                # 初始化ModemSocket
+                # 初始化Ymodem
                 def getc(size, timeout=10):
                     return self.serial_comm.serial_port.read(size) if self.serial_comm.serial_port else b''
                 
                 def putc(data, timeout=10):
                     return self.serial_comm.serial_port.write(data) if self.serial_comm.serial_port else 0
+                
+                from ymodem.Socket import ModemSocket, ProtocolType
+                
+                # 初始化ModemSocket
+                modem = ModemSocket(getc, putc, protocol_type=ProtocolType.YMODEM)
                 
                 # 等待设备发送C
                 self._log("等待设备发送C...")
@@ -171,51 +178,19 @@ class OTAUpgrade:
                 
                 self._log(f"开始传输文件: {file_name}, 大小: {file_size}字节")
                 
-                # 模拟Ymodem传输过程
-                # 实际项目中需要使用正确的Ymodem库实现
-                # 这里我们使用简化的实现
-                total_sent = 0
-                packet_size = 1024
-                packet_num = 1
-                
-                while total_sent < file_size:
-                    # 读取数据包
-                    chunk = f.read(packet_size)
-                    if not chunk:
-                        break
-                    
-                    # 计算进度
-                    total_sent += len(chunk)
-                    progress = int((total_sent / file_size) * 100)
-                    self.transfer_progress = progress
+                # 使用ymodem库发送文件
+                def progress_callback(progress, filename, bytes_sent, bytes_total):
+                    percent = int((bytes_sent / bytes_total) * 100)
+                    self.transfer_progress = percent
                     if self.transfer_callback:
-                        self.transfer_callback(progress)
-                    self._log(f"传输进度: {progress}%")
-                    
-                    # 模拟发送数据包
-                    # 实际项目中需要使用正确的Ymodem协议格式
-                    putc(b'SOH' + bytes([packet_num]) + bytes([255 - packet_num]) + chunk.ljust(packet_size, b'\x1a'))
-                    # 等待ACK
-                    ack = getc(1, 1)
-                    if ack != b'\x06':  # ACK
-                        self._log("传输失败: 未收到ACK")
-                        return False, "传输失败: 未收到ACK"
-                    
-                    packet_num = (packet_num % 255) + 1
-                    time.sleep(0.01)  # 模拟传输延迟
+                        self.transfer_callback(percent)
+                    self._log(f"传输进度: {percent}%")
                 
-                # 发送EOT
-                putc(b'\x04')  # EOT
-                nak = getc(1, 1)
-                if nak != b'\x15':  # NAK
-                    self._log("传输失败: 未收到NAK")
-                    return False, "传输失败: 未收到NAK"
+                success = modem.send([file_path], callback=progress_callback)
                 
-                putc(b'\x04')  # 再次发送EOT
-                ack = getc(1, 1)
-                if ack != b'\x06':  # ACK
-                    self._log("传输失败: 未收到ACK")
-                    return False, "传输失败: 未收到ACK"
+                if not success:
+                    self._log("Ymodem传输失败")
+                    return False, "Ymodem传输失败"
                 
                 self._log("文件传输成功")
                 

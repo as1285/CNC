@@ -215,7 +215,6 @@ class OTAUpgradeModule:
     def update_progress(self, progress):
         """更新传输进度"""
         self.progress_var.set(progress)
-        self.parent.update_idletasks()
     
     def detect_mode(self):
         """自动检测模式"""
