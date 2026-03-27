@@ -68,10 +68,19 @@ class OTAUpgrade:
             # 记录发送的序列号
             sent_sequence = self.sequence
             
+            # 转换为十六进制字符串，用于日志显示
+            frame_hex = ' '.join(f'{b:02X}' for b in frame)
+            self._log(f"发送APP指令: {command}")
+            self._log(f"发送数据: {frame_hex}")
+            
             # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
             success, response_info = self.serial_comm.send_command(bytes(frame))
             if success:
                 response = response_info.get('raw', b'')
+                # 转换响应为十六进制字符串，用于日志显示
+                response_hex = ' '.join(f'{b:02X}' for b in response)
+                self._log(f"接收数据: {response_hex}")
+                
                 # 解析响应
                 response_str = response.decode('utf-8', errors='ignore')
                 
@@ -104,6 +113,7 @@ class OTAUpgrade:
                     self.set_mode("Bootloader")
                     self._log("进入Bootloader模式")
                 
+                self._log(f"指令响应: {response_str}")
                 return True, response_str
             return False, "发送失败"
         except Exception as e:
@@ -131,10 +141,19 @@ class OTAUpgrade:
             # 记录发送的序列号
             sent_sequence = self.sequence
             
+            # 转换为十六进制字符串，用于日志显示
+            frame_hex = ' '.join(f'{b:02X}' for b in frame)
+            self._log(f"发送Bootloader指令: 0x{command:02X}")
+            self._log(f"发送数据: {frame_hex}")
+            
             # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
             success, response_info = self.serial_comm.send_command(bytes(frame))
             if success:
                 response = response_info.get('raw', b'')
+                # 转换响应为十六进制字符串，用于日志显示
+                response_hex = ' '.join(f'{b:02X}' for b in response)
+                self._log(f"接收数据: {response_hex}")
+                
                 # 解析响应
                 response_str = response.decode('utf-8', errors='ignore')
                 
@@ -179,6 +198,7 @@ class OTAUpgrade:
                         self.set_mode("Bootloader")
                         self._log("自动切换到Bootloader模式")
                 
+                self._log(f"指令响应: {response_str}")
                 return True, response_str
             return False, "发送失败"
         except Exception as e:
@@ -226,13 +246,37 @@ class OTAUpgrade:
                 
                 self._log(f"开始传输文件: {file_name}, 大小: {file_size}字节")
                 
+                # 用于跟踪是否已经完成传输
+                transfer_completed = False
+                
                 # 使用ymodem库发送文件
                 def progress_callback(progress, filename, bytes_sent, bytes_total):
-                    percent = int((bytes_sent / bytes_total) * 100)
+                    nonlocal transfer_completed
+                    
+                    # 记录原始参数值，便于调试
+                    self._log(f"进度回调参数: progress={progress}, filename={filename}, bytes_sent={bytes_sent}, bytes_total={bytes_total}")
+                    
+                    # 如果已经完成传输，不再更新进度
+                    if transfer_completed:
+                        return
+                    
+                    # 按照用户要求的方式计算进度: progress = bytes_total / bytes_sent * 100%
+                    if bytes_sent > 0:
+                        percent = int((bytes_total / bytes_sent) * 100)
+                        # 确保百分比在0-100之间
+                        percent = min(100, max(0, percent))
+                    else:
+                        percent = 0
+                    
+                    # 更新进度
                     self.transfer_progress = percent
                     if self.transfer_callback:
                         self.transfer_callback(percent)
                     self._log(f"传输进度: {percent}%")
+                    
+                    # 当进度达到100%时，标记传输完成
+                    if percent >= 100:
+                        transfer_completed = True
                 
                 success = modem.send([file_path], callback=progress_callback)
                 
@@ -248,7 +292,14 @@ class OTAUpgrade:
                 while time.time() - start_time < 60:  # 60秒超时
                     data = getc(1024, 1)
                     if data:
+                        # 转换为十六进制字符串，用于日志显示
+                        data_hex = ' '.join(f'{b:02X}' for b in data)
+                        self._log(f"接收升级结果数据: {data_hex}")
+                        
                         response_str += data.decode('utf-8', errors='ignore')
+                        self._log(f"解析升级结果: {response_str}")
+                        
+                        # 检查是否是升级结果消息
                         if "[UPDATE_SUCCESS]" in response_str:
                             self._log("升级成功")
                             self.set_mode("Bootloader")
@@ -257,6 +308,7 @@ class OTAUpgrade:
                             self._log("升级失败")
                             self.set_mode("Bootloader")
                             return False, "升级失败"
+                        # 忽略序列号校验相关的响应，继续等待升级结果
                 self._log("升级超时")
                 return False, "升级超时"
         except Exception as e:

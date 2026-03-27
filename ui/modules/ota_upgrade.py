@@ -12,9 +12,27 @@ class OTAUpgradeModule:
         self.serial_comm = serial_comm
         self.log_callback = log_callback
         self.ota_upgrade = OTAUpgrade(serial_comm)
-        self.ota_upgrade.set_log_callback(self.log_callback)
+        self.ota_upgrade.set_log_callback(self.log)
         self.db_manager = DatabaseManager()
         self.create_ota_tab()
+    
+    def log(self, message, level="INFO"):
+        """记录日志到OTA升级标签页的日志显示区域"""
+        # 调用主窗口的log_callback，确保日志也显示在主日志中
+        if self.log_callback:
+            self.log_callback(message, level)
+        
+        # 同时更新OTA升级标签页的日志显示区域
+        if hasattr(self, 'log_text'):
+            # 格式化日志消息
+            timestamp = time.strftime('%Y-%m-%d %H:%M:%S')
+            log_message = f"[{timestamp}] [{level}] {message}\n"
+            
+            # 添加到日志文本框
+            self.log_text.insert(tk.END, log_message)
+            
+            # 自动滚动到最后
+            self.log_text.see(tk.END)
     
     def create_ota_tab(self):
         """创建OTA升级标签页"""
@@ -207,7 +225,9 @@ class OTAUpgradeModule:
             messagebox.showinfo("成功", "Ymodem传输成功")
         else:
             self.log_callback(f"Ymodem传输失败: {message}", "ERROR")
-            messagebox.showerror("错误", f"Ymodem传输失败: {message}")
+            # 去掉升级超时的弹框
+            if "升级超时" not in message:
+                messagebox.showerror("错误", f"Ymodem传输失败: {message}")
         
         self.start_transfer_btn.config(state=tk.NORMAL)
         self.progress_var.set(0)

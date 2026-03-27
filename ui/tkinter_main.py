@@ -2813,8 +2813,10 @@ class MainWindow:
                             # 响应中的序列号字段包含正确的序列号
                             correct_sequence = sequence
                             self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
-                            # 更新序列号输入框（使用十六进制格式）
-                            self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                            # 在主线程中更新序列号输入框（使用十六进制格式）
+                            def update_sequence():
+                                self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                            self.root.after(0, update_sequence)
                             # 添加到UI更新
                             ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
                     
