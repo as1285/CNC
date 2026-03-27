@@ -425,18 +425,35 @@ class SerialCommunication:
         
         response_info["frames"] = frame_info
         
-        # 提取第一个有效响应的错误码
+        # 提取有效响应的错误码和序列号
         if frame_info:
-            first_frame = frame_info[0]
-            if "error_code" in first_frame:
-                response_info["error_code"] = first_frame["error_code"]
-                response_info["error_message"] = first_frame.get("error_message", "未知错误")
+            # 寻找与预期消息类型匹配的响应帧
+            matched_frame = None
+            for frame in frame_info:
+                # 检查是否是对队列消息的响应（0x02 或 0x03）
+                if frame.get("message_id") in [0x02, 0x03, 0x05]:
+                    matched_frame = frame
+                    break
+            
+            # 如果没有找到匹配的帧，使用第一个帧
+            if not matched_frame:
+                matched_frame = frame_info[0]
+            
+            if "error_code" in matched_frame:
+                response_info["error_code"] = matched_frame["error_code"]
+                response_info["error_message"] = matched_frame.get("error_message", "未知错误")
             else:
                 response_info["error_code"] = None
                 response_info["error_message"] = "无错误码"
+            
+            # 添加序列号信息
+            response_info["sequence"] = matched_frame.get("sequence", 0)
+            response_info["sequence_valid"] = matched_frame.get("sequence_valid", False)
         else:
             response_info["error_code"] = None
             response_info["error_message"] = "无响应帧"
+            response_info["sequence"] = 0
+            response_info["sequence_valid"] = False
         
         return response_info
     

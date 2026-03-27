@@ -65,8 +65,8 @@ class OTAUpgrade:
             frame.append(crc & 0xFF)
             frame.append(0xFA)  # 帧尾
             
-            # 序列号自增，0-255循环
-            self.sequence = (self.sequence + 1) % 256
+            # 记录发送的序列号
+            sent_sequence = self.sequence
             
             # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
             success, response_info = self.serial_comm.send_command(bytes(frame))
@@ -74,6 +74,30 @@ class OTAUpgrade:
                 response = response_info.get('raw', b'')
                 # 解析响应
                 response_str = response.decode('utf-8', errors='ignore')
+                
+                # 检查响应中的序列号是否与发送的序列号匹配
+                if 'sequence' in response_info:
+                    response_sequence = response_info['sequence']
+                    error_code = response_info.get('error_code', 0)
+                    
+                    # 检查是否是消息序号错误
+                    if error_code == 0x03:  # 消息序号错误
+                        self._log(f"消息序号错误，调整序列号为: {response_sequence}")
+                        # 调整序列号为设备期望的值
+                        self.sequence = response_sequence
+                        # 重新发送指令
+                        return self.send_app_command(command)
+                    elif response_sequence == sent_sequence:
+                        self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
+                        # 序列号自增，0-255循环
+                        self.sequence = (self.sequence + 1) % 256
+                    else:
+                        self._log(f"序列号校验失败: 发送={sent_sequence}, 接收={response_sequence}")
+                        # 调整序列号为设备返回的值
+                        self.sequence = response_sequence
+                else:
+                    # 序列号自增，0-255循环
+                    self.sequence = (self.sequence + 1) % 256
                 
                 # 检查是否进入Bootloader
                 if "[ENTER_OTA_MODE]" in response_str:
@@ -104,8 +128,8 @@ class OTAUpgrade:
             frame.append(crc & 0xFF)
             frame.append(0xFA)  # 帧尾
             
-            # 序列号自增，0-255循环
-            self.sequence = (self.sequence + 1) % 256
+            # 记录发送的序列号
+            sent_sequence = self.sequence
             
             # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
             success, response_info = self.serial_comm.send_command(bytes(frame))
@@ -113,6 +137,30 @@ class OTAUpgrade:
                 response = response_info.get('raw', b'')
                 # 解析响应
                 response_str = response.decode('utf-8', errors='ignore')
+                
+                # 检查响应中的序列号是否与发送的序列号匹配
+                if 'sequence' in response_info:
+                    response_sequence = response_info['sequence']
+                    error_code = response_info.get('error_code', 0)
+                    
+                    # 检查是否是消息序号错误
+                    if error_code == 0x03:  # 消息序号错误
+                        self._log(f"消息序号错误，调整序列号为: {response_sequence}")
+                        # 调整序列号为设备期望的值
+                        self.sequence = response_sequence
+                        # 重新发送指令
+                        return self.send_bootloader_command(command)
+                    elif response_sequence == sent_sequence:
+                        self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
+                        # 序列号自增，0-255循环
+                        self.sequence = (self.sequence + 1) % 256
+                    else:
+                        self._log(f"序列号校验失败: 发送={sent_sequence}, 接收={response_sequence}")
+                        # 调整序列号为设备返回的值
+                        self.sequence = response_sequence
+                else:
+                    # 序列号自增，0-255循环
+                    self.sequence = (self.sequence + 1) % 256
                 
                 # 检查响应
                 if "[BEGIN_UPDATE]" in response_str:
