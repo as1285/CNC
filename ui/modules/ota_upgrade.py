@@ -11,6 +11,8 @@ class OTAUpgradeModule:
         self.notebook = notebook
         self.serial_comm = serial_comm
         self.log_callback = log_callback
+        # 设置SerialCommunication的log_callback，确保外设日志显示在OTA模块中
+        self.serial_comm.set_log_callback(self.log)
         self.ota_upgrade = OTAUpgrade(serial_comm)
         self.ota_upgrade.set_log_callback(self.log)
         self.db_manager = DatabaseManager()
@@ -69,25 +71,53 @@ class OTAUpgradeModule:
         ttk.Button(bootloader_frame, text="0xFF 停止升级", command=lambda: self.send_bootloader_command(0xFF)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, text="0xEE 退出Bootloader", command=lambda: self.send_bootloader_command(0xEE)).pack(side=tk.LEFT, padx=5, pady=5)
         
+        # 开发板进入升级模式指令
+        dev_boot_frame = ttk.LabelFrame(command_frame, text="开发板进入升级模式指令")
+        dev_boot_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        ttk.Button(dev_boot_frame, text="刀库进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, text="右龙门接口板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, text="主轴末端板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, text="第四轴进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, text="电动虎钳进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, text="副控制器进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 开发板BOOT-READY指令
+        dev_boot_ready_frame = ttk.LabelFrame(command_frame, text="开发板BOOT-READY指令")
+        dev_boot_ready_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        ttk.Button(dev_boot_ready_frame, text="刀库BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x01\x0A\x1A\x07\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_ready_frame, text="右龙门接口板BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x02\x0B\x2B\x43\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_ready_frame, text="主轴末端板BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x03\x0C\x3C\xBD\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_ready_frame, text="第四轴BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x04\x0D\x4D\xC8\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_ready_frame, text="电动虎钳BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x05\x0E\x5E\x35\x95\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_ready_frame, text="副控制器BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x06\xAB\xAD\x20\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
+        
         # 3. Ymodem升级区
         ymodem_frame = ttk.LabelFrame(main_frame, text="Ymodem升级")
         ymodem_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # 选择bin文件
-        ttk.Label(ymodem_frame, text="固件文件:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(ymodem_frame, text="固件文件A:", width=10).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.bin_path_var = tk.StringVar()
-        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var, width=50).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var, width=40).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         ttk.Button(ymodem_frame, text="浏览", command=self.select_bin_file).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        
+        # 选择bin文件B
+        ttk.Label(ymodem_frame, text="固件文件B:", width=10).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        self.bin_path_var_b = tk.StringVar()
+        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var_b, width=40).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(ymodem_frame, text="浏览", command=lambda: self.select_bin_file(bin_type="b")).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 开始传输按钮
         self.start_transfer_btn = ttk.Button(ymodem_frame, text="开始传输", command=self.start_ymodem_transfer)
-        self.start_transfer_btn.grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        self.start_transfer_btn.grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
         
         # 传输进度条
-        ttk.Label(ymodem_frame, text="传输进度:").grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(ymodem_frame, text="传输进度:").grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
         self.progress_var = tk.DoubleVar()
         self.progress_bar = ttk.Progressbar(ymodem_frame, variable=self.progress_var, maximum=100, length=300)
-        self.progress_bar.grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
+        self.progress_bar.grid(row=2, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 4. 日志显示区
         log_frame = ttk.LabelFrame(main_frame, text="日志显示")
@@ -147,14 +177,17 @@ class OTAUpgradeModule:
     
 
     
-    def select_bin_file(self):
+    def select_bin_file(self, bin_type="a"):
         """选择bin文件"""
         file_path = filedialog.askopenfilename(
             title="选择固件文件",
-            filetypes=[("BIN文件", "*.bin"), ("所有文件", "*.*")]
+            filetypes=[("BIN files", "*.bin"), ("All files", "*")]
         )
         if file_path:
-            self.bin_path_var.set(file_path)
+            if bin_type == "a":
+                self.bin_path_var.set(file_path)
+            else:
+                self.bin_path_var_b.set(file_path)
             self.save_config()
     
     def send_app_command(self, command):
@@ -194,6 +227,72 @@ class OTAUpgradeModule:
             self.mode_var.set(f"当前模式: {self.ota_upgrade.get_current_mode()}")
         else:
             self.log_callback(f"发送指令失败: {response}", "ERROR")
+    
+    def send_dev_boot_command(self, command, dev_name):
+        """发送开发板进入升级模式指令"""
+        if not self.serial_comm.is_connected():
+            messagebox.showerror("错误", "串口未连接")
+            return
+        
+        threading.Thread(target=self._send_dev_boot_command, args=(command, dev_name)).start()
+    
+    def _send_dev_boot_command(self, command, dev_name):
+        """发送开发板进入升级模式指令的线程函数"""
+        try:
+            # 直接发送原始指令
+            self.log(f"发送{dev_name}进入升级模式指令: {command.hex()}")
+            self.serial_comm.serial_port.write(command)
+            self.serial_comm.serial_port.flush()
+            
+            # 接收响应
+            response = self.serial_comm._receive_response()
+            if response:
+                self.log(f"收到响应: {response.hex()}")
+            else:
+                self.log("未收到响应")
+            
+            # 等待设备进入Ymodem模式
+            time.sleep(1)
+            # 检查是否收到Ymodem模式的特征响应（如"CCC"）
+            ymodem_response = self.serial_comm._receive_response()
+            if ymodem_response:
+                self.log(f"收到Ymodem响应: {ymodem_response.hex()}")
+                # 如果收到了Ymodem模式的特征响应，更新模式
+                if b'C' in ymodem_response or b'ccc' in ymodem_response.lower():
+                    self.ota_upgrade.set_mode("Ymodem")
+                    self.mode_var.set(f"当前模式: Ymodem")
+                    self.log("模式切换到Ymodem")
+            
+            self.log(f"{dev_name}进入升级模式指令发送成功")
+        except Exception as e:
+            self.log(f"发送{dev_name}进入升级模式指令失败: {str(e)}", "ERROR")
+    
+    def send_dev_boot_ready_command(self, command, dev_name):
+        """发送开发板BOOT-READY指令"""
+        if not self.serial_comm.is_connected():
+            messagebox.showerror("错误", "串口未连接")
+            return
+        
+        threading.Thread(target=self._send_dev_boot_ready_command, args=(command, dev_name)).start()
+    
+    def _send_dev_boot_ready_command(self, command, dev_name):
+        """发送开发板BOOT-READY指令的线程函数"""
+        try:
+            # 直接发送原始指令
+            self.log(f"发送{dev_name}BOOT-READY指令: {command.hex()}")
+            self.serial_comm.serial_port.write(command)
+            self.serial_comm.serial_port.flush()
+            
+            # 接收响应
+            response = self.serial_comm._receive_response()
+            if response:
+                self.log(f"收到响应: {response.hex()}")
+            else:
+                self.log("未收到响应")
+            
+            self.log(f"{dev_name}BOOT-READY指令发送成功")
+        except Exception as e:
+            self.log(f"发送{dev_name}BOOT-READY指令失败: {str(e)}", "ERROR")
     
     def start_ymodem_transfer(self):
         """开始Ymodem传输"""
@@ -299,7 +398,7 @@ class OTAUpgradeModule:
             elif test_item == "12. 断电升级回滚":
                 self._test_power_off_rollback()
             elif test_item == "13. AB区反复升级":
-                self._test_ab_repeated_upgrade()
+                self._test_ab_area_repeated_upgrade()
             elif test_item == "14. 升级后功能正常":
                 self._test_post_upgrade_function()
             elif test_item == "15. 掉电数据保存":
@@ -539,30 +638,114 @@ class OTAUpgradeModule:
     
     def _test_ab_area_repeated_upgrade(self):
         """测试AB区反复升级"""
-        bin_path = self.bin_path_var.get()
-        if not bin_path:
-            self.log_callback("请选择固件文件", "ERROR")
+        bin_path_a = self.bin_path_var.get()
+        bin_path_b = self.bin_path_var_b.get()
+        if not bin_path_a or not bin_path_b:
+            self.log_callback("请选择固件文件A和B", "ERROR")
             return
         
-        for i in range(3):  # 反复升级3次
-            self.log_callback(f"开始第{i+1}次升级...")
-            # 进入Bootloader
-            self.ota_upgrade.send_app_command("$REBOOT")
-            time.sleep(2)
-            # 发送主控升级指令
-            self.ota_upgrade.send_bootloader_command(0x01)
-            time.sleep(2)
-            # Ymodem传输
-            self.ota_upgrade.ymodem_send_file(bin_path)
-            # 停止升级并退出
-            self.ota_upgrade.send_bootloader_command(0xFF)
-            self.ota_upgrade.send_bootloader_command(0xEE)
-            time.sleep(5)
+        # 获取循环次数
+        try:
+            loop_count = int(self.loop_count_var.get())
+        except ValueError:
+            loop_count = 1
         
-        self.log_callback("AB区反复升级测试成功")
-        self.db_manager.add_test_record(
-            "AB区反复升级", "主控", "", "", "PASS", "反复升级3次成功"
-        )
+        # 用于存储每次升级的时间
+        upgrade_times = []
+        
+        for i in range(loop_count):
+            self.log_callback(f"开始第{i+1}次AB区反复升级...")
+            
+            # 记录开始时间
+            start_time = time.time()
+            
+            # 第一步：查询版本号
+            self.log_callback("查询版本号...")
+            success, response = self.ota_upgrade.send_app_command("$V")
+            if not success:
+                self.log_callback("查询版本号失败", "ERROR")
+                return
+            
+            # 分析当前版本
+            current_version = ""
+            if "main-version:control-1.1.3-alpha0-a" in response:
+                current_version = "a"
+                self.log_callback("当前版本: A区")
+            elif "main-version:control-1.1.3-alpha0-b" in response:
+                current_version = "b"
+                self.log_callback("当前版本: B区")
+            else:
+                self.log_callback("无法识别当前版本", "ERROR")
+                return
+            
+            # 确定要升级的固件
+            if current_version == "a":
+                upgrade_path = bin_path_b
+                target_version = "B区"
+            else:
+                upgrade_path = bin_path_a
+                target_version = "A区"
+            
+            self.log_callback(f"准备升级到{target_version}")
+            
+            # 第二步：进入Boot模式
+            self.log_callback("进入Bootloader模式...")
+            self.ota_upgrade.send_app_command("$REBOOT")
+            time.sleep(3)
+            
+            # 第三步：发送主控升级指令
+            self.log_callback("发送主控升级指令...")
+            success, response = self.ota_upgrade.send_bootloader_command(0x01)
+            if not success:
+                self.log_callback("发送升级指令失败", "ERROR")
+                return
+            time.sleep(2)
+            
+            # 第四步：Ymodem传输
+            self.log_callback(f"开始传输{target_version}固件...")
+            success, message = self.ota_upgrade.ymodem_send_file(upgrade_path)
+            if not success:
+                self.log_callback(f"固件传输失败: {message}", "ERROR")
+                return
+            
+            # 等待2秒，确保设备完全退出Bootloader模式
+            self.log_callback("等待2秒，确保设备完全退出Bootloader模式...")
+            time.sleep(2)
+            
+            # 查询版本号，校验升级成功
+            self.log_callback("查询版本号，校验升级成功...")
+            success, response = self.ota_upgrade.send_app_command("$V")
+            if not success:
+                self.log_callback("查询版本号失败", "ERROR")
+                return
+            
+            # 验证升级是否成功
+            if (current_version == "a" and "main-version:control-1.1.3-alpha0-b" in response) or \
+               (current_version == "b" and "main-version:control-1.1.3-alpha0-a" in response):
+                self.log_callback(f"升级到{target_version}成功")
+            else:
+                self.log_callback("升级失败，版本号未更新", "ERROR")
+                return
+            
+            # 记录结束时间，计算升级时间
+            end_time = time.time()
+            upgrade_time = end_time - start_time
+            upgrade_times.append(upgrade_time)
+            self.log_callback(f"第{i+1}次升级耗时: {upgrade_time:.2f}秒")
+        
+        # 计算平均升级时间
+        if upgrade_times:
+            average_time = sum(upgrade_times) / len(upgrade_times)
+            self.log_callback(f"AB区反复升级测试成功")
+            self.log_callback(f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒")
+            self.db_manager.add_test_record(
+                "AB区反复升级", "主控", "", "", "PASS", f"反复升级{loop_count}次成功，平均升级时间: {average_time:.2f}秒"
+            )
+        else:
+            self.log_callback("AB区反复升级测试成功")
+            self.db_manager.add_test_record(
+                "AB区反复升级", "主控", "", "", "PASS", f"反复升级{loop_count}次成功"
+            )
     
     def _test_post_upgrade_function(self):
         """测试升级后功能正常"""
@@ -749,11 +932,13 @@ class OTAUpgradeModule:
     def load_config(self):
         """加载配置"""
         config = self.db_manager.get_config()
-        self.bin_path_var.set(config['bin_path'])
+        self.bin_path_var.set(config.get('bin_path', ''))
+        self.bin_path_var_b.set(config.get('bin_path_b', ''))
     
     def save_config(self):
         """保存配置"""
         bin_path = self.bin_path_var.get()
-        # 只保存bin文件路径
+        bin_path_b = self.bin_path_var_b.get()
+        # 保存两个bin文件路径
         config = self.db_manager.get_config()
-        self.db_manager.save_config(config['com'], config['baudrate'], bin_path)
+        self.db_manager.save_config(config['com'], config['baudrate'], bin_path, bin_path_b)

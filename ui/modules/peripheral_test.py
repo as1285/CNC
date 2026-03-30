@@ -512,6 +512,21 @@ class PeripheralTestModule:
                     self.result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
                     self.result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
                     
+                    # 先显示载荷数据
+                    try:
+                        payload_str = payload.decode('utf-8')
+                        # 检查是否为可打印字符
+                        if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
+                            self.result_text.insert(tk.END, f"载荷: {payload_str}\n")
+                        else:
+                            # 不可打印字符，显示为十六进制
+                            hex_str = ' '.join(f'{b:02X}' for b in payload)
+                            self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                    except:
+                        # 解码失败，显示为十六进制
+                        hex_str = ' '.join(f'{b:02X}' for b in payload)
+                        self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                    
                     # 解析外设协议
                     if message_id == 0x01:  # 刀库相关指令/副控制器指令（3月3日前）
                         # 检查命令码判断是刀库还是副控制器
@@ -548,69 +563,60 @@ class PeripheralTestModule:
                         # 其他指令解析
                         try:
                             payload_str = payload.decode('utf-8')
-                            # 检查是否为可打印字符
-                            if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                                self.result_text.insert(tk.END, f"载荷: {payload_str}\n")
-                                # 解析错误码
-                                if payload_str.startswith('error:'):
-                                    error_code_map = {
-                                        '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-                                        '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-                                        '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-                                        '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-                                        '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-                                        '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
-                                    }
-                                    error_num = payload_str.split(':')[1].strip()
-                                    if error_num in error_code_map:
-                                        self.result_text.insert(tk.END, f"错误解释: {error_code_map[error_num]}\n")
-                                # 解析报警码
-                                elif payload_str.startswith('Alarm:'):
-                                    alarm_code_map = {
-                                        '0': '手动急停或硬急停松开后',
-                                        '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                                        '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                                        '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                                        '4': '探针在探测开始时就已经被触发',
-                                        '5': '超过探测距离后还没探测到',
-                                        '6': '回零过程中被重置',
-                                        '7': '回零过程中门被打开(当前系统没有)',
-                                        '8': '回零时已经在限位上',
-                                        '9': '超过回零距离后还没找到限位',
-                                        '10': '硬急停按下',
-                                        '11': '电机报警',
-                                        '12': '主轴通信异常',
-                                        '13': '刀库异常',
-                                        '14': '装卸刀报警',
-                                        '15': '对刀仪异常',
-                                        '16': '刀库舵机超时',
-                                        '17': '队列清理超时',
-                                        '18': 'RFID读取',
-                                        '19': 'RFID写入',
-                                        '20': 'RFID翻转超时',
-                                        '21': '探针升降超时'
-                                    }
-                                    alarm_num = payload_str.split(':')[1].strip()
-                                    if alarm_num in alarm_code_map:
-                                        self.result_text.insert(tk.END, f"报警解释: {alarm_code_map[alarm_num]}\n")
-                                # 解析状态信息
-                                elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
-                                    status_map = {
-                                        'Ready': '空闲',
-                                        'Moving': '加工',
-                                        'Pause': '暂停',
-                                        'Homing': '回零'
-                                    }
-                                    if payload_str in status_map:
-                                        self.result_text.insert(tk.END, f"状态解释: {status_map[payload_str]}\n")
-                            else:
-                                # 不可打印字符，显示为十六进制
-                                hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                            # 解析错误码
+                            if payload_str.startswith('error:'):
+                                error_code_map = {
+                                    '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
+                                    '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
+                                    '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
+                                    '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
+                                    '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
+                                    '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
+                                }
+                                error_num = payload_str.split(':')[1].strip()
+                                if error_num in error_code_map:
+                                    self.result_text.insert(tk.END, f"错误解释: {error_code_map[error_num]}\n")
+                            # 解析报警码
+                            elif payload_str.startswith('Alarm:'):
+                                alarm_code_map = {
+                                    '0': '手动急停或硬急停松开后',
+                                    '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
+                                    '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
+                                    '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
+                                    '4': '探针在探测开始时就已经被触发',
+                                    '5': '超过探测距离后还没探测到',
+                                    '6': '回零过程中被重置',
+                                    '7': '回零过程中门被打开(当前系统没有)',
+                                    '8': '回零时已经在限位上',
+                                    '9': '超过回零距离后还没找到限位',
+                                    '10': '硬急停按下',
+                                    '11': '电机报警',
+                                    '12': '主轴通信异常',
+                                    '13': '刀库异常',
+                                    '14': '装卸刀报警',
+                                    '15': '对刀仪异常',
+                                    '16': '刀库舵机超时',
+                                    '17': '队列清理超时',
+                                    '18': 'RFID读取',
+                                    '19': 'RFID写入',
+                                    '20': 'RFID翻转超时',
+                                    '21': '探针升降超时'
+                                }
+                                alarm_num = payload_str.split(':')[1].strip()
+                                if alarm_num in alarm_code_map:
+                                    self.result_text.insert(tk.END, f"报警解释: {alarm_code_map[alarm_num]}\n")
+                            # 解析状态信息
+                            elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
+                                status_map = {
+                                    'Ready': '空闲',
+                                    'Moving': '加工',
+                                    'Pause': '暂停',
+                                    'Homing': '回零'
+                                }
+                                if payload_str in status_map:
+                                    self.result_text.insert(tk.END, f"状态解释: {status_map[payload_str]}\n")
                         except:
-                            # 解码失败，显示为十六进制
-                            hex_str = ' '.join(f'{b:02X}' for b in payload)
-                            self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
+                            pass
                     
                     self.result_text.insert(tk.END, f"CRC接收值: 0x{crc_received:04X}\n")
                     self.result_text.insert(tk.END, f"CRC计算值: 0x{crc_calculated:04X}\n")

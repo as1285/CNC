@@ -37,11 +37,18 @@ class DatabaseManager:
         )
         ''')
         
+        # 检查并添加bin_path_b字段（如果不存在）
+        try:
+            cursor.execute('ALTER TABLE config ADD COLUMN bin_path_b TEXT')
+            conn.commit()
+        except:
+            pass
+        
         # 检查配置表是否为空，如果为空则插入默认配置
         cursor.execute('SELECT COUNT(*) FROM config')
         if cursor.fetchone()[0] == 0:
-            cursor.execute('INSERT INTO config (com, baudrate, bin_path) VALUES (?, ?, ?)', 
-                         ('COM1', 115200, ''))
+            cursor.execute('INSERT INTO config (com, baudrate, bin_path, bin_path_b) VALUES (?, ?, ?, ?)', 
+                         ('COM1', 115200, '', ''))
         
         conn.commit()
         conn.close()
@@ -50,28 +57,29 @@ class DatabaseManager:
         """获取配置"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute('SELECT com, baudrate, bin_path FROM config ORDER BY id DESC LIMIT 1')
+        cursor.execute('SELECT com, baudrate, bin_path, bin_path_b FROM config ORDER BY id DESC LIMIT 1')
         result = cursor.fetchone()
         conn.close()
         if result:
             return {
                 'com': result[0],
                 'baudrate': result[1],
-                'bin_path': result[2]
+                'bin_path': result[2],
+                'bin_path_b': result[3]
             }
-        return {'com': 'COM1', 'baudrate': 115200, 'bin_path': ''}
+        return {'com': 'COM1', 'baudrate': 115200, 'bin_path': '', 'bin_path_b': ''}
     
-    def save_config(self, com, baudrate, bin_path):
+    def save_config(self, com, baudrate, bin_path, bin_path_b=''):
         """保存配置"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         # 更新最新的配置
-        cursor.execute('UPDATE config SET com=?, baudrate=?, bin_path=? WHERE id=(SELECT MAX(id) FROM config)',
-                     (com, baudrate, bin_path))
+        cursor.execute('UPDATE config SET com=?, baudrate=?, bin_path=?, bin_path_b=? WHERE id=(SELECT MAX(id) FROM config)',
+                     (com, baudrate, bin_path, bin_path_b))
         # 如果没有更新任何行，则插入新配置
         if cursor.rowcount == 0:
-            cursor.execute('INSERT INTO config (com, baudrate, bin_path) VALUES (?, ?, ?)',
-                         (com, baudrate, bin_path))
+            cursor.execute('INSERT INTO config (com, baudrate, bin_path, bin_path_b) VALUES (?, ?, ?, ?)',
+                         (com, baudrate, bin_path, bin_path_b))
         conn.commit()
         conn.close()
     

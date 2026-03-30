@@ -4445,11 +4445,12 @@ class MainWindow:
             payload_bytes = payload.encode('utf-8')
             payload_length = len(payload_bytes)
             
+            # 使用当前消息序号
+            sequence = int(self.main_control_sequence_var.get(), 16)
+            
             # 构建帧内容
             frame = bytearray(frame_header)
             frame.extend(message_id.to_bytes(1, byteorder='big'))
-            # 使用当前消息序号
-            sequence = int(self.main_control_sequence_var.get(), 16)
             frame.extend(sequence.to_bytes(1, byteorder='big'))
             frame.extend(payload_length.to_bytes(1, byteorder='big'))
             frame.extend(payload_bytes)
@@ -4489,6 +4490,18 @@ class MainWindow:
                     # 回退到主控测试模块的解析
                     self._parse_frame(response, "外设响应数据")
                 self.log(f"接收外设响应: {hex_response}")
+                
+                # 检查是否是消息序号错误
+                if 'error_code' in response_info and response_info['error_code'] == 0x03:
+                    # 消息序号错误，使用响应中的序列号重新发送
+                    correct_sequence = response_info.get('sequence', sequence)
+                    self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
+                    # 更新序列号
+                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                    # 重新发送指令
+                    self.log(f"重新发送外设指令: {command}")
+                    self.send_command(command)
+                    return
             else:
                 self.log(f"未收到外设响应: {command}")
             

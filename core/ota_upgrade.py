@@ -113,6 +113,19 @@ class OTAUpgrade:
                     self.set_mode("Bootloader")
                     self._log("进入Bootloader模式")
                 
+                # 检查是否需要解锁
+                if "MSG:Please unlock" in response_str:
+                    self._log("设备需要解锁，发送解锁指令")
+                    # 发送解锁指令
+                    unlock_success, unlock_response = self.send_app_command("$UNLOCK")
+                    if unlock_success:
+                        self._log("解锁成功，重新发送原指令")
+                        # 重新发送原指令
+                        return self.send_app_command(command)
+                    else:
+                        self._log(f"解锁失败: {unlock_response}", "ERROR")
+                        return False, f"解锁失败: {unlock_response}"
+                
                 self._log(f"指令响应: {response_str}")
                 return True, response_str
             return False, "发送失败"
@@ -198,6 +211,19 @@ class OTAUpgrade:
                         self.set_mode("Bootloader")
                         self._log("自动切换到Bootloader模式")
                 
+                # 检查是否需要解锁
+                if "MSG:Please unlock" in response_str:
+                    self._log("设备需要解锁，发送解锁指令")
+                    # 发送解锁指令
+                    unlock_success, unlock_response = self.send_app_command("$UNLOCK")
+                    if unlock_success:
+                        self._log("解锁成功，重新发送原指令")
+                        # 重新发送原指令
+                        return self.send_bootloader_command(command)
+                    else:
+                        self._log(f"解锁失败: {unlock_response}", "ERROR")
+                        return False, f"解锁失败: {unlock_response}"
+                
                 self._log(f"指令响应: {response_str}")
                 return True, response_str
             return False, "发送失败"
@@ -230,15 +256,36 @@ class OTAUpgrade:
                 # 等待设备发送C
                 self._log("等待设备发送C...")
                 start_time = time.time()
+                buffer = b''
                 while time.time() - start_time < 10:  # 10秒超时
-                    data = getc(1, 1)
-                    if data == b'C':
-                        self._log("收到设备的C，开始传输文件")
-                        break
+                    data = getc(1024, 1)  # 读取更多数据
+                    if data:
+                        buffer += data
+                        self._log(f"收到数据: {data.hex()}")
+                        
+                        # 检查是否需要解锁
+                        response_str = buffer.decode('utf-8', errors='ignore')
+                        if "MSG:Please unlock" in response_str:
+                            self._log("设备需要解锁，发送解锁指令")
+                            # 发送解锁指令
+                            unlock_success, unlock_response = self.send_app_command("$UNLOCK")
+                            if unlock_success:
+                                self._log("解锁成功，重新开始传输")
+                                # 清空 buffer，重新等待设备发送C
+                                buffer = b''
+                                start_time = time.time()  # 重置超时计时器
+                            else:
+                                self._log(f"解锁失败: {unlock_response}", "ERROR")
+                                self.transfer_in_progress = False
+                                return False, f"解锁失败: {unlock_response}"
+                        
+                        if b'C' in buffer:
+                            self._log("收到设备的C，开始传输文件")
+                            break
                     time.sleep(0.1)
                 else:
                     self.transfer_in_progress = False
-                    return False, "超时，未收到设备的C"
+                    return False, f"超时，未收到设备的C，收到的内容: {buffer.hex()}"
                 
                 # 发送文件
                 file_size = os.path.getsize(file_path)
@@ -249,7 +296,7 @@ class OTAUpgrade:
                 # 用于跟踪是否已经完成传输
                 transfer_completed = False
                 
-                # 使用ymodem库发送文件
+                # 使用ymodem库发送文件，添加超时处理
                 def progress_callback(progress, filename, bytes_sent, bytes_total):
                     nonlocal transfer_completed
                     
@@ -278,7 +325,31 @@ class OTAUpgrade:
                     if percent >= 100:
                         transfer_completed = True
                 
-                success = modem.send([file_path], callback=progress_callback)
+                # 添加超时处理
+                import threading
+                transfer_result = [False]
+                
+                def transfer_thread():
+                    nonlocal transfer_result
+                    try:
+                        transfer_result[0] = modem.send([file_path], callback=progress_callback)
+                    except Exception as e:
+                        self._log(f"传输线程异常: {str(e)}", "ERROR")
+                        transfer_result[0] = False
+                
+                # 启动传输线程
+                thread = threading.Thread(target=transfer_thread)
+                thread.daemon = True
+                thread.start()
+                
+                # 等待传输完成，最多等待300秒（5分钟）
+                thread.join(timeout=300)
+                
+                if thread.is_alive():
+                    self._log("传输超时，设备无响应", "ERROR")
+                    success = False
+                else:
+                    success = transfer_result[0]
                 
                 if not success:
                     self._log("Ymodem传输失败")
@@ -286,7 +357,70 @@ class OTAUpgrade:
                 
                 self._log("文件传输成功")
                 
-                # 等待升级结果
+                # 等待1秒
+                self._log("等待1秒，准备退出Bootloader模式")
+                time.sleep(1)
+                
+                # 退出Bootloader模式
+                self._log("退出Bootloader模式")
+                exit_success, exit_response = self.exit_bootloader()
+                if exit_success:
+                    self._log("成功退出Bootloader模式")
+                else:
+                    self._log(f"退出Bootloader模式失败: {exit_response}")
+                
+                # 等待2秒，确保设备完全退出Bootloader模式
+                self._log("等待2秒，确保设备完全退出Bootloader模式")
+                time.sleep(2)
+                
+                # 发送版本号查询指令
+                self._log("发送版本号查询指令")
+                
+                # 构建版本号查询指令
+                frame = bytearray()
+                frame.extend(b'\xFE\xFE')  # 帧头
+                frame.append(0x01)  # 消息类型
+                frame.append(self.sequence)  # 序列号
+                frame.append(0x02)  # 载荷长度
+                frame.extend(b'$V')  # 版本查询指令
+                
+                # 计算CRC
+                from utils.crc_utils import calculate_crc
+                crc = calculate_crc(bytes(frame))
+                frame.append((crc >> 8) & 0xFF)
+                frame.append(crc & 0xFF)
+                frame.append(0xFA)  # 帧尾
+                
+                # 记录发送的序列号
+                sent_sequence = self.sequence
+                
+                # 转换为十六进制字符串，用于日志显示
+                frame_hex = ' '.join(f'{b:02X}' for b in frame)
+                self._log(f"发送版本号查询指令: {frame_hex}")
+                
+                # 发送指令
+                success, response_info = self.serial_comm.send_command(bytes(frame))
+                if success:
+                    response = response_info.get('raw', b'')
+                    # 转换响应为十六进制字符串，用于日志显示
+                    response_hex = ' '.join(f'{b:02X}' for b in response)
+                    self._log(f"接收数据: {response_hex}")
+                    
+                    # 解析响应
+                    response_str = response.decode('utf-8', errors='ignore')
+                    self._log(f"解析版本号响应: {response_str}")
+                    
+                    # 检查是否包含版本号信息
+                    if "main-version:" in response_str or "magazine_tool-version:" in response_str:
+                        self._log("检测到版本号信息，升级成功")
+                        self.set_mode("APP")
+                        return True, "升级成功"
+                    else:
+                        self._log("未检测到版本号信息")
+                else:
+                    self._log("发送版本号查询指令失败")
+                
+                # 如果发送版本号查询失败，继续等待升级结果
                 start_time = time.time()
                 response_str = ""
                 while time.time() - start_time < 60:  # 60秒超时
@@ -302,12 +436,17 @@ class OTAUpgrade:
                         # 检查是否是升级结果消息
                         if "[UPDATE_SUCCESS]" in response_str:
                             self._log("升级成功")
-                            self.set_mode("Bootloader")
+                            self.set_mode("APP")
                             return True, "升级成功"
                         elif "[UPDATE_FAIL]" in response_str:
                             self._log("升级失败")
-                            self.set_mode("Bootloader")
+                            self.set_mode("APP")
                             return False, "升级失败"
+                        # 检查是否包含版本号信息
+                        elif "main-version:" in response_str or "magazine_tool-version:" in response_str:
+                            self._log("检测到版本号信息，升级成功")
+                            self.set_mode("APP")
+                            return True, "升级成功"
                         # 忽略序列号校验相关的响应，继续等待升级结果
                 self._log("升级超时")
                 return False, "升级超时"
@@ -325,7 +464,7 @@ class OTAUpgrade:
     
     def exit_bootloader(self):
         """退出Bootloader"""
-        if self.current_mode in ["Bootloader"]:
+        if self.current_mode in ["Bootloader", "Ymodem"]:
             result, response = self.send_bootloader_command(0xEE)
             if result and "[UPDATE_STOP]" in response:
                 self.set_mode("APP")
