@@ -337,7 +337,7 @@ class SerialCommunication:
                     last_receive_time = time.time()
             
             # 继续收集数据，直到没有新数据或超时
-            while time.time() - last_receive_time < 0.5:  # 0.5秒无新数据就返回
+            while time.time() - last_receive_time < 1.0:  # 1秒无新数据就返回
                 if self._response_event.wait(timeout=0.01):
                     with self._buffer_lock:
                         response_data.extend(self._response_buffer)
