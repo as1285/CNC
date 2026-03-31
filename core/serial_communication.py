@@ -338,12 +338,14 @@ class SerialCommunication:
             
             # 继续收集数据，直到没有新数据或超时
             while time.time() - last_receive_time < 1.0:  # 1秒无新数据就返回
-                if self._response_event.wait(timeout=0.01):
+                # 检查是否有事件或直接检查缓冲区
+                if self._response_event.wait(timeout=0.01) or self._response_buffer:
                     with self._buffer_lock:
-                        response_data.extend(self._response_buffer)
-                        self._response_buffer.clear()
-                        self._response_event.clear()
-                        last_receive_time = time.time()
+                        if self._response_buffer:
+                            response_data.extend(self._response_buffer)
+                            self._response_buffer.clear()
+                            self._response_event.clear()
+                            last_receive_time = time.time()
             
             # 检查是否还有剩余数据
             with self._buffer_lock:
