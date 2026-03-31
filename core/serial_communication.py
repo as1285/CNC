@@ -10,11 +10,23 @@ from config.config import (
 from utils.crc_utils import calculate_crc
 
 # 配置日志
-logging.basicConfig(
-    level=logging.INFO,
-    format='[%(asctime)s] [%(levelname)s] %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
+class MillisecondFormatter(logging.Formatter):
+    def formatTime(self, record, datefmt=None):
+        import datetime
+        dt = datetime.datetime.fromtimestamp(record.created)
+        if datefmt:
+            return dt.strftime(datefmt)
+        else:
+            return dt.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+
+# 创建处理器
+handler = logging.StreamHandler()
+handler.setFormatter(MillisecondFormatter('[%(asctime)s] [%(levelname)s] %(message)s'))
+
+# 配置根日志记录器
+root_logger = logging.getLogger()
+root_logger.setLevel(logging.INFO)
+root_logger.addHandler(handler)
 logger = logging.getLogger(__name__)
 
 class SerialCommunication:

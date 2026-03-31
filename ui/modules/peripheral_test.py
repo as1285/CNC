@@ -355,19 +355,24 @@ class PeripheralTestModule:
         self.jog_step_entry = ttk.Entry(jog_frame, textvariable=self.jog_step_var, width=10)
         self.jog_step_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         
+        ttk.Label(jog_frame, text="移动速度:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        self.jog_speed_var = tk.StringVar(value="1000")
+        self.jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.jog_speed_var, width=10)
+        self.jog_speed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        
         # 方向按钮
         direction_frame = ttk.Frame(jog_frame)
-        direction_frame.grid(row=1, column=0, columnspan=2, padx=5, pady=5, sticky=tk.W)
+        direction_frame.grid(row=1, column=0, columnspan=4, padx=5, pady=5, sticky=tk.W)
         
-        ttk.Button(direction_frame, text="X+", command=lambda: self.send_command(f"G0 X+{self.jog_step_var.get()}")).grid(row=0, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Y+", command=lambda: self.send_command(f"G0 Y+{self.jog_step_var.get()}")).grid(row=1, column=2, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Z+", command=lambda: self.send_command(f"G0 Z+{self.jog_step_var.get()}")).grid(row=1, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="A+", command=lambda: self.send_command(f"G0 A+{self.jog_step_var.get()}")).grid(row=1, column=0, padx=2, pady=2)
+        ttk.Button(direction_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.jog_step_var.get()}Y0Z0F{self.jog_speed_var.get()}")).grid(row=0, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Y+", command=lambda: self.send_command(f"$J=G21G91X0Y{self.jog_step_var.get()}Z0F{self.jog_speed_var.get()}")).grid(row=1, column=2, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Z+", command=lambda: self.send_command(f"$J=G21G91X0Y0Z{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=1, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="A+", command=lambda: self.send_command(f"$J=G21G91A{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=1, column=0, padx=2, pady=2)
         
-        ttk.Button(direction_frame, text="X-", command=lambda: self.send_command(f"G0 X-{self.jog_step_var.get()}")).grid(row=2, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Y-", command=lambda: self.send_command(f"G0 Y-{self.jog_step_var.get()}")).grid(row=1, column=3, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Z-", command=lambda: self.send_command(f"G0 Z-{self.jog_step_var.get()}")).grid(row=3, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="A-", command=lambda: self.send_command(f"G0 A-{self.jog_step_var.get()}")).grid(row=1, column=4, padx=2, pady=2)
+        ttk.Button(direction_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.jog_step_var.get()}Y0Z0F{self.jog_speed_var.get()}")).grid(row=2, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Y-", command=lambda: self.send_command(f"$J=G21G91X0Y-{self.jog_step_var.get()}Z0F{self.jog_speed_var.get()}")).grid(row=1, column=3, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Z-", command=lambda: self.send_command(f"$J=G21G91X0Y0Z-{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=3, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="A-", command=lambda: self.send_command(f"$J=G21G91A-{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=1, column=4, padx=2, pady=2)
         
         # 功能测试
         function_frame = ttk.LabelFrame(handwheel_tab, text="功能测试")
@@ -417,6 +422,10 @@ class PeripheralTestModule:
         if not frame_data:
             self.result_text.insert(tk.END, "解析失败: 数据为空\n")
             return
+        
+        # 显示原始输入数据
+        hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
+        self.result_text.insert(tk.END, f"{frame_type} (十六进制):\n{hex_frame}\n\n")
         
         # 寻找所有FE FE开头的指令
         index = 0
@@ -484,26 +493,26 @@ class PeripheralTestModule:
                     
                     # 解析错误码
                     error_code = ""
+                    error_message = ""
                     if payload_length > 0:
-                        error_code = payload[0]
-                        error_message = ""
-                        if error_code == 0x00:
+                        error_code_value = payload[0]
+                        if error_code_value == 0x00:
                             error_message = "一切正常"
-                        elif error_code == 0x01:
+                        elif error_code_value == 0x01:
                             error_message = "CRC校验失败"
-                        elif error_code == 0x02:
+                        elif error_code_value == 0x02:
                             error_message = "队列缓冲区满"
-                        elif error_code == 0x03:
+                        elif error_code_value == 0x03:
                             error_message = "消息序号错误"
-                        elif error_code == 0x04:
+                        elif error_code_value == 0x04:
                             error_message = "载荷超出255字节"
-                        elif error_code == 0x05:
+                        elif error_code_value == 0x05:
                             error_message = "帧尾丢失"
-                        elif error_code == 0x06:
+                        elif error_code_value == 0x06:
                             error_message = "载荷长度错误"
-                        elif error_code == 0x07:
+                        elif error_code_value == 0x07:
                             error_message = "消息类型错误"
-                        error_code = f"0x{error_code:02X} ({error_message})"
+                        error_code = f"0x{error_code_value:02X} ({error_message})"
                     
                     # 显示解析结果
                     self.result_text.insert(tk.END, "解析结果:\n")
@@ -618,27 +627,24 @@ class PeripheralTestModule:
                         except:
                             pass
                     
+                    # 显示CRC校验结果
                     self.result_text.insert(tk.END, f"CRC接收值: 0x{crc_received:04X}\n")
                     self.result_text.insert(tk.END, f"CRC计算值: 0x{crc_calculated:04X}\n")
                     self.result_text.insert(tk.END, f"CRC校验: {'通过' if crc_valid else '失败'}\n")
-                    self.result_text.insert(tk.END, f"帧尾: 0x{frame_tail:02X} {'(正确)' if frame_tail == 0xFA else '(错误)'}\n")
-                    
-                    if error_code:
+                    self.result_text.insert(tk.END, f"帧尾: 0x{frame_tail:02X} (正确)\n")
+                    if payload_length > 0:
                         self.result_text.insert(tk.END, f"错误码: {error_code}\n")
-                    
-                    # 显示总体状态
-                    if crc_valid and frame_tail == 0xFA:
-                        self.result_text.insert(tk.END, f"\n{frame_type}解析成功，校验通过！\n")
-                    else:
-                        self.result_text.insert(tk.END, f"\n{frame_type}解析成功，但校验失败！\n")
                     
                     # 移动到下一个帧
                     index += expected_length
                 else:
+                    # 帧尾错误
                     self.result_text.insert(tk.END, "解析失败: 帧尾错误\n")
                     index += 2  # 跳过当前FE FE
+                    continue
             else:
-                index += 1  # 移动到下一个字节
+                # 跳过非FE FE开头的字节
+                index += 1
         
         if frame_count == 0:
             self.result_text.insert(tk.END, "解析失败: 未找到FE FE开头的指令\n")

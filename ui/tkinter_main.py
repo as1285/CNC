@@ -266,8 +266,8 @@ class MainWindow:
         
         # 设置字体大小
         style = ttk.Style()
-        style.configure("Treeview", font=('Consolas', 9))
-        style.configure("Treeview.Heading", font=('Consolas', 10, 'bold'))
+        style.configure("Treeview", font=('Consolas', 8))
+        style.configure("Treeview.Heading", font=('Consolas', 8, 'bold'))
         
         # 设置列标题
         tree.heading("command", text="发送指令")
@@ -638,7 +638,7 @@ class MainWindow:
         log_frame = ttk.LabelFrame(scrollable_frame, text="日志内容")
         log_frame.pack(padx=10, pady=10, fill=tk.X)
         
-        self.log_text = scrolledtext.ScrolledText(log_frame, font=('Consolas', 10), height=20)
+        self.log_text = scrolledtext.ScrolledText(log_frame, font=('Consolas', 9), height=20)
         self.log_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         self.log_text.config(state=tk.DISABLED)
         
@@ -1159,7 +1159,8 @@ class MainWindow:
         self.style.configure('.',
                            background=bg,
                            foreground=fg,
-                           fieldbackground=text_bg)
+                           fieldbackground=text_bg,
+                           font=('Arial', 9))
         
         # 设置标签样式
         self.style.configure('TLabel',

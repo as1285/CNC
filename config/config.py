@@ -29,6 +29,7 @@ SERIAL_TIMEOUT = 3  # 3秒
 # 日志配置
 LOG_LEVEL = 'INFO'
 LOG_FORMAT = '%(asctime)s - %(levelname)s - %(message)s'
+LOG_DATEFMT = '%Y-%m-%d %H:%M:%S.%f'
 
 # 消息序号范围
 SEQUENCE_MIN = 0

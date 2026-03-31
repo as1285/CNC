@@ -4,7 +4,7 @@ from .config import (
     DEFAULT_BAUDRATE, DEFAULT_DATA_BITS, DEFAULT_STOP_BITS, DEFAULT_PARITY,
     FRAME_HEADER, FRAME_TAIL, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
     ERROR_CODE_SUCCESS, ERROR_CODE_QUEUE_FULL, ERROR_CODE_SEQUENCE_ERROR,
-    CRC_POLY, CRC_INIT, SERIAL_TIMEOUT, LOG_LEVEL, LOG_FORMAT,
+    CRC_POLY, CRC_INIT, SERIAL_TIMEOUT, LOG_LEVEL, LOG_FORMAT, LOG_DATEFMT,
     SEQUENCE_MIN, SEQUENCE_MAX, COMMON_COMMANDS
 )
 
@@ -53,7 +53,8 @@ class ConfigManager:
             },
             "log": {
                 "level": LOG_LEVEL,
-                "format": LOG_FORMAT
+                "format": LOG_FORMAT,
+                "datefmt": LOG_DATEFMT
             },
             "common_commands": COMMON_COMMANDS,
             "ui": {

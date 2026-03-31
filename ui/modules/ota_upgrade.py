@@ -82,16 +82,7 @@ class OTAUpgradeModule:
         ttk.Button(dev_boot_frame, text="电动虎钳进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(dev_boot_frame, text="副控制器进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
         
-        # 开发板BOOT-READY指令
-        dev_boot_ready_frame = ttk.LabelFrame(command_frame, text="开发板BOOT-READY指令")
-        dev_boot_ready_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        ttk.Button(dev_boot_ready_frame, text="刀库BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x01\x0A\x1A\x07\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_ready_frame, text="右龙门接口板BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x02\x0B\x2B\x43\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_ready_frame, text="主轴末端板BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x03\x0C\x3C\xBD\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_ready_frame, text="第四轴BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x04\x0D\x4D\xC8\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_ready_frame, text="电动虎钳BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x05\x0E\x5E\x35\x95\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_ready_frame, text="副控制器BOOT-READY", command=lambda: self.send_dev_boot_ready_command(b'\xFE\xFE\x06\x06\xAB\xAD\x20\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
+
         
         # 3. Ymodem升级区
         ymodem_frame = ttk.LabelFrame(main_frame, text="Ymodem升级")
@@ -135,22 +126,9 @@ class OTAUpgradeModule:
         self.test_item_var = tk.StringVar()
         self.test_item_combobox = ttk.Combobox(test_frame, textvariable=self.test_item_var, width=30)
         self.test_item_combobox['values'] = [
-            "1. $V版本查询",
-            "2. $REBOOT进入bootloader",
-            "3. Bootloader无操作自动退出",
-            "4. 进入Ymodem发C",
-            "5. Ymodem无操作超时退出",
-            "6. 正常升级成功",
-            "7. 传输中途断开串口→自动退出",
-            "8. A区烧B区异常检测",
-            "9. 升级中发送0xFF停止",
-            "10. Bootloader中0xEE退出",
-            "11. 指令返回值校验",
-            "12. 断电升级回滚",
-            "13. AB区反复升级",
-            "14. 升级后功能正常",
-            "15. 掉电数据保存",
-            "16. 外设全组件升级",
+            "1. 指令返回值校验",
+            "2. AB区反复升级",
+            "3. 外设全组件升级",
             "一键全部自动化"
         ]
         self.test_item_combobox.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
@@ -170,6 +148,11 @@ class OTAUpgradeModule:
         # 模式显示
         self.mode_var = tk.StringVar(value="当前模式: APP")
         ttk.Label(main_frame, textvariable=self.mode_var).pack(anchor=tk.W, padx=5, pady=5)
+        
+        # 统计信息显示
+        self.stats_var = tk.StringVar(value="平均时间: --秒 | 成功次数: 0")
+        stats_label = ttk.Label(main_frame, textvariable=self.stats_var, font=('Arial', 10, 'bold'))
+        stats_label.pack(anchor=tk.E, padx=5, pady=5)
         
         # 初始化
         self.load_config()
@@ -373,37 +356,11 @@ class OTAUpgradeModule:
             self.log_callback(f"开始测试: {test_item} (第{i+1}/{loop_count}次)")
             
             # 执行测试
-            if test_item == "1. $V版本查询":
-                self._test_version_query()
-            elif test_item == "2. $REBOOT进入bootloader":
-                self._test_reboot_bootloader()
-            elif test_item == "3. Bootloader无操作自动退出":
-                self._test_bootloader_auto_exit()
-            elif test_item == "4. 进入Ymodem发C":
-                self._test_enter_ymodem()
-            elif test_item == "5. Ymodem无操作超时退出":
-                self._test_ymodem_timeout()
-            elif test_item == "6. 正常升级成功":
-                self._test_normal_upgrade()
-            elif test_item == "7. 传输中途断开串口→自动退出":
-                self._test_transfer_disconnect()
-            elif test_item == "8. A区烧B区异常检测":
-                self._test_ab_area_error()
-            elif test_item == "9. 升级中发送0xFF停止":
-                self._test_stop_upgrade()
-            elif test_item == "10. Bootloader中0xEE退出":
-                self._test_exit_bootloader()
-            elif test_item == "11. 指令返回值校验":
+            if test_item == "1. 指令返回值校验":
                 self._test_command_validation()
-            elif test_item == "12. 断电升级回滚":
-                self._test_power_off_rollback()
-            elif test_item == "13. AB区反复升级":
+            elif test_item == "2. AB区反复升级":
                 self._test_ab_area_repeated_upgrade()
-            elif test_item == "14. 升级后功能正常":
-                self._test_post_upgrade_function()
-            elif test_item == "15. 掉电数据保存":
-                self._test_power_off_data_save()
-            elif test_item == "16. 外设全组件升级":
+            elif test_item == "3. 外设全组件升级":
                 self._test_peripheral_upgrade()
             elif test_item == "一键全部自动化":
                 self._test_all()
@@ -736,16 +693,28 @@ class OTAUpgradeModule:
         # 计算平均升级时间
         if upgrade_times:
             average_time = sum(upgrade_times) / len(upgrade_times)
+            success_count = len(upgrade_times)
             self.log_callback(f"AB区反复升级测试成功")
             self.log_callback(f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒")
+            for i, upgrade_time in enumerate(upgrade_times):
+                self.db_manager.add_test_record(
+                    f"AB区反复升级(第{i+1}次)", "主控", "", "", "PASS", f"升级成功，耗时: {upgrade_time:.2f}秒",
+                    upgrade_time=upgrade_time, average_time=None
+                )
+            # 添加平均时间记录
             self.db_manager.add_test_record(
-                "AB区反复升级", "主控", "", "", "PASS", f"反复升级{loop_count}次成功，平均升级时间: {average_time:.2f}秒"
+                "AB区反复升级(平均)", "主控", "", "", "PASS", f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒",
+                upgrade_time=None, average_time=average_time
             )
+            # 更新统计信息
+            self.stats_var.set(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count}")
         else:
             self.log_callback("AB区反复升级测试成功")
             self.db_manager.add_test_record(
                 "AB区反复升级", "主控", "", "", "PASS", f"反复升级{loop_count}次成功"
             )
+            # 更新统计信息
+            self.stats_var.set(f"平均时间: --秒 | 成功次数: {loop_count}")
     
     def _test_post_upgrade_function(self):
         """测试升级后功能正常"""
@@ -868,30 +837,38 @@ class OTAUpgradeModule:
     
     def show_history(self):
         """显示历史记录"""
-        records = self.db_manager.get_test_records()
+        records = self.db_manager.get_test_records(limit=10000)  # 显示更多记录
         
         # 创建历史记录窗口
         history_window = tk.Toplevel(self.parent)
         history_window.title("测试历史记录")
         history_window.geometry("800x600")
         
+        # 创建一个框架来容纳树状图和滚动条
+        tree_frame = ttk.Frame(history_window)
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        
         # 创建表格
-        tree = ttk.Treeview(history_window, columns=('id', 'test_item', 'dev_type', 'version_before', 'version_after', 'result', 'create_time'), show='headings')
+        tree = ttk.Treeview(tree_frame, columns=('id', 'test_item', 'dev_type', 'version_before', 'version_after', 'result', 'upgrade_time', 'average_time', 'create_time'), show='headings')
         tree.heading('id', text='ID')
         tree.heading('test_item', text='测试项')
         tree.heading('dev_type', text='设备类型')
         tree.heading('version_before', text='升级前版本')
         tree.heading('version_after', text='升级后版本')
         tree.heading('result', text='结果')
+        tree.heading('upgrade_time', text='升级时间(秒)')
+        tree.heading('average_time', text='平均时间(秒)')
         tree.heading('create_time', text='测试时间')
         
         # 设置列宽
         tree.column('id', width=50)
-        tree.column('test_item', width=200)
+        tree.column('test_item', width=150)
         tree.column('dev_type', width=100)
         tree.column('version_before', width=100)
         tree.column('version_after', width=100)
         tree.column('result', width=80)
+        tree.column('upgrade_time', width=100)
+        tree.column('average_time', width=100)
         tree.column('create_time', width=150)
         
         # 添加数据
@@ -903,15 +880,22 @@ class OTAUpgradeModule:
                 record['version_before'],
                 record['version_after'],
                 record['result'],
+                record['upgrade_time'] if record['upgrade_time'] else '',
+                record['average_time'] if record['average_time'] else '',
                 record['create_time']
             ))
         
-        tree.pack(fill=tk.BOTH, expand=True)
-        
         # 添加滚动条
-        scrollbar = ttk.Scrollbar(tree, orient=tk.VERTICAL, command=tree.yview)
+        scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscroll=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # 使用grid布局
+        tree.grid(row=0, column=0, sticky=tk.NSEW)
+        scrollbar.grid(row=0, column=1, sticky=tk.NS)
+        
+        # 设置grid权重
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
     
     def export_excel(self):
         """导出Excel"""
@@ -934,6 +918,24 @@ class OTAUpgradeModule:
         config = self.db_manager.get_config()
         self.bin_path_var.set(config.get('bin_path', ''))
         self.bin_path_var_b.set(config.get('bin_path_b', ''))
+        
+        # 加载历史数据，更新统计信息
+        records = self.db_manager.get_test_records()
+        upgrade_times = []
+        success_count = 0
+        
+        for record in records:
+            if record['result'] == 'PASS' and record['upgrade_time']:
+                upgrade_times.append(record['upgrade_time'])
+                success_count += 1
+            elif record['result'] == 'PASS' and 'AB区反复升级' in record['test_item']:
+                success_count += 1
+        
+        if upgrade_times:
+            average_time = sum(upgrade_times) / len(upgrade_times)
+            self.stats_var.set(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count}")
+        else:
+            self.stats_var.set(f"平均时间: --秒 | 成功次数: {success_count}")
     
     def save_config(self):
         """保存配置"""

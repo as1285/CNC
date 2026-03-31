@@ -27,6 +27,20 @@ class DatabaseManager:
         )
         ''')
         
+        # 检查并添加upgrade_time字段（如果不存在）
+        try:
+            cursor.execute('ALTER TABLE test_records ADD COLUMN upgrade_time REAL')
+            conn.commit()
+        except:
+            pass
+        
+        # 检查并添加average_time字段（如果不存在）
+        try:
+            cursor.execute('ALTER TABLE test_records ADD COLUMN average_time REAL')
+            conn.commit()
+        except:
+            pass
+        
         # 创建配置表
         cursor.execute('''
         CREATE TABLE IF NOT EXISTS config (
@@ -83,15 +97,15 @@ class DatabaseManager:
         conn.commit()
         conn.close()
     
-    def add_test_record(self, test_item, dev_type, version_before, version_after, result, log):
+    def add_test_record(self, test_item, dev_type, version_before, version_after, result, log, upgrade_time=None, average_time=None):
         """添加测试记录"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         create_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         cursor.execute('''
-        INSERT INTO test_records (test_item, dev_type, version_before, version_after, result, log, create_time)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ''', (test_item, dev_type, version_before, version_after, result, log, create_time))
+        INSERT INTO test_records (test_item, dev_type, version_before, version_after, result, log, create_time, upgrade_time, average_time)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (test_item, dev_type, version_before, version_after, result, log, create_time, upgrade_time, average_time))
         conn.commit()
         conn.close()
     
@@ -114,7 +128,9 @@ class DatabaseManager:
                 'version_after': record[4],
                 'result': record[5],
                 'log': record[6],
-                'create_time': record[7]
+                'create_time': record[7],
+                'upgrade_time': record[8] if len(record) > 8 else None,
+                'average_time': record[9] if len(record) > 9 else None
             })
         return result
     
@@ -122,7 +138,7 @@ class DatabaseManager:
         """导出测试记录到Excel"""
         try:
             import pandas as pd
-            records = self.get_test_records()
+            records = self.get_test_records(limit=10000)  # 导出更多记录
             df = pd.DataFrame(records)
             df.to_excel(file_path, index=False)
             return True, "导出成功"
