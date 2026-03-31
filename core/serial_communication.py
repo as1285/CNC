@@ -326,7 +326,7 @@ class SerialCommunication:
             last_receive_time = start_time
             
             # 初始等待时间，确保能收到第一个响应
-            time.sleep(0.2)  # 等待200ms
+            time.sleep(1.0)  # 等待1秒
             
             # 检查是否有数据
             with self._buffer_lock:
