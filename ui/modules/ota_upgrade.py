@@ -288,11 +288,9 @@ class OTAUpgradeModule:
             messagebox.showerror("错误", "请选择固件文件")
             return
         
+        # 去除模式校验，直接开始传输
         current_mode = self.ota_upgrade.get_current_mode()
-        if current_mode != "Ymodem":
-            # 提示用户正确的升级流程
-            messagebox.showerror("错误", f"当前不在Ymodem模式 (当前模式: {current_mode})\n\n请按照以下流程操作:\n1. 发送 $V 查询版本\n2. 发送 $REBOOT 进入bootloader\n3. 发送 0x01 主控升级\n4. 等待 [BEGIN_UPDATE] 进入Ymodem模式\n5. 然后点击开始传输")
-            return
+        self.log_callback(f"当前模式: {current_mode}, 直接开始传输")
         
         threading.Thread(target=self._ymodem_transfer, args=(bin_path,)).start()
     

@@ -102,12 +102,22 @@ class SerialCommunication:
                     except PermissionError:
                         # 处理权限错误，通常是因为串口被关闭
                         self._log("接收线程: 串口权限错误，可能已被关闭", "WARNING")
+                        # 自动断开连接
+                        try:
+                            self.disconnect()
+                        except:
+                            pass
                         time.sleep(0.1)
                 time.sleep(0.001)
             except Exception as e:
                 # 避免记录重复的权限错误
                 if not isinstance(e, PermissionError):
                     self._log(f"接收线程异常: {str(e)}", "ERROR")
+                # 自动断开连接
+                try:
+                    self.disconnect()
+                except:
+                    pass
                 time.sleep(0.1)
     
     def _has_complete_frame(self):
@@ -192,9 +202,11 @@ class SerialCommunication:
                     payload_length = frame[4]
                     payload = frame[5:5+payload_length]
                     
-                    # 清空响应事件和数据
+                    # 清空响应事件、数据和缓冲区
                     self._response_event.clear()
                     self._response_data = None
+                    with self._buffer_lock:
+                        self._response_buffer.clear()
                     
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
@@ -260,9 +272,11 @@ class SerialCommunication:
                     frame.append(crc & 0xFF)
                     frame.extend(FRAME_TAIL)
                     
-                    # 清空响应事件和数据
+                    # 清空响应事件、数据和缓冲区
                     self._response_event.clear()
                     self._response_data = None
+                    with self._buffer_lock:
+                        self._response_buffer.clear()
                     
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)

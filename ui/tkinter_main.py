@@ -2099,8 +2099,9 @@ class MainWindow:
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
             response = response_info.get('raw', b'') if success else b''
+            frames = response_info.get('frames', []) if success else []
             
-            if response:
+            if response or frames:
                 # 显示原始响应数据
                 hex_response = ' '.join(f'{b:02X}' for b in response)
                 self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
@@ -2660,280 +2661,288 @@ class MainWindow:
             self.root.after(0, lambda: self.main_control_result_text.insert(tk.END, "解析失败: 数据为空\n"))
             return
         
-        # 记录原始数据
-        raw_data_hex = ' '.join(f'{b:02X}' for b in frame_data)
-        self.log(f"协议解析: 开始解析{frame_type}，原始数据: {raw_data_hex}")
-        
-        # 收集所有载荷
-        payloads = []
-        frames_info = []
-        ui_updates = []
-        
-        # 寻找所有FE FE开头的指令
-        index = 0
-        frame_count = 0
-        while index < len(frame_data):
-            # 寻找FE FE帧头
-            if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
-                frame_count += 1
-                
-                # 提取帧数据
-                frame_start = index
-                
-                # 检查最小帧长度
-                if index + 8 >= len(frame_data):
-                    self.log(f"协议解析: 帧长度不足，当前位置: {index}, 剩余数据长度: {len(frame_data) - index}")
-                    index += 2  # 跳过当前FE FE
-                    continue
-                
-                # 提取各个字段
-                message_id = frame_data[index + 2]
-                sequence = frame_data[index + 3]
-                payload_length = frame_data[index + 4]
-                
-                # 计算期望的帧长度
-                expected_length = 8 + payload_length
-                
-                # 检查帧长度
-                if index + expected_length > len(frame_data):
-                    self.log(f"协议解析: 帧长度不足，期望长度: {expected_length}, 剩余数据长度: {len(frame_data) - index}")
-                    index += 2  # 跳过当前FE FE
-                    continue
-                
-                # 提取完整帧
-                frame = frame_data[index:index+expected_length]
-                payload = frame[5:5+payload_length]
-                # 大端字节序处理CRC（与发送时保持一致）
-                crc_received = (frame[5+payload_length] << 8) | frame[5+payload_length+1]
-                frame_tail = frame[5+payload_length+2]
-                
-                # 验证帧尾
-                if frame_tail == 0xFA:
-                    # 计算CRC
-                    from utils.crc_utils import calculate_crc
-                    frame_to_crc = frame[0:5+payload_length]
-                    crc_calculated = calculate_crc(frame_to_crc)
+        # 在子线程中执行解析，避免阻塞主线程
+        def parse_task():
+            # 记录原始数据
+            raw_data_hex = ' '.join(f'{b:02X}' for b in frame_data)
+            self.log(f"协议解析: 开始解析{frame_type}，原始数据: {raw_data_hex}")
+            
+            # 收集所有载荷
+            payloads = []
+            frames_info = []
+            ui_updates = []
+            
+            # 寻找所有FE FE开头的指令
+            index = 0
+            frame_count = 0
+            while index < len(frame_data):
+                # 寻找FE FE帧头
+                if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
+                    frame_count += 1
                     
-                    # 验证CRC
-                    crc_valid = (crc_received == crc_calculated)
+                    # 提取帧数据
+                    frame_start = index
                     
-                    # 解析消息类型
-                    message_type = "未知"
-                    if message_id == 0x01:
-                        message_type = "队列消息"
-                    elif message_id == 0x02:
-                        message_type = "队列消息成功响应"
-                    elif message_id == 0x03:
-                        message_type = "队列消息失败响应"
-                    elif message_id == 0x04:
-                        message_type = "实时消息"
-                    elif message_id == 0x05:
-                        message_type = "实时消息响应"
-                    elif message_id == 0x06:
-                        message_type = "状态上报"
+                    # 检查最小帧长度
+                    if index + 8 >= len(frame_data):
+                        self.log(f"协议解析: 帧长度不足，当前位置: {index}, 剩余数据长度: {len(frame_data) - index}")
+                        index += 2  # 跳过当前FE FE
+                        continue
                     
-                    # 解析错误码
-                    error_code = ""
-                    error_message = ""
-                    if payload_length > 0:
-                        error_code_value = payload[0]
-                        if error_code_value == 0x00:
-                            error_message = "一切正常"
-                        elif error_code_value == 0x01:
-                            error_message = "CRC校验失败"
-                        elif error_code_value == 0x02:
-                            error_message = "队列缓冲区满"
-                        elif error_code_value == 0x03:
-                            error_message = "消息序号错误"
-                        elif error_code_value == 0x04:
-                            error_message = "载荷超出255字节"
-                        elif error_code_value == 0x05:
-                            error_message = "帧尾丢失"
-                        elif error_code_value == 0x06:
-                            error_message = "载荷长度错误"
-                        elif error_code_value == 0x07:
-                            error_message = "消息类型错误"
-                        error_code = f"0x{error_code_value:02X} ({error_message})"
+                    # 提取各个字段
+                    message_id = frame_data[index + 2]
+                    sequence = frame_data[index + 3]
+                    payload_length = frame_data[index + 4]
                     
-                    # 解析载荷内容
-                    payload_info = {}
-                    payload_content = ""
-                    if payload_length > 0:
-                        try:
-                            payload_str = payload.decode('utf-8')
-                            # 检查是否为可打印字符
-                            if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                                payload_info['type'] = 'text'
-                                payload_info['content'] = payload_str
-                                payload_info['message_type'] = message_type
-                                payload_content = payload_str
-                                # 解析错误码、报警码、状态信息等...
-                            else:
-                                # 不可打印字符，显示为十六进制
+                    # 计算期望的帧长度
+                    expected_length = 8 + payload_length
+                    
+                    # 检查帧长度
+                    if index + expected_length > len(frame_data):
+                        self.log(f"协议解析: 帧长度不足，期望长度: {expected_length}, 剩余数据长度: {len(frame_data) - index}")
+                        index += 2  # 跳过当前FE FE
+                        continue
+                    
+                    # 提取完整帧
+                    frame = frame_data[index:index+expected_length]
+                    payload = frame[5:5+payload_length]
+                    # 大端字节序处理CRC（与发送时保持一致）
+                    crc_received = (frame[5+payload_length] << 8) | frame[5+payload_length+1]
+                    frame_tail = frame[5+payload_length+2]
+                    
+                    # 验证帧尾
+                    if frame_tail == 0xFA:
+                        # 计算CRC
+                        from utils.crc_utils import calculate_crc
+                        frame_to_crc = frame[0:5+payload_length]
+                        crc_calculated = calculate_crc(frame_to_crc)
+                        
+                        # 验证CRC
+                        crc_valid = (crc_received == crc_calculated)
+                        
+                        # 解析消息类型
+                        message_type = "未知"
+                        if message_id == 0x01:
+                            message_type = "队列消息"
+                        elif message_id == 0x02:
+                            message_type = "队列消息成功响应"
+                        elif message_id == 0x03:
+                            message_type = "队列消息失败响应"
+                        elif message_id == 0x04:
+                            message_type = "实时消息"
+                        elif message_id == 0x05:
+                            message_type = "实时消息响应"
+                        elif message_id == 0x06:
+                            message_type = "状态上报"
+                        
+                        # 解析错误码
+                        error_code = ""
+                        error_message = ""
+                        if payload_length > 0:
+                            error_code_value = payload[0]
+                            if error_code_value == 0x00:
+                                error_message = "一切正常"
+                            elif error_code_value == 0x01:
+                                error_message = "CRC校验失败"
+                            elif error_code_value == 0x02:
+                                error_message = "队列缓冲区满"
+                            elif error_code_value == 0x03:
+                                error_message = "消息序号错误"
+                            elif error_code_value == 0x04:
+                                error_message = "载荷超出255字节"
+                            elif error_code_value == 0x05:
+                                error_message = "帧尾丢失"
+                            elif error_code_value == 0x06:
+                                error_message = "载荷长度错误"
+                            elif error_code_value == 0x07:
+                                error_message = "消息类型错误"
+                            error_code = f"0x{error_code_value:02X} ({error_message})"
+                        
+                        # 解析载荷内容
+                        payload_info = {}
+                        payload_content = ""
+                        if payload_length > 0:
+                            try:
+                                payload_str = payload.decode('utf-8')
+                                # 检查是否为可打印字符
+                                if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
+                                    payload_info['type'] = 'text'
+                                    payload_info['content'] = payload_str
+                                    payload_info['message_type'] = message_type
+                                    payload_content = payload_str
+                                    # 解析错误码、报警码、状态信息等...
+                                else:
+                                    # 不可打印字符，显示为十六进制
+                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                    payload_info['type'] = 'hex'
+                                    payload_info['content'] = hex_str
+                                    payload_info['message_type'] = message_type
+                                    payload_content = f"[十六进制] {hex_str}"
+                            except:
+                                # 解码失败，显示为十六进制
                                 hex_str = ' '.join(f'{b:02X}' for b in payload)
                                 payload_info['type'] = 'hex'
                                 payload_info['content'] = hex_str
                                 payload_info['message_type'] = message_type
                                 payload_content = f"[十六进制] {hex_str}"
-                        except:
-                            # 解码失败，显示为十六进制
-                            hex_str = ' '.join(f'{b:02X}' for b in payload)
-                            payload_info['type'] = 'hex'
-                            payload_info['content'] = hex_str
-                            payload_info['message_type'] = message_type
-                            payload_content = f"[十六进制] {hex_str}"
-                    
-                    # 存储帧信息
-                    frames_info.append({
-                        'frame_count': frame_count,
-                        'message_id': message_id,
-                        'message_type': message_type,
-                        'sequence': sequence,
-                        'payload_length': payload_length,
-                        'payload': payload,
-                        'payload_info': payload_info,
-                        'crc_received': crc_received,
-                        'crc_calculated': crc_calculated,
-                        'crc_valid': crc_valid,
-                        'frame_tail': frame_tail,
-                        'error_code': error_code
-                    })
-                    
-                    # 记录详细的解析结果到日志
-                    self.log(f"协议解析: 帧 {frame_count} - 消息类型: {message_type}, 序列号: {sequence}, 载荷长度: {payload_length} 字节")
-                    if error_code:
-                        self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
-                    if payload_content:
-                        self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
-                    self.log(f"协议解析: 帧 {frame_count} - CRC验证: {'通过' if crc_valid else '失败'}")
-                    
-                    # 处理序列号错误：当收到消息序号错误（0x03）时，使用响应中的序列号作为正确的序列号
-                    if message_id == 0x03 and payload_length > 0:
-                        error_code_value = payload[0]
-                        if error_code_value == 0x03:  # 消息序号错误
-                            # 响应中的序列号字段包含正确的序列号
-                            correct_sequence = sequence
-                            self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
-                            # 在主线程中更新序列号输入框（使用十六进制格式）
-                            def update_sequence():
-                                self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                            self.root.after(0, update_sequence)
-                            # 添加到UI更新
-                            ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
-                    
-                    # 收集载荷
-                    if payload_length > 0:
-                        payloads.append(payload_info)
-                    
-                    # 移动到下一个帧
-                    index += expected_length
-                else:
-                    self.log(f"协议解析: 帧尾错误，期望0xFA，实际0x{frame_tail:02X}")
-                    index += 2  # 跳过当前FE FE
-            else:
-                index += 1  # 移动到下一个字节
-        
-        # 准备UI更新内容
-        if frames_info:
-            # 先显示所有载荷
-            for i, frame_info in enumerate(frames_info):
-                if frame_info['payload_length'] > 0:
-                    payload_info = frame_info['payload_info']
-                    if payload_info['type'] == 'text':
-                        ui_updates.append(f"{payload_info['content']}\n")
+                        
+                        # 存储帧信息
+                        frames_info.append({
+                            'frame_count': frame_count,
+                            'message_id': message_id,
+                            'message_type': message_type,
+                            'sequence': sequence,
+                            'payload_length': payload_length,
+                            'payload': payload,
+                            'payload_info': payload_info,
+                            'crc_received': crc_received,
+                            'crc_calculated': crc_calculated,
+                            'crc_valid': crc_valid,
+                            'frame_tail': frame_tail,
+                            'error_code': error_code
+                        })
+                        
+                        # 记录详细的解析结果到日志
+                        self.log(f"协议解析: 帧 {frame_count} - 消息类型: {message_type}, 序列号: {sequence}, 载荷长度: {payload_length} 字节")
+                        if error_code:
+                            self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
+                        if payload_content:
+                            self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
+                        self.log(f"协议解析: 帧 {frame_count} - CRC验证: {'通过' if crc_valid else '失败'}")
+                        
+                        # 处理序列号错误：当收到消息序号错误（0x03）时，使用响应中的序列号作为正确的序列号
+                        if message_id == 0x03 and payload_length > 0:
+                            error_code_value = payload[0]
+                            if error_code_value == 0x03:  # 消息序号错误
+                                # 响应中的序列号字段包含正确的序列号
+                                correct_sequence = sequence
+                                self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
+                                # 在主线程中更新序列号输入框（使用十六进制格式）
+                                def update_sequence():
+                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                                self.root.after(0, update_sequence)
+                                # 添加到UI更新
+                                ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
+                        
+                        # 收集载荷
+                        if payload_length > 0:
+                            payloads.append(payload_info)
+                        
+                        # 移动到下一个帧
+                        index += expected_length
                     else:
-                        ui_updates.append(f"{payload_info['content']}\n")
-            ui_updates.append("\n")
+                        self.log(f"协议解析: 帧尾错误，期望0xFA，实际0x{frame_tail:02X}")
+                        index += 2  # 跳过当前FE FE
+                else:
+                    index += 1  # 移动到下一个字节
             
-            # 然后显示帧的详细信息
-            ui_updates.append("=== 所有帧 ===\n")
-            for i, frame_info in enumerate(frames_info):
-                # 显示帧信息
-                ui_updates.append(f"帧 {i+1} (消息类型: {frame_info['message_type']}, 序列号: 0x{frame_info['sequence']:02X})\n")
-                
-                # 显示载荷内容
-                if frame_info['payload_length'] > 0:
-                    payload_info = frame_info['payload_info']
-                    if payload_info['type'] == 'text':
-                        ui_updates.append(f"  载荷: {payload_info['content']}\n")
-                        # 显示错误解释、报警解释、状态解释等...
-                        payload_str = payload_info['content']
-                        if payload_str.startswith('error:'):
-                            error_code_map = {
-                                '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-                                '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-                                '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-                                '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-                                '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-                                '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
-                            }
-                            error_num = payload_str.split(':')[1].strip()
-                            if error_num in error_code_map:
-                                ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
-                        elif payload_str.startswith('Alarm:'):
-                            alarm_code_map = {
-                                '0': '手动急停或硬急停松开后',
-                                '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                                '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                                '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                                '4': '探针在探测开始时就已经被触发',
-                                '5': '超过探测距离后还没探测到',
-                                '6': '回零过程中被重置',
-                                '7': '回零过程中门被打开(当前系统没有)',
-                                '8': '回零时已经在限位上',
-                                '9': '超过回零距离后还没找到限位',
-                                '10': '硬急停按下',
-                                '11': '电机报警',
-                                '12': '主轴通信异常',
-                                '13': '刀库通信异常',
-                                '14': '冷却系统异常',
-                                '15': '润滑系统异常',
-                                '16': '气压异常',
-                                '17': '温度异常',
-                                '18': '电压异常',
-                                '19': '软件异常',
-                                '20': '未知报警'
-                            }
-                            alarm_num = payload_str.split(':')[1].strip()
-                            if alarm_num in alarm_code_map:
-                                ui_updates.append(f"  报警解释: {alarm_code_map[alarm_num]}\n")
-                        elif payload_str.startswith('<') and payload_str.endswith('>'):
-                            # 解析状态信息
-                            status_info = payload_str.strip('<>')
-                            ui_updates.append(f"  状态信息: {status_info}\n")
-                    else:
-                        ui_updates.append(f"  载荷: {payload_info['content']}\n")
-                else:
-                    ui_updates.append(f"  无载荷\n")
-                
-                # 显示错误码
-                if frame_info['error_code']:
-                    ui_updates.append(f"  错误码: {frame_info['error_code']}\n")
-                
-                # 显示CRC验证结果
-                ui_updates.append(f"  CRC验证: {'通过' if frame_info['crc_valid'] else '失败'}\n")
-                
-                # 空行
+            # 准备UI更新内容
+            if frames_info:
+                # 先显示所有载荷
+                for i, frame_info in enumerate(frames_info):
+                    if frame_info['payload_length'] > 0:
+                        payload_info = frame_info['payload_info']
+                        if payload_info['type'] == 'text':
+                            ui_updates.append(f"{payload_info['content']}\n")
+                        else:
+                            ui_updates.append(f"{payload_info['content']}\n")
                 ui_updates.append("\n")
-        
-        # 批量更新UI
-        if ui_updates:
-            def update_ui():
-                for update in ui_updates:
-                    self.main_control_result_text.insert(tk.END, update)
-                # 限制日志文本框长度
-                line_count = int(float(self.main_control_result_text.index('end-1c')))
-                if line_count > 1000:
-                    self.main_control_result_text.delete("1.0", f"{line_count - 1000 + 100}.0")
-                self.main_control_result_text.see(tk.END)
+                
+                # 然后显示帧的详细信息
+                ui_updates.append("=== 所有帧 ===\n")
+                for i, frame_info in enumerate(frames_info):
+                    # 显示帧信息
+                    ui_updates.append(f"帧 {i+1} (消息类型: {frame_info['message_type']}, 序列号: 0x{frame_info['sequence']:02X})\n")
+                    
+                    # 显示载荷内容
+                    if frame_info['payload_length'] > 0:
+                        payload_info = frame_info['payload_info']
+                        if payload_info['type'] == 'text':
+                            ui_updates.append(f"  载荷: {payload_info['content']}\n")
+                            # 显示错误解释、报警解释、状态解释等...
+                            payload_str = payload_info['content']
+                            if payload_str.startswith('error:'):
+                                error_code_map = {
+                                    '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
+                                    '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
+                                    '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
+                                    '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
+                                    '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
+                                    '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
+                                }
+                                error_num = payload_str.split(':')[1].strip()
+                                if error_num in error_code_map:
+                                    ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
+                            elif payload_str.startswith('Alarm:'):
+                                alarm_code_map = {
+                                    '0': '手动急停或硬急停松开后',
+                                    '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
+                                    '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
+                                    '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
+                                    '4': '探针在探测开始时就已经被触发',
+                                    '5': '超过探测距离后还没探测到',
+                                    '6': '回零过程中被重置',
+                                    '7': '回零过程中门被打开(当前系统没有)',
+                                    '8': '回零时已经在限位上',
+                                    '9': '超过回零距离后还没找到限位',
+                                    '10': '硬急停按下',
+                                    '11': '电机报警',
+                                    '12': '主轴通信异常',
+                                    '13': '刀库通信异常',
+                                    '14': '冷却系统异常',
+                                    '15': '润滑系统异常',
+                                    '16': '气压异常',
+                                    '17': '温度异常',
+                                    '18': '电压异常',
+                                    '19': '软件异常',
+                                    '20': '未知报警'
+                                }
+                                alarm_num = payload_str.split(':')[1].strip()
+                                if alarm_num in alarm_code_map:
+                                    ui_updates.append(f"  报警解释: {alarm_code_map[alarm_num]}\n")
+                            elif payload_str.startswith('<') and payload_str.endswith('>'):
+                                # 解析状态信息
+                                status_info = payload_str.strip('<>')
+                                ui_updates.append(f"  状态信息: {status_info}\n")
+                        else:
+                            ui_updates.append(f"  载荷: {payload_info['content']}\n")
+                    else:
+                        ui_updates.append(f"  无载荷\n")
+                    
+                    # 显示错误码
+                    if frame_info['error_code']:
+                        ui_updates.append(f"  错误码: {frame_info['error_code']}\n")
+                    
+                    # 显示CRC验证结果
+                    ui_updates.append(f"  CRC验证: {'通过' if frame_info['crc_valid'] else '失败'}\n")
+                    
+                    # 空行
+                    ui_updates.append("\n")
             
-            self.root.after(0, update_ui)
+            # 批量更新UI
+            if ui_updates:
+                def update_ui():
+                    for update in ui_updates:
+                        self.main_control_result_text.insert(tk.END, update)
+                    # 限制日志文本框长度
+                    line_count = int(float(self.main_control_result_text.index('end-1c')))
+                    if line_count > 1000:
+                        self.main_control_result_text.delete("1.0", f"{line_count - 1000 + 100}.0")
+                    self.main_control_result_text.see(tk.END)
+                
+                self.root.after(0, update_ui)
+            
+            # 记录解析完成信息
+            if frame_count == 0:
+                self.log("协议解析: 未找到FE FE开头的指令")
+            else:
+                self.log(f"协议解析: 完成解析，共找到{frame_count}个帧")
         
-        # 记录解析完成信息
-        if frame_count == 0:
-            self.log("协议解析: 未找到FE FE开头的指令")
-        else:
-            self.log(f"协议解析: 完成解析，共找到{frame_count}个帧")
+        # 启动子线程
+        import threading
+        parse_thread = threading.Thread(target=parse_task)
+        parse_thread.daemon = True
+        parse_thread.start()
     
     def on_window_resize(self, event):
         """窗口大小变化事件处理"""
@@ -3922,8 +3931,9 @@ class MainWindow:
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
             response = response_info.get('raw', b'') if success else b''
+            frames = response_info.get('frames', []) if success else []
             
-            if response:
+            if response or frames:
                 # 计算一次十六进制字符串
                 hex_response = ' '.join(f'{b:02X}' for b in response)
                 # 显示响应

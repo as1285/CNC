@@ -76,7 +76,46 @@ class OTAUpgrade:
                 self._log(f"接收数据: {response_hex}")
                 
                 # 解析响应
-                response_str = response.decode('utf-8', errors='ignore')
+                response_str = ""
+                # 只解析载荷数据，支持多个帧
+                index = 0
+                while index < len(response):
+                    # 寻找帧头
+                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                        # 检查最小帧长度
+                        if index + 8 <= len(response):
+                            # 提取载荷长度
+                            payload_length = response[index + 4]
+                            # 检查响应长度是否足够
+                            if index + 5 + payload_length + 3 <= len(response):  # 帧头(2) + 消息类型(1) + 序列号(1) + 载荷长度(1) + 载荷(n) + CRC(2) + 帧尾(1)
+                                # 提取载荷部分
+                                payload = response[index + 5:index + 5 + payload_length]
+                                # 解析载荷为字符串
+                                try:
+                                    payload_str = payload.decode('utf-8', errors='ignore')
+                                    # 过滤掉非可打印字符
+                                    payload_str = ''.join(c for c in payload_str if 32 <= ord(c) <= 126 or c in '\r\n\t')
+                                    if payload_str:
+                                        if response_str:
+                                            response_str += " | "
+                                        response_str += payload_str
+                                except:
+                                    # 如果解码失败，显示十六进制
+                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                    if response_str:
+                                        response_str += " | "
+                                    response_str += hex_str
+                                # 移动到下一个帧
+                                index += 5 + payload_length + 3
+                            else:
+                                # 帧长度不足，跳过
+                                index += 2
+                        else:
+                            # 帧长度不足，跳过
+                            index += 2
+                    else:
+                        # 不是帧头，跳过
+                        index += 1
                 
                 # 检查响应中的序列号是否与发送的序列号匹配
                 if 'sequence' in response_info:
@@ -106,6 +145,11 @@ class OTAUpgrade:
                 if "[ENTER_OTA_MODE]" in response_str:
                     self.set_mode("Bootloader")
                     self._log("进入Bootloader模式")
+                
+                # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
+                if b'C' in response or 0x43 in response:
+                    self.set_mode("Ymodem")
+                    self._log("收到Ymodem特征响应，进入Ymodem模式")
                 
                 # 检查是否需要解锁
                 if "MSG:Please unlock" in response_str:
@@ -162,7 +206,46 @@ class OTAUpgrade:
                 self._log(f"接收数据: {response_hex}")
                 
                 # 解析响应
-                response_str = response.decode('utf-8', errors='ignore')
+                response_str = ""
+                # 只解析载荷数据，支持多个帧
+                index = 0
+                while index < len(response):
+                    # 寻找帧头
+                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                        # 检查最小帧长度
+                        if index + 8 <= len(response):
+                            # 提取载荷长度
+                            payload_length = response[index + 4]
+                            # 检查响应长度是否足够
+                            if index + 5 + payload_length + 3 <= len(response):  # 帧头(2) + 消息类型(1) + 序列号(1) + 载荷长度(1) + 载荷(n) + CRC(2) + 帧尾(1)
+                                # 提取载荷部分
+                                payload = response[index + 5:index + 5 + payload_length]
+                                # 解析载荷为字符串
+                                try:
+                                    payload_str = payload.decode('utf-8', errors='ignore')
+                                    # 过滤掉非可打印字符
+                                    payload_str = ''.join(c for c in payload_str if 32 <= ord(c) <= 126 or c in '\r\n\t')
+                                    if payload_str:
+                                        if response_str:
+                                            response_str += " | "
+                                        response_str += payload_str
+                                except:
+                                    # 如果解码失败，显示十六进制
+                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                    if response_str:
+                                        response_str += " | "
+                                    response_str += hex_str
+                                # 移动到下一个帧
+                                index += 5 + payload_length + 3
+                            else:
+                                # 帧长度不足，跳过
+                                index += 2
+                        else:
+                            # 帧长度不足，跳过
+                            index += 2
+                    else:
+                        # 不是帧头，跳过
+                        index += 1
                 
                 # 检查响应中的序列号是否与发送的序列号匹配
                 if 'sequence' in response_info:
@@ -199,6 +282,11 @@ class OTAUpgrade:
                 elif "[UPDATE_TIMEOUT]" in response_str:
                     self._log("升级超时")
                 
+                # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
+                if b'C' in response or 0x43 in response:
+                    self.set_mode("Ymodem")
+                    self._log("收到Ymodem特征响应，进入Ymodem模式")
+                
                 # 如果收到了Bootloader相关的响应，更新模式
                 if any(msg in response_str for msg in ["[BEGIN_UPDATE]", "[UPDATE_SUCCESS]", "[UPDATE_FAIL]", "[UPDATE_TIMEOUT]"]):
                     if self.current_mode not in ["Bootloader", "Ymodem"]:
@@ -226,13 +314,39 @@ class OTAUpgrade:
     
     def ymodem_send_file(self, file_path):
         """使用Ymodem协议发送文件"""
-        if self.current_mode not in ["Ymodem"]:
-            return False, "当前不在Ymodem模式"
-        
+        # 去除模式校验，直接开始传输
         self.transfer_in_progress = True
         self.transfer_progress = 0
         
         try:
+            # 配置ymodem库的日志，重定向到我们的日志系统
+            import logging
+            class YmodemLogHandler(logging.Handler):
+                def emit(self, record):
+                    log_message = record.getMessage()
+                    if record.levelno >= logging.ERROR:
+                        self.ota_instance._log(log_message, "ERROR")
+                    elif record.levelno >= logging.WARNING:
+                        self.ota_instance._log(log_message, "WARNING")
+                    else:
+                        self.ota_instance._log(log_message)
+                def _log(self, message, level="INFO"):
+                    if hasattr(self, 'ota_instance'):
+                        self.ota_instance._log(f"[Ymodem] {message}", level)
+            
+            # 获取ymodem日志器
+            ymodem_logger = logging.getLogger('ModemSocket')
+            ymodem_logger.setLevel(logging.DEBUG)
+            
+            # 清空现有的处理器
+            for handler in ymodem_logger.handlers:
+                ymodem_logger.removeHandler(handler)
+            
+            # 添加自定义处理器
+            handler = YmodemLogHandler()
+            handler.ota_instance = self  # 传递当前实例
+            ymodem_logger.addHandler(handler)
+            
             # 打开文件
             with open(file_path, 'rb') as f:
                 # 初始化Ymodem
@@ -301,9 +415,9 @@ class OTAUpgrade:
                     if transfer_completed:
                         return
                     
-                    # 按照用户要求的方式计算进度: progress = bytes_total / bytes_sent * 100%
-                    if bytes_sent > 0:
-                        percent = int((bytes_total / bytes_sent) * 100)
+                    # 正确计算进度: progress = bytes_sent / bytes_total * 100%
+                    if bytes_total > 0:
+                        percent = int((bytes_sent / bytes_total) * 100)
                         # 确保百分比在0-100之间
                         percent = min(100, max(0, percent))
                     else:
