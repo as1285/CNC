@@ -95,11 +95,8 @@ class SerialCommunication:
                     try:
                         data = self.serial_port.read(self.serial_port.in_waiting)
                         self._log(f"接收数据: {data.hex().upper()}")
-                        with self._buffer_lock:
-                            self._response_buffer.extend(data)
-                            # 检查是否有完整的帧
-                            if self._has_complete_frame():
-                                self._response_event.set()
+
+
                     except PermissionError:
                         # 处理权限错误，通常是因为串口被关闭
                         self._log("接收线程: 串口权限错误，可能已被关闭", "WARNING")
@@ -109,6 +106,7 @@ class SerialCommunication:
                         except:
                             pass
                         time.sleep(0.1)
+
                 time.sleep(0.001)
             except Exception as e:
                 # 避免记录重复的权限错误
@@ -229,11 +227,19 @@ class SerialCommunication:
                         # 检查缓冲区中是否已有数据
                         with self._buffer_lock:
                             if self._response_buffer:
-                                response = bytes(self._response_buffer)
+                                # 复制缓冲区数据，避免在处理过程中被接收线程修改
+                                buffer_data = bytes(self._response_buffer)
+                                # 清空缓冲区，准备接收新的数据
                                 self._response_buffer.clear()
+                                # 重置响应事件
                                 self._response_event.clear()
-                                self._log(f"从缓冲区读取到响应数据: {response.hex().upper()}")
-                                break
+                                # 将缓冲区数据添加到响应中
+                                response += buffer_data
+                                # 记录从缓冲区读取到的数据
+                                self._log(f"从缓冲区读取到响应数据: {buffer_data.hex().upper()}")
+                                # 检查是否收到完整的帧（以FA结尾）
+                                if b'\xFA' in response:
+                                    break
                         # 短暂延迟，避免CPU占用过高
                         time.sleep(0.01)
                     
@@ -342,11 +348,19 @@ class SerialCommunication:
                         # 检查缓冲区中是否已有数据
                         with self._buffer_lock:
                             if self._response_buffer:
-                                response = bytes(self._response_buffer)
+                                # 复制缓冲区数据，避免在处理过程中被接收线程修改
+                                buffer_data = bytes(self._response_buffer)
+                                # 清空缓冲区，准备接收新的数据
                                 self._response_buffer.clear()
+                                # 重置响应事件
                                 self._response_event.clear()
-                                self._log(f"从缓冲区读取到响应数据: {response.hex().upper()}")
-                                break
+                                # 将缓冲区数据添加到响应中
+                                response += buffer_data
+                                # 记录从缓冲区读取到的数据
+                                self._log(f"从缓冲区读取到响应数据: {buffer_data.hex().upper()}")
+                                # 检查是否收到完整的帧（以FA结尾）
+                                if b'\xFA' in response:
+                                    break
                         # 短暂延迟，避免CPU占用过高
                         time.sleep(0.01)
                     
