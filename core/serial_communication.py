@@ -34,9 +34,6 @@ class SerialCommunication:
         self.serial_port = None
         self.queue_sequence = 0
         self.realtime_sequence = 0
-        self._response_buffer = bytearray()
-        self._buffer_lock = threading.Lock()
-        self._response_event = threading.Event()
         self._response_data = None
         self.log_callback = None
     
@@ -68,92 +65,13 @@ class SerialCommunication:
                 rtscts=(flow_control == "RTS/CTS"),
                 dsrdtr=(flow_control == "DSR/DTR")
             )
-            # 启动接收线程
-            self._start_receive_thread()
             return True, "连接成功"
         except Exception as e:
             return False, f"连接失败: {str(e)}"
     
-    def _start_receive_thread(self):
-        """启动接收线程"""
-        self._stop_event = threading.Event()
-        self._receive_thread = threading.Thread(target=self._receive_loop, daemon=True)
-        self._receive_thread.start()
-    
-    def _receive_loop(self):
-        """接收循环"""
-        while not self._stop_event.is_set():
-            try:
-                # 检查串口是否存在且打开
-                if not self.serial_port or not self.serial_port.is_open:
-                    time.sleep(0.1)
-                    continue
-                
-                # 检查是否有数据可读
-                if self.serial_port.in_waiting > 0:
-                    try:
-                        data = self.serial_port.read(self.serial_port.in_waiting)
-                        self._log(f"接收数据: {data.hex().upper()}")
-                        with self._buffer_lock:
-                            self._response_buffer.extend(data)
-                            # 检查是否有完整的帧
-                            if self._has_complete_frame():
-                                self._response_event.set()
-                    except PermissionError:
-                        # 处理权限错误，通常是因为串口被关闭
-                        self._log("接收线程: 串口权限错误，可能已被关闭", "WARNING")
-                        # 自动断开连接
-                        try:
-                            self.disconnect()
-                        except:
-                            pass
-                        time.sleep(0.1)
-
-                time.sleep(0.001)
-            except Exception as e:
-                # 避免记录重复的权限错误
-                if not isinstance(e, PermissionError):
-                    self._log(f"接收线程异常: {str(e)}", "ERROR")
-                # 自动断开连接
-                try:
-                    self.disconnect()
-                except:
-                    pass
-                time.sleep(0.1)
-    
-    def _has_complete_frame(self):
-        """检查缓冲区是否有完整的帧"""
-        if len(self._response_buffer) < 8:
-            return False
-        tail_pos = self._response_buffer.rfind(FRAME_TAIL)
-        if tail_pos != -1 and tail_pos >= 7:
-            header_pos = self._response_buffer.rfind(FRAME_HEADER, 0, tail_pos)
-            return header_pos != -1
-        return False
-    
-    def _extract_frame(self):
-        """从缓冲区提取完整的帧"""
-        with self._buffer_lock:
-            if len(self._response_buffer) < 8:
-                return None
-            tail_pos = self._response_buffer.rfind(FRAME_TAIL)
-            if tail_pos != -1 and tail_pos >= 7:
-                header_pos = self._response_buffer.rfind(FRAME_HEADER, 0, tail_pos)
-                if header_pos != -1:
-                    frame = bytes(self._response_buffer[header_pos:tail_pos + len(FRAME_TAIL)])
-                    # 移除已处理的部分
-                    del self._response_buffer[:tail_pos + len(FRAME_TAIL)]
-                    return frame
-            return None
-    
     def disconnect(self):
         """断开串口"""
         if self.serial_port and self.serial_port.is_open:
-            # 停止接收线程
-            if hasattr(self, '_stop_event'):
-                self._stop_event.set()
-                if hasattr(self, '_receive_thread'):
-                    self._receive_thread.join(timeout=1.0)
             self.serial_port.close()
             return True, "断开成功"
         return False, "串口未打开"
