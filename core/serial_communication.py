@@ -325,29 +325,19 @@ class SerialCommunication:
             response_data = bytearray()
             last_receive_time = start_time
             
-            # 初始等待时间，确保能收到第一个响应
-            time.sleep(1.0)  # 等待1秒
+            # 循环检查缓冲区，直到超时
+            while time.time() - start_time < 1.5:  # 总共等待1.5秒
+                # 直接检查缓冲区，不依赖事件
+                with self._buffer_lock:
+                    if self._response_buffer:
+                        response_data.extend(self._response_buffer)
+                        self._response_buffer.clear()
+                        self._response_event.clear()
+                        last_receive_time = time.time()
+                # 短暂延迟，避免CPU占用过高
+                time.sleep(0.01)
             
-            # 检查是否有数据
-            with self._buffer_lock:
-                if self._response_buffer:
-                    response_data.extend(self._response_buffer)
-                    self._response_buffer.clear()
-                    self._response_event.clear()
-                    last_receive_time = time.time()
-            
-            # 继续收集数据，直到没有新数据或超时
-            while time.time() - last_receive_time < 1.0:  # 1秒无新数据就返回
-                # 检查是否有事件或直接检查缓冲区
-                if self._response_event.wait(timeout=0.01) or self._response_buffer:
-                    with self._buffer_lock:
-                        if self._response_buffer:
-                            response_data.extend(self._response_buffer)
-                            self._response_buffer.clear()
-                            self._response_event.clear()
-                            last_receive_time = time.time()
-            
-            # 检查是否还有剩余数据
+            # 最后再检查一次缓冲区
             with self._buffer_lock:
                 if self._response_buffer:
                     response_data.extend(self._response_buffer)
