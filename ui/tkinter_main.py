@@ -1237,8 +1237,10 @@ class MainWindow:
     
     def batch_send_payloads(self):
         """批量发送载荷数据"""
+        print('批量发送载荷数据')
         try:
             # 检查串口是否连接
+            print('检查串口是否连接')
             if not self.serial_comm.is_connected():
                 self.main_control_result_text.delete(1.0, tk.END)
                 self.main_control_result_text.insert(tk.END, f"串口未连接，无法发送\n")
@@ -1246,8 +1248,10 @@ class MainWindow:
             
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
-            
+            print('清空结果文本框')
+
             # 获取当前消息序列号
+            print('获取当前消息序列号')
             current_seq = self.get_current_sequence()
             if current_seq is None:
                 # 如果无法获取当前序列号，尝试从输入框获取
@@ -1339,28 +1343,50 @@ class MainWindow:
                     self.serial_comm.clear_buffer()
                 
                 # 发送组合帧
+                print('发送组合帧')
                 self.serial_comm.serial_port.write(combined_frame)
                 self.log(f"发送数据: {' '.join(f'{b:02X}' for b in combined_frame)}")
                 
                 # 等待响应数据
+                print('等待响应数据')
                 import time
                 response = b''
                 start_time = time.time()
-                # 等待响应数据，最多等待2秒
-                while time.time() - start_time < 2:
-                    if self.serial_comm.serial_port.in_waiting > 0:
-                        data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                        response += data
-                        # 检查是否收到完整的帧（以FA结尾）
-                        if b'\xFA' in response:
-                            # 等待一小段时间，确保所有数据都已接收
-                            time.sleep(0.1)
-                            # 读取剩余数据
-                            if self.serial_comm.serial_port.in_waiting > 0:
-                                data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                                response += data
+                # 等待响应数据，最多等待3秒
+                while time.time() - start_time < 3:
+                    # 检查缓冲区中是否已有数据
+                    with self.serial_comm._buffer_lock:
+                        if self.serial_comm._response_buffer:
+                            response = bytes(self.serial_comm._response_buffer)
+                            self.serial_comm._response_buffer.clear()
+                            self.serial_comm._response_event.clear()
+                            self.log(f"从缓冲区读取到批量发送响应数据: {response.hex().upper()}")
                             break
+                    # 短暂延迟，避免CPU占用过高
                     time.sleep(0.01)
+                
+                # 如果缓冲区中没有数据，直接从串口读取响应数据作为备用
+                if not response:
+                    while time.time() - start_time < 3:
+                        if self.serial_comm.serial_port.in_waiting > 0:
+                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                            response += data
+                            # 检查是否收到完整的帧（以FA结尾）
+                            if b'\xFA' in response:
+                                # 等待一小段时间，确保所有数据都已接收
+                                time.sleep(0.1)
+                                # 读取剩余数据
+                                if self.serial_comm.serial_port.in_waiting > 0:
+                                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                                    response += data
+                                break
+                        time.sleep(0.01)
+                    
+                    # 记录接收到的响应数据
+                    if response:
+                        self.log(f"直接读取到批量发送响应数据: {response.hex().upper()}")
+                    else:
+                        self.log("未接收到批量发送响应数据")
                 
                 # 显示响应信息
                 if response:
@@ -2065,7 +2091,6 @@ class MainWindow:
     def unlock_machine(self):
         """发送解锁指令"""
         try:
-            print(1)
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
                 messagebox.showerror("错误", "串口未连接")
@@ -2088,7 +2113,7 @@ class MainWindow:
             
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
-            print(success, 1, response_info)
+            print('jisuo')
             response = response_info.get('raw', b'') if success else b''
             frames = response_info.get('frames', []) if success else []
             
