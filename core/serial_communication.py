@@ -91,12 +91,14 @@ class SerialCommunication:
                 
                 # 检查是否有数据可读
                 if self.serial_port.in_waiting > 0:
-                    print('检查是否有数据可读',self.serial_port.in_waiting)
                     try:
                         data = self.serial_port.read(self.serial_port.in_waiting)
                         self._log(f"接收数据: {data.hex().upper()}")
-
-
+                        with self._buffer_lock:
+                            self._response_buffer.extend(data)
+                            # 检查是否有完整的帧
+                            if self._has_complete_frame():
+                                self._response_event.set()
                     except PermissionError:
                         # 处理权限错误，通常是因为串口被关闭
                         self._log("接收线程: 串口权限错误，可能已被关闭", "WARNING")
