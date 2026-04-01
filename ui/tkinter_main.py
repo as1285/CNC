@@ -1354,13 +1354,15 @@ class MainWindow:
                     with self.serial_comm._buffer_lock:
                         if self.serial_comm._response_buffer:
                             # 复制缓冲区数据，避免在处理过程中被接收线程修改
-                            response = bytes(self.serial_comm._response_buffer)
+                            buffer_data = bytes(self.serial_comm._response_buffer)
                             # 清空缓冲区，准备接收新的数据
                             self.serial_comm._response_buffer.clear()
                             # 重置响应事件
                             self.serial_comm._response_event.clear()
+                            # 将缓冲区数据添加到响应中
+                            response += buffer_data
                             # 记录从缓冲区读取到的数据
-                            self.log(f"从缓冲区读取到批量发送响应数据: {response.hex().upper()}")
+                            self.log(f"从缓冲区读取到批量发送响应数据: {buffer_data.hex().upper()}")
                             # 检查是否收到完整的帧（以FA结尾）
                             if b'\xFA' in response:
                                 break
