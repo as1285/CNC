@@ -1338,59 +1338,16 @@ class MainWindow:
             
             # 发送帧
             if self.serial_comm.is_connected():
-                # 发送组合帧
+                # 使用serial_comm的send_command方法发送命令和接收响应
                 print('发送组合帧')
-                self.serial_comm.serial_port.write(combined_frame)
-                self.log(f"发送数据: {' '.join(f'{b:02X}' for b in combined_frame)}")
+                success, response_info = self.serial_comm.send_command(combined_frame)
+                response = response_info.get('raw', b'') if success else b''
                 
-                # 等待响应数据
-                print('等待响应数据')
-                import time
-                response = b''
-                start_time = time.time()
-                # 等待响应数据，最多等待3秒
-                while time.time() - start_time < 3:
-                    # 检查缓冲区中是否已有数据
-                    with self.serial_comm._buffer_lock:
-                        if self.serial_comm._response_buffer:
-                            # 复制缓冲区数据，避免在处理过程中被接收线程修改
-                            buffer_data = bytes(self.serial_comm._response_buffer)
-                            # 清空缓冲区，准备接收新的数据
-                            self.serial_comm._response_buffer.clear()
-                            # 重置响应事件
-                            self.serial_comm._response_event.clear()
-                            # 将缓冲区数据添加到响应中
-                            response += buffer_data
-                            # 记录从缓冲区读取到的数据
-                            self.log(f"从缓冲区读取到批量发送响应数据: {buffer_data.hex().upper()}")
-                            # 检查是否收到完整的帧（以FA结尾）
-                            if b'\xFA' in response:
-                                break
-                    # 短暂延迟，避免CPU占用过高
-                    time.sleep(0.01)
-                
-                # 如果缓冲区中没有数据，直接从串口读取响应数据作为备用
-                if not response:
-                    while time.time() - start_time < 3:
-                        if self.serial_comm.serial_port.in_waiting > 0:
-                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                            response += data
-                            # 检查是否收到完整的帧（以FA结尾）
-                            if b'\xFA' in response:
-                                # 等待一小段时间，确保所有数据都已接收
-                                time.sleep(0.1)
-                                # 读取剩余数据
-                                if self.serial_comm.serial_port.in_waiting > 0:
-                                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                                    response += data
-                                break
-                        time.sleep(0.01)
-                    
-                    # 记录接收到的响应数据
-                    if response:
-                        self.log(f"直接读取到批量发送响应数据: {response.hex().upper()}")
-                    else:
-                        self.log("未接收到批量发送响应数据")
+                # 记录接收到的响应数据
+                if response:
+                    self.log(f"从send_command读取到批量发送响应数据: {response.hex().upper()}")
+                else:
+                    self.log("未接收到批量发送响应数据")
 
                 # 显示响应信息
                 if response:
