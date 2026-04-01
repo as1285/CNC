@@ -217,39 +217,36 @@ class SerialCommunication:
                     import time
                     time.sleep(0.2)
                     
-                    # 先检查缓冲区中是否已有数据
-                    response = b''
+                    # 清空缓冲区，避免干扰
                     with self._buffer_lock:
-                        if self._response_buffer:
-                            response = bytes(self._response_buffer)
-                            self._response_buffer.clear()
-                            self._response_event.clear()
-                            self._log(f"从缓冲区读取到响应数据: {response.hex().upper()}")
+                        self._response_buffer.clear()
+                        self._response_event.clear()
                     
-                    # 如果缓冲区中没有数据，直接从串口读取响应数据
-                    if not response:
-                        start_time = time.time()
-                        # 等待响应数据，最多等待3秒
-                        while time.time() - start_time < 3:
-                            if self.serial_port.in_waiting > 0:
-                                data = self.serial_port.read(self.serial_port.in_waiting)
-                                response += data
-                                # 检查是否收到完整的帧（以FA结尾）
-                                if b'\xFA' in response:
-                                    # 等待一小段时间，确保所有数据都已接收
-                                    time.sleep(0.1)
-                                    # 读取剩余数据
-                                    if self.serial_port.in_waiting > 0:
-                                        data = self.serial_port.read(self.serial_port.in_waiting)
-                                        response += data
-                                    break
-                            time.sleep(0.01)
-                        
-                        # 记录接收到的响应数据
-                        if response:
-                            self._log(f"直接读取到响应数据: {response.hex().upper()}")
-                        else:
-                            self._log("未直接读取到响应数据")
+                    # 直接从串口读取响应数据
+                    import time
+                    response = b''
+                    start_time = time.time()
+                    # 等待响应数据，最多等待3秒
+                    while time.time() - start_time < 3:
+                        if self.serial_port.in_waiting > 0:
+                            data = self.serial_port.read(self.serial_port.in_waiting)
+                            response += data
+                            # 检查是否收到完整的帧（以FA结尾）
+                            if b'\xFA' in response:
+                                # 等待一小段时间，确保所有数据都已接收
+                                time.sleep(0.1)
+                                # 读取剩余数据
+                                if self.serial_port.in_waiting > 0:
+                                    data = self.serial_port.read(self.serial_port.in_waiting)
+                                    response += data
+                                break
+                        time.sleep(0.01)
+                    
+                    # 记录接收到的响应数据
+                    if response:
+                        self._log(f"直接读取到响应数据: {response.hex().upper()}")
+                    else:
+                        self._log("未直接读取到响应数据")
                     
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
@@ -322,39 +319,36 @@ class SerialCommunication:
                     import time
                     time.sleep(0.2)
                     
-                    # 先检查缓冲区中是否已有数据
-                    response = b''
+                    # 清空缓冲区，避免干扰
                     with self._buffer_lock:
-                        if self._response_buffer:
-                            response = bytes(self._response_buffer)
-                            self._response_buffer.clear()
-                            self._response_event.clear()
-                            self._log(f"从缓冲区读取到响应数据: {response.hex().upper()}")
+                        self._response_buffer.clear()
+                        self._response_event.clear()
                     
-                    # 如果缓冲区中没有数据，直接从串口读取响应数据
-                    if not response:
-                        start_time = time.time()
-                        # 等待响应数据，最多等待3秒
-                        while time.time() - start_time < 3:
-                            if self.serial_port.in_waiting > 0:
-                                data = self.serial_port.read(self.serial_port.in_waiting)
-                                response += data
-                                # 检查是否收到完整的帧（以FA结尾）
-                                if b'\xFA' in response:
-                                    # 等待一小段时间，确保所有数据都已接收
-                                    time.sleep(0.1)
-                                    # 读取剩余数据
-                                    if self.serial_port.in_waiting > 0:
-                                        data = self.serial_port.read(self.serial_port.in_waiting)
-                                        response += data
-                                    break
-                            time.sleep(0.01)
-                        
-                        # 记录接收到的响应数据
-                        if response:
-                            self._log(f"直接读取到响应数据: {response.hex().upper()}")
-                        else:
-                            self._log("未直接读取到响应数据")
+                    # 直接从串口读取响应数据
+                    import time
+                    response = b''
+                    start_time = time.time()
+                    # 等待响应数据，最多等待3秒
+                    while time.time() - start_time < 3:
+                        if self.serial_port.in_waiting > 0:
+                            data = self.serial_port.read(self.serial_port.in_waiting)
+                            response += data
+                            # 检查是否收到完整的帧（以FA结尾）
+                            if b'\xFA' in response:
+                                # 等待一小段时间，确保所有数据都已接收
+                                time.sleep(0.1)
+                                # 读取剩余数据
+                                if self.serial_port.in_waiting > 0:
+                                    data = self.serial_port.read(self.serial_port.in_waiting)
+                                    response += data
+                                break
+                        time.sleep(0.01)
+                    
+                    # 记录接收到的响应数据
+                    if response:
+                        self._log(f"直接读取到响应数据: {response.hex().upper()}")
+                    else:
+                        self._log("未直接读取到响应数据")
                     
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
