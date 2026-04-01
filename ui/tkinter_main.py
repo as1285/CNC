@@ -4499,31 +4499,45 @@ class MainWindow:
                 self.serial_comm._response_buffer.clear()
                 self.serial_comm._response_event.clear()
             
-            # 直接从串口读取响应数据
+            # 等待接收线程将数据添加到缓冲区
             import time
             response = b''
             start_time = time.time()
             # 等待响应数据，最多等待3秒
             while time.time() - start_time < 3:
-                if self.serial_comm.serial_port.in_waiting > 0:
-                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                    response += data
-                    # 检查是否收到完整的帧（以FA结尾）
-                    if b'\xFA' in response:
-                        # 等待一小段时间，确保所有数据都已接收
-                        time.sleep(0.1)
-                        # 读取剩余数据
-                        if self.serial_comm.serial_port.in_waiting > 0:
-                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                            response += data
+                # 检查缓冲区中是否已有数据
+                with self.serial_comm._buffer_lock:
+                    if self.serial_comm._response_buffer:
+                        response = bytes(self.serial_comm._response_buffer)
+                        self.serial_comm._response_buffer.clear()
+                        self.serial_comm._response_event.clear()
+                        self.log(f"从缓冲区读取到外设响应数据: {response.hex().upper()}")
                         break
+                # 短暂延迟，避免CPU占用过高
                 time.sleep(0.01)
             
-            # 记录接收到的响应数据
-            if response:
-                self.log(f"直接读取到外设响应数据: {response.hex().upper()}")
-            else:
-                self.log(f"未直接读取到外设响应数据: {command}")
+            # 如果缓冲区中没有数据，直接从串口读取响应数据作为备用
+            if not response:
+                while time.time() - start_time < 3:
+                    if self.serial_comm.serial_port.in_waiting > 0:
+                        data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                        response += data
+                        # 检查是否收到完整的帧（以FA结尾）
+                        if b'\xFA' in response:
+                            # 等待一小段时间，确保所有数据都已接收
+                            time.sleep(0.1)
+                            # 读取剩余数据
+                            if self.serial_comm.serial_port.in_waiting > 0:
+                                data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                                response += data
+                            break
+                    time.sleep(0.01)
+                
+                # 记录接收到的响应数据
+                if response:
+                    self.log(f"直接读取到外设响应数据: {response.hex().upper()}")
+                else:
+                    self.log(f"未接收到外设响应数据: {command}")
             
             if response:
                 # 计算一次十六进制字符串
