@@ -1338,56 +1338,45 @@ class MainWindow:
                 if hasattr(self.serial_comm, 'clear_buffer'):
                     self.serial_comm.clear_buffer()
                 
-                # 发送每个载荷
-                responses = []
-                for i, payload in enumerate(payloads):
-                    # 处理载荷
-                    payload_bytes = payload.encode('utf-8')
-                    payload_length = len(payload_bytes)
-                    
-                    # 使用正确的序列号（从current_seq开始递增）
-                    frame_sequence = (current_seq + i) % 256
-                    
-                    # 构建完整的帧并发送，而不是只发送payload
-                    frame = frame_header
-                    frame += message_id.to_bytes(1, byteorder='big')
-                    frame += frame_sequence.to_bytes(1, byteorder='big')
-                    frame += payload_length.to_bytes(1, byteorder='big')
-                    frame += payload_bytes
-                    
-                    # 计算CRC
-                    from utils.crc_utils import calculate_crc
-                    crc = calculate_crc(frame)
-                    frame += crc.to_bytes(2, byteorder='big')
-                    frame += frame_tail
-                    
-                    # 发送完整的帧
-                    success, response_info = self.serial_comm.send_command(frame)
-                    
-                    if success:
-                        # 显示响应信息
-                        self.main_control_result_text.insert(tk.END, f"\n第 {i+1} 个载荷的响应:\n")
-                        
-                        # 提取响应数据
-                        response = response_info.get('raw', b'')
-                        if response:
-                            # 显示原始响应数据
-                            hex_response = ' '.join(f'{b:02X}' for b in response)
-                            self.main_control_result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
-                            
-                            # 解析响应帧
-                            self._parse_frame(response, f"第 {i+1} 个载荷的响应")
-                            
-                            responses.append(response)
-                    else:
-                        self.main_control_result_text.insert(tk.END, f"\n第 {i+1} 个载荷发送失败: {response_info}\n")
+                # 发送组合帧
+                self.serial_comm.serial_port.write(combined_frame)
+                self.log(f"发送数据: {' '.join(f'{b:02X}' for b in combined_frame)}")
                 
-                if responses:
+                # 等待响应数据
+                import time
+                response = b''
+                start_time = time.time()
+                # 等待响应数据，最多等待2秒
+                while time.time() - start_time < 2:
+                    if self.serial_comm.serial_port.in_waiting > 0:
+                        data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                        response += data
+                        # 检查是否收到完整的帧（以FA结尾）
+                        if b'\xFA' in response:
+                            # 等待一小段时间，确保所有数据都已接收
+                            time.sleep(0.1)
+                            # 读取剩余数据
+                            if self.serial_comm.serial_port.in_waiting > 0:
+                                data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                                response += data
+                            break
+                    time.sleep(0.01)
+                
+                # 显示响应信息
+                if response:
+                    # 显示原始响应数据
+                    hex_response = ' '.join(f'{b:02X}' for b in response)
+                    self.main_control_result_text.insert(tk.END, f"\n接收数据 (十六进制):\n{hex_response}\n\n")
+                    
+                    # 解析响应帧
+                    self._parse_frame(response, "批量发送响应")
+                    
                     # 记录执行日志
                     command_str = ' '.join(f'{b:02X}' for b in combined_frame)
-                    response_str = '; '.join([' '.join(f'{b:02X}' for b in resp) for resp in responses])
+                    response_str = ' '.join(f'{b:02X}' for b in response)
                     self.record_execution(command_str, response_str, f"成功 - 发送 {len(payloads)} 个帧")
                 else:
+                    self.main_control_result_text.insert(tk.END, f"\n未收到响应\n")
                     # 记录执行日志
                     command_str = ' '.join(f'{b:02X}' for b in combined_frame)
                     self.record_execution(command_str, "", f"失败 - 无响应")
