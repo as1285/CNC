@@ -213,6 +213,10 @@ class SerialCommunication:
                     self._log(f"发送数据: {hex_str}")
                     self.serial_port.write(frame)
                     
+                    # 短暂延迟，确保接收线程有足够的时间将数据添加到缓冲区
+                    import time
+                    time.sleep(0.2)
+                    
                     # 先检查缓冲区中是否已有数据
                     response = b''
                     with self._buffer_lock:
@@ -224,7 +228,6 @@ class SerialCommunication:
                     
                     # 如果缓冲区中没有数据，直接从串口读取响应数据
                     if not response:
-                        import time
                         start_time = time.time()
                         # 等待响应数据，最多等待3秒
                         while time.time() - start_time < 3:
@@ -315,6 +318,10 @@ class SerialCommunication:
                     self._log(f"发送数据: {hex_str}")
                     self.serial_port.write(frame)
                     
+                    # 短暂延迟，确保接收线程有足够的时间将数据添加到缓冲区
+                    import time
+                    time.sleep(0.2)
+                    
                     # 先检查缓冲区中是否已有数据
                     response = b''
                     with self._buffer_lock:
@@ -326,7 +333,6 @@ class SerialCommunication:
                     
                     # 如果缓冲区中没有数据，直接从串口读取响应数据
                     if not response:
-                        import time
                         start_time = time.time()
                         # 等待响应数据，最多等待3秒
                         while time.time() - start_time < 3:
