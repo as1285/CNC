@@ -1338,10 +1338,6 @@ class MainWindow:
             
             # 发送帧
             if self.serial_comm.is_connected():
-                # 清空响应缓冲区
-                if hasattr(self.serial_comm, 'clear_buffer'):
-                    self.serial_comm.clear_buffer()
-                
                 # 发送组合帧
                 print('发送组合帧')
                 self.serial_comm.serial_port.write(combined_frame)
@@ -1353,10 +1349,13 @@ class MainWindow:
                 response = b''
                 start_time = time.time()
                 # 等待响应数据，最多等待3秒
-                while time.time() - start_time < 3:
+                while time.time() - start_time < 2:
                     # 检查缓冲区中是否已有数据
+
                     with self.serial_comm._buffer_lock:
+
                         if self.serial_comm._response_buffer:
+                            print('检查缓冲区中是否已有')
                             response = bytes(self.serial_comm._response_buffer)
                             self.serial_comm._response_buffer.clear()
                             self.serial_comm._response_event.clear()
@@ -4519,10 +4518,7 @@ class MainWindow:
             # 直接使用串口write方法发送数据
             self.serial_comm.serial_port.write(frame)
             
-            # 清空缓冲区，避免干扰
-            with self.serial_comm._buffer_lock:
-                self.serial_comm._response_buffer.clear()
-                self.serial_comm._response_event.clear()
+            # 不需要清空缓冲区，接收线程会自动添加数据
             
             # 等待接收线程将数据添加到缓冲区
             import time

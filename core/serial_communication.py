@@ -91,6 +91,7 @@ class SerialCommunication:
                 
                 # 检查是否有数据可读
                 if self.serial_port.in_waiting > 0:
+                    print('检查是否有数据可读',self.serial_port.in_waiting)
                     try:
                         data = self.serial_port.read(self.serial_port.in_waiting)
                         self._log(f"接收数据: {data.hex().upper()}")
@@ -217,10 +218,7 @@ class SerialCommunication:
                     import time
                     time.sleep(0.2)
                     
-                    # 清空缓冲区，避免干扰
-                    with self._buffer_lock:
-                        self._response_buffer.clear()
-                        self._response_event.clear()
+                    # 不需要清空缓冲区，接收线程会自动添加数据
                     
                     # 等待接收线程将数据添加到缓冲区
                     import time
@@ -333,10 +331,7 @@ class SerialCommunication:
                     import time
                     time.sleep(0.2)
                     
-                    # 清空缓冲区，避免干扰
-                    with self._buffer_lock:
-                        self._response_buffer.clear()
-                        self._response_event.clear()
+                    # 不需要清空缓冲区，接收线程会自动添加数据
                     
                     # 等待接收线程将数据添加到缓冲区
                     import time
