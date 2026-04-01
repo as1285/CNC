@@ -203,12 +203,6 @@ class SerialCommunication:
                     payload_length = frame[4]
                     payload = frame[5:5+payload_length]
                     
-                    # 清空响应事件、数据和缓冲区
-                    self._response_event.clear()
-                    self._response_data = None
-                    with self._buffer_lock:
-                        self._response_buffer.clear()
-                    
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
@@ -217,8 +211,6 @@ class SerialCommunication:
                     # 短暂延迟，确保接收线程有足够的时间将数据添加到缓冲区
                     import time
                     time.sleep(0.2)
-                    
-                    # 不需要清空缓冲区，接收线程会自动添加数据
                     
                     # 等待接收线程将数据添加到缓冲区
                     import time
@@ -324,12 +316,6 @@ class SerialCommunication:
                     frame.append(crc & 0xFF)
                     frame.extend(FRAME_TAIL)
                     
-                    # 清空响应事件、数据和缓冲区
-                    self._response_event.clear()
-                    self._response_data = None
-                    with self._buffer_lock:
-                        self._response_buffer.clear()
-                    
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
@@ -338,8 +324,6 @@ class SerialCommunication:
                     # 短暂延迟，确保接收线程有足够的时间将数据添加到缓冲区
                     import time
                     time.sleep(0.2)
-                    
-                    # 不需要清空缓冲区，接收线程会自动添加数据
                     
                     # 等待接收线程将数据添加到缓冲区
                     import time
