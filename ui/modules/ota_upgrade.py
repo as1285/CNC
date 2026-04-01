@@ -17,6 +17,8 @@ class OTAUpgradeModule:
         self.ota_upgrade.set_log_callback(self.log)
         self.db_manager = DatabaseManager()
         self.create_ota_tab()
+        # 停止测试标志
+        self.stop_test_flag = False
     
     def log(self, message, level="INFO"):
         """记录日志到OTA升级标签页的日志显示区域"""
@@ -136,14 +138,18 @@ class OTAUpgradeModule:
         # 执行测试按钮
         ttk.Button(test_frame, text="执行测试", command=self.execute_test).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
         
+        # 停止测试按钮
+        self.stop_test_btn = ttk.Button(test_frame, text="停止测试", command=self.stop_test, state=tk.DISABLED)
+        self.stop_test_btn.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        
         # 循环测试
-        ttk.Label(test_frame, text="循环次数:").grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(test_frame, text="循环次数:").grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
         self.loop_count_var = tk.StringVar(value="1")
-        ttk.Entry(test_frame, textvariable=self.loop_count_var, width=5).grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(test_frame, textvariable=self.loop_count_var, width=5).grid(row=0, column=5, padx=5, pady=5, sticky=tk.W)
         
         # 历史记录和导出
-        ttk.Button(test_frame, text="历史记录", command=self.show_history).grid(row=0, column=5, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(test_frame, text="导出Excel", command=self.export_excel).grid(row=0, column=6, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(test_frame, text="历史记录", command=self.show_history).grid(row=0, column=6, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(test_frame, text="导出Excel", command=self.export_excel).grid(row=0, column=7, padx=5, pady=5, sticky=tk.W)
         
         # 模式显示
         self.mode_var = tk.StringVar(value="当前模式: APP")
@@ -346,11 +352,21 @@ class OTAUpgradeModule:
             messagebox.showerror("错误", "循环次数必须是数字")
             return
         
+        # 重置停止标志
+        self.stop_test_flag = False
+        # 启用停止测试按钮
+        self.stop_test_btn.config(state=tk.NORMAL)
+        
         threading.Thread(target=self._execute_test, args=(test_item, loop_count)).start()
     
     def _execute_test(self, test_item, loop_count):
         """执行测试的线程函数"""
         for i in range(loop_count):
+            # 检查是否需要停止测试
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                break
+            
             self.log_callback(f"开始测试: {test_item} (第{i+1}/{loop_count}次)")
             
             # 执行测试
@@ -364,6 +380,9 @@ class OTAUpgradeModule:
                 self._test_all()
             
             time.sleep(1)
+        
+        # 测试完成或停止后，禁用停止测试按钮
+        self.stop_test_btn.config(state=tk.DISABLED)
     
     def _test_version_query(self):
         """测试版本查询"""
@@ -609,6 +628,11 @@ class OTAUpgradeModule:
         upgrade_times = []
         
         for i in range(loop_count):
+            # 检查是否需要停止测试
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
+            
             self.log_callback(f"开始第{i+1}次AB区反复升级...")
             
             # 记录开始时间
@@ -648,6 +672,11 @@ class OTAUpgradeModule:
             self.ota_upgrade.send_app_command("$REBOOT")
             time.sleep(3)
             
+            # 检查是否需要停止测试
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
+            
             # 第三步：发送主控升级指令
             self.log_callback("发送主控升级指令...")
             success, response = self.ota_upgrade.send_bootloader_command(0x01)
@@ -656,6 +685,11 @@ class OTAUpgradeModule:
                 return
             time.sleep(2)
             
+            # 检查是否需要停止测试
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
+            
             # 第四步：Ymodem传输
             self.log_callback(f"开始传输{target_version}固件...")
             success, message = self.ota_upgrade.ymodem_send_file(upgrade_path)
@@ -663,9 +697,19 @@ class OTAUpgradeModule:
                 self.log_callback(f"固件传输失败: {message}", "ERROR")
                 return
             
+            # 检查是否需要停止测试
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
+            
             # 等待2秒，确保设备完全退出Bootloader模式
             self.log_callback("等待2秒，确保设备完全退出Bootloader模式...")
             time.sleep(2)
+            
+            # 检查是否需要停止测试
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
             
             # 查询版本号，校验升级成功
             self.log_callback("查询版本号，校验升级成功...")
@@ -894,6 +938,11 @@ class OTAUpgradeModule:
         # 设置grid权重
         tree_frame.grid_rowconfigure(0, weight=1)
         tree_frame.grid_columnconfigure(0, weight=1)
+    
+    def stop_test(self):
+        """停止测试"""
+        self.stop_test_flag = True
+        self.log_callback("正在停止测试...")
     
     def export_excel(self):
         """导出Excel"""
