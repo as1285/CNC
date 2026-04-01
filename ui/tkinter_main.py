@@ -2076,6 +2076,7 @@ class MainWindow:
     def unlock_machine(self):
         """发送解锁指令"""
         try:
+            print(1)
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
                 messagebox.showerror("错误", "串口未连接")
@@ -2098,6 +2099,7 @@ class MainWindow:
             
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
+            print(success, 1, response_info)
             response = response_info.get('raw', b'') if success else b''
             frames = response_info.get('frames', []) if success else []
             
@@ -4500,9 +4502,22 @@ class MainWindow:
             hex_frame = ' '.join(f'{b:02X}' for b in frame)
             self.log(f"发送外设指令: {command} -> {hex_frame}")
             
-            # 使用SerialCommunication的send_command方法发送指令
-            success, response_info = self.serial_comm.send_command(frame)
-            response = response_info.get('raw', b'') if success else b''
+            # 直接使用串口write方法发送数据
+            self.serial_comm.serial_port.write(frame)
+            
+            # 使用read方法读取响应数据
+            import time
+            response = b''
+            start_time = time.time()
+            # 等待响应数据，最多等待1.5秒
+            while time.time() - start_time < 1.5:
+                if self.serial_comm.serial_port.in_waiting > 0:
+                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                    response += data
+                    # 检查是否收到完整的帧（以FA结尾）
+                    if b'\xFA' in response:
+                        break
+                time.sleep(0.01)
             
             if response:
                 # 计算一次十六进制字符串
@@ -4520,18 +4535,6 @@ class MainWindow:
                     # 回退到主控测试模块的解析
                     self._parse_frame(response, "外设响应数据")
                 self.log(f"接收外设响应: {hex_response}")
-                
-                # 检查是否是消息序号错误
-                if 'error_code' in response_info and response_info['error_code'] == 0x03:
-                    # 消息序号错误，使用响应中的序列号重新发送
-                    correct_sequence = response_info.get('sequence', sequence)
-                    self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
-                    # 更新序列号
-                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                    # 重新发送指令
-                    self.log(f"重新发送外设指令: {command}")
-                    self.send_command(command)
-                    return
             else:
                 self.log(f"未收到外设响应: {command}")
             
