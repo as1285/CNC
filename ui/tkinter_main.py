@@ -3920,6 +3920,9 @@ class MainWindow:
             hex_bytes = fixed_command.split()
             frame = bytes([int(b, 16) for b in hex_bytes])
             
+            # 记录DEBUG日志
+            self.log(f"[DEBUG] 解锁指令准备: 命令={unlock_cmd}, 十六进制={fixed_command}", "DEBUG")
+            
             # 记录日志
             self.log(f"发送解锁指令: {unlock_cmd} -> {fixed_command}")
             
@@ -3928,10 +3931,20 @@ class MainWindow:
             self.stability_test_text.see(tk.END)
             self.root.update_idletasks()
             
+            # 记录DEBUG日志
+            self.log(f"[DEBUG] 开始发送解锁指令", "DEBUG")
+            
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
+            
+            # 记录DEBUG日志
+            self.log(f"[DEBUG] 发送命令结果: success={success}, response_info={response_info}", "DEBUG")
+            
             response = response_info.get('raw', b'') if success else b''
             frames = response_info.get('frames', []) if success else []
+            
+            # 记录DEBUG日志
+            self.log(f"[DEBUG] 响应数据: response={response}, frames={frames}", "DEBUG")
             
             if response or frames:
                 # 计算一次十六进制字符串
@@ -3941,14 +3954,20 @@ class MainWindow:
                 self.stability_test_text.see(tk.END)
                 # 记录日志
                 self.log(f"解锁指令发送成功，收到响应: {hex_response}")
+                # 记录DEBUG日志
+                self.log(f"[DEBUG] 解锁指令执行成功", "DEBUG")
             else:
                 # 显示失败结果
                 self.stability_test_text.insert(tk.END, f"未收到响应\n")
                 self.stability_test_text.see(tk.END)
                 # 记录日志
                 self.log("发送解锁指令失败，未收到响应")
+                # 记录DEBUG日志
+                self.log(f"[DEBUG] 解锁指令执行失败: 未收到响应", "DEBUG")
         except Exception as e:
             self.log(f"发送解锁指令失败: {str(e)}")
+            # 记录DEBUG日志
+            self.log(f"[DEBUG] 解锁指令执行异常: {str(e)}", "DEBUG")
             messagebox.showerror("错误", f"发送解锁指令失败: {str(e)}")
 
     def start_stability_test(self):
