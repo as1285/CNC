@@ -213,8 +213,31 @@ class SerialCommunication:
                     self._log(f"发送数据: {hex_str}")
                     self.serial_port.write(frame)
                     
-                    # 等待响应
-                    response = self._receive_response()
+                    # 直接从串口读取响应数据
+                    import time
+                    response = b''
+                    start_time = time.time()
+                    # 等待响应数据，最多等待3秒
+                    while time.time() - start_time < 3:
+                        if self.serial_port.in_waiting > 0:
+                            data = self.serial_port.read(self.serial_port.in_waiting)
+                            response += data
+                            # 检查是否收到完整的帧（以FA结尾）
+                            if b'\xFA' in response:
+                                # 等待一小段时间，确保所有数据都已接收
+                                time.sleep(0.1)
+                                # 读取剩余数据
+                                if self.serial_port.in_waiting > 0:
+                                    data = self.serial_port.read(self.serial_port.in_waiting)
+                                    response += data
+                                break
+                        time.sleep(0.01)
+                    
+                    # 记录接收到的响应数据
+                    if response:
+                        self._log(f"直接读取到响应数据: {response.hex().upper()}")
+                    else:
+                        self._log("未直接读取到响应数据")
                     
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
@@ -283,8 +306,31 @@ class SerialCommunication:
                     self._log(f"发送数据: {hex_str}")
                     self.serial_port.write(frame)
                     
-                    # 等待响应
-                    response = self._receive_response()
+                    # 直接从串口读取响应数据
+                    import time
+                    response = b''
+                    start_time = time.time()
+                    # 等待响应数据，最多等待3秒
+                    while time.time() - start_time < 3:
+                        if self.serial_port.in_waiting > 0:
+                            data = self.serial_port.read(self.serial_port.in_waiting)
+                            response += data
+                            # 检查是否收到完整的帧（以FA结尾）
+                            if b'\xFA' in response:
+                                # 等待一小段时间，确保所有数据都已接收
+                                time.sleep(0.1)
+                                # 读取剩余数据
+                                if self.serial_port.in_waiting > 0:
+                                    data = self.serial_port.read(self.serial_port.in_waiting)
+                                    response += data
+                                break
+                        time.sleep(0.01)
+                    
+                    # 记录接收到的响应数据
+                    if response:
+                        self._log(f"直接读取到响应数据: {response.hex().upper()}")
+                    else:
+                        self._log("未直接读取到响应数据")
                     
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
@@ -326,7 +372,7 @@ class SerialCommunication:
             last_receive_time = start_time
             
             # 循环检查缓冲区和串口，直到超时
-            while time.time() - start_time < 1.5:  # 总共等待1.5秒
+            while time.time() - start_time < 3:  # 总共等待3秒，增加等待时间
                 # 检查缓冲区
                 with self._buffer_lock:
                     if self._response_buffer:
@@ -357,8 +403,15 @@ class SerialCommunication:
                     self._response_buffer.clear()
                 self._response_event.clear()
             
+            # 记录接收到的响应数据
+            if response_data:
+                self._log(f"接收到响应数据: {response_data.hex().upper()}")
+            else:
+                self._log("未接收到响应数据")
+            
             return bytes(response_data)
         except Exception as e:
+            self._log(f"接收响应失败: {str(e)}", "WARNING")
             return f"接收失败: {str(e)}"
     
     def _parse_response(self, response, expected_message_type, expected_sequence):
