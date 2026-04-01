@@ -1349,18 +1349,21 @@ class MainWindow:
                 response = b''
                 start_time = time.time()
                 # 等待响应数据，最多等待3秒
-                while time.time() - start_time < 2:
+                while time.time() - start_time < 3:
                     # 检查缓冲区中是否已有数据
-
                     with self.serial_comm._buffer_lock:
-
                         if self.serial_comm._response_buffer:
-                            print('检查缓冲区中是否已有')
+                            # 复制缓冲区数据，避免在处理过程中被接收线程修改
                             response = bytes(self.serial_comm._response_buffer)
+                            # 清空缓冲区，准备接收新的数据
                             self.serial_comm._response_buffer.clear()
+                            # 重置响应事件
                             self.serial_comm._response_event.clear()
+                            # 记录从缓冲区读取到的数据
                             self.log(f"从缓冲区读取到批量发送响应数据: {response.hex().upper()}")
-                            break
+                            # 检查是否收到完整的帧（以FA结尾）
+                            if b'\xFA' in response:
+                                break
                     # 短暂延迟，避免CPU占用过高
                     time.sleep(0.01)
                 
@@ -1386,7 +1389,7 @@ class MainWindow:
                         self.log(f"直接读取到批量发送响应数据: {response.hex().upper()}")
                     else:
                         self.log("未接收到批量发送响应数据")
-                
+
                 # 显示响应信息
                 if response:
                     # 显示原始响应数据
