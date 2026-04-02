@@ -306,13 +306,6 @@ class PeripheralTestModule:
         fourth_axis_tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(fourth_axis_tab, text="第四轴测试")
         
-        # 电机控制
-        motor_control_frame = ttk.LabelFrame(fourth_axis_tab, text="电机控制")
-        motor_control_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(motor_control_frame, text="电机使能", command=lambda: self.send_command("M131")).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(motor_control_frame, text="电机失能", command=lambda: self.send_command("M132")).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
         # 状态查询
         status_frame = ttk.LabelFrame(fourth_axis_tab, text="状态查询")
         status_frame.pack(padx=10, pady=10, fill=tk.X)
