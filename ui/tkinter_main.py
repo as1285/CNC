@@ -4324,6 +4324,44 @@ class MainWindow:
                     # 回退到主控测试模块的解析
                     self._parse_frame(response, "外设响应数据")
                 self.log(f"接收外设响应: {hex_response}")
+                
+                # 检查是否是消息序号错误
+                # 解析响应帧，检查是否有错误码0x03
+                index = 0
+                response_data = response
+                while index < len(response_data):
+                    # 寻找帧头 FE FE
+                    if response_data[index:index+2] == b'\xFE\xFE':
+                        # 提取消息ID
+                        message_id = response_data[index+2]
+                        # 提取序列号
+                        response_sequence = response_data[index+3]
+                        # 提取载荷长度
+                        payload_length = response_data[index+4]
+                        # 计算帧长度
+                        frame_length = 2 + 1 + 1 + 1 + payload_length + 2 + 1  # FE FE + 消息ID + 序列号 + 载荷长度 + 载荷 + CRC + FA
+                        
+                        if index + frame_length <= len(response_data):
+                            # 提取载荷
+                            payload = response_data[index+5:index+5+payload_length]
+                            # 提取帧尾
+                            frame_tail = response_data[index+5+payload_length+2]
+                            
+                            if frame_tail == 0xFA and payload_length > 0:
+                                # 提取错误码
+                                error_code = payload[0]
+                                if error_code == 0x03:
+                                    # 消息序号错误，使用响应中的序列号重新发送
+                                    correct_sequence = response_sequence
+                                    self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
+                                    # 更新序列号
+                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                                    # 重新发送指令
+                                    self.log(f"重新发送外设指令: {command}")
+                                    # 递归调用send_command重新发送指令
+                                    self.send_command(command)
+                                    return
+                    index += 1
             else:
                 self.log(f"未收到外设响应: {command}")
             
