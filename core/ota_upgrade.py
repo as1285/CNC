@@ -155,7 +155,7 @@ class OTAUpgrade:
                 if "MSG:Please unlock" in response_str:
                     self._log("设备需要解锁，发送解锁指令")
                     # 发送解锁指令
-                    unlock_success, unlock_response = self.send_app_command("$UNLOCK")
+                    unlock_success, unlock_response = self.send_app_command("$X")
                     if unlock_success:
                         self._log("解锁成功，重新发送原指令")
                         # 重新发送原指令
@@ -297,7 +297,7 @@ class OTAUpgrade:
                 if "MSG:Please unlock" in response_str:
                     self._log("设备需要解锁，发送解锁指令")
                     # 发送解锁指令
-                    unlock_success, unlock_response = self.send_app_command("$UNLOCK")
+                    unlock_success, unlock_response = self.send_app_command("$X")
                     if unlock_success:
                         self._log("解锁成功，重新发送原指令")
                         # 重新发送原指令
