@@ -534,7 +534,7 @@ class PeripheralTestModule:
                     try:
                         if payload_str:
                             # 解析告警信息
-                            if payload_str.startswith('Alarm:'):
+                            if payload_str.startswith('Alarm:') or payload_str.startswith('error:'):
                                 alarm_code_map = {
                                     '0': '手动急停或硬急停松开后',
                                     '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
@@ -561,7 +561,10 @@ class PeripheralTestModule:
                                 }
                                 alarm_num = payload_str.split(':')[1].strip()
                                 if alarm_num in alarm_code_map:
-                                    self.result_text.insert(tk.END, f"告警解释: {alarm_code_map[alarm_num]}\n")
+                                    if payload_str.startswith('Alarm:'):
+                                        self.result_text.insert(tk.END, f"告警解释: {alarm_code_map[alarm_num]}\n")
+                                    else:
+                                        self.result_text.insert(tk.END, f"错误解释: {alarm_code_map[alarm_num]}\n")
                             # 解析状态信息
                             elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
                                 status_map = {
