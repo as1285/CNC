@@ -3636,7 +3636,7 @@ class MainWindow:
         ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="急停", command=self.emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         
         # 测试状态
@@ -3727,13 +3727,6 @@ class MainWindow:
         self.stability_test_max_time_cmd_var.set("无")
         self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.delete(1.0, tk.END)
-        
-        # 先执行校验序列号功能，获取正确的序列号
-        self.stability_test_text.insert(tk.END, "正在校验序列号...\n")
-        self.root.update_idletasks()
-        
-        # 执行校验序列号
-        self.verify_sequence()
         
         # 获取当前消息类型
         message_type = self.main_control_message_type_var.get()
