@@ -1242,10 +1242,8 @@ class MainWindow:
     
     def batch_send_payloads(self):
         """批量发送载荷数据"""
-        print('批量发送载荷数据')
         try:
             # 检查串口是否连接
-            print('检查串口是否连接')
             if not self.serial_comm.is_connected():
                 self.main_control_result_text.delete(1.0, tk.END)
                 self.main_control_result_text.insert(tk.END, f"串口未连接，无法发送\n")
@@ -1253,7 +1251,6 @@ class MainWindow:
             
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
-            print('清空结果文本框')
 
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
@@ -1352,7 +1349,6 @@ class MainWindow:
             # 发送帧
             if self.serial_comm.is_connected():
                 # 使用serial_comm的send_command方法发送命令和接收响应
-                print('发送组合帧')
                 success, response_info = self.serial_comm.send_command(combined_frame)
                 response = response_info.get('raw', b'') if success else b''
                 
