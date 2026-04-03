@@ -247,8 +247,8 @@ class MainWindow:
         ttk.Button(button_frame, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=5)
         
-        # 校验序列号按钮
-        ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=5)
+        # 急停按钮
+        ttk.Button(button_frame, text="急停", command=self.emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
         
         # 解锁和回零按钮
         ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
@@ -2006,8 +2006,8 @@ class MainWindow:
             self.log(f"获取序列号失败: {str(e)}")
             return None
     
-    def verify_sequence(self):
-        """校验当前的消息序列号"""
+    def emergency_stop(self):
+        """发送急停指令"""
         try:
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
@@ -2017,14 +2017,14 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 发送指定的指令：FE FE 01 00 02 24 58 28 2F FA
+            # 发送急停指令：FE FE 04 00 01 18 85 08 FA
             # 解析十六进制指令
-            command_hex = "FE FE 01 00 02 24 58 28 2F FA"
+            command_hex = "FE FE 04 00 01 18 85 08 FA"
             hex_bytes = command_hex.split()
             frame_data = bytes([int(b, 16) for b in hex_bytes])
             
             # 显示发送的指令
-            self.main_control_result_text.insert(tk.END, f"发送校验指令: {command_hex}\n")
+            self.main_control_result_text.insert(tk.END, f"发送急停指令: {command_hex}\n")
             
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame_data)
@@ -2035,76 +2035,20 @@ class MainWindow:
                 hex_response = ' '.join(f'{b:02X}' for b in response)
                 self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
                 
-                # 解析响应帧，寻找正确的序列号
-                current_seq = None
-                index = 0
-                while index < len(response):
-                    # 寻找FE FE帧头
-                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
-                        # 提取帧数据
-                        if index + 8 >= len(response):
-                            index += 2
-                            continue
-                        
-                        message_id = response[index + 2]
-                        sequence = response[index + 3]
-                        payload_length = response[index + 4]
-                        expected_length = 8 + payload_length
-                        
-                        if index + expected_length > len(response):
-                            index += 2
-                            continue
-                        
-                        frame = response[index:index+expected_length]
-                        frame_tail = frame[5+payload_length+2]
-                        
-                        if frame_tail == 0xFA:
-                            # 找到有效的帧，使用其序列号
-                            current_seq = sequence
-                            self.main_control_result_text.insert(tk.END, f"从响应中提取到序列号: 0x{current_seq:02X}\n")
-                            break
-                        else:
-                            index += 2
-                    else:
-                        index += 1
+                # 解析响应
+                self._parse_frame(response, "急停指令响应")
                 
-                if current_seq is not None:
-                    # 获取当前消息类型
-                    message_type = self.main_control_message_type_var.get()
-                    
-                    # 根据消息类型更新序列号输入框（使用十六进制格式）
-                    if message_type == "队列消息":
-                        self.queue_sequence_var.set(f"{current_seq:X}")
-                        # 显示校验结果
-                        self.main_control_result_text.insert(tk.END, f"序列号校验成功\n")
-                        self.main_control_result_text.insert(tk.END, f"当前的队列消息序列号: 0x{current_seq:02X}\n")
-                        self.main_control_result_text.insert(tk.END, f"下一条队列消息应使用的序列号: 0x{(current_seq + 1) % 256:02X}\n")
-                    else:
-                        self.real_time_sequence_var.set(f"{current_seq:X}")
-                        # 显示校验结果
-                        self.main_control_result_text.insert(tk.END, f"序列号校验成功\n")
-                        self.main_control_result_text.insert(tk.END, f"当前的实时消息序列号: 0x{current_seq:02X}\n")
-                        self.main_control_result_text.insert(tk.END, f"下一条实时消息应使用的序列号: 0x{(current_seq + 1) % 256:02X}\n")
-                    
-                    # 记录日志
-                    self.log(f"序列号校验成功，当前序列号: 0x{current_seq:02X}")
-                else:
-                    # 显示校验失败结果
-                    self.main_control_result_text.insert(tk.END, f"序列号校验失败\n")
-                    self.main_control_result_text.insert(tk.END, f"无法从响应中提取序列号\n")
-                    
-                    # 记录日志
-                    self.log("序列号校验失败，无法从响应中提取序列号")
+                # 记录日志
+                self.log(f"发送急停指令成功")
             else:
-                # 显示校验失败结果
-                self.main_control_result_text.insert(tk.END, f"序列号校验失败\n")
+                # 显示失败结果
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
                 
                 # 记录日志
-                self.log("序列号校验失败，未收到响应")
+                self.log("发送急停指令失败，未收到响应")
         except Exception as e:
-            self.log(f"校验序列号失败: {str(e)}")
-            messagebox.showerror("错误", f"校验序列号失败: {str(e)}")
+            self.log(f"发送急停指令失败: {str(e)}")
+            messagebox.showerror("错误", f"发送急停指令失败: {str(e)}")
     
     def unlock_machine(self):
         """发送解锁指令"""
