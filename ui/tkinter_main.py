@@ -2075,7 +2075,6 @@ class MainWindow:
             
             # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
-            print('jisuo')
             response = response_info.get('raw', b'') if success else b''
             frames = response_info.get('frames', []) if success else []
             
