@@ -4345,6 +4345,9 @@ class MainWindow:
                 # 解析响应帧，检查是否有错误码0x03
                 index = 0
                 response_data = response
+                sequence_error = False
+                correct_sequence = None
+                
                 while index < len(response_data):
                     # 寻找帧头 FE FE
                     if response_data[index:index+2] == b'\xFE\xFE':
@@ -4369,15 +4372,79 @@ class MainWindow:
                                 if error_code == 0x03:
                                     # 消息序号错误，使用响应中的序列号重新发送
                                     correct_sequence = response_sequence
+                                    sequence_error = True
                                     self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
-                                    # 更新序列号
-                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                                    # 重新发送指令
-                                    self.log(f"重新发送外设指令: {command}")
-                                    # 递归调用send_command重新发送指令
-                                    self.send_command(command)
-                                    return
+                                    break
                     index += 1
+                
+                if sequence_error and correct_sequence is not None:
+                    # 更新序列号
+                    if message_type == "队列消息":
+                        self.queue_sequence_var.set(f"{correct_sequence:X}")
+                    else:
+                        self.real_time_sequence_var.set(f"{correct_sequence:X}")
+                    
+                    # 重新构建帧并发送
+                    self.log(f"重新发送外设指令: {command}")
+                    
+                    # 构建新的帧
+                    new_frame = bytearray(frame_header)
+                    new_frame.extend(message_id.to_bytes(1, byteorder='big'))
+                    new_frame.extend(correct_sequence.to_bytes(1, byteorder='big'))
+                    new_frame.extend(payload_length.to_bytes(1, byteorder='big'))
+                    new_frame.extend(payload_bytes)
+                    
+                    # 计算CRC
+                    crc = calculate_crc(new_frame)
+                    new_frame.extend(crc.to_bytes(2, byteorder='big'))
+                    new_frame.extend(frame_tail)
+                    
+                    # 发送新帧
+                    self.serial_comm.serial_port.write(new_frame)
+                    
+                    # 记录日志
+                    hex_new_frame = ' '.join(f'{b:02X}' for b in new_frame)
+                    self.log(f"重新发送外设指令: {command} -> {hex_new_frame}")
+                    
+                    # 读取响应
+                    new_response = b''
+                    start_time = time.time()
+                    while time.time() - start_time < 3:
+                        if self.serial_comm.serial_port.in_waiting > 0:
+                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                            new_response += data
+                            if b'\xFA' in new_response:
+                                time.sleep(0.1)
+                                if self.serial_comm.serial_port.in_waiting > 0:
+                                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+                                    new_response += data
+                                break
+                        time.sleep(0.01)
+                    
+                    # 处理新响应
+                    if new_response:
+                        hex_new_response = ' '.join(f'{b:02X}' for b in new_response)
+                        self.log(f"接收到重新发送的响应: {hex_new_response}")
+                        
+                        # 显示新响应
+                        if hasattr(self, 'peripheral_test_module') and hasattr(self.peripheral_test_module, 'result_text'):
+                            self.peripheral_test_module.result_text.insert(tk.END, f"重新发送的响应 (十六进制):\n{hex_new_response}\n\n")
+                            # 解析新响应
+                            self.peripheral_test_module._parse_frame(new_response, "重新发送的响应")
+                        else:
+                            # 回退到主控测试模块的解析
+                            self._parse_frame(new_response, "重新发送的响应")
+                    else:
+                        self.log(f"未收到重新发送的响应: {command}")
+                    
+                    # 更新序列号
+                    sequence = (correct_sequence + 1) % 256
+                    if message_type == "队列消息":
+                        self.queue_sequence_var.set(f"{sequence:X}")
+                    else:
+                        self.real_time_sequence_var.set(f"{sequence:X}")
+                    
+                    return
             else:
                 self.log(f"未收到外设响应: {command}")
             
