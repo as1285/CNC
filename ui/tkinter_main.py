@@ -2017,17 +2017,38 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 发送急停指令：FE FE 04 00 01 18 85 08 FA
-            # 解析十六进制指令
-            command_hex = "FE FE 04 00 01 18 85 08 FA"
-            hex_bytes = command_hex.split()
-            frame_data = bytes([int(b, 16) for b in hex_bytes])
+            # 急停指令载荷
+            emergency_cmd = "!"
+            
+            # 生成协议指令
+            message_type = 4  # 实时消息
+            try:
+                current_seq = int(self.real_time_sequence_var.get(), 16)
+            except ValueError:
+                current_seq = 0
+            
+            # 构建帧
+            payload = emergency_cmd.encode('utf-8')
+            frame = bytearray()
+            frame.extend(b'\xFE\xFE')  # 帧头
+            frame.append(message_type)
+            frame.append(current_seq)
+            frame.append(len(payload))  # 载荷长度
+            frame.extend(payload)
+            
+            # 计算CRC
+            crc = calculate_crc(bytes(frame))
+            frame.append((crc >> 8) & 0xFF)
+            frame.append(crc & 0xFF)
+            frame.append(0xFA)  # 帧尾
             
             # 显示发送的指令
-            self.main_control_result_text.insert(tk.END, f"发送急停指令: {command_hex}\n")
+            frame_hex = ' '.join(f'{b:02X}' for b in frame)
+            self.main_control_result_text.insert(tk.END, f"发送急停指令: {emergency_cmd}\n")
+            self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
             
             # 发送命令
-            success, response_info = self.serial_comm.send_command(frame_data)
+            success, response_info = self.serial_comm.send_command(frame)
             response = response_info.get('raw', b'') if success else b''
             
             if response:
@@ -2038,8 +2059,102 @@ class MainWindow:
                 # 解析响应
                 self._parse_frame(response, "急停指令响应")
                 
-                # 记录日志
-                self.log(f"发送急停指令成功")
+                # 检查是否有序列号错误
+                sequence_error = False
+                correct_sequence = None
+                
+                # 解析响应帧，寻找序列号错误
+                index = 0
+                while index < len(response):
+                    # 寻找FE FE帧头
+                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                        # 提取帧数据
+                        if index + 8 >= len(response):
+                            index += 2
+                            continue
+                        
+                        message_id = response[index + 2]
+                        sequence = response[index + 3]
+                        payload_length = response[index + 4]
+                        expected_length = 8 + payload_length
+                        
+                        if index + expected_length > len(response):
+                            index += 2
+                            continue
+                        
+                        frame = response[index:index+expected_length]
+                        payload = frame[5:5+payload_length]
+                        frame_tail = frame[5+payload_length+2]
+                        
+                        if frame_tail == 0xFA:
+                            # 检查错误码
+                            if payload_length > 0:
+                                error_code = payload[0]
+                                if error_code == 0x03:  # 消息序号错误
+                                    sequence_error = True
+                                    # 提取正确的序列号（从响应的序列号字段）
+                                    correct_sequence = sequence
+                                    self.main_control_result_text.insert(tk.END, f"序列号错误，正确序列号为: 0x{correct_sequence:02X}\n")
+                                    break
+                        index += 2
+                    else:
+                        index += 1
+                
+                if sequence_error and correct_sequence is not None:
+                    # 更新序列号
+                    self.real_time_sequence_var.set(f"{correct_sequence:X}")
+                    current_seq = correct_sequence
+                    
+                    # 重新构建帧
+                    frame = bytearray()
+                    frame.extend(b'\xFE\xFE')  # 帧头
+                    frame.append(message_type)
+                    frame.append(current_seq)
+                    frame.append(len(payload))  # 载荷长度
+                    frame.extend(payload)
+                    
+                    # 计算CRC
+                    crc = calculate_crc(bytes(frame))
+                    frame.append((crc >> 8) & 0xFF)
+                    frame.append(crc & 0xFF)
+                    frame.append(0xFA)  # 帧尾
+                    
+                    # 显示重新发送的指令
+                    frame_hex = ' '.join(f'{b:02X}' for b in frame)
+                    self.main_control_result_text.insert(tk.END, f"重新发送急停指令（修正序列号）: {emergency_cmd}\n")
+                    self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
+                    
+                    # 重新发送命令
+                    success, response_info = self.serial_comm.send_command(frame)
+                    response = response_info.get('raw', b'') if success else b''
+                    
+                    if response:
+                        # 显示重新发送的响应
+                        hex_response = ' '.join(f'{b:02X}' for b in response)
+                        self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                        
+                        # 解析响应
+                        self._parse_frame(response, "重新发送响应数据")
+                        
+                        # 更新序列号为下一个值
+                        current_seq = (current_seq + 1) % 256
+                        self.real_time_sequence_var.set(f"{current_seq:X}")
+                        
+                        # 记录日志
+                        self.log(f"重新发送急停指令成功")
+                    else:
+                        # 显示失败结果
+                        self.main_control_result_text.insert(tk.END, f"重新发送后未收到响应\n")
+                        
+                        # 记录日志
+                        self.log("重新发送急停指令失败，未收到响应")
+                else:
+                    # 更新序列号
+                    current_seq = (current_seq + 1) % 256
+                    self.real_time_sequence_var.set(f"{current_seq:X}")
+                    
+                    # 记录日志
+                    self.log(f"发送急停指令成功")
             else:
                 # 显示失败结果
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
@@ -2151,12 +2266,102 @@ class MainWindow:
                 # 解析响应
                 self._parse_frame(response, "响应数据")
                 
-                # 更新序列号
-                current_seq = (current_seq + 1) % 256
-                self.queue_sequence_var.set(f"{current_seq:X}")
+                # 检查是否有序列号错误
+                sequence_error = False
+                correct_sequence = None
                 
-                # 记录日志
-                self.log(f"发送回零指令成功")
+                # 解析响应帧，寻找序列号错误
+                index = 0
+                while index < len(response):
+                    # 寻找FE FE帧头
+                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                        # 提取帧数据
+                        if index + 8 >= len(response):
+                            index += 2
+                            continue
+                        
+                        message_id = response[index + 2]
+                        sequence = response[index + 3]
+                        payload_length = response[index + 4]
+                        expected_length = 8 + payload_length
+                        
+                        if index + expected_length > len(response):
+                            index += 2
+                            continue
+                        
+                        frame = response[index:index+expected_length]
+                        payload = frame[5:5+payload_length]
+                        frame_tail = frame[5+payload_length+2]
+                        
+                        if frame_tail == 0xFA:
+                            # 检查错误码
+                            if payload_length > 0:
+                                error_code = payload[0]
+                                if error_code == 0x03:  # 消息序号错误
+                                    sequence_error = True
+                                    # 提取正确的序列号（从响应的序列号字段）
+                                    correct_sequence = sequence
+                                    self.main_control_result_text.insert(tk.END, f"序列号错误，正确序列号为: 0x{correct_sequence:02X}\n")
+                                    break
+                        index += 2
+                    else:
+                        index += 1
+                
+                if sequence_error and correct_sequence is not None:
+                    # 更新序列号
+                    self.queue_sequence_var.set(f"{correct_sequence:X}")
+                    current_seq = correct_sequence
+                    
+                    # 重新构建帧
+                    frame = bytearray()
+                    frame.extend(b'\xFE\xFE')  # 帧头
+                    frame.append(message_type)
+                    frame.append(current_seq)
+                    frame.append(len(payload))  # 载荷长度
+                    frame.extend(payload)
+                    
+                    # 计算CRC
+                    crc = calculate_crc(bytes(frame))
+                    frame.append((crc >> 8) & 0xFF)
+                    frame.append(crc & 0xFF)
+                    frame.append(0xFA)  # 帧尾
+                    
+                    # 显示重新发送的指令
+                    frame_hex = ' '.join(f'{b:02X}' for b in frame)
+                    self.main_control_result_text.insert(tk.END, f"重新发送回零指令（修正序列号）: {home_cmd}\n")
+                    self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
+                    
+                    # 重新发送命令
+                    success, response_info = self.serial_comm.send_command(frame)
+                    response = response_info.get('raw', b'') if success else b''
+                    
+                    if response:
+                        # 显示重新发送的响应
+                        hex_response = ' '.join(f'{b:02X}' for b in response)
+                        self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                        
+                        # 解析响应
+                        self._parse_frame(response, "重新发送响应数据")
+                        
+                        # 更新序列号为下一个值
+                        current_seq = (current_seq + 1) % 256
+                        self.queue_sequence_var.set(f"{current_seq:X}")
+                        
+                        # 记录日志
+                        self.log(f"重新发送回零指令成功")
+                    else:
+                        # 显示失败结果
+                        self.main_control_result_text.insert(tk.END, f"重新发送后未收到响应\n")
+                        
+                        # 记录日志
+                        self.log("重新发送回零指令失败，未收到响应")
+                else:
+                    # 更新序列号
+                    current_seq = (current_seq + 1) % 256
+                    self.queue_sequence_var.set(f"{current_seq:X}")
+                    
+                    # 记录日志
+                    self.log(f"发送回零指令成功")
             else:
                 # 显示失败结果
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
