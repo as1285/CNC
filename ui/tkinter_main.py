@@ -1769,26 +1769,38 @@ class MainWindow:
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
+            # 获取当前消息类型
+            message_type = self.main_control_message_type_var.get()
+            
             # 获取当前消息序列号
             current_seq = self.get_current_sequence()
             if current_seq is None:
                 # 如果无法获取当前序列号，尝试从输入框获取
                 try:
-                    current_seq = int(self.main_control_sequence_var.get(), 16)
+                    if message_type == "队列消息":
+                        current_seq = int(self.queue_sequence_var.get(), 16)
+                    else:
+                        current_seq = int(self.real_time_sequence_var.get(), 16)
                     # 确保序列号在0-255的范围内
                     current_seq = current_seq % 256
                     self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                 except ValueError:
                     try:
                         # 如果十六进制解析失败，尝试解析为十进制
-                        current_seq = int(self.main_control_sequence_var.get())
+                        if message_type == "队列消息":
+                            current_seq = int(self.queue_sequence_var.get())
+                        else:
+                            current_seq = int(self.real_time_sequence_var.get())
                         # 确保序列号在0-255的范围内
                         current_seq = current_seq % 256
                         self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                     except ValueError:
                         # 如果都失败，使用默认值0
                         current_seq = 0
-                        self.main_control_sequence_var.set(f"{current_seq}")
+                        if message_type == "队列消息":
+                            self.queue_sequence_var.set(f"{current_seq}")
+                        else:
+                            self.real_time_sequence_var.set(f"{current_seq}")
                         self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
             else:
                 # 使用获取到的序列号
@@ -1929,16 +1941,27 @@ class MainWindow:
             
             # 所有指令处理完成后，更新序列号输入框（使用十六进制格式）
             # 只有在没有因为序列号错误而更新序列号的情况下才更新
-            # 检查当前序列号输入框的值是否与current_seq不同，如果不同，说明已经被更新过了
-            current_seq_str = self.main_control_sequence_var.get()
-            try:
-                current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
-            except ValueError:
-                current_seq_input = 0
-            
-            if current_seq is not None and processed_frames and current_seq_input == current_seq:
-                self.main_control_sequence_var.set(f"{current_seq:X}")
-                self.main_control_result_text.insert(tk.END, f"\n更新序列号为: 0x{current_seq:02X}\n")
+            if current_seq is not None and processed_frames:
+                if message_type == "队列消息":
+                    current_seq_str = self.queue_sequence_var.get()
+                    try:
+                        current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
+                    except ValueError:
+                        current_seq_input = 0
+                    
+                    if current_seq_input == current_seq:
+                        self.queue_sequence_var.set(f"{current_seq:X}")
+                        self.main_control_result_text.insert(tk.END, f"\n更新队列消息序列号为: 0x{current_seq:02X}\n")
+                else:
+                    current_seq_str = self.real_time_sequence_var.get()
+                    try:
+                        current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
+                    except ValueError:
+                        current_seq_input = 0
+                    
+                    if current_seq_input == current_seq:
+                        self.real_time_sequence_var.set(f"{current_seq:X}")
+                        self.main_control_result_text.insert(tk.END, f"\n更新实时消息序列号为: 0x{current_seq:02X}\n")
             
             # 如果没有有效的帧，返回
             if not processed_frames:
@@ -2149,7 +2172,7 @@ class MainWindow:
             # 生成协议指令
             message_type = 1  # 队列消息
             try:
-                current_seq = int(self.main_control_sequence_var.get(), 16)
+                current_seq = int(self.queue_sequence_var.get(), 16)
             except ValueError:
                 current_seq = 0
             
@@ -2187,7 +2210,7 @@ class MainWindow:
                 
                 # 更新序列号
                 current_seq = (current_seq + 1) % 256
-                self.main_control_sequence_var.set(f"{current_seq:X}")
+                self.queue_sequence_var.set(f"{current_seq:X}")
                 
                 # 记录日志
                 self.log(f"发送回零指令成功")
@@ -2472,23 +2495,35 @@ class MainWindow:
                         messagebox.showerror("错误", "协议帧格式错误，需要FE FE开头和FA结尾")
                         return
                     
+                    # 获取当前消息类型
+                    message_type = self.main_control_message_type_var.get()
+                    
                     # 获取当前消息序列号
                     current_seq = self.get_current_sequence()
                     if current_seq is None:
                         # 如果无法获取当前序列号，尝试从输入框获取
                         try:
-                            current_seq = int(self.main_control_sequence_var.get(), 16)
+                            if message_type == "队列消息":
+                                current_seq = int(self.queue_sequence_var.get(), 16)
+                            else:
+                                current_seq = int(self.real_time_sequence_var.get(), 16)
                             # 确保序列号在0-255的范围内
                             current_seq = current_seq % 256
                             self.test_case_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n")
                         except ValueError:
                             # 如果输入框中的值无效，使用默认值0
                             current_seq = 0
-                            self.main_control_sequence_var.set(f"{current_seq:X}")
+                            if message_type == "队列消息":
+                                self.queue_sequence_var.set(f"{current_seq:X}")
+                            else:
+                                self.real_time_sequence_var.set(f"{current_seq:X}")
                             self.test_case_result_text.insert(tk.END, f"使用默认序列号: 0x{current_seq:02X}\n")
                     else:
                         # 更新序列号输入框
-                        self.main_control_sequence_var.set(f"{current_seq:X}")
+                        if message_type == "队列消息":
+                            self.queue_sequence_var.set(f"{current_seq:X}")
+                        else:
+                            self.real_time_sequence_var.set(f"{current_seq:X}")
                         self.test_case_result_text.insert(tk.END, f"已同步消息序列号: 0x{current_seq:02X}\n")
                     
                     # 更新帧中的序列号
@@ -2645,17 +2680,26 @@ class MainWindow:
                             if error_code == 0:
                                 # 如果响应成功，更新序列号为发送的序列号 + 1
                                 current_seq = (current_seq + 1) % 256
-                                self.main_control_sequence_var.set(f"{current_seq:X}")
+                                if message_type == "队列消息":
+                                    self.queue_sequence_var.set(f"{current_seq:X}")
+                                else:
+                                    self.real_time_sequence_var.set(f"{current_seq:X}")
                             else:
                                 # 如果响应失败（消息序号错误），仍然使用发送的序列号 + 1
                                 # 这样可以确保序列号始终是累加的，避免跳变
                                 current_seq = (current_seq + 1) % 256
-                                self.main_control_sequence_var.set(f"{current_seq:X}")
+                                if message_type == "队列消息":
+                                    self.queue_sequence_var.set(f"{current_seq:X}")
+                                else:
+                                    self.real_time_sequence_var.set(f"{current_seq:X}")
                     else:
                         self.test_case_result_text.insert(tk.END, "未收到响应\n")
                         # 如果没有收到响应，序列号仍然递增
                         current_seq = (current_seq + 1) % 256
-                        self.main_control_sequence_var.set(f"{current_seq:X}")
+                        if message_type == "队列消息":
+                            self.queue_sequence_var.set(f"{current_seq:X}")
+                        else:
+                            self.real_time_sequence_var.set(f"{current_seq:X}")
                 else:
                     messagebox.showerror("错误", "协议帧为空")
             else:
@@ -2830,10 +2874,14 @@ class MainWindow:
                                 self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
                                 # 在主线程中更新序列号输入框（使用十六进制格式）
                                 def update_sequence():
-                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                                    # 根据消息类型更新对应的序列号变量
+                                    if message_type == "队列消息":
+                                        self.queue_sequence_var.set(f"{correct_sequence:X}")
+                                    else:
+                                        self.real_time_sequence_var.set(f"{correct_sequence:X}")
                                 self.root.after(0, update_sequence)
                                 # 添加到UI更新
-                                ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
+                                ui_updates.append(f"\n检测到序列号错误，已更新{message_type}序列号为: 0x{correct_sequence:02X}\n")
                         
                         # 收集载荷
                         if payload_length > 0:
@@ -3743,20 +3791,29 @@ class MainWindow:
         # 执行校验序列号
         self.verify_sequence()
         
+        # 获取当前消息类型
+        message_type = self.main_control_message_type_var.get()
+        
         # 从输入框获取校验后的序列号作为起始序列号
         try:
             # 尝试将输入框中的值解析为十六进制
-            self.stability_test_sequence = int(self.main_control_sequence_var.get(), 16)
+            if message_type == "队列消息":
+                self.stability_test_sequence = int(self.queue_sequence_var.get(), 16)
+            else:
+                self.stability_test_sequence = int(self.real_time_sequence_var.get(), 16)
             # 确保序列号在0-255的范围内
             self.stability_test_sequence = self.stability_test_sequence % 256
-            self.stability_test_text.insert(tk.END, f"使用校验后的序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
+            self.stability_test_text.insert(tk.END, f"使用校验后的{message_type}序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
         except ValueError:
             try:
                 # 如果十六进制解析失败，尝试解析为十进制
-                self.stability_test_sequence = int(self.main_control_sequence_var.get())
+                if message_type == "队列消息":
+                    self.stability_test_sequence = int(self.queue_sequence_var.get())
+                else:
+                    self.stability_test_sequence = int(self.real_time_sequence_var.get())
                 # 确保序列号在0-255的范围内
                 self.stability_test_sequence = self.stability_test_sequence % 256
-                self.stability_test_text.insert(tk.END, f"使用校验后的序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
+                self.stability_test_text.insert(tk.END, f"使用校验后的{message_type}序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
             except ValueError:
                 # 如果都失败，使用默认值0
                 self.stability_test_sequence = 0
