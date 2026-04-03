@@ -4283,6 +4283,79 @@ class MainWindow:
                     self.peripheral_test_module.result_text.delete(1.0, tk.END)
                     # 显示发送的原始帧
                     self.peripheral_test_module.result_text.insert(tk.END, f"发送的原始帧 (十六进制):\n{hex_frame}\n\n")
+                    
+                    # 解析发送帧的载荷数据
+                    try:
+                        # 检查是否是完整的帧
+                        if len(frame) >= 9 and frame[:2] == b'\xFE\xFE' and frame[-1] == 0xFA:
+                            # 提取载荷长度
+                            payload_length = frame[4]
+                            # 提取载荷数据
+                            if payload_length > 0 and len(frame) >= 5 + payload_length + 2 + 1:
+                                payload = frame[5:5+payload_length]
+                                # 显示发送帧的载荷数据
+                                self.peripheral_test_module.result_text.insert(tk.END, "发送帧载荷数据:\n")
+                                try:
+                                    payload_str = payload.decode('utf-8')
+                                    # 检查是否为可打印字符
+                                    if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
+                                        self.peripheral_test_module.result_text.insert(tk.END, f"  文本格式: {payload_str}\n")
+                                    # 显示十六进制格式
+                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                    self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
+                                    
+                                    # 解析载荷数据中的告警信息和状态信息
+                                    if payload_str:
+                                        # 解析告警信息
+                                        if payload_str.startswith('Alarm:') or payload_str.startswith('error:'):
+                                            alarm_code_map = {
+                                                '0': '手动急停或硬急停松开后',
+                                                '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
+                                                '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
+                                                '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
+                                                '4': '探针在探测开始时就已经被触发',
+                                                '5': '超过探测距离后还没探测到',
+                                                '6': '回零过程中被重置',
+                                                '7': '回零过程中门被打开(当前系统没有)',
+                                                '8': '回零时已经在限位上',
+                                                '9': '超过回零距离后还没找到限位',
+                                                '10': '硬急停按下',
+                                                '11': '电机报警',
+                                                '12': '主轴通信异常',
+                                                '13': '刀库异常',
+                                                '14': '装卸刀报警',
+                                                '15': '对刀仪异常',
+                                                '16': '刀库舵机超时',
+                                                '17': '队列清理超时',
+                                                '18': 'RFID读取',
+                                                '19': 'RFID写入',
+                                                '20': 'RFID翻转超时',
+                                                '21': '探针升降超时'
+                                            }
+                                            alarm_num = payload_str.split(':')[1].strip()
+                                            if alarm_num in alarm_code_map:
+                                                if payload_str.startswith('Alarm:'):
+                                                    self.peripheral_test_module.result_text.insert(tk.END, f"  告警解释: {alarm_code_map[alarm_num]}\n")
+                                                else:
+                                                    self.peripheral_test_module.result_text.insert(tk.END, f"  错误解释: {alarm_code_map[alarm_num]}\n")
+                                        # 解析状态信息
+                                        elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
+                                            status_map = {
+                                                'Ready': '空闲',
+                                                'Moving': '加工',
+                                                'Pause': '暂停',
+                                                'Homing': '回零'
+                                            }
+                                            if payload_str in status_map:
+                                                self.peripheral_test_module.result_text.insert(tk.END, f"  状态解释: {status_map[payload_str]}\n")
+                                except:
+                                    # 解码失败，显示为十六进制
+                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                    self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
+                                self.peripheral_test_module.result_text.insert(tk.END, "\n")
+                    except:
+                        pass
+                    
                     # 显示原始响应数据
                     self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
                     
