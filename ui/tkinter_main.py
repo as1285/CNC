@@ -4254,6 +4254,44 @@ class MainWindow:
                     self.peripheral_test_module.result_text.insert(tk.END, f"发送的原始帧 (十六进制):\n{hex_frame}\n\n")
                     # 显示原始响应数据
                     self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
+                    
+                    # 提取并显示载荷数据
+                    index = 0
+                    response_data = response
+                    while index < len(response_data):
+                        # 寻找帧头 FE FE
+                        if response_data[index:index+2] == b'\xFE\xFE':
+                            # 提取消息ID
+                            message_id = response_data[index+2]
+                            # 提取载荷长度
+                            payload_length = response_data[index+4]
+                            # 计算帧长度
+                            frame_length = 2 + 1 + 1 + 1 + payload_length + 2 + 1  # FE FE + 消息ID + 序列号 + 载荷长度 + 载荷 + CRC + FA
+                            
+                            if index + frame_length <= len(response_data):
+                                # 提取载荷
+                                payload = response_data[index+5:index+5+payload_length]
+                                # 提取帧尾
+                                frame_tail = response_data[index+5+payload_length+2]
+                                
+                                if frame_tail == 0xFA and payload_length > 0:
+                                    # 显示载荷数据
+                                    self.peripheral_test_module.result_text.insert(tk.END, "载荷数据:\n")
+                                    try:
+                                        payload_str = payload.decode('utf-8')
+                                        # 检查是否为可打印字符
+                                        if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
+                                            self.peripheral_test_module.result_text.insert(tk.END, f"  文本格式: {payload_str}\n")
+                                        # 显示十六进制格式
+                                        hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                        self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
+                                    except:
+                                        # 解码失败，显示为十六进制
+                                        hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                        self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
+                                    self.peripheral_test_module.result_text.insert(tk.END, "\n")
+                        index += 1
+                    
                     # 解析响应帧
                     self.peripheral_test_module._parse_frame(response, "外设响应数据")
                 else:
