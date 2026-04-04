@@ -208,6 +208,11 @@ class PeripheralTestModule:
         self.jog_z_entry = ttk.Entry(jog_frame, textvariable=self.jog_z_var, width=10)
         self.jog_z_entry.grid(row=0, column=5, padx=5, pady=5, sticky=tk.W)
         
+        ttk.Label(jog_frame, text="A轴(角度):").grid(row=0, column=6, padx=5, pady=5, sticky=tk.W)
+        self.jog_a_var = tk.StringVar(value="0")
+        self.jog_a_entry = ttk.Entry(jog_frame, textvariable=self.jog_a_var, width=10)
+        self.jog_a_entry.grid(row=0, column=7, padx=5, pady=5, sticky=tk.W)
+        
         ttk.Label(jog_frame, text="速度:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
         self.jog_speed_var = tk.StringVar(value="100")
         self.jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.jog_speed_var, width=10)
@@ -396,13 +401,18 @@ class PeripheralTestModule:
             self.send_command(f"G38.2 G91 Z-{distance} F{feed}")
     
     def jog_move(self):
-        """点动移动"""
-        x = self.jog_x_var.get()
-        y = self.jog_y_var.get()
-        z = self.jog_z_var.get()
-        speed = self.jog_speed_var.get()
-        if x and y and z and speed:
-            self.send_command(f"$J=G21G91X{x}Y{y}Z{z}F{speed}")
+        """点动移动（含 A 轴角度，正负均可；速度对应 G 代码 F，与第四轴页 $J=G21G91… 一致）"""
+        x = self.jog_x_var.get().strip()
+        y = self.jog_y_var.get().strip()
+        z = self.jog_z_var.get().strip()
+        a = self.jog_a_var.get().strip()
+        speed = self.jog_speed_var.get().strip()
+        if not speed:
+            return
+        if x == "" or y == "" or z == "" or a == "":
+            return
+        # 等价于 G91 增量：$J=G21G91X…Y…Z…A…F…（例：A100 F100 → …A100…F100）
+        self.send_command(f"$J=G21G91X{x}Y{y}Z{z}A{a}F{speed}")
     
     def set_rfid_power(self):
         """设置RFID功率"""
