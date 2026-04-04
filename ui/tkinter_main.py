@@ -178,122 +178,110 @@ class MainWindow:
         main_control_tab = ttk.Frame(self.notebook)
         self.notebook.add(main_control_tab, text="主控测试")
         
-        # 创建左右布局
-        content_frame = ttk.Frame(main_control_tab)
-        content_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        main_control_tab.columnconfigure(0, weight=1)
+        main_control_tab.rowconfigure(0, weight=1)
         
-        # 左侧：测试配置和结果
-        left_frame = ttk.Frame(content_frame)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
+        paned = ttk.Panedwindow(main_control_tab, orient=tk.HORIZONTAL)
+        paned.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
         
-        # 添加滚动条
-        canvas = tk.Canvas(left_frame)
-        scrollbar = ttk.Scrollbar(left_frame, orient=tk.VERTICAL, command=canvas.yview)
-        scrollable_frame = ttk.Frame(canvas)
+        left_pane = ttk.Frame(paned)
+        right_pane = ttk.LabelFrame(paned, text="协议定义", padding=4)
+        try:
+            paned.add(left_pane, weight=5)
+            paned.add(right_pane, weight=3)
+        except tk.TclError:
+            paned.add(left_pane)
+            paned.add(right_pane)
         
-        scrollable_frame.bind(
-            "<Configure>",
-            lambda e: canvas.configure(
-                scrollregion=canvas.bbox("all")
-            )
-        )
+        left_pane.columnconfigure(0, weight=1)
+        left_pane.rowconfigure(2, weight=1)
         
-        canvas.create_window((0, 0), window=scrollable_frame, anchor=tk.NW)
-        canvas.configure(yscrollcommand=scrollbar.set)
+        # --- 测试配置 ---
+        config_frame = ttk.LabelFrame(left_pane, text="测试配置", padding=8)
+        config_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        config_frame.columnconfigure(1, weight=1)
         
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        
-        # 测试配置
-        config_frame = ttk.LabelFrame(scrollable_frame, text="测试配置")
-        config_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        # 消息类型选择
-        ttk.Label(config_frame, text="消息类型:").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="消息类型:").grid(row=0, column=0, padx=(0, 8), pady=4, sticky=tk.W)
         self.main_control_message_type_var = tk.StringVar(value="队列消息")
-        # 使用单选按钮替代下拉框
         message_type_frame = ttk.Frame(config_frame)
-        message_type_frame.grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
-        ttk.Radiobutton(message_type_frame, text="队列消息", variable=self.main_control_message_type_var, value="队列消息").pack(side=tk.LEFT, padx=5)
-        ttk.Radiobutton(message_type_frame, text="实时消息", variable=self.main_control_message_type_var, value="实时消息").pack(side=tk.LEFT, padx=5)
+        message_type_frame.grid(row=0, column=1, columnspan=3, padx=0, pady=4, sticky=tk.W)
+        ttk.Radiobutton(message_type_frame, text="队列消息", variable=self.main_control_message_type_var, value="队列消息").pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Radiobutton(message_type_frame, text="实时消息", variable=self.main_control_message_type_var, value="实时消息").pack(side=tk.LEFT)
         
-        # 载荷数据
-        ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.NW)
-        self.main_control_payload_var = tk.StringVar(value="$X")
-        # 改为多行文本框
-        payload_text = tk.Text(config_frame, height=5, width=30)
-        payload_text.grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=(0, 8), pady=4, sticky=tk.NW)
+        payload_text = tk.Text(config_frame, height=3, width=48, wrap=tk.WORD, font=("Consolas", 10))
+        payload_text.grid(row=1, column=1, columnspan=3, padx=0, pady=4, sticky="nsew")
         payload_text.insert(tk.END, "$X")
         self.main_control_payload_text = payload_text
         
-        # 序号设置
-        ttk.Label(config_frame, text="消息序号 (十六进制):").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="消息序号 (十六进制):").grid(row=2, column=0, padx=(0, 8), pady=4, sticky=tk.W)
         self.main_control_sequence_var = tk.StringVar(value="0")
-        sequence_entry = ttk.Entry(config_frame, textvariable=self.main_control_sequence_var, width=10)
-        sequence_entry.grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Entry(config_frame, textvariable=self.main_control_sequence_var, width=12).grid(row=2, column=1, padx=0, pady=4, sticky=tk.W)
         
-        # 输入十六进制指令
-        ttk.Label(config_frame, text="输入指令:").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="输入指令:").grid(row=3, column=0, padx=(0, 8), pady=4, sticky=tk.W)
         self.main_control_input_var = tk.StringVar(value="FE FE 01 00 02 24 58 28 2F FA")
-        input_entry = ttk.Entry(config_frame, textvariable=self.main_control_input_var, width=30)
-        input_entry.grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
-        # 发送输入指令按钮
-        ttk.Button(config_frame, text="发送指令", command=self.send_main_control_input_command).grid(row=3, column=2, padx=5, pady=5, sticky=tk.W)
-        # CRC校验按钮
-        ttk.Button(config_frame, text="CRC校验", command=self.check_input_crc).grid(row=3, column=3, padx=5, pady=5, sticky=tk.W)
+        input_entry = ttk.Entry(config_frame, textvariable=self.main_control_input_var, font=("Consolas", 10))
+        input_entry.grid(row=3, column=1, columnspan=2, padx=0, pady=4, sticky="ew")
         
-        # 操作按钮
-        button_frame = ttk.Frame(scrollable_frame)
-        button_frame.pack(padx=10, pady=10, fill=tk.X)
+        send_crc_inner = ttk.Frame(config_frame)
+        send_crc_inner.grid(row=3, column=3, padx=(8, 0), pady=4, sticky=tk.E)
+        ttk.Button(send_crc_inner, text="发送指令", command=self.send_main_control_input_command).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(send_crc_inner, text="CRC校验", command=self.check_input_crc).pack(side=tk.LEFT)
         
-        ttk.Button(button_frame, text="生成协议指令", command=self.generate_main_control_protocol, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
-
-        ttk.Button(button_frame, text="批量发送", command=self.batch_send_payloads, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=5)
+        # --- 常用操作（高亮按钮与解析类按钮分区）---
+        actions_frame = ttk.LabelFrame(left_pane, text="常用操作", padding=8)
+        actions_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        actions_inner = ttk.Frame(actions_frame)
+        actions_inner.pack(fill=tk.X)
+        row_a = ttk.Frame(actions_inner)
+        row_a.pack(fill=tk.X)
+        row_b = ttk.Frame(actions_inner)
+        row_b.pack(fill=tk.X, pady=(6, 0))
         
-        # 校验序列号按钮
-        ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=5)
+        ttk.Button(row_a, text="生成协议指令", command=self.generate_main_control_protocol, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_a, text="批量发送", command=self.batch_send_payloads, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_a, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_a, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=(0, 6))
         
-        # 解锁和回零按钮
-        ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
+        ttk.Button(row_b, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_b, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_b, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         
-        # 测试结果
-        result_frame = ttk.LabelFrame(scrollable_frame, text="测试结果")
-        result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        # --- 测试结果（占据左侧剩余垂直空间）---
+        result_frame = ttk.LabelFrame(left_pane, text="测试结果", padding=8)
+        result_frame.grid(row=2, column=0, sticky="nsew")
+        result_frame.rowconfigure(0, weight=1)
+        result_frame.columnconfigure(0, weight=1)
         
-        self.main_control_result_text = scrolledtext.ScrolledText(result_frame, height=30, font=('Consolas', 10))
-        self.main_control_result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        self.main_control_result_text = scrolledtext.ScrolledText(
+            result_frame, height=12, font=("Consolas", 10), wrap=tk.WORD
+        )
+        self.main_control_result_text.grid(row=0, column=0, sticky="nsew")
         
-        # 右侧：协议定义文档
-        right_frame = ttk.LabelFrame(content_frame, text="协议定义", width=250)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=False, padx=5)
+        # --- 右侧协议表 ---
+        tree_wrap = ttk.Frame(right_pane)
+        tree_wrap.pack(fill=tk.BOTH, expand=True)
         
-        # 创建表格
         columns = ("command", "function", "response")
-        tree = ttk.Treeview(right_frame, columns=columns, show="headings")
+        tree = ttk.Treeview(tree_wrap, columns=columns, show="headings")
         
-        # 设置字体大小
         style = ttk.Style()
-        style.configure("Treeview", font=('Consolas', 8))
-        style.configure("Treeview.Heading", font=('Consolas', 8, 'bold'))
+        style.configure("MainCtrlProtocol.Treeview", font=("Consolas", 9), rowheight=22)
+        style.configure("MainCtrlProtocol.Treeview.Heading", font=("Consolas", 9, "bold"))
+        tree.configure(style="MainCtrlProtocol.Treeview")
         
-        # 设置列标题
         tree.heading("command", text="发送指令")
         tree.heading("function", text="功能")
         tree.heading("response", text="返回")
         
-        # 设置列宽
-        tree.column("command", width=80)
-        tree.column("function", width=70)
-        tree.column("response", width=120, minwidth=100)
+        tree.column("command", width=118, minwidth=80, stretch=True)
+        tree.column("function", width=108, minwidth=72, stretch=True)
+        tree.column("response", width=260, minwidth=140, stretch=True)
         
-        # 添加滚动条
-        scrollbar = ttk.Scrollbar(right_frame, orient=tk.VERTICAL, command=tree.yview)
-        tree.configure(yscroll=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        tree.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        tree_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         
         # 协议定义数据
         protocol_data = [
@@ -384,7 +372,7 @@ class MainWindow:
                 self.log(f"复制失败: {str(e)}", "ERROR")
         
         # 创建右键菜单
-        menu = tk.Menu(right_frame, tearoff=0)
+        menu = tk.Menu(right_pane, tearoff=0)
         menu.add_command(label="复制指令", command=copy_selected)
         
         # 绑定右键菜单
@@ -1356,7 +1344,7 @@ class MainWindow:
         try:
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
-            payload = self.main_control_payload_var.get()
+            payload = self.main_control_payload_text.get(1.0, tk.END).strip().split("\n")[0].strip()
             sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 确定消息ID
