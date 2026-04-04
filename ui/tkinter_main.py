@@ -85,6 +85,16 @@ class MainWindow:
         # 当前测试用例文件路径
         self.current_test_file = os.path.join(os.getcwd(), "主控固件的测试用例.xlsx")
         
+        # 主控测试 / 统计用状态
+        self.response_times = []
+        self.response_times_max_length = 1000
+        self.total_messages = 0
+        self.success_messages = 0
+        self.command_history = []
+        self.command_history_set = set()
+        self.history_max_length = 50
+        self.last_status = {}
+        
         # 创建标签页
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -104,10 +114,13 @@ class MainWindow:
         # 创建日志标签页
         self.create_log_tab()
         
-
+        self.create_main_control_test_tab()
+        self.create_test_case_tab()
         
-        # 初始化各个测试模块
+        # 外设测试、OTA、效率、稳定性测试
         self.init_test_modules()
+        
+        self.load_config()
         
         # 创建菜单栏
         self.menu_bar = tk.Menu(self.root)
@@ -761,104 +774,6 @@ class MainWindow:
         
 
 
-    
-    def __init__(self, root):
-        self.root = root
-        self.root.title("CNC4 测试工具")
-        self.root.geometry("1000x700")
-        
-        # 导入必要的模块
-        import threading
-        import concurrent.futures
-        import tkinter as tk
-        
-        # 状态栏变量
-        self.status_var = tk.StringVar()
-        self.status_var.set("未连接")
-        
-        # 线程池 - 根据CPU核心数动态调整
-        import os
-        import multiprocessing
-        # 获取CPU核心数
-        cpu_count = multiprocessing.cpu_count()
-        # 根据CPU核心数设置线程池大小，一般为核心数的1-2倍
-        max_workers = max(4, min(cpu_count * 2, 16))  # 最少4个，最多16个
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-        
-        # 串口通信
-        from core.serial_communication import SerialCommunication
-        self.serial_comm = SerialCommunication()
-        # 设置日志回调函数
-        self.serial_comm.set_log_callback(self.log)
-        
-        # 状态解析器
-
-        
-        # 配置管理器
-        from config.config_manager import ConfigManager
-        self.config_manager = ConfigManager()
-        
-
-        
-        # 响应时间统计
-        self.response_times = []
-        self.response_times_max_length = 1000  # 最多保存1000条响应时间记录
-        self.total_messages = 0
-        self.success_messages = 0
-        
-        # 命令历史记录
-        self.command_history = []
-        self.command_history_set = set()
-        self.history_max_length = 50  # 最多保存50条命令历史
-        
-        
-        
-        # 日志队列，用于异步处理日志更新
-        import queue
-        self.log_queue = queue.Queue()
-        self.log_max_length = 1000  # 最多保存1000条日志
-        # 日志批处理参数
-        self.log_batch_size = 10  # 每批处理的日志数量
-        self.log_batch_interval = 0.1  # 批处理间隔（秒）
-        # 启动日志处理线程
-        self.log_thread = threading.Thread(target=self._process_log_queue)
-        self.log_thread.daemon = True
-        self.log_thread.start()
-        
-        # 状态缓存，用于减少UI更新
-        self.last_status = {}
-        
-        # 创建标签页
-        self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill=tk.BOTH, expand=True)
-        
-        # 创建标签页
-        self.create_serial_tab()
-        self.create_log_tab()
-        
-        # 创建高级测试标签页
-
-        
-        # 创建主控测试标签页
-        self.create_main_control_test_tab()
-        
-        # 创建导入用例测试标签页
-        self.create_test_case_tab()
-        
-        # 绑定事件
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        
-        # 加载配置
-        self.load_config()
-        
-        # 绑定快捷键
-        self.bind_shortcuts()
-        
-        # 加载命令模板
-
-        
-        # 初始化测试模块
-        self.init_test_modules()
     
     def load_config(self):
         """加载配置"""
@@ -3062,9 +2977,9 @@ class MainWindow:
         # 循环周期
         ttk.Label(send_frame, text="循环周期 1000 ms").grid(row=4, column=0, columnspan=2, padx=5, pady=5, sticky=tk.W)
         
-        # 按钮
-        ttk.Button(send_frame, text="快捷指令").pack(padx=5, pady=5, fill=tk.X)
-        ttk.Button(send_frame, text="历史发送").pack(padx=5, pady=5, fill=tk.X)
+        # 按钮（与 send_frame 内其它控件统一使用 grid，不可混用 pack）
+        ttk.Button(send_frame, text="快捷指令").grid(row=5, column=0, columnspan=2, padx=5, pady=5, sticky=tk.EW)
+        ttk.Button(send_frame, text="历史发送").grid(row=6, column=0, columnspan=2, padx=5, pady=5, sticky=tk.EW)
         
         # 右侧：数据日志显示
         log_frame = ttk.LabelFrame(right_frame, text="数据日志")

@@ -1,3 +1,5 @@
 pyserial==3.5
-psutil==5.9.5
 ymodem==1.1.0
+matplotlib>=3.5.0
+pandas>=1.3.0
+openpyxl>=3.0.0
