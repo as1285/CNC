@@ -262,7 +262,7 @@ class MainWindow:
         tree_wrap = ttk.Frame(right_pane)
         tree_wrap.pack(fill=tk.BOTH, expand=True)
         
-        columns = ("command", "function", "response")
+        columns = ("command", "function")
         tree = ttk.Treeview(tree_wrap, columns=columns, show="headings")
         
         style = ttk.Style()
@@ -272,11 +272,9 @@ class MainWindow:
         
         tree.heading("command", text="发送指令")
         tree.heading("function", text="功能")
-        tree.heading("response", text="返回")
         
-        tree.column("command", width=118, minwidth=80, stretch=True)
-        tree.column("function", width=108, minwidth=72, stretch=True)
-        tree.column("response", width=260, minwidth=140, stretch=True)
+        tree.column("command", width=200, minwidth=100, stretch=True)
+        tree.column("function", width=360, minwidth=160, stretch=True)
         
         tree_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscrollcommand=tree_scroll.set)
@@ -304,7 +302,6 @@ class MainWindow:
             ("!(0x21)", "加工中暂停", ""),
             ("~(0x7E)", "加工暂停后开始", ""),
             ("?(0x3F)", "获取机器信息", "<Ready|MPos:-162.000,-109.500,-95.000,0.000|WPos:0.000,0.000,0.000,0.000|LD:12.22|T:1|F:30|ST:0|LFT:0|RFT:0|LW:0|RW:0|R:0|TD:0|D:0|DR:0|C:0|L:0|AF:0|H:1|SF:0|FB:0|S:3000|M:5|G:54|Bf:35,255|FS:0,0| Ln: 111>"),
-            ("", "", "使用|分隔，1:机器状态，MPos：机械坐标，WPos:工件坐标，LS:激光是否开启,LD:激光测距数据,T:当前刀号(int)，F:进给速度(int)，ST:主轴温度(float)，LFT:左风扇温度(float)，RFT:右风扇温度(float)，LW:左水箱(bool)，RW:右水箱(bool)，R: 是否正在执行Gcode(bool)，TD:刀库门开关状态(bool)，D：防护门状态(bool)，DR: 抽屉拉出检测(bool)，C：喷洒状态(int)，L：照明灯开关状态(bool)，AF：空气过滤开关状态(bool) ，H：是否回过零点(bool), SF: 主轴风扇开启状态(int:1左风扇开、2右风扇开，0两个关)，FB: 吹渣风扇状态 ,S:主轴转速(int)，M:主轴状态(3正转，4反转，5不转)，G：当前工件坐标系(int)，Bf：内存缓冲区与串口缓冲区剩余大小，FS：实际进给与主轴速度，Ln:当前执行行数，"),
             ("G53 G90 G0 Z-10\nG54 G90 G0 X0 Y0\nG54 G90 G0 Z10", "工件回零", ""),
             ("$T", "获取刀库信息", "[14:12:21.073]收←◆$210=2.000\n$211=0.000\n$212=0.000\n$213=-1.000\n$214=10.000\n$215=10.000\n$216=-1.000\n$217=20.000\n$218=20.000\n$219=-1.000\n$220=30.000\n$221=30.000\n$222=-1.000\n$223=40.000\n$224=40.000\n$225=-1.000\n$226=50.000\n$227=50.000\n$228=-1.000\n$229=60.000\n$230=60.000\n$231=-1.000\n$232=70.000\n$233=70.000\n$234=-1.000\n$235=80.000\n$236=80.000\nok"),
             ("（案例，210对应获取刀库信息的数值）$210=新坐标", "更新刀具坐标", ""),
@@ -352,9 +349,9 @@ class MainWindow:
             ("$$", "机器参数", ""),
         ]
         
-        # 填充数据
+        # 填充数据（仅两列：发送指令、功能；第三元组元素为历史「返回」说明，已不在界面展示）
         for item in protocol_data:
-            tree.insert("", tk.END, values=item)
+            tree.insert("", tk.END, values=item[:2])
         
         # 添加复制功能
         def copy_selected():
