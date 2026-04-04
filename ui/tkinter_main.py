@@ -187,8 +187,8 @@ class MainWindow:
         left_pane = ttk.Frame(paned)
         right_pane = ttk.LabelFrame(paned, text="协议定义", padding=4)
         try:
-            paned.add(left_pane, weight=5)
-            paned.add(right_pane, weight=3)
+            paned.add(left_pane, weight=8)
+            paned.add(right_pane, weight=2)
         except tk.TclError:
             paned.add(left_pane)
             paned.add(right_pane)
@@ -273,13 +273,28 @@ class MainWindow:
         tree.heading("command", text="发送指令")
         tree.heading("function", text="功能")
         
-        tree.column("command", width=200, minwidth=100, stretch=True)
-        tree.column("function", width=360, minwidth=160, stretch=True)
+        # 右侧面板收窄：指令列固定偏好宽度，功能列可拉伸但默认较窄
+        tree.column("command", width=100, minwidth=72, stretch=False)
+        tree.column("function", width=130, minwidth=88, stretch=True)
         
         tree_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscrollcommand=tree_scroll.set)
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        
+        # 首次显示后将分割条靠右，限制「协议定义」约 220～260px（随窗口略调）
+        def _main_ctrl_protocol_sash():
+            try:
+                tw = paned.winfo_width()
+                if tw <= 1:
+                    return
+                margin = 14  # LabelFrame padding + 滚动条余量
+                want_right = min(260, max(200, int(tw * 0.22)))
+                paned.sashpos(0, max(tw - want_right - margin, int(tw * 0.55)))
+            except tk.TclError:
+                pass
+        
+        self.root.after(200, _main_ctrl_protocol_sash)
         
         # 协议定义数据
         protocol_data = [
