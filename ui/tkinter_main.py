@@ -217,25 +217,20 @@ class MainWindow:
         self.main_control_payload_text = payload_text
         
         # 序号设置
-        ttk.Label(config_frame, text="队列消息序号 (十六进制):").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
-        self.queue_sequence_var = tk.StringVar(value="0")
-        queue_sequence_entry = ttk.Entry(config_frame, textvariable=self.queue_sequence_var, width=10)
-        queue_sequence_entry.grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
-        
-        ttk.Label(config_frame, text="实时消息序号 (十六进制):").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
-        self.real_time_sequence_var = tk.StringVar(value="0")
-        real_time_sequence_entry = ttk.Entry(config_frame, textvariable=self.real_time_sequence_var, width=10)
-        real_time_sequence_entry.grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="消息序号 (十六进制):").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
+        self.main_control_sequence_var = tk.StringVar(value="0")
+        sequence_entry = ttk.Entry(config_frame, textvariable=self.main_control_sequence_var, width=10)
+        sequence_entry.grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
         
         # 输入十六进制指令
-        ttk.Label(config_frame, text="输入指令:").grid(row=4, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(config_frame, text="输入指令:").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
         self.main_control_input_var = tk.StringVar(value="FE FE 01 00 02 24 58 28 2F FA")
         input_entry = ttk.Entry(config_frame, textvariable=self.main_control_input_var, width=30)
-        input_entry.grid(row=4, column=1, padx=10, pady=5, sticky=tk.W)
+        input_entry.grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
         # 发送输入指令按钮
-        ttk.Button(config_frame, text="发送指令", command=self.send_main_control_input_command).grid(row=4, column=2, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(config_frame, text="发送指令", command=self.send_main_control_input_command).grid(row=3, column=2, padx=5, pady=5, sticky=tk.W)
         # CRC校验按钮
-        ttk.Button(config_frame, text="CRC校验", command=self.check_input_crc).grid(row=4, column=3, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(config_frame, text="CRC校验", command=self.check_input_crc).grid(row=3, column=3, padx=5, pady=5, sticky=tk.W)
         
         # 操作按钮
         button_frame = ttk.Frame(scrollable_frame)
@@ -247,8 +242,8 @@ class MainWindow:
         ttk.Button(button_frame, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=5)
         
-        # 急停按钮
-        ttk.Button(button_frame, text="急停", command=self.emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
+        # 校验序列号按钮
+        ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=5)
         
         # 解锁和回零按钮
         ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
@@ -1252,48 +1247,39 @@ class MainWindow:
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
 
+            # 获取当前消息序列号
+            current_seq = self.get_current_sequence()
+            if current_seq is None:
+                # 如果无法获取当前序列号，尝试从输入框获取
+                try:
+                    current_seq = int(self.main_control_sequence_var.get(), 16)
+                    # 确保序列号在0-255的范围内
+                    current_seq = current_seq % 256
+                    self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                except ValueError:
+                    try:
+                        # 如果十六进制解析失败，尝试解析为十进制
+                        current_seq = int(self.main_control_sequence_var.get())
+                        # 确保序列号在0-255的范围内
+                        current_seq = current_seq % 256
+                        self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                    except ValueError:
+                        # 如果都失败，使用默认值0
+                        current_seq = 0
+                        self.main_control_sequence_var.set(f"{current_seq}")
+                        self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+            else:
+                # 使用获取到的序列号
+                self.main_control_result_text.insert(tk.END, f"当前消息序列号: {current_seq}\n\n")
+            
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
             
-            # 确定消息ID和序列号
+            # 确定消息ID
             if message_type == "队列消息":
                 message_id = 0x01
-                try:
-                    current_seq = int(self.queue_sequence_var.get(), 16)
-                    # 确保序列号在0-255的范围内
-                    current_seq = current_seq % 256
-                    self.main_control_result_text.insert(tk.END, f"当前队列消息序列号: {current_seq}\n\n")
-                except ValueError:
-                    try:
-                        # 如果十六进制解析失败，尝试解析为十进制
-                        current_seq = int(self.queue_sequence_var.get())
-                        # 确保序列号在0-255的范围内
-                        current_seq = current_seq % 256
-                        self.main_control_result_text.insert(tk.END, f"当前队列消息序列号: {current_seq}\n\n")
-                    except ValueError:
-                        # 如果都失败，使用默认值0
-                        current_seq = 0
-                        self.queue_sequence_var.set(f"{current_seq}")
-                        self.main_control_result_text.insert(tk.END, f"使用默认队列消息序列号: {current_seq}\n\n")
             else:
                 message_id = 0x04
-                try:
-                    current_seq = int(self.real_time_sequence_var.get(), 16)
-                    # 确保序列号在0-255的范围内
-                    current_seq = current_seq % 256
-                    self.main_control_result_text.insert(tk.END, f"当前实时消息序列号: {current_seq}\n\n")
-                except ValueError:
-                    try:
-                        # 如果十六进制解析失败，尝试解析为十进制
-                        current_seq = int(self.real_time_sequence_var.get())
-                        # 确保序列号在0-255的范围内
-                        current_seq = current_seq % 256
-                        self.main_control_result_text.insert(tk.END, f"当前实时消息序列号: {current_seq}\n\n")
-                    except ValueError:
-                        # 如果都失败，使用默认值0
-                        current_seq = 0
-                        self.real_time_sequence_var.set(f"{current_seq}")
-                        self.main_control_result_text.insert(tk.END, f"使用默认实时消息序列号: {current_seq}\n\n")
             
             # 构建帧
             frame_header = b'\xFE\xFE'
@@ -1383,12 +1369,8 @@ class MainWindow:
                 self.record_execution(command_str, "", f"失败 - 串口未连接")
             
             # 更新序列号输入框为最后使用的序列号
-            if message_type == "队列消息":
-                self.queue_sequence_var.set(f"{sequence}")
-                self.main_control_result_text.insert(tk.END, f"\n下次使用的队列消息序列号: 0x{sequence:02X}\n")
-            else:
-                self.real_time_sequence_var.set(f"{sequence}")
-                self.main_control_result_text.insert(tk.END, f"\n下次使用的实时消息序列号: 0x{sequence:02X}\n")
+            self.main_control_sequence_var.set(f"{sequence}")
+            self.main_control_result_text.insert(tk.END, f"\n下次使用的序列号: 0x{sequence:02X}\n")
             
         except Exception as e:
             self.log(f"批量发送失败: {str(e)}")
@@ -1401,14 +1383,13 @@ class MainWindow:
             message_type = self.main_control_message_type_var.get()
             # 从多行文本框获取第一行作为载荷
             payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
+            sequence = int(self.main_control_sequence_var.get(), 16)
             
-            # 确定消息ID和序列号
+            # 确定消息ID
             if message_type == "队列消息":
                 message_id = 0x01
-                sequence = int(self.queue_sequence_var.get(), 16)
             else:
                 message_id = 0x04
-                sequence = int(self.real_time_sequence_var.get(), 16)
             
             # 构建帧
             frame_header = b'\xFE\xFE'
@@ -1464,14 +1445,13 @@ class MainWindow:
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
             payload = self.main_control_payload_var.get()
+            sequence = int(self.main_control_sequence_var.get(), 16)
             
-            # 确定消息ID和序列号
+            # 确定消息ID
             if message_type == "队列消息":
                 message_id = 0x01
-                sequence = int(self.queue_sequence_var.get(), 16)
             else:
                 message_id = 0x04
-                sequence = int(self.real_time_sequence_var.get(), 16)
             
             # 构建帧
             frame_header = b'\xFE\xFE'
@@ -1592,14 +1572,13 @@ class MainWindow:
             payloads = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')
             # 过滤空行
             payloads = [p.strip() for p in payloads if p.strip()]
+            sequence = int(self.main_control_sequence_var.get(), 16)
             
-            # 确定消息ID和序列号
+            # 确定消息ID
             if message_type == "队列消息":
                 message_id = 0x01
-                sequence = int(self.queue_sequence_var.get(), 16)
             else:
                 message_id = 0x04
-                sequence = int(self.real_time_sequence_var.get(), 16)
             
             # 构建帧
             frame_header = b'\xFE\xFE'
@@ -1769,38 +1748,26 @@ class MainWindow:
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 获取当前消息类型
-            message_type = self.main_control_message_type_var.get()
-            
             # 获取当前消息序列号
             current_seq = self.get_current_sequence()
             if current_seq is None:
                 # 如果无法获取当前序列号，尝试从输入框获取
                 try:
-                    if message_type == "队列消息":
-                        current_seq = int(self.queue_sequence_var.get(), 16)
-                    else:
-                        current_seq = int(self.real_time_sequence_var.get(), 16)
+                    current_seq = int(self.main_control_sequence_var.get(), 16)
                     # 确保序列号在0-255的范围内
                     current_seq = current_seq % 256
                     self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                 except ValueError:
                     try:
                         # 如果十六进制解析失败，尝试解析为十进制
-                        if message_type == "队列消息":
-                            current_seq = int(self.queue_sequence_var.get())
-                        else:
-                            current_seq = int(self.real_time_sequence_var.get())
+                        current_seq = int(self.main_control_sequence_var.get())
                         # 确保序列号在0-255的范围内
                         current_seq = current_seq % 256
                         self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                     except ValueError:
                         # 如果都失败，使用默认值0
                         current_seq = 0
-                        if message_type == "队列消息":
-                            self.queue_sequence_var.set(f"{current_seq}")
-                        else:
-                            self.real_time_sequence_var.set(f"{current_seq}")
+                        self.main_control_sequence_var.set(f"{current_seq}")
                         self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
             else:
                 # 使用获取到的序列号
@@ -1941,27 +1908,16 @@ class MainWindow:
             
             # 所有指令处理完成后，更新序列号输入框（使用十六进制格式）
             # 只有在没有因为序列号错误而更新序列号的情况下才更新
-            if current_seq is not None and processed_frames:
-                if message_type == "队列消息":
-                    current_seq_str = self.queue_sequence_var.get()
-                    try:
-                        current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
-                    except ValueError:
-                        current_seq_input = 0
-                    
-                    if current_seq_input == current_seq:
-                        self.queue_sequence_var.set(f"{current_seq:X}")
-                        self.main_control_result_text.insert(tk.END, f"\n更新队列消息序列号为: 0x{current_seq:02X}\n")
-                else:
-                    current_seq_str = self.real_time_sequence_var.get()
-                    try:
-                        current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
-                    except ValueError:
-                        current_seq_input = 0
-                    
-                    if current_seq_input == current_seq:
-                        self.real_time_sequence_var.set(f"{current_seq:X}")
-                        self.main_control_result_text.insert(tk.END, f"\n更新实时消息序列号为: 0x{current_seq:02X}\n")
+            # 检查当前序列号输入框的值是否与current_seq不同，如果不同，说明已经被更新过了
+            current_seq_str = self.main_control_sequence_var.get()
+            try:
+                current_seq_input = int(current_seq_str, 16) if current_seq_str else 0
+            except ValueError:
+                current_seq_input = 0
+            
+            if current_seq is not None and processed_frames and current_seq_input == current_seq:
+                self.main_control_sequence_var.set(f"{current_seq:X}")
+                self.main_control_result_text.insert(tk.END, f"\n更新序列号为: 0x{current_seq:02X}\n")
             
             # 如果没有有效的帧，返回
             if not processed_frames:
@@ -1979,24 +1935,15 @@ class MainWindow:
     def get_current_sequence(self):
         """获取当前的消息序列号"""
         try:
-            # 获取当前消息类型
-            message_type = self.main_control_message_type_var.get()
-            
-            # 根据消息类型选择序列号变量
-            if message_type == "队列消息":
-                sequence_var = self.queue_sequence_var
-            else:
-                sequence_var = self.real_time_sequence_var
-            
             # 从输入框获取序列号
             try:
-                current_seq = int(sequence_var.get(), 16)
+                current_seq = int(self.main_control_sequence_var.get(), 16)
                 # 确保序列号在0-255的范围内
                 return current_seq % 256
             except ValueError:
                 try:
                     # 如果十六进制解析失败，尝试解析为十进制
-                    current_seq = int(sequence_var.get())
+                    current_seq = int(self.main_control_sequence_var.get())
                     # 确保序列号在0-255的范围内
                     return current_seq % 256
                 except ValueError:
@@ -2006,8 +1953,8 @@ class MainWindow:
             self.log(f"获取序列号失败: {str(e)}")
             return None
     
-    def emergency_stop(self):
-        """发送急停指令"""
+    def verify_sequence(self):
+        """校验当前的消息序列号"""
         try:
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
@@ -2017,38 +1964,17 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 急停指令载荷
-            emergency_cmd = "!"
-            
-            # 生成协议指令
-            message_type = 4  # 实时消息
-            try:
-                current_seq = int(self.real_time_sequence_var.get(), 16)
-            except ValueError:
-                current_seq = 0
-            
-            # 构建帧
-            payload = emergency_cmd.encode('utf-8')
-            frame = bytearray()
-            frame.extend(b'\xFE\xFE')  # 帧头
-            frame.append(message_type)
-            frame.append(current_seq)
-            frame.append(len(payload))  # 载荷长度
-            frame.extend(payload)
-            
-            # 计算CRC
-            crc = calculate_crc(bytes(frame))
-            frame.append((crc >> 8) & 0xFF)
-            frame.append(crc & 0xFF)
-            frame.append(0xFA)  # 帧尾
+            # 发送指定的指令：FE FE 01 00 02 24 58 28 2F FA
+            # 解析十六进制指令
+            command_hex = "FE FE 01 00 02 24 58 28 2F FA"
+            hex_bytes = command_hex.split()
+            frame_data = bytes([int(b, 16) for b in hex_bytes])
             
             # 显示发送的指令
-            frame_hex = ' '.join(f'{b:02X}' for b in frame)
-            self.main_control_result_text.insert(tk.END, f"发送急停指令: {emergency_cmd}\n")
-            self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
+            self.main_control_result_text.insert(tk.END, f"发送校验指令: {command_hex}\n")
             
             # 发送命令
-            success, response_info = self.serial_comm.send_command(frame)
+            success, response_info = self.serial_comm.send_command(frame_data)
             response = response_info.get('raw', b'') if success else b''
             
             if response:
@@ -2056,14 +1982,8 @@ class MainWindow:
                 hex_response = ' '.join(f'{b:02X}' for b in response)
                 self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
                 
-                # 解析响应
-                self._parse_frame(response, "急停指令响应")
-                
-                # 检查是否有序列号错误
-                sequence_error = False
-                correct_sequence = None
-                
-                # 解析响应帧，寻找序列号错误
+                # 解析响应帧，寻找正确的序列号
+                current_seq = None
                 index = 0
                 while index < len(response):
                     # 寻找FE FE帧头
@@ -2083,87 +2003,46 @@ class MainWindow:
                             continue
                         
                         frame = response[index:index+expected_length]
-                        payload = frame[5:5+payload_length]
                         frame_tail = frame[5+payload_length+2]
                         
                         if frame_tail == 0xFA:
-                            # 检查错误码
-                            if payload_length > 0:
-                                error_code = payload[0]
-                                if error_code == 0x03:  # 消息序号错误
-                                    sequence_error = True
-                                    # 提取正确的序列号（从响应的序列号字段）
-                                    correct_sequence = sequence
-                                    self.main_control_result_text.insert(tk.END, f"序列号错误，正确序列号为: 0x{correct_sequence:02X}\n")
-                                    break
-                        index += 2
+                            # 找到有效的帧，使用其序列号
+                            current_seq = sequence
+                            self.main_control_result_text.insert(tk.END, f"从响应中提取到序列号: 0x{current_seq:02X}\n")
+                            break
+                        else:
+                            index += 2
                     else:
                         index += 1
                 
-                if sequence_error and correct_sequence is not None:
-                    # 更新序列号
-                    self.real_time_sequence_var.set(f"{correct_sequence:X}")
-                    current_seq = correct_sequence
+                if current_seq is not None:
+                    # 更新序列号输入框（使用十六进制格式）
+                    self.main_control_sequence_var.set(f"{current_seq:X}")
                     
-                    # 重新构建帧
-                    frame = bytearray()
-                    frame.extend(b'\xFE\xFE')  # 帧头
-                    frame.append(message_type)
-                    frame.append(current_seq)
-                    frame.append(len(payload))  # 载荷长度
-                    frame.extend(payload)
-                    
-                    # 计算CRC
-                    crc = calculate_crc(bytes(frame))
-                    frame.append((crc >> 8) & 0xFF)
-                    frame.append(crc & 0xFF)
-                    frame.append(0xFA)  # 帧尾
-                    
-                    # 显示重新发送的指令
-                    frame_hex = ' '.join(f'{b:02X}' for b in frame)
-                    self.main_control_result_text.insert(tk.END, f"重新发送急停指令（修正序列号）: {emergency_cmd}\n")
-                    self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
-                    
-                    # 重新发送命令
-                    success, response_info = self.serial_comm.send_command(frame)
-                    response = response_info.get('raw', b'') if success else b''
-                    
-                    if response:
-                        # 显示重新发送的响应
-                        hex_response = ' '.join(f'{b:02X}' for b in response)
-                        self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                        
-                        # 解析响应
-                        self._parse_frame(response, "重新发送响应数据")
-                        
-                        # 更新序列号为下一个值
-                        current_seq = (current_seq + 1) % 256
-                        self.real_time_sequence_var.set(f"{current_seq:X}")
-                        
-                        # 记录日志
-                        self.log(f"重新发送急停指令成功")
-                    else:
-                        # 显示失败结果
-                        self.main_control_result_text.insert(tk.END, f"重新发送后未收到响应\n")
-                        
-                        # 记录日志
-                        self.log("重新发送急停指令失败，未收到响应")
-                else:
-                    # 更新序列号
-                    current_seq = (current_seq + 1) % 256
-                    self.real_time_sequence_var.set(f"{current_seq:X}")
+                    # 显示校验结果
+                    self.main_control_result_text.insert(tk.END, f"序列号校验成功\n")
+                    self.main_control_result_text.insert(tk.END, f"当前的消息序列号: 0x{current_seq:02X}\n")
+                    self.main_control_result_text.insert(tk.END, f"下一条指令应使用的序列号: 0x{(current_seq + 1) % 256:02X}\n")
                     
                     # 记录日志
-                    self.log(f"发送急停指令成功")
+                    self.log(f"序列号校验成功，当前序列号: 0x{current_seq:02X}")
+                else:
+                    # 显示校验失败结果
+                    self.main_control_result_text.insert(tk.END, f"序列号校验失败\n")
+                    self.main_control_result_text.insert(tk.END, f"无法从响应中提取序列号\n")
+                    
+                    # 记录日志
+                    self.log("序列号校验失败，无法从响应中提取序列号")
             else:
-                # 显示失败结果
+                # 显示校验失败结果
+                self.main_control_result_text.insert(tk.END, f"序列号校验失败\n")
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
                 
                 # 记录日志
-                self.log("发送急停指令失败，未收到响应")
+                self.log("序列号校验失败，未收到响应")
         except Exception as e:
-            self.log(f"发送急停指令失败: {str(e)}")
-            messagebox.showerror("错误", f"发送急停指令失败: {str(e)}")
+            self.log(f"校验序列号失败: {str(e)}")
+            messagebox.showerror("错误", f"校验序列号失败: {str(e)}")
     
     def unlock_machine(self):
         """发送解锁指令"""
@@ -2230,7 +2109,7 @@ class MainWindow:
             # 生成协议指令
             message_type = 1  # 队列消息
             try:
-                current_seq = int(self.queue_sequence_var.get(), 16)
+                current_seq = int(self.main_control_sequence_var.get(), 16)
             except ValueError:
                 current_seq = 0
             
@@ -2266,102 +2145,12 @@ class MainWindow:
                 # 解析响应
                 self._parse_frame(response, "响应数据")
                 
-                # 检查是否有序列号错误
-                sequence_error = False
-                correct_sequence = None
+                # 更新序列号
+                current_seq = (current_seq + 1) % 256
+                self.main_control_sequence_var.set(f"{current_seq:X}")
                 
-                # 解析响应帧，寻找序列号错误
-                index = 0
-                while index < len(response):
-                    # 寻找FE FE帧头
-                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
-                        # 提取帧数据
-                        if index + 8 >= len(response):
-                            index += 2
-                            continue
-                        
-                        message_id = response[index + 2]
-                        sequence = response[index + 3]
-                        payload_length = response[index + 4]
-                        expected_length = 8 + payload_length
-                        
-                        if index + expected_length > len(response):
-                            index += 2
-                            continue
-                        
-                        frame = response[index:index+expected_length]
-                        payload = frame[5:5+payload_length]
-                        frame_tail = frame[5+payload_length+2]
-                        
-                        if frame_tail == 0xFA:
-                            # 检查错误码
-                            if payload_length > 0:
-                                error_code = payload[0]
-                                if error_code == 0x03:  # 消息序号错误
-                                    sequence_error = True
-                                    # 提取正确的序列号（从响应的序列号字段）
-                                    correct_sequence = sequence
-                                    self.main_control_result_text.insert(tk.END, f"序列号错误，正确序列号为: 0x{correct_sequence:02X}\n")
-                                    break
-                        index += 2
-                    else:
-                        index += 1
-                
-                if sequence_error and correct_sequence is not None:
-                    # 更新序列号
-                    self.queue_sequence_var.set(f"{correct_sequence:X}")
-                    current_seq = correct_sequence
-                    
-                    # 重新构建帧
-                    frame = bytearray()
-                    frame.extend(b'\xFE\xFE')  # 帧头
-                    frame.append(message_type)
-                    frame.append(current_seq)
-                    frame.append(len(payload))  # 载荷长度
-                    frame.extend(payload)
-                    
-                    # 计算CRC
-                    crc = calculate_crc(bytes(frame))
-                    frame.append((crc >> 8) & 0xFF)
-                    frame.append(crc & 0xFF)
-                    frame.append(0xFA)  # 帧尾
-                    
-                    # 显示重新发送的指令
-                    frame_hex = ' '.join(f'{b:02X}' for b in frame)
-                    self.main_control_result_text.insert(tk.END, f"重新发送回零指令（修正序列号）: {home_cmd}\n")
-                    self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
-                    
-                    # 重新发送命令
-                    success, response_info = self.serial_comm.send_command(frame)
-                    response = response_info.get('raw', b'') if success else b''
-                    
-                    if response:
-                        # 显示重新发送的响应
-                        hex_response = ' '.join(f'{b:02X}' for b in response)
-                        self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                        
-                        # 解析响应
-                        self._parse_frame(response, "重新发送响应数据")
-                        
-                        # 更新序列号为下一个值
-                        current_seq = (current_seq + 1) % 256
-                        self.queue_sequence_var.set(f"{current_seq:X}")
-                        
-                        # 记录日志
-                        self.log(f"重新发送回零指令成功")
-                    else:
-                        # 显示失败结果
-                        self.main_control_result_text.insert(tk.END, f"重新发送后未收到响应\n")
-                        
-                        # 记录日志
-                        self.log("重新发送回零指令失败，未收到响应")
-                else:
-                    # 更新序列号
-                    current_seq = (current_seq + 1) % 256
-                    self.queue_sequence_var.set(f"{current_seq:X}")
-                    
-                    # 记录日志
-                    self.log(f"发送回零指令成功")
+                # 记录日志
+                self.log(f"发送回零指令成功")
             else:
                 # 显示失败结果
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
@@ -2643,35 +2432,23 @@ class MainWindow:
                         messagebox.showerror("错误", "协议帧格式错误，需要FE FE开头和FA结尾")
                         return
                     
-                    # 获取当前消息类型
-                    message_type = self.main_control_message_type_var.get()
-                    
                     # 获取当前消息序列号
                     current_seq = self.get_current_sequence()
                     if current_seq is None:
                         # 如果无法获取当前序列号，尝试从输入框获取
                         try:
-                            if message_type == "队列消息":
-                                current_seq = int(self.queue_sequence_var.get(), 16)
-                            else:
-                                current_seq = int(self.real_time_sequence_var.get(), 16)
+                            current_seq = int(self.main_control_sequence_var.get(), 16)
                             # 确保序列号在0-255的范围内
                             current_seq = current_seq % 256
                             self.test_case_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n")
                         except ValueError:
                             # 如果输入框中的值无效，使用默认值0
                             current_seq = 0
-                            if message_type == "队列消息":
-                                self.queue_sequence_var.set(f"{current_seq:X}")
-                            else:
-                                self.real_time_sequence_var.set(f"{current_seq:X}")
+                            self.main_control_sequence_var.set(f"{current_seq:X}")
                             self.test_case_result_text.insert(tk.END, f"使用默认序列号: 0x{current_seq:02X}\n")
                     else:
                         # 更新序列号输入框
-                        if message_type == "队列消息":
-                            self.queue_sequence_var.set(f"{current_seq:X}")
-                        else:
-                            self.real_time_sequence_var.set(f"{current_seq:X}")
+                        self.main_control_sequence_var.set(f"{current_seq:X}")
                         self.test_case_result_text.insert(tk.END, f"已同步消息序列号: 0x{current_seq:02X}\n")
                     
                     # 更新帧中的序列号
@@ -2828,26 +2605,17 @@ class MainWindow:
                             if error_code == 0:
                                 # 如果响应成功，更新序列号为发送的序列号 + 1
                                 current_seq = (current_seq + 1) % 256
-                                if message_type == "队列消息":
-                                    self.queue_sequence_var.set(f"{current_seq:X}")
-                                else:
-                                    self.real_time_sequence_var.set(f"{current_seq:X}")
+                                self.main_control_sequence_var.set(f"{current_seq:X}")
                             else:
                                 # 如果响应失败（消息序号错误），仍然使用发送的序列号 + 1
                                 # 这样可以确保序列号始终是累加的，避免跳变
                                 current_seq = (current_seq + 1) % 256
-                                if message_type == "队列消息":
-                                    self.queue_sequence_var.set(f"{current_seq:X}")
-                                else:
-                                    self.real_time_sequence_var.set(f"{current_seq:X}")
+                                self.main_control_sequence_var.set(f"{current_seq:X}")
                     else:
                         self.test_case_result_text.insert(tk.END, "未收到响应\n")
                         # 如果没有收到响应，序列号仍然递增
                         current_seq = (current_seq + 1) % 256
-                        if message_type == "队列消息":
-                            self.queue_sequence_var.set(f"{current_seq:X}")
-                        else:
-                            self.real_time_sequence_var.set(f"{current_seq:X}")
+                        self.main_control_sequence_var.set(f"{current_seq:X}")
                 else:
                     messagebox.showerror("错误", "协议帧为空")
             else:
@@ -3022,14 +2790,10 @@ class MainWindow:
                                 self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
                                 # 在主线程中更新序列号输入框（使用十六进制格式）
                                 def update_sequence():
-                                    # 根据消息类型更新对应的序列号变量
-                                    if message_type == "队列消息":
-                                        self.queue_sequence_var.set(f"{correct_sequence:X}")
-                                    else:
-                                        self.real_time_sequence_var.set(f"{correct_sequence:X}")
+                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
                                 self.root.after(0, update_sequence)
                                 # 添加到UI更新
-                                ui_updates.append(f"\n检测到序列号错误，已更新{message_type}序列号为: 0x{correct_sequence:02X}\n")
+                                ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
                         
                         # 收集载荷
                         if payload_length > 0:
@@ -3840,7 +3604,7 @@ class MainWindow:
         ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="急停", command=self.emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         
         # 测试状态
@@ -3932,29 +3696,27 @@ class MainWindow:
         self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.delete(1.0, tk.END)
         
-        # 获取当前消息类型
-        message_type = self.main_control_message_type_var.get()
+        # 先执行校验序列号功能，获取正确的序列号
+        self.stability_test_text.insert(tk.END, "正在校验序列号...\n")
+        self.root.update_idletasks()
+        
+        # 执行校验序列号
+        self.verify_sequence()
         
         # 从输入框获取校验后的序列号作为起始序列号
         try:
             # 尝试将输入框中的值解析为十六进制
-            if message_type == "队列消息":
-                self.stability_test_sequence = int(self.queue_sequence_var.get(), 16)
-            else:
-                self.stability_test_sequence = int(self.real_time_sequence_var.get(), 16)
+            self.stability_test_sequence = int(self.main_control_sequence_var.get(), 16)
             # 确保序列号在0-255的范围内
             self.stability_test_sequence = self.stability_test_sequence % 256
-            self.stability_test_text.insert(tk.END, f"使用校验后的{message_type}序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
+            self.stability_test_text.insert(tk.END, f"使用校验后的序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
         except ValueError:
             try:
                 # 如果十六进制解析失败，尝试解析为十进制
-                if message_type == "队列消息":
-                    self.stability_test_sequence = int(self.queue_sequence_var.get())
-                else:
-                    self.stability_test_sequence = int(self.real_time_sequence_var.get())
+                self.stability_test_sequence = int(self.main_control_sequence_var.get())
                 # 确保序列号在0-255的范围内
                 self.stability_test_sequence = self.stability_test_sequence % 256
-                self.stability_test_text.insert(tk.END, f"使用校验后的{message_type}序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
+                self.stability_test_text.insert(tk.END, f"使用校验后的序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
             except ValueError:
                 # 如果都失败，使用默认值0
                 self.stability_test_sequence = 0
@@ -4422,12 +4184,8 @@ class MainWindow:
             payload_bytes = payload.encode('utf-8')
             payload_length = len(payload_bytes)
             
-            # 确定消息类型和序列号
-            message_type = "队列消息"  # 外设测试默认使用队列消息
-            if message_type == "队列消息":
-                sequence = int(self.queue_sequence_var.get(), 16)
-            else:
-                sequence = int(self.real_time_sequence_var.get(), 16)
+            # 使用当前消息序号
+            sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 构建帧内容
             frame = bytearray(frame_header)
@@ -4488,119 +4246,8 @@ class MainWindow:
                     self.peripheral_test_module.result_text.delete(1.0, tk.END)
                     # 显示发送的原始帧
                     self.peripheral_test_module.result_text.insert(tk.END, f"发送的原始帧 (十六进制):\n{hex_frame}\n\n")
-                    
-                    # 解析发送帧的载荷数据
-                    try:
-                        # 检查是否是完整的帧
-                        if len(frame) >= 9 and frame[:2] == b'\xFE\xFE' and frame[-1] == 0xFA:
-                            # 提取载荷长度
-                            payload_length = frame[4]
-                            # 提取载荷数据
-                            if payload_length > 0 and len(frame) >= 5 + payload_length + 2 + 1:
-                                payload = frame[5:5+payload_length]
-                                # 显示发送帧的载荷数据
-                                self.peripheral_test_module.result_text.insert(tk.END, "发送帧载荷数据:\n")
-                                try:
-                                    payload_str = payload.decode('utf-8')
-                                    # 检查是否为可打印字符
-                                    if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                                        self.peripheral_test_module.result_text.insert(tk.END, f"  文本格式: {payload_str}\n")
-                                    # 显示十六进制格式
-                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                    self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
-                                    
-                                    # 解析载荷数据中的告警信息和状态信息
-                                    if payload_str:
-                                        # 解析告警信息
-                                        if payload_str.startswith('Alarm:') or payload_str.startswith('error:'):
-                                            alarm_code_map = {
-                                                '0': '手动急停或硬急停松开后',
-                                                '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                                                '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                                                '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                                                '4': '探针在探测开始时就已经被触发',
-                                                '5': '超过探测距离后还没探测到',
-                                                '6': '回零过程中被重置',
-                                                '7': '回零过程中门被打开(当前系统没有)',
-                                                '8': '回零时已经在限位上',
-                                                '9': '超过回零距离后还没找到限位',
-                                                '10': '硬急停按下',
-                                                '11': '电机报警',
-                                                '12': '主轴通信异常',
-                                                '13': '刀库异常',
-                                                '14': '装卸刀报警',
-                                                '15': '对刀仪异常',
-                                                '16': '刀库舵机超时',
-                                                '17': '队列清理超时',
-                                                '18': 'RFID读取',
-                                                '19': 'RFID写入',
-                                                '20': 'RFID翻转超时',
-                                                '21': '探针升降超时'
-                                            }
-                                            alarm_num = payload_str.split(':')[1].strip()
-                                            if alarm_num in alarm_code_map:
-                                                if payload_str.startswith('Alarm:'):
-                                                    self.peripheral_test_module.result_text.insert(tk.END, f"  告警解释: {alarm_code_map[alarm_num]}\n")
-                                                else:
-                                                    self.peripheral_test_module.result_text.insert(tk.END, f"  错误解释: {alarm_code_map[alarm_num]}\n")
-                                        # 解析状态信息
-                                        elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
-                                            status_map = {
-                                                'Ready': '空闲',
-                                                'Moving': '加工',
-                                                'Pause': '暂停',
-                                                'Homing': '回零'
-                                            }
-                                            if payload_str in status_map:
-                                                self.peripheral_test_module.result_text.insert(tk.END, f"  状态解释: {status_map[payload_str]}\n")
-                                except:
-                                    # 解码失败，显示为十六进制
-                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                    self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
-                                self.peripheral_test_module.result_text.insert(tk.END, "\n")
-                    except:
-                        pass
-                    
                     # 显示原始响应数据
                     self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
-                    
-                    # 提取并显示载荷数据
-                    index = 0
-                    response_data = response
-                    while index < len(response_data):
-                        # 寻找帧头 FE FE
-                        if response_data[index:index+2] == b'\xFE\xFE':
-                            # 提取消息ID
-                            message_id = response_data[index+2]
-                            # 提取载荷长度
-                            payload_length = response_data[index+4]
-                            # 计算帧长度
-                            frame_length = 2 + 1 + 1 + 1 + payload_length + 2 + 1  # FE FE + 消息ID + 序列号 + 载荷长度 + 载荷 + CRC + FA
-                            
-                            if index + frame_length <= len(response_data):
-                                # 提取载荷
-                                payload = response_data[index+5:index+5+payload_length]
-                                # 提取帧尾
-                                frame_tail = response_data[index+5+payload_length+2]
-                                
-                                if frame_tail == 0xFA and payload_length > 0:
-                                    # 显示载荷数据
-                                    self.peripheral_test_module.result_text.insert(tk.END, "载荷数据:\n")
-                                    try:
-                                        payload_str = payload.decode('utf-8')
-                                        # 检查是否为可打印字符
-                                        if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                                            self.peripheral_test_module.result_text.insert(tk.END, f"  文本格式: {payload_str}\n")
-                                        # 显示十六进制格式
-                                        hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                        self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
-                                    except:
-                                        # 解码失败，显示为十六进制
-                                        hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                        self.peripheral_test_module.result_text.insert(tk.END, f"  十六进制格式: {hex_str}\n")
-                                    self.peripheral_test_module.result_text.insert(tk.END, "\n")
-                        index += 1
-                    
                     # 解析响应帧
                     self.peripheral_test_module._parse_frame(response, "外设响应数据")
                 else:
@@ -4612,9 +4259,6 @@ class MainWindow:
                 # 解析响应帧，检查是否有错误码0x03
                 index = 0
                 response_data = response
-                sequence_error = False
-                correct_sequence = None
-                
                 while index < len(response_data):
                     # 寻找帧头 FE FE
                     if response_data[index:index+2] == b'\xFE\xFE':
@@ -4639,88 +4283,21 @@ class MainWindow:
                                 if error_code == 0x03:
                                     # 消息序号错误，使用响应中的序列号重新发送
                                     correct_sequence = response_sequence
-                                    sequence_error = True
                                     self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
-                                    break
+                                    # 更新序列号
+                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                                    # 重新发送指令
+                                    self.log(f"重新发送外设指令: {command}")
+                                    # 递归调用send_command重新发送指令
+                                    self.send_command(command)
+                                    return
                     index += 1
-                
-                if sequence_error and correct_sequence is not None:
-                    # 更新序列号
-                    if message_type == "队列消息":
-                        self.queue_sequence_var.set(f"{correct_sequence:X}")
-                    else:
-                        self.real_time_sequence_var.set(f"{correct_sequence:X}")
-                    
-                    # 重新构建帧并发送
-                    self.log(f"重新发送外设指令: {command}")
-                    
-                    # 构建新的帧
-                    new_frame = bytearray(frame_header)
-                    new_frame.extend(message_id.to_bytes(1, byteorder='big'))
-                    new_frame.extend(correct_sequence.to_bytes(1, byteorder='big'))
-                    new_frame.extend(payload_length.to_bytes(1, byteorder='big'))
-                    new_frame.extend(payload_bytes)
-                    
-                    # 计算CRC
-                    crc = calculate_crc(new_frame)
-                    new_frame.extend(crc.to_bytes(2, byteorder='big'))
-                    new_frame.extend(frame_tail)
-                    
-                    # 发送新帧
-                    self.serial_comm.serial_port.write(new_frame)
-                    
-                    # 记录日志
-                    hex_new_frame = ' '.join(f'{b:02X}' for b in new_frame)
-                    self.log(f"重新发送外设指令: {command} -> {hex_new_frame}")
-                    
-                    # 读取响应
-                    new_response = b''
-                    start_time = time.time()
-                    while time.time() - start_time < 3:
-                        if self.serial_comm.serial_port.in_waiting > 0:
-                            data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                            new_response += data
-                            if b'\xFA' in new_response:
-                                time.sleep(0.1)
-                                if self.serial_comm.serial_port.in_waiting > 0:
-                                    data = self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-                                    new_response += data
-                                break
-                        time.sleep(0.01)
-                    
-                    # 处理新响应
-                    if new_response:
-                        hex_new_response = ' '.join(f'{b:02X}' for b in new_response)
-                        self.log(f"接收到重新发送的响应: {hex_new_response}")
-                        
-                        # 显示新响应
-                        if hasattr(self, 'peripheral_test_module') and hasattr(self.peripheral_test_module, 'result_text'):
-                            self.peripheral_test_module.result_text.insert(tk.END, f"重新发送的响应 (十六进制):\n{hex_new_response}\n\n")
-                            # 解析新响应
-                            self.peripheral_test_module._parse_frame(new_response, "重新发送的响应")
-                        else:
-                            # 回退到主控测试模块的解析
-                            self._parse_frame(new_response, "重新发送的响应")
-                    else:
-                        self.log(f"未收到重新发送的响应: {command}")
-                    
-                    # 更新序列号
-                    sequence = (correct_sequence + 1) % 256
-                    if message_type == "队列消息":
-                        self.queue_sequence_var.set(f"{sequence:X}")
-                    else:
-                        self.real_time_sequence_var.set(f"{sequence:X}")
-                    
-                    return
             else:
                 self.log(f"未收到外设响应: {command}")
             
             # 更新序列号，与主控测试一致
             sequence = (sequence + 1) % 256
-            if message_type == "队列消息":
-                self.queue_sequence_var.set(f"{sequence:X}")
-            else:
-                self.real_time_sequence_var.set(f"{sequence:X}")
+            self.main_control_sequence_var.set(f"{sequence:X}")
         except Exception as e:
             self.log(f"发送外设指令失败: {str(e)} - {command}")
 
