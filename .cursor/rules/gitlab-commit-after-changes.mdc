@@ -9,7 +9,8 @@ alwaysApply: true
 
 1. `git status` 确认变更。
 2. **只暂存**应进版本库的文件：源码、配置、`README.md`、`docs/` 等；**不要** `git add`：`__pycache__/`、`*.pyc`、`ota_test.db`、`execution_records.db` 等本地/生成物（若已被跟踪，用 `git restore` 丢弃无关改动，勿提交数据库）。
-3. 使用清晰的中文或英文提交说明，执行 `git commit`。
-4. 执行 `git push origin master`（或当前分支）推送到 GitLab 远程。
+3. **例外（用例仅本地）**：若本次改动**仅**为测试用例 Excel（如 `*测试用例*.xlsx`）、用例生成脚本（如 `scripts/build_*_test_cases.py`）或同类「写用例」内容，**不要** `git commit` / **不要** `git push`，除非用户明确要求提交到 GitLab。
+4. 其余情况：使用清晰的中文或英文提交说明，执行 `git commit`。
+5. 执行 `git push origin master`（或当前分支）推送到 GitLab 远程。
 
 若推送失败（认证、网络），向用户说明原因并保留本地 commit。
