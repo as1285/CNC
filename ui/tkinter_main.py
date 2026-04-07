@@ -2536,12 +2536,31 @@ class MainWindow:
             self.log(f"执行测试用例失败: {str(e)}")
             messagebox.showerror("错误", f"执行测试用例失败: {str(e)}")
 
-    def _parse_frame(self, frame_data, frame_type):
-        """解析帧数据（支持多条指令）"""
+    def _trim_result_text_widget(self, text_widget, max_lines=1000):
+        """限制 ScrolledText 行数，避免无限增长"""
+        try:
+            if not text_widget or not text_widget.winfo_exists():
+                return
+            line_count = int(float(text_widget.index("end-1c")))
+            if line_count > max_lines:
+                text_widget.delete("1.0", f"{line_count - max_lines + 100}.0")
+        except tk.TclError:
+            pass
+
+    def _parse_frame(self, frame_data, frame_type, result_widget=None, after_parse_callback=None):
+        """解析帧数据（支持多条指令）。result_widget 默认主控测试结果；外设测试可传入右侧结果框。after_parse_callback 在主线程写入解析结果后调用。"""
+        out = result_widget if result_widget is not None else self.main_control_result_text
         if not frame_data:
             self.log("协议解析: 数据为空")
-            # 使用after方法在主线程更新UI
-            self.root.after(0, lambda: self.main_control_result_text.insert(tk.END, "解析失败: 数据为空\n"))
+
+            def _empty_msg():
+                try:
+                    if out and out.winfo_exists():
+                        out.insert(tk.END, "解析失败: 数据为空\n")
+                except tk.TclError:
+                    pass
+
+            self.root.after(0, _empty_msg)
             return
         
         # 在子线程中执行解析，避免阻塞主线程
@@ -2805,14 +2824,18 @@ class MainWindow:
             # 批量更新UI
             if ui_updates:
                 def update_ui():
-                    for update in ui_updates:
-                        self.main_control_result_text.insert(tk.END, update)
-                    # 限制日志文本框长度
-                    line_count = int(float(self.main_control_result_text.index('end-1c')))
-                    if line_count > 1000:
-                        self.main_control_result_text.delete("1.0", f"{line_count - 1000 + 100}.0")
-                    self.main_control_result_text.see(tk.END)
-                
+                    try:
+                        if not out or not out.winfo_exists():
+                            return
+                        for update in ui_updates:
+                            out.insert(tk.END, update)
+                        self._trim_result_text_widget(out, 1000)
+                        out.see(tk.END)
+                        if after_parse_callback:
+                            after_parse_callback()
+                    except tk.TclError:
+                        pass
+
                 self.root.after(0, update_ui)
             
             # 记录解析完成信息
@@ -3938,19 +3961,20 @@ class MainWindow:
                 self.log(f"未接收到外设响应数据: {command}")
             
             if response:
-                # 计算一次十六进制字符串
-                hex_response = ' '.join(f'{b:02X}' for b in response)
-                # 显示原始响应数据
-                if hasattr(self, 'peripheral_test_module') and hasattr(self.peripheral_test_module, 'result_text'):
-                    self.peripheral_test_module.result_text.delete(1.0, tk.END)
-                    # 显示发送的原始帧
-                    self.peripheral_test_module.result_text.insert(tk.END, f"发送的原始帧 (十六进制):\n{hex_frame}\n\n")
-                    # 显示原始响应数据
-                    self.peripheral_test_module.result_text.insert(tk.END, f"原始响应数据 (十六进制):\n{hex_response}\n\n")
-                    # 解析响应帧
-                    self.peripheral_test_module._parse_frame(response, "外设响应数据")
+                hex_response = " ".join(f"{b:02X}" for b in response)
+                if hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
+                    rt = self.peripheral_test_module.result_text
+                    rt.delete(1.0, tk.END)
+                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
+                    ext_cb = lambda: self.peripheral_test_module._parse_peripheral_extensions(response)
+                    self._parse_frame(
+                        response,
+                        "外设指令响应",
+                        result_widget=rt,
+                        after_parse_callback=ext_cb,
+                    )
                 else:
-                    # 回退到主控测试模块的解析
                     self._parse_frame(response, "外设响应数据")
                 self.log(f"接收外设响应: {hex_response}")
                 
@@ -3993,6 +4017,10 @@ class MainWindow:
                     index += 1
             else:
                 self.log(f"未收到外设响应: {command}")
+                if hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
+                    rt = self.peripheral_test_module.result_text
+                    rt.delete(1.0, tk.END)
+                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n未收到响应\n")
             
             # 更新序列号，与主控测试一致
             sequence = (sequence + 1) % 256

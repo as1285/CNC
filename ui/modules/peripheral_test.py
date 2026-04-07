@@ -420,239 +420,146 @@ class PeripheralTestModule:
         if power:
             self.send_command(f"$46={power}")
     
-    def _parse_frame(self, frame_data, frame_type):
-        """解析帧数据（支持多条指令）"""
-        if not frame_data:
-            self.result_text.insert(tk.END, "解析失败: 数据为空\n")
+    def _parse_peripheral_extensions(self, frame_data):
+        """在主控同款「=== 所有帧 ===」解析之后，追加刀库/右龙门等外设专用说明。"""
+        if not frame_data or not self.result_text:
             return
-        
-        # 显示原始输入数据
-        hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
-        self.result_text.insert(tk.END, f"{frame_type} (十六进制):\n{hex_frame}\n\n")
-        
-        # 寻找所有FE FE开头的指令
+        try:
+            if not self.result_text.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.result_text.insert(tk.END, "\n--- 外设协议扩展解析 ---\n")
+        from utils.crc_utils import calculate_crc
+
         index = 0
-        frame_count = 0
+        ext_count = 0
         while index < len(frame_data):
-            # 寻找FE FE帧头
             if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
-                frame_count += 1
-                self.result_text.insert(tk.END, f"\n=== 指令 {frame_count} ===\n")
-                
-                # 提取帧数据
-                frame_start = index
-                
-                # 检查最小帧长度
                 if index + 8 >= len(frame_data):
-                    self.result_text.insert(tk.END, "解析失败: 帧长度不足\n")
-                    index += 2  # 跳过当前FE FE
+                    index += 2
                     continue
-                
-                # 提取各个字段
                 message_id = frame_data[index + 2]
-                sequence = frame_data[index + 3]
                 payload_length = frame_data[index + 4]
-                
-                # 计算期望的帧长度
                 expected_length = 8 + payload_length
-                
-                # 检查帧长度
                 if index + expected_length > len(frame_data):
-                    self.result_text.insert(tk.END, "解析失败: 帧长度不足\n")
-                    index += 2  # 跳过当前FE FE
+                    index += 2
                     continue
-                
-                # 提取完整帧
-                frame = frame_data[index:index+expected_length]
-                payload = frame[5:5+payload_length]
-                # 大端字节序处理CRC（与发送时保持一致）
-                crc_received = (frame[5+payload_length] << 8) | frame[5+payload_length+1]
-                frame_tail = frame[5+payload_length+2]
-                
-                # 验证帧尾
-                if frame_tail == 0xFA:
-                    # 计算CRC
-                    from utils.crc_utils import calculate_crc
-                    frame_to_crc = frame[0:5+payload_length]
-                    crc_calculated = calculate_crc(frame_to_crc)
-                    
-                    # 验证CRC
-                    crc_valid = (crc_received == crc_calculated)
-                    
-                    # 解析消息类型
-                    message_type = "未知"
-                    if message_id == 0x01:
-                        message_type = "队列消息"
-                    elif message_id == 0x02:
-                        message_type = "队列消息成功响应"
-                    elif message_id == 0x03:
-                        message_type = "队列消息失败响应"
-                    elif message_id == 0x04:
-                        message_type = "实时消息"
-                    elif message_id == 0x05:
-                        message_type = "实时消息响应"
-                    elif message_id == 0x06:
-                        message_type = "状态上报"
-                    
-                    # 解析错误码
-                    error_code = ""
-                    error_message = ""
-                    if payload_length > 0:
-                        error_code_value = payload[0]
-                        if error_code_value == 0x00:
-                            error_message = "一切正常"
-                        elif error_code_value == 0x01:
-                            error_message = "CRC校验失败"
-                        elif error_code_value == 0x02:
-                            error_message = "队列缓冲区满"
-                        elif error_code_value == 0x03:
-                            error_message = "消息序号错误"
-                        elif error_code_value == 0x04:
-                            error_message = "载荷超出255字节"
-                        elif error_code_value == 0x05:
-                            error_message = "帧尾丢失"
-                        elif error_code_value == 0x06:
-                            error_message = "载荷长度错误"
-                        elif error_code_value == 0x07:
-                            error_message = "消息类型错误"
-                        error_code = f"0x{error_code_value:02X} ({error_message})"
-                    
-                    # 显示解析结果
-                    self.result_text.insert(tk.END, f"=== 帧 {frame_count} ===\n")
-                    self.result_text.insert(tk.END, f"解析结果:\n")
-                    self.result_text.insert(tk.END, f"帧头: FE FE\n")
-                    self.result_text.insert(tk.END, f"消息ID: 0x{message_id:02X} ({message_type})\n")
-                    self.result_text.insert(tk.END, f"消息序号: 0x{sequence:02X}\n")
-                    self.result_text.insert(tk.END, f"载荷长度: {payload_length}\n")
-                    
-                    # 先显示载荷数据
-                    try:
-                        payload_str = payload.decode('utf-8')
-                        # 检查是否为可打印字符
-                        if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                            self.result_text.insert(tk.END, f"载荷: {payload_str}\n")
-                        else:
-                            # 不可打印字符，显示为十六进制
-                            hex_str = ' '.join(f'{b:02X}' for b in payload)
-                            self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
-                    except:
-                        # 解码失败，显示为十六进制
-                        hex_str = ' '.join(f'{b:02X}' for b in payload)
-                        self.result_text.insert(tk.END, f"载荷 (十六进制): {hex_str}\n")
-                    
-                    # 显示CRC校验结果
-                    self.result_text.insert(tk.END, f"CRC接收值: 0x{crc_received:04X}\n")
-                    self.result_text.insert(tk.END, f"CRC计算值: 0x{crc_calculated:04X}\n")
-                    self.result_text.insert(tk.END, f"CRC校验: {'通过' if crc_valid else '失败'}\n")
-                    self.result_text.insert(tk.END, f"帧尾: 0x{frame_tail:02X} (正确)\n")
-                    if payload_length > 0:
-                        self.result_text.insert(tk.END, f"错误码: {error_code}\n")
-                    
-                    # 解析外设协议
-                    if message_id == 0x01:  # 刀库相关指令/副控制器指令（3月3日前）
-                        # 检查命令码判断是刀库还是副控制器
-                        if payload and payload[0] in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]:
-                            self._parse_sub_controller_command(payload, payload_length)
-                        else:
-                            self._parse_tool_changer_command(payload, payload_length)
-                    elif message_id == 0x02:  # 右龙门接口版指令
-                        self._parse_right_gantry_command(payload, payload_length)
-                    elif message_id == 0x03:  # 主轴末端板指令
-                        self._parse_spindle_end_command(payload, payload_length)
-                    elif message_id == 0x04:  # 第四轴指令
-                        self._parse_fourth_axis_command(payload, payload_length)
-                    elif message_id == 0x05:  # 电动虎钳指令
-                        self._parse_electric_vise_command(payload, payload_length)
-                    elif message_id == 0x06:  # 右龙门接口版响应/副控制器指令（3月3日后）
-                        # 检查命令码判断是右龙门还是副控制器
-                        if payload and payload[0] in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]:
-                            self._parse_sub_controller_command(payload, payload_length)
-                        else:
-                            self._parse_right_gantry_response(payload, payload_length)
-                    elif message_id == 0x07:  # 主轴末端板响应
-                        self._parse_spindle_end_response(payload, payload_length)
-                    elif message_id == 0x08:  # 第四轴响应
-                        self._parse_fourth_axis_response(payload, payload_length)
-                    elif message_id == 0x09:  # 电动虎钳响应
-                        self._parse_electric_vise_response(payload, payload_length)
-                    elif message_id == 0x0A:  # 实时消息响应
-                        self._parse_realtime_response(payload, payload_length)
-                    # 副控制器响应（根据命令码判断）
-                    elif payload and payload[0] in [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]:
-                        self._parse_sub_controller_response(payload, payload_length)
-                    else:
-                        # 其他指令解析
-                        try:
-                            payload_str = payload.decode('utf-8')
-                            # 解析错误码
-                            if payload_str.startswith('error:'):
-                                error_code_map = {
-                                    '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-                                    '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-                                    '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-                                    '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-                                    '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-                                    '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
-                                }
-                                error_num = payload_str.split(':')[1].strip()
-                                if error_num in error_code_map:
-                                    self.result_text.insert(tk.END, f"错误解释: {error_code_map[error_num]}\n")
-                            # 解析报警码
-                            elif payload_str.startswith('Alarm:'):
-                                alarm_code_map = {
-                                    '0': '手动急停或硬急停松开后',
-                                    '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                                    '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                                    '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                                    '4': '探针在探测开始时就已经被触发',
-                                    '5': '超过探测距离后还没探测到',
-                                    '6': '回零过程中被重置',
-                                    '7': '回零过程中门被打开(当前系统没有)',
-                                    '8': '回零时已经在限位上',
-                                    '9': '超过回零距离后还没找到限位',
-                                    '10': '硬急停按下',
-                                    '11': '电机报警',
-                                    '12': '主轴通信异常',
-                                    '13': '刀库异常',
-                                    '14': '装卸刀报警',
-                                    '15': '对刀仪异常',
-                                    '16': '刀库舵机超时',
-                                    '17': '队列清理超时',
-                                    '18': 'RFID读取',
-                                    '19': 'RFID写入',
-                                    '20': 'RFID翻转超时',
-                                    '21': '探针升降超时'
-                                }
-                                alarm_num = payload_str.split(':')[1].strip()
-                                if alarm_num in alarm_code_map:
-                                    self.result_text.insert(tk.END, f"报警解释: {alarm_code_map[alarm_num]}\n")
-                            # 解析状态信息
-                            elif payload_str in ['Ready', 'Moving', 'Pause', 'Homing']:
-                                status_map = {
-                                    'Ready': '空闲',
-                                    'Moving': '加工',
-                                    'Pause': '暂停',
-                                    'Homing': '回零'
-                                }
-                                if payload_str in status_map:
-                                    self.result_text.insert(tk.END, f"状态解释: {status_map[payload_str]}\n")
-                        except:
-                            pass
-                    
-                    # 移动到下一个帧
+                frame = frame_data[index : index + expected_length]
+                payload = frame[5 : 5 + payload_length]
+                crc_received = (frame[5 + payload_length] << 8) | frame[5 + payload_length + 1]
+                frame_tail = frame[5 + payload_length + 2]
+                if frame_tail != 0xFA:
+                    index += 2
+                    continue
+                frame_to_crc = frame[0 : 5 + payload_length]
+                crc_calculated = calculate_crc(frame_to_crc)
+                if crc_received != crc_calculated:
                     index += expected_length
-                else:
-                    # 帧尾错误
-                    self.result_text.insert(tk.END, "解析失败: 帧尾错误\n")
-                    index += 2  # 跳过当前FE FE
                     continue
+                ext_count += 1
+                self.result_text.insert(tk.END, f"\n[扩展] 帧 {ext_count} 消息ID=0x{message_id:02X}\n")
+                self._dispatch_peripheral_payload(message_id, payload, payload_length)
+                index += expected_length
             else:
-                # 跳过非FE FE开头的字节
                 index += 1
-        
-        if frame_count == 0:
-            self.result_text.insert(tk.END, "解析失败: 未找到FE FE开头的指令\n")
-    
+        if ext_count == 0:
+            self.result_text.insert(tk.END, "（无有效 FE FE 帧用于扩展解析）\n")
+
+    def _dispatch_peripheral_payload(self, message_id, payload, payload_length):
+        """按消息 ID 调用原有外设解析分支（与旧 _parse_frame 一致）。"""
+        if message_id == 0x01:
+            if payload and payload[0] in [
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+                0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+            ]:
+                self._parse_sub_controller_command(payload, payload_length)
+            else:
+                self._parse_tool_changer_command(payload, payload_length)
+        elif message_id == 0x02:
+            self._parse_right_gantry_command(payload, payload_length)
+        elif message_id == 0x03:
+            self._parse_spindle_end_command(payload, payload_length)
+        elif message_id == 0x04:
+            self._parse_fourth_axis_command(payload, payload_length)
+        elif message_id == 0x05:
+            self._parse_electric_vise_command(payload, payload_length)
+        elif message_id == 0x06:
+            if payload and payload[0] in [
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+                0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+            ]:
+                self._parse_sub_controller_command(payload, payload_length)
+            else:
+                self._parse_right_gantry_response(payload, payload_length)
+        elif message_id == 0x07:
+            self._parse_spindle_end_response(payload, payload_length)
+        elif message_id == 0x08:
+            self._parse_fourth_axis_response(payload, payload_length)
+        elif message_id == 0x09:
+            self._parse_electric_vise_response(payload, payload_length)
+        elif message_id == 0x0A:
+            self._parse_realtime_response(payload, payload_length)
+        elif payload and payload[0] in [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+            0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+        ]:
+            self._parse_sub_controller_response(payload, payload_length)
+        else:
+            try:
+                payload_str = payload.decode("utf-8")
+                if payload_str.startswith("error:"):
+                    error_code_map = {
+                        "1": "没有找到预期的命令字母，G代码字由一个字母和一个值组成。",
+                        "2": "数字格式错误，缺少预期的G代码字值或数值格式无效。",
+                        "3": "Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。",
+                        "8": "Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。",
+                        "9": "G-code lock，G-code指令在报警或点动状态下被锁定。",
+                        "20": "不支持的命令，在块中发现不支持或无效的g代码命令。",
+                    }
+                    error_num = payload_str.split(":")[1].strip()
+                    if error_num in error_code_map:
+                        self.result_text.insert(tk.END, f"错误解释: {error_code_map[error_num]}\n")
+                elif payload_str.startswith("Alarm:"):
+                    alarm_code_map = {
+                        "0": "手动急停或硬急停松开后",
+                        "1": "硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。",
+                        "2": "软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。",
+                        "3": "循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。",
+                        "4": "探针在探测开始时就已经被触发",
+                        "5": "超过探测距离后还没探测到",
+                        "6": "回零过程中被重置",
+                        "7": "回零过程中门被打开(当前系统没有)",
+                        "8": "回零时已经在限位上",
+                        "9": "超过回零距离后还没找到限位",
+                        "10": "硬急停按下",
+                        "11": "电机报警",
+                        "12": "主轴通信异常",
+                        "13": "刀库异常",
+                        "14": "装卸刀报警",
+                        "15": "对刀仪异常",
+                        "16": "刀库舵机超时",
+                        "17": "队列清理超时",
+                        "18": "RFID读取",
+                        "19": "RFID写入",
+                        "20": "RFID翻转超时",
+                        "21": "探针升降超时",
+                    }
+                    alarm_num = payload_str.split(":")[1].strip()
+                    if alarm_num in alarm_code_map:
+                        self.result_text.insert(tk.END, f"报警解释: {alarm_code_map[alarm_num]}\n")
+                elif payload_str in ["Ready", "Moving", "Pause", "Homing"]:
+                    status_map = {
+                        "Ready": "空闲",
+                        "Moving": "加工",
+                        "Pause": "暂停",
+                        "Homing": "回零",
+                    }
+                    if payload_str in status_map:
+                        self.result_text.insert(tk.END, f"状态解释: {status_map[payload_str]}\n")
+            except Exception:
+                pass
+
     def _parse_tool_changer_command(self, payload, payload_length):
         """解析刀库相关指令"""
         if payload_length == 0:
