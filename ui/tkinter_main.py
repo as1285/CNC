@@ -6,8 +6,6 @@ import sys
 import os
 import csv
 import re
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from utils.crc_utils import calculate_crc
 
 # 添加项目根目录到Python模块搜索路径
@@ -94,17 +92,6 @@ class MainWindow:
         self.serial_comm = SerialCommunication()
         # 设置日志回调函数
         self.serial_comm.set_log_callback(self.log)
-        
-        # 初始化线程池，根据CPU核心数动态调整
-        import concurrent.futures
-        import multiprocessing
-        # 获取CPU核心数
-        cpu_count = multiprocessing.cpu_count()
-        # 根据CPU核心数设置线程池大小，一般为核心数的1-2倍
-        max_workers = max(4, min(cpu_count * 2, 16))  # 最少4个，最多16个
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-        
-
         
         # 日志队列，用于异步处理日志更新
         import queue
@@ -3804,6 +3791,9 @@ class MainWindow:
     def generate_stability_test_charts(self):
         """生成稳定性测试结果图表"""
         try:
+            import matplotlib.pyplot as plt
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
             # 配置matplotlib使用中文字体
             plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']  # 用来正常显示中文标签
             plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号

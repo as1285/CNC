@@ -19,6 +19,15 @@ class OTAUpgradeModule:
         self.create_ota_tab()
         # 停止测试标志
         self.stop_test_flag = False
+
+    def _append_ota_log_text(self, log_message):
+        """仅在主线程操作 Tk 文本框（避免 OTA/串口线程直接 insert 导致崩溃或卡顿）。"""
+        try:
+            if hasattr(self, 'log_text') and self.log_text.winfo_exists():
+                self.log_text.insert(tk.END, log_message)
+                self.log_text.see(tk.END)
+        except tk.TclError:
+            pass
     
     def log(self, message, level="INFO"):
         """记录日志到OTA升级标签页的日志显示区域"""
@@ -26,17 +35,14 @@ class OTAUpgradeModule:
         if self.log_callback:
             self.log_callback(message, level)
         
-        # 同时更新OTA升级标签页的日志显示区域
         if hasattr(self, 'log_text'):
-            # 格式化日志消息
             timestamp = time.strftime('%Y-%m-%d %H:%M:%S')
             log_message = f"[{timestamp}] [{level}] {message}\n"
-            
-            # 添加到日志文本框
-            self.log_text.insert(tk.END, log_message)
-            
-            # 自动滚动到最后
-            self.log_text.see(tk.END)
+            root = getattr(self.parent, 'root', None)
+            if root is not None:
+                root.after(0, lambda m=log_message: self._append_ota_log_text(m))
+            else:
+                self._append_ota_log_text(log_message)
     
     def create_ota_tab(self):
         """创建OTA升级标签页"""

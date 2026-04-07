@@ -3,9 +3,8 @@ import time
 import threading
 import logging
 from config.config import (
-    SERIAL_TIMEOUT, FRAME_HEADER, FRAME_TAIL, 
+    SERIAL_TIMEOUT, FRAME_HEADER, FRAME_TAIL,
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
-    CRC_POLY, CRC_INIT
 )
 from utils.crc_utils import calculate_crc
 
@@ -29,6 +28,13 @@ root_logger.setLevel(logging.INFO)
 root_logger.addHandler(handler)
 logger = logging.getLogger(__name__)
 
+# 发送后读响应的时序（与设备缓冲匹配，勿随意改小）
+POST_SEND_SETTLE_SEC = 0.2
+RESPONSE_TOTAL_TIMEOUT_SEC = 3.0
+AFTER_FA_DRAIN_SEC = 0.1
+SERIAL_POLL_INTERVAL_SEC = 0.01
+
+
 class SerialCommunication:
     def __init__(self):
         self.serial_port = None
@@ -36,6 +42,9 @@ class SerialCommunication:
         self.realtime_sequence = 0
         self._response_data = None
         self.log_callback = None
+        self._buffer_lock = threading.Lock()
+        self._response_buffer = bytearray()
+        self._response_event = threading.Event()
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -79,12 +88,23 @@ class SerialCommunication:
     def is_connected(self):
         """检查串口是否连接"""
         return self.serial_port and self.serial_port.is_open
-    
-    def clear_buffer(self):
-        """清空响应缓冲区"""
-        with self._buffer_lock:
-            self._response_buffer.clear()
-            self._response_event.clear()
+
+    def _read_raw_response_after_send(self):
+        """发送后从串口读取，直到出现帧尾 FA 或超时（两处发送路径共用）。"""
+        time.sleep(POST_SEND_SETTLE_SEC)
+        response = bytearray()
+        start = time.time()
+        while time.time() - start < RESPONSE_TOTAL_TIMEOUT_SEC:
+            if self.serial_port.in_waiting > 0:
+                data = self.serial_port.read(self.serial_port.in_waiting)
+                response.extend(data)
+                if b'\xFA' in response:
+                    time.sleep(AFTER_FA_DRAIN_SEC)
+                    if self.serial_port.in_waiting > 0:
+                        response.extend(self.serial_port.read(self.serial_port.in_waiting))
+                    break
+            time.sleep(SERIAL_POLL_INTERVAL_SEC)
+        return bytes(response)
     
     def determine_message_type(self, command):
         """根据命令长度确定消息类型"""
@@ -125,30 +145,7 @@ class SerialCommunication:
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
                     self.serial_port.write(frame)
-                    
-                    # 短暂延迟，确保接收线程有足够的时间将数据添加到缓冲区
-                    import time
-                    time.sleep(0.2)
-                    
-                    # 直接从串口读取响应数据
-                    import time
-                    response = b''
-                    start_time = time.time()
-                    # 等待响应数据，最多等待3秒
-                    while time.time() - start_time < 3:
-                        if self.serial_port.in_waiting > 0:
-                            data = self.serial_port.read(self.serial_port.in_waiting)
-                            response += data
-                            # 检查是否收到完整的帧（以FA结尾）
-                            if b'\xFA' in response:
-                                # 等待一小段时间，确保所有数据都已接收
-                                time.sleep(0.1)
-                                # 读取剩余数据
-                                if self.serial_port.in_waiting > 0:
-                                    data = self.serial_port.read(self.serial_port.in_waiting)
-                                    response += data
-                                break
-                        time.sleep(0.01)
+                    response = self._read_raw_response_after_send()
                     
                     # 记录接收到的响应数据
                     if response:
@@ -216,30 +213,7 @@ class SerialCommunication:
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
                     self.serial_port.write(frame)
-                    
-                    # 短暂延迟，确保接收线程有足够的时间将数据添加到缓冲区
-                    import time
-                    time.sleep(0.2)
-                    
-                    # 直接从串口读取响应数据
-                    import time
-                    response = b''
-                    start_time = time.time()
-                    # 等待响应数据，最多等待3秒
-                    while time.time() - start_time < 3:
-                        if self.serial_port.in_waiting > 0:
-                            data = self.serial_port.read(self.serial_port.in_waiting)
-                            response += data
-                            # 检查是否收到完整的帧（以FA结尾）
-                            if b'\xFA' in response:
-                                # 等待一小段时间，确保所有数据都已接收
-                                time.sleep(0.1)
-                                # 读取剩余数据
-                                if self.serial_port.in_waiting > 0:
-                                    data = self.serial_port.read(self.serial_port.in_waiting)
-                                    response += data
-                                break
-                        time.sleep(0.01)
+                    response = self._read_raw_response_after_send()
                     
                     # 记录接收到的响应数据
                     if response:
@@ -287,7 +261,7 @@ class SerialCommunication:
             last_receive_time = start_time
             
             # 循环检查缓冲区和串口，直到超时
-            while time.time() - start_time < 3:  # 总共等待3秒，增加等待时间
+            while time.time() - start_time < RESPONSE_TOTAL_TIMEOUT_SEC:
                 # 检查缓冲区
                 with self._buffer_lock:
                     if self._response_buffer:
@@ -308,8 +282,7 @@ class SerialCommunication:
                         except Exception as e:
                             self._log(f"直接读取数据失败: {str(e)}", "WARNING")
                 
-                # 短暂延迟，避免CPU占用过高
-                time.sleep(0.01)
+                time.sleep(SERIAL_POLL_INTERVAL_SEC)
             
             # 最后再检查一次缓冲区
             with self._buffer_lock:
@@ -477,7 +450,8 @@ class SerialCommunication:
         return [port.device for port in ports]
     
     def clear_buffer(self):
-        """清空响应缓冲区"""
+        """清空响应缓冲区（OTA 等场景）。"""
         with self._buffer_lock:
             self._response_buffer.clear()
+            self._response_event.clear()
         return True, "缓冲区已清空"
