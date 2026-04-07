@@ -65,8 +65,6 @@ cnc4_test_tool/
 ├── config.json             # 运行时 JSON 配置（串口、协议、UI、主题等）
 ├── requirements.txt        # Python 依赖
 ├── README.md
-├── docs/
-│   └── 项目说明.md         # 架构与数据文件补充说明
 ├── config/                 # 配置常量与 ConfigManager
 │   ├── config.py
 │   └── config_manager.py
@@ -79,12 +77,8 @@ cnc4_test_tool/
 │   └── modules/
 │       ├── peripheral_test.py   # 外设测试
 │       └── ota_upgrade.py       # OTA 界面
-├── utils/
-│   └── crc_utils.py             # CRC16
-├── add_columns.py              # 数据库表字段维护脚本（可选）
-├── check_database.py
-├── check_table_structure.py
-└── test_*.py                   # 单元/片段测试脚本（按需运行）
+└── utils/
+    └── crc_utils.py             # CRC16
 ```
 
 工作目录下的 **`主控固件的测试用例.xlsx`** 为导入用例默认文件（可改用「导入本地文件」）。
