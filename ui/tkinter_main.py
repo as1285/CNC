@@ -2669,8 +2669,8 @@ class MainWindow:
         except tk.TclError:
             pass
 
-    def _parse_frame(self, frame_data, frame_type, result_widget=None, after_parse_callback=None):
-        """解析帧数据（支持多条指令）。result_widget 默认主控测试结果；外设测试可传入右侧结果框。after_parse_callback 在主线程写入解析结果后调用。"""
+    def _parse_frame(self, frame_data, frame_type, result_widget=None):
+        """解析帧数据（支持多条指令）。result_widget 默认主控测试结果；外设测试可传入右侧结果框。"""
         out = result_widget if result_widget is not None else self.main_control_result_text
         if not frame_data:
             self.log("协议解析: 数据为空")
@@ -2943,8 +2943,6 @@ class MainWindow:
                             out.insert(tk.END, update)
                         self._trim_result_text_widget(out, 1000)
                         out.see(tk.END)
-                        if after_parse_callback:
-                            after_parse_callback()
                     except tk.TclError:
                         pass
 
@@ -4079,12 +4077,10 @@ class MainWindow:
                     rt.delete(1.0, tk.END)
                     rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
                     rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                    ext_cb = lambda: self.peripheral_test_module._parse_peripheral_extensions(response)
                     self._parse_frame(
                         response,
                         "外设指令响应",
                         result_widget=rt,
-                        after_parse_callback=ext_cb,
                     )
                 else:
                     self._parse_frame(response, "外设响应数据")
