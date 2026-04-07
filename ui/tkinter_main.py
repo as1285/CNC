@@ -5,6 +5,7 @@ import time
 import sys
 import os
 import csv
+import re
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from utils.crc_utils import calculate_crc
@@ -16,6 +17,41 @@ from core.serial_communication import SerialCommunication
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
+
+# Grbl 文本载荷 error:N 的中文说明（与 _parse_frame 帧详情共用）
+GRBL_ERROR_CODE_EXPLANATIONS = {
+    '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
+    '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
+    '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
+    '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
+    '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
+    '20': '不支持的命令，在块中发现不支持或无效的g代码命令。',
+}
+
+
+def enrich_grbl_error_lines(text: str) -> str:
+    """在含 error:N 的行末追加中文说明（大小写不敏感）。"""
+    if not text:
+        return text
+    had_trailing_nl = text.endswith('\n') or text.endswith('\r\n')
+    norm = text.replace('\r\n', '\n').rstrip('\n')
+    if not norm:
+        return '\n' if had_trailing_nl else text
+    out_lines = []
+    for line in norm.split('\n'):
+        m = re.search(r'(?i)error:\s*(\d+)', line)
+        if m:
+            num = m.group(1)
+            expl = GRBL_ERROR_CODE_EXPLANATIONS.get(num)
+            if expl:
+                out_lines.append(f"{line.rstrip()}    — {expl}")
+                continue
+        out_lines.append(line)
+    result = '\n'.join(out_lines)
+    if had_trailing_nl:
+        result += '\n'
+    return result
+
 
 class MainWindow:
     def __init__(self, root):
@@ -2831,7 +2867,8 @@ class MainWindow:
                     if frame_info['payload_length'] > 0:
                         payload_info = frame_info['payload_info']
                         if payload_info['type'] == 'text':
-                            ui_updates.append(f"{payload_info['content']}\n")
+                            c = enrich_grbl_error_lines(payload_info['content'])
+                            ui_updates.append(c if c.endswith('\n') else c + '\n')
                         else:
                             ui_updates.append(f"{payload_info['content']}\n")
                 ui_updates.append("\n")
@@ -2846,22 +2883,11 @@ class MainWindow:
                     if frame_info['payload_length'] > 0:
                         payload_info = frame_info['payload_info']
                         if payload_info['type'] == 'text':
-                            ui_updates.append(f"  载荷: {payload_info['content']}\n")
-                            # 显示错误解释、报警解释、状态解释等...
                             payload_str = payload_info['content']
-                            if payload_str.startswith('error:'):
-                                error_code_map = {
-                                    '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-                                    '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-                                    '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-                                    '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-                                    '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-                                    '20': '不支持的命令，在块中发现不支持或无效的g代码命令。'
-                                }
-                                error_num = payload_str.split(':')[1].strip()
-                                if error_num in error_code_map:
-                                    ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
-                            elif payload_str.startswith('Alarm:'):
+                            pl_disp = enrich_grbl_error_lines(payload_str).rstrip('\n')
+                            ui_updates.append(f"  载荷: {pl_disp}\n")
+                            # 显示报警解释、状态解释等...
+                            if payload_str.startswith('Alarm:'):
                                 alarm_code_map = {
                                     '0': '手动急停或硬急停松开后',
                                     '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
