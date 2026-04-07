@@ -214,9 +214,9 @@ class PeripheralTestModule:
         self.jog_a_entry.grid(row=0, column=7, padx=5, pady=5, sticky=tk.W)
         
         ttk.Label(jog_frame, text="速度:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        self.jog_speed_var = tk.StringVar(value="100")
-        self.jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.jog_speed_var, width=10)
-        self.jog_speed_entry.grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        self.motion_jog_speed_var = tk.StringVar(value="3000")
+        self.motion_jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.motion_jog_speed_var, width=10)
+        self.motion_jog_speed_entry.grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
         
         ttk.Button(jog_frame, text="点动", command=self.jog_move).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
         ttk.Button(jog_frame, text="点动停止", command=lambda: self.send_command(chr(0x85))).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
@@ -310,14 +310,6 @@ class PeripheralTestModule:
         """创建第四轴测试标签页"""
         fourth_axis_tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(fourth_axis_tab, text="第四轴测试")
-        
-        # 状态查询
-        status_frame = ttk.LabelFrame(fourth_axis_tab, text="状态查询")
-        status_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(status_frame, text="查询电机状态", command=lambda: self.send_command("M133")).pack(padx=5, pady=5, anchor=tk.W)
-        ttk.Button(status_frame, text="查询版本号", command=lambda: self.send_command("M134")).pack(padx=5, pady=5, anchor=tk.W)
-        ttk.Button(status_frame, text="热插拔测试", command=lambda: self.send_command("M135")).pack(padx=5, pady=5, anchor=tk.W)
 
     def create_electric_vice_tab(self):
         """创建电动虎钳测试标签页"""
@@ -349,28 +341,28 @@ class PeripheralTestModule:
         jog_frame.pack(padx=10, pady=10, fill=tk.X)
         
         ttk.Label(jog_frame, text="每步距离 (mm):").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.jog_step_var = tk.StringVar(value="0.1")
-        self.jog_step_entry = ttk.Entry(jog_frame, textvariable=self.jog_step_var, width=10)
-        self.jog_step_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        self.handwheel_jog_step_var = tk.StringVar(value="10")
+        self.handwheel_jog_step_entry = ttk.Entry(jog_frame, textvariable=self.handwheel_jog_step_var, width=10)
+        self.handwheel_jog_step_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         
         ttk.Label(jog_frame, text="移动速度:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.jog_speed_var = tk.StringVar(value="1000")
-        self.jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.jog_speed_var, width=10)
-        self.jog_speed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        self.handwheel_jog_speed_var = tk.StringVar(value="3000")
+        self.handwheel_jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.handwheel_jog_speed_var, width=10)
+        self.handwheel_jog_speed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
         
         # 方向按钮
         direction_frame = ttk.Frame(jog_frame)
         direction_frame.grid(row=1, column=0, columnspan=4, padx=5, pady=5, sticky=tk.W)
         
-        ttk.Button(direction_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.jog_step_var.get()}Y0Z0F{self.jog_speed_var.get()}")).grid(row=0, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Y+", command=lambda: self.send_command(f"$J=G21G91X0Y{self.jog_step_var.get()}Z0F{self.jog_speed_var.get()}")).grid(row=1, column=2, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Z+", command=lambda: self.send_command(f"$J=G21G91X0Y0Z{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=1, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="A+", command=lambda: self.send_command(f"$J=G21G91A{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=1, column=0, padx=2, pady=2)
+        ttk.Button(direction_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.handwheel_jog_step_var.get()}Y0Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=0, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Y+", command=lambda: self.send_command(f"$J=G21G91X0Y{self.handwheel_jog_step_var.get()}Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=2, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Z+", command=lambda: self.send_command(f"$J=G21G91X0Y0Z{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="A+", command=lambda: self.send_command(f"$J=G21G91A{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=0, padx=2, pady=2)
         
-        ttk.Button(direction_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.jog_step_var.get()}Y0Z0F{self.jog_speed_var.get()}")).grid(row=2, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Y-", command=lambda: self.send_command(f"$J=G21G91X0Y-{self.jog_step_var.get()}Z0F{self.jog_speed_var.get()}")).grid(row=1, column=3, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Z-", command=lambda: self.send_command(f"$J=G21G91X0Y0Z-{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=3, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="A-", command=lambda: self.send_command(f"$J=G21G91A-{self.jog_step_var.get()}F{self.jog_speed_var.get()}")).grid(row=1, column=4, padx=2, pady=2)
+        ttk.Button(direction_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.handwheel_jog_step_var.get()}Y0Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=2, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Y-", command=lambda: self.send_command(f"$J=G21G91X0Y-{self.handwheel_jog_step_var.get()}Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=3, padx=2, pady=2)
+        ttk.Button(direction_frame, text="Z-", command=lambda: self.send_command(f"$J=G21G91X0Y0Z-{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=3, column=1, padx=2, pady=2)
+        ttk.Button(direction_frame, text="A-", command=lambda: self.send_command(f"$J=G21G91A-{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=4, padx=2, pady=2)
         
         # 功能测试
         function_frame = ttk.LabelFrame(handwheel_tab, text="功能测试")
@@ -406,7 +398,7 @@ class PeripheralTestModule:
         y = self.jog_y_var.get().strip()
         z = self.jog_z_var.get().strip()
         a = self.jog_a_var.get().strip()
-        speed = self.jog_speed_var.get().strip()
+        speed = self.motion_jog_speed_var.get().strip()
         if not speed:
             return
         if x == "" or y == "" or z == "" or a == "":

@@ -27,6 +27,17 @@ GRBL_ERROR_CODE_EXPLANATIONS = {
 }
 
 
+def _payload_is_printable_ascii(payload: bytes) -> bool:
+    """状态上报等文本流载荷：可打印 ASCII 时不应按队列协议解释首字节为错误码。"""
+    if not payload:
+        return False
+    try:
+        s = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return bool(s) and all(32 <= ord(c) <= 126 or c in "\r\n\t" for c in s)
+
+
 def enrich_grbl_error_lines(text: str) -> str:
     """在含 error:N 的行末追加中文说明（大小写不敏感）。"""
     if not text:
@@ -2548,28 +2559,36 @@ class MainWindow:
                                     elif message_id == 0x06:
                                         message_type = "状态上报"
                                     
-                                    # 解析错误码
+                                    # 解析错误码（与 _parse_frame 一致：0x06 文本状态勿当队列错误码）
                                     error_code = ""
                                     if payload_length > 0:
-                                        error_code = payload[0]
-                                        error_message = ""
-                                        if error_code == 0x00:
-                                            error_message = "一切正常"
-                                        elif error_code == 0x01:
-                                            error_message = "CRC校验失败"
-                                        elif error_code == 0x02:
-                                            error_message = "队列缓冲区满"
-                                        elif error_code == 0x03:
-                                            error_message = "消息序号错误"
-                                        elif error_code == 0x04:
-                                            error_message = "载荷超出255字节"
-                                        elif error_code == 0x05:
-                                            error_message = "帧尾丢失"
-                                        elif error_code == 0x06:
-                                            error_message = "载荷长度错误"
-                                        elif error_code == 0x07:
-                                            error_message = "消息类型错误"
-                                        error_code = f"0x{error_code:02X} ({error_message})"
+                                        if message_id in (0x02, 0x03):
+                                            ec = payload[0]
+                                        elif message_id == 0x06 and _payload_is_printable_ascii(payload):
+                                            ec = None
+                                        else:
+                                            ec = payload[0]
+                                        if ec is not None:
+                                            error_message = ""
+                                            if ec == 0x00:
+                                                error_message = "一切正常"
+                                            elif ec == 0x01:
+                                                error_message = "CRC校验失败"
+                                            elif ec == 0x02:
+                                                error_message = "队列缓冲区满"
+                                            elif ec == 0x03:
+                                                error_message = "消息序号错误"
+                                            elif ec == 0x04:
+                                                error_message = "载荷超出255字节"
+                                            elif ec == 0x05:
+                                                error_message = "帧尾丢失"
+                                            elif ec == 0x06:
+                                                error_message = "载荷长度错误"
+                                            elif ec == 0x07:
+                                                error_message = "消息类型错误"
+                                            error_code = (
+                                                f"0x{ec:02X} ({error_message})" if error_message else f"0x{ec:02X} ()"
+                                            )
                                     
                                     # 解析载荷内容
                                     if payload_length > 0:
@@ -2682,6 +2701,7 @@ class MainWindow:
             payloads = []
             frames_info = []
             ui_updates = []
+            sequence_error_notice = None  # 解析结束后统一附在输出末尾，避免夹在帧列表中间难读
             
             # 寻找所有FE FE开头的指令
             index = 0
@@ -2746,28 +2766,37 @@ class MainWindow:
                         elif message_id == 0x06:
                             message_type = "状态上报"
                         
-                        # 解析错误码
+                        # 解析错误码：仅队列成功/失败响应(0x02/0x03)首字节为协议错误码；
+                        # 状态上报 0x06 若为 Grbl 文本(ok、4R、[BF:x] 等)勿把首字节当错误码。
                         error_code = ""
                         error_message = ""
                         if payload_length > 0:
-                            error_code_value = payload[0]
-                            if error_code_value == 0x00:
-                                error_message = "一切正常"
-                            elif error_code_value == 0x01:
-                                error_message = "CRC校验失败"
-                            elif error_code_value == 0x02:
-                                error_message = "队列缓冲区满"
-                            elif error_code_value == 0x03:
-                                error_message = "消息序号错误"
-                            elif error_code_value == 0x04:
-                                error_message = "载荷超出255字节"
-                            elif error_code_value == 0x05:
-                                error_message = "帧尾丢失"
-                            elif error_code_value == 0x06:
-                                error_message = "载荷长度错误"
-                            elif error_code_value == 0x07:
-                                error_message = "消息类型错误"
-                            error_code = f"0x{error_code_value:02X} ({error_message})"
+                            if message_id in (0x02, 0x03):
+                                error_code_value = payload[0]
+                            elif message_id == 0x06 and _payload_is_printable_ascii(payload):
+                                error_code_value = None
+                            else:
+                                error_code_value = payload[0]
+                            if error_code_value is not None:
+                                if error_code_value == 0x00:
+                                    error_message = "一切正常"
+                                elif error_code_value == 0x01:
+                                    error_message = "CRC校验失败"
+                                elif error_code_value == 0x02:
+                                    error_message = "队列缓冲区满"
+                                elif error_code_value == 0x03:
+                                    error_message = "消息序号错误"
+                                elif error_code_value == 0x04:
+                                    error_message = "载荷超出255字节"
+                                elif error_code_value == 0x05:
+                                    error_message = "帧尾丢失"
+                                elif error_code_value == 0x06:
+                                    error_message = "载荷长度错误"
+                                elif error_code_value == 0x07:
+                                    error_message = "消息类型错误"
+                                else:
+                                    error_message = ""
+                                error_code = f"0x{error_code_value:02X} ({error_message})" if error_message else f"0x{error_code_value:02X} ()"
                         
                         # 解析载荷内容
                         payload_info = {}
@@ -2832,8 +2861,11 @@ class MainWindow:
                                 def update_sequence():
                                     self.main_control_sequence_var.set(f"{correct_sequence:X}")
                                 self.root.after(0, update_sequence)
-                                # 添加到UI更新
-                                ui_updates.append(f"\n检测到序列号错误，已更新序列号为: 0x{correct_sequence:02X}\n")
+                                sequence_error_notice = (
+                                    f"\n【序列号】设备返回队列失败(载荷首字节=消息序号错误)。"
+                                    f"已将主控序号输入框同步为响应帧内序号: 0x{correct_sequence:02X}。"
+                                    f"若下一条仍失败，请确认固件期望的是「下一包序号」还是「本包重试同一序号」。\n"
+                                )
                         
                         # 收集载荷
                         if payload_length > 0:
@@ -2919,6 +2951,9 @@ class MainWindow:
                     
                     # 空行
                     ui_updates.append("\n")
+                
+                if sequence_error_notice:
+                    ui_updates.append(sequence_error_notice)
             
             # 批量更新UI
             if ui_updates:
