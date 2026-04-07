@@ -246,6 +246,7 @@ class MainWindow:
         ttk.Button(row_b, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_b, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         
         # --- 测试结果（占据左侧剩余垂直空间）---
         result_frame = ttk.LabelFrame(left_pane, text="测试结果", padding=8)
@@ -1865,6 +1866,91 @@ class MainWindow:
             self.log(f"获取序列号失败: {str(e)}")
             return None
     
+    def _extract_sequence_error_expected_seq(self, response_data):
+        """若响应中含「消息序号错误」(载荷首字节 0x03)，返回设备帧中的期望序号（帧内序号字节）。"""
+        if not response_data:
+            return None
+        index = 0
+        while index < len(response_data):
+            if index + 1 < len(response_data) and response_data[index] == 0xFE and response_data[index + 1] == 0xFE:
+                if index + 8 > len(response_data):
+                    index += 2
+                    continue
+                payload_length = response_data[index + 4]
+                expected_length = 8 + payload_length
+                if index + expected_length > len(response_data):
+                    index += 2
+                    continue
+                frame = response_data[index : index + expected_length]
+                if frame[-1] != 0xFA:
+                    index += 2
+                    continue
+                payload = frame[5 : 5 + payload_length]
+                if payload_length > 0 and payload[0] == 0x03:
+                    return frame[3]
+                index += expected_length
+            else:
+                index += 1
+        return None
+
+    def send_main_control_emergency_stop(self):
+        """急停：实时消息 0x04，载荷 0x18；首次序号固定 0x00，CRC 按帧重算。若响应序号错误则按设备提示改正并重发。"""
+        try:
+            if not self.serial_comm.is_connected():
+                messagebox.showerror("错误", "串口未连接")
+                return
+
+            from utils.crc_utils import calculate_crc
+
+            def build_estop_frame(seq_byte):
+                seq_byte &= 0xFF
+                head = bytes([0xFE, 0xFE, 0x04, seq_byte, 0x01, 0x18])
+                crc = calculate_crc(head)
+                return head + bytes([(crc >> 8) & 0xFF, crc & 0xFF, 0xFA])
+
+            self.main_control_result_text.delete(1.0, tk.END)
+            self.main_control_result_text.insert(tk.END, "急停：实时消息，载荷 0x18；首次发送序号 0x00\n\n")
+
+            seq = 0
+            self.main_control_sequence_var.set("0")
+            max_attempts = 5
+
+            for attempt in range(1, max_attempts + 1):
+                frame = build_estop_frame(seq)
+                hex_frame = " ".join(f"{b:02X}" for b in frame)
+                self.main_control_result_text.insert(tk.END, f"第 {attempt} 次发送: {hex_frame}\n")
+
+                success, response_info = self.serial_comm.send_command(frame)
+                response = response_info.get("raw", b"") if success else b""
+
+                if not response:
+                    self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                    break
+
+                hex_response = " ".join(f"{b:02X}" for b in response)
+                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+
+                expected_seq = self._extract_sequence_error_expected_seq(response)
+                if expected_seq is not None:
+                    self.main_control_result_text.insert(
+                        tk.END,
+                        f"消息序号错误，已按设备提示将序号改为 0x{expected_seq:02X} 并重发\n\n",
+                    )
+                    self.main_control_sequence_var.set(f"{expected_seq:X}")
+                    seq = expected_seq
+                    continue
+
+                self.main_control_result_text.insert(tk.END, "\n")
+                self._parse_frame(response, "急停响应")
+                self.main_control_sequence_var.set(f"{seq:X}")
+                break
+            else:
+                self.main_control_result_text.insert(tk.END, f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n")
+
+        except Exception as e:
+            self.log(f"急停发送失败: {str(e)}")
+            messagebox.showerror("错误", f"急停发送失败: {str(e)}")
+
     def verify_sequence(self):
         """校验当前的消息序列号"""
         try:
