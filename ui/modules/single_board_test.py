@@ -1,5 +1,5 @@
 """
-单板测试：直连外设固件，使用 core.single_board_protocol 组帧/解析（与主控协议字段顺序不同）。
+单板测试：直连外设固件；协议见 core.single_board_protocol（CRC-16/MODBUS，与主控无关）。
 """
 
 import threading
@@ -8,7 +8,9 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 
 from core.single_board_protocol import (
+    POLL_SEND_SEGMENT_LEN,
     build_frame,
+    default_poll_send_segment,
     format_frame_lines,
     parse_all,
     parse_hex_bytes,
@@ -27,54 +29,47 @@ class SingleBoardTestModule:
         self.main.notebook.add(tab, text="单板测试")
 
         hint = (
-            "协议帧: FE FE | 源/设备地址 | 序号 | 消息类型 | 数据长度 | 载荷 | CRC16 | FA\n"
-            "（与主控页的「消息ID+序号+长度」布局不同；CRC 算法与工具内其它模块一致。）"
+            "帧格式: FE FE | 指令长度 | 设备id | 指令CMD | 数据… | CRC高位 | CRC低位 | FA\n"
+            "• CRC-16/MODBUS，校验范围不含 FE FE（从「指令长度」字节起至数据末字节）。\n"
+            "• 指令长度字节 = 从该字节到数据区末尾的总字节数（含自身）。与主控测试 CRC 完全独立。"
         )
         ttk.Label(tab, text=hint, wraplength=920, justify=tk.LEFT).pack(
             anchor=tk.W, padx=10, pady=(8, 4)
         )
 
-        build_f = ttk.LabelFrame(tab, text="组帧发送")
-        build_f.pack(fill=tk.X, padx=10, pady=5)
+        quick = ttk.LabelFrame(tab, text="快捷组帧（自动补零）")
+        quick.pack(fill=tk.X, padx=10, pady=5)
+        q1 = ttk.Frame(quick)
+        q1.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Label(q1, text="指令长度(HEX):").pack(side=tk.LEFT, padx=(0, 4))
+        self.sb_len_var = tk.StringVar(value=f"{POLL_SEND_SEGMENT_LEN:02X}")
+        ttk.Entry(q1, textvariable=self.sb_len_var, width=5).pack(side=tk.LEFT, padx=4)
+        ttk.Label(q1, text="设备id:").pack(side=tk.LEFT, padx=(12, 4))
+        self.sb_dev_var = tk.StringVar(value="01")
+        ttk.Entry(q1, textvariable=self.sb_dev_var, width=5).pack(side=tk.LEFT, padx=4)
+        ttk.Label(q1, text="指令CMD:").pack(side=tk.LEFT, padx=(8, 4))
+        self.sb_cmd_var = tk.StringVar(value="01")
+        ttk.Entry(q1, textvariable=self.sb_cmd_var, width=5).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            q1, text="生成指令段并填入下方", command=self._fill_quick_segment
+        ).pack(side=tk.LEFT, padx=12)
 
-        row1 = ttk.Frame(build_f)
-        row1.pack(fill=tk.X, padx=8, pady=4)
-        ttk.Label(row1, text="源/地址(HEX):").pack(side=tk.LEFT, padx=(0, 4))
-        self.sb_source_var = tk.StringVar(value="01")
-        ttk.Entry(row1, textvariable=self.sb_source_var, width=6).pack(side=tk.LEFT, padx=4)
-        ttk.Label(row1, text="序号(HEX):").pack(side=tk.LEFT, padx=(12, 4))
-        self.sb_seq_var = tk.StringVar(value="00")
-        ttk.Entry(row1, textvariable=self.sb_seq_var, width=6).pack(side=tk.LEFT, padx=4)
-        ttk.Label(row1, text="消息类型(HEX):").pack(side=tk.LEFT, padx=(12, 4))
-        self.sb_msg_type_var = tk.StringVar(value="00")
-        ttk.Entry(row1, textvariable=self.sb_msg_type_var, width=6).pack(side=tk.LEFT, padx=4)
-        self.sb_auto_inc_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            row1, text="发送成功后序号+1", variable=self.sb_auto_inc_var
-        ).pack(side=tk.LEFT, padx=16)
-
-        row2 = ttk.Frame(build_f)
-        row2.pack(fill=tk.X, padx=8, pady=4)
-        ttk.Label(row2, text="载荷:").pack(side=tk.LEFT, anchor=tk.N)
-        self.sb_payload_ascii_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            row2, text="载荷为 ASCII 文本", variable=self.sb_payload_ascii_var
-        ).pack(side=tk.LEFT, padx=8)
-        self.sb_payload_var = tk.StringVar()
-        ttk.Entry(row2, textvariable=self.sb_payload_var, width=70).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=4
+        seg_f = ttk.LabelFrame(tab, text="指令段（十六进制，从「指令长度」首字节到数据末；首字节须等于本段总字节数）")
+        seg_f.pack(fill=tk.BOTH, padx=10, pady=5)
+        self.sb_segment_text = scrolledtext.ScrolledText(
+            seg_f, height=5, font=("Consolas", 10), wrap=tk.WORD
         )
-        ttk.Label(
-            row2,
-            text="（十六进制时用空格分隔，如 24 58）",
-            font=("Segoe UI", 8),
-        ).pack(side=tk.LEFT)
+        self.sb_segment_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        seg_btns = ttk.Frame(seg_f)
+        seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(
+            seg_btns, text="填入轮询示例(22 01 01+补零)", command=self._fill_poll_example
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(seg_btns, text="发送组帧", command=self._send_built_frame).pack(
+            side=tk.LEFT, padx=4
+        )
 
-        row3 = ttk.Frame(build_f)
-        row3.pack(fill=tk.X, padx=8, pady=6)
-        ttk.Button(row3, text="发送组帧", command=self._send_built_frame).pack(side=tk.LEFT, padx=4)
-
-        raw_f = ttk.LabelFrame(tab, text="原始帧发送（已含完整 FE FE … FA）")
+        raw_f = ttk.LabelFrame(tab, text="原始整帧发送（已含 FE FE … CRC … FA）")
         raw_f.pack(fill=tk.X, padx=10, pady=5)
         self.sb_raw_var = tk.StringVar()
         ttk.Entry(raw_f, textvariable=self.sb_raw_var, width=100).pack(
@@ -87,9 +82,37 @@ class SingleBoardTestModule:
         out_f = ttk.LabelFrame(tab, text="收发结果")
         out_f.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
         self.result_text = scrolledtext.ScrolledText(
-            out_f, height=22, font=("Consolas", 10), wrap=tk.WORD
+            out_f, height=18, font=("Consolas", 10), wrap=tk.WORD
         )
         self.result_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+    def _fill_poll_example(self):
+        seg = default_poll_send_segment()
+        hx = " ".join(f"{b:02X}" for b in seg)
+        self.sb_segment_text.delete("1.0", tk.END)
+        self.sb_segment_text.insert("1.0", hx)
+
+    def _fill_quick_segment(self):
+        try:
+            lb = int(self.sb_len_var.get().strip(), 16) & 0xFF
+            dev = int(self.sb_dev_var.get().strip(), 16) & 0xFF
+            cmd = int(self.sb_cmd_var.get().strip(), 16) & 0xFF
+            if lb < 3:
+                messagebox.showwarning("单板测试", "指令长度至少为 3（长度+设备+CMD）")
+                return
+            pad = lb - 1 - 2
+            if pad < 0:
+                return
+            body = bytes([dev, cmd]) + bytes(pad)
+            segment = bytes([lb]) + body
+            if len(segment) != lb:
+                messagebox.showerror("单板测试", "内部长度错误")
+                return
+            hx = " ".join(f"{b:02X}" for b in segment)
+            self.sb_segment_text.delete("1.0", tk.END)
+            self.sb_segment_text.insert("1.0", hx)
+        except Exception as e:
+            messagebox.showerror("单板测试", str(e))
 
     def _read_response(self) -> bytes:
         port = self.serial_comm.serial_port
@@ -121,14 +144,9 @@ class SingleBoardTestModule:
 
         def work():
             try:
-                src = int(self.sb_source_var.get().strip(), 16)
-                seq = int(self.sb_seq_var.get().strip(), 16) % 256
-                mtype = int(self.sb_msg_type_var.get().strip(), 16) % 256
-                if self.sb_payload_ascii_var.get():
-                    raw = self.sb_payload_var.get().encode("utf-8", errors="replace")
-                else:
-                    raw = parse_hex_bytes(self.sb_payload_var.get())
-                frame = build_frame(src, seq, mtype, raw)
+                text = self.sb_segment_text.get("1.0", tk.END).strip()
+                segment = parse_hex_bytes(text)
+                frame = build_frame(segment)
                 hex_out = " ".join(f"{b:02X}" for b in frame)
                 self.log(f"单板测试发送: {hex_out}")
                 self._append_result(f"已发送: {hex_out}\n\n")
@@ -145,13 +163,7 @@ class SingleBoardTestModule:
                     self._append_result(format_frame_lines(fr, i) + "\n\n")
                 if not frames:
                     self._append_result(
-                        "(未按单板协议解析出完整帧，请核对原始字节或协议文档字段顺序。)\n\n"
-                    )
-
-                if self.sb_auto_inc_var.get():
-                    nxt = (seq + 1) % 256
-                    self.main.root.after(
-                        0, lambda: self.sb_seq_var.set(f"{nxt:02X}")
+                        "(未按单板协议解析出完整帧；请核对长度字节是否与段长一致、CRC 为 MODBUS。)\n\n"
                     )
             except Exception as e:
                 self.log(f"单板测试发送失败: {e}", "ERROR")
@@ -169,11 +181,12 @@ class SingleBoardTestModule:
         def work():
             try:
                 raw = parse_hex_bytes(self.sb_raw_var.get())
-                if len(raw) < 9 or raw[:2] != b"\xFE\xFE" or raw[-1] != 0xFA:
+                if len(raw) < 7 or raw[:2] != b"\xFE\xFE" or raw[-1] != 0xFA:
                     self.main.root.after(
                         0,
                         lambda: messagebox.showwarning(
-                            "单板测试", "原始帧应以 FE FE 开头、以 FA 结尾且长度足够。"
+                            "单板测试",
+                            "原始帧应以 FE FE 开头、以 FA 结尾；长度须满足 2+指令段+2(CRC)+1。",
                         ),
                     )
                     return
@@ -191,7 +204,7 @@ class SingleBoardTestModule:
                     self._append_result(format_frame_lines(fr, i) + "\n\n")
                 if not raw_frames:
                     self._append_result(
-                        "(未解析出单板帧，可仅核对原始十六进制。)\n\n"
+                        "(未解析出单板帧，可核对原始十六进制或 MODBUS CRC。)\n\n"
                     )
             except Exception as e:
                 self.log(f"单板测试原始发送失败: {e}", "ERROR")
