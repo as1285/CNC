@@ -259,15 +259,6 @@ class PeripheralTestModule:
         right_gantry_tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(right_gantry_tab, text="右龙门接口版测试")
         
-        # RFID摆臂控制
-        arm_control_frame = ttk.LabelFrame(right_gantry_tab, text="RFID摆臂控制")
-        arm_control_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(arm_control_frame, text="摆臂内摆", command=lambda: self.send_command("M119")).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(arm_control_frame, text="摆臂外摆", command=lambda: self.send_command("M120")).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(arm_control_frame, text="运动到限位", command=lambda: self.send_command("M121")).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(arm_control_frame, text="限位补偿", command=lambda: self.send_command("M122")).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        
         # RFID功率设置与读取
         power_frame = ttk.LabelFrame(right_gantry_tab, text="RFID功率设置")
         power_frame.pack(padx=10, pady=10, fill=tk.X)
@@ -296,13 +287,6 @@ class PeripheralTestModule:
         
         ttk.Button(read_frame, text="读取RFID信息", command=lambda: self.send_command(f"M127 C{self.rfid_read_count_var.get()} T{self.rfid_threshold_var.get()}")).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
         ttk.Button(read_frame, text="透传模式测试", command=lambda: self.send_command("M128")).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        # 步进电机状态查询
-        motor_frame = ttk.LabelFrame(right_gantry_tab, text="步进电机状态")
-        motor_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(motor_frame, text="查询步进电机状态", command=lambda: self.send_command("M129")).pack(padx=5, pady=5, anchor=tk.W)
-        ttk.Button(motor_frame, text="查询版本号", command=lambda: self.send_command("M130")).pack(padx=5, pady=5, anchor=tk.W)
 
     def create_fourth_axis_tab(self):
         """创建第四轴测试标签页"""
