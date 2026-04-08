@@ -281,7 +281,7 @@ class MainWindow:
         ttk.Button(row_a, text="解析输入指令", command=self.parse_main_control_input).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_a, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=(0, 6))
         
-        ttk.Button(row_b, text="校验序列号", command=self.verify_sequence).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_b, text="获取机器信息", command=self.get_machine_info).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
@@ -2068,7 +2068,91 @@ class MainWindow:
         except Exception as e:
             self.log(f"校验序列号失败: {str(e)}")
             messagebox.showerror("错误", f"校验序列号失败: {str(e)}")
-    
+
+    def get_machine_info(self):
+        """获取机器信息"""
+        try:
+            # 检查串口是否连接
+            if not self.serial_comm.is_connected():
+                messagebox.showerror("错误", "串口未连接")
+                return
+            
+            # 清空测试结果文本框
+            self.main_control_result_text.delete(1.0, tk.END)
+            
+            # 发送指定的指令：FE FE 04 00 01 3F D1 8D FA
+            # 解析十六进制指令
+            command_hex = "FE FE 04 00 01 3F D1 8D FA"
+            hex_bytes = command_hex.split()
+            frame_data = bytes([int(b, 16) for b in hex_bytes])
+            
+            # 显示发送的指令
+            self.main_control_result_text.insert(tk.END, f"发送获取机器信息指令: {command_hex}\n")
+            
+            # 发送命令
+            success, response_info = self.serial_comm.send_command(frame_data)
+            response = response_info.get('raw', b'') if success else b''
+            
+            if response:
+                # 显示原始响应数据
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                
+                # 解析响应帧，寻找正确的序列号
+                current_seq = None
+                index = 0
+                while index < len(response):
+                    # 寻找FE FE帧头
+                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                        # 提取帧数据
+                        if index + 8 >= len(response):
+                            index += 2
+                            continue
+                        
+                        message_id = response[index + 2]
+                        sequence = response[index + 3]
+                        payload_length = response[index + 4]
+                        expected_length = 8 + payload_length
+                        
+                        if index + expected_length > len(response):
+                            index += 2
+                            continue
+                        
+                        payload = response[index + 5:index + 5 + payload_length]
+                        crc_received = (response[index + 5 + payload_length] << 8) | response[index + 6 + payload_length]
+                        frame_tail = response[index + 7 + payload_length]
+                        
+                        # 检查帧尾是否正确
+                        if frame_tail != 0xFA:
+                            index += 2
+                            continue
+                        
+                        # 检查是否是消息序号错误
+                        if payload_length > 0 and payload[0] == 0x03:
+                            # 提取正确的序列号
+                            correct_sequence = sequence
+                            self.real_time_sequence_var.set(f"{correct_sequence:X}")
+                            self.main_control_result_text.insert(tk.END, f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n")
+                            
+                            # 重新发送指令
+                            self.main_control_result_text.insert(tk.END, "重新发送指令...\n")
+                            success, response_info = self.serial_comm.send_command(frame_data)
+                            response = response_info.get('raw', b'') if success else b''
+                            
+                            if response:
+                                hex_response = ' '.join(f'{b:02X}' for b in response)
+                                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                        
+                        index += expected_length
+                    else:
+                        index += 1
+            else:
+                self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                
+        except Exception as e:
+            self.log(f"获取机器信息失败: {str(e)}")
+            messagebox.showerror("错误", f"获取机器信息失败: {str(e)}")
+
     def unlock_machine(self):
         """发送解锁指令"""
         try:
@@ -3348,7 +3432,7 @@ class MainWindow:
         ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="校验序列号", command=self.verify_sequence, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="获取机器信息", command=self.get_machine_info, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
         
         # 测试状态
@@ -3440,12 +3524,12 @@ class MainWindow:
         self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.delete(1.0, tk.END)
         
-        # 先执行校验序列号功能，获取正确的序列号
-        self.stability_test_text.insert(tk.END, "正在校验序列号...\n")
+        # 先执行获取机器信息功能，获取正确的序列号
+        self.stability_test_text.insert(tk.END, "正在获取机器信息...\n")
         self.root.update_idletasks()
         
-        # 执行校验序列号
-        self.verify_sequence()
+        # 执行获取机器信息
+        self.get_machine_info()
         
         # 从输入框获取校验后的序列号作为起始序列号
         try:
