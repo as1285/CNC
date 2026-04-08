@@ -14,6 +14,7 @@ from core.single_board_protocol import (
     build_frame,
     build_poll_send_segment,
     format_frame_lines,
+    format_single_board_protocol_detail,
     parse_all,
     parse_hex_bytes,
 )
@@ -99,7 +100,11 @@ class SingleBoardTestModule:
         seg_f = ttk.LabelFrame(tab, text="发送帧")
         seg_f.pack(fill=tk.X, padx=10, pady=5)
         self.sb_segment_text = scrolledtext.ScrolledText(
-            seg_f, height=3, font=("Consolas", 10), wrap=tk.WORD
+            seg_f,
+            height=3,
+            font=("Consolas", 10),
+            wrap=tk.WORD,
+            state=tk.NORMAL,
         )
         self.sb_segment_text.pack(fill=tk.X, padx=8, pady=8)
         seg_btns = ttk.Frame(seg_f)
@@ -114,9 +119,16 @@ class SingleBoardTestModule:
         ttk.Entry(raw_f, textvariable=self.sb_raw_var, width=100).pack(
             padx=8, pady=4, fill=tk.X
         )
-        ttk.Button(raw_f, text="发送原始十六进制", command=self._send_raw_hex).pack(
-            padx=8, pady=(0, 8), anchor=tk.W
+        raw_btns = ttk.Frame(raw_f)
+        raw_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(raw_btns, text="发送原始十六进制", command=self._send_raw_hex).pack(
+            side=tk.LEFT, padx=(0, 8)
         )
+        ttk.Button(
+            raw_btns,
+            text="解析协议：根据协议文档解析数据",
+            command=self._parse_raw_protocol,
+        ).pack(side=tk.LEFT, padx=4)
 
         out_f = ttk.LabelFrame(tab, text="收发结果")
         out_f.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
@@ -408,6 +420,29 @@ class SingleBoardTestModule:
                 self.result_text.see(tk.END)
 
         self.main.root.after(0, ui)
+
+    def _parse_raw_protocol(self):
+        try:
+            text = self.sb_raw_var.get().strip()
+            raw = parse_hex_bytes(text)
+            if not raw:
+                messagebox.showwarning("单板测试", "请在备用发送框中输入十六进制。")
+                return
+            self._append_result("—— 解析协议（备用发送框 · 按协议文档）——\n")
+            frames = parse_all(raw)
+            if not frames:
+                self._append_result(
+                    "未能解析出完整单板帧。需：FE FE 开头、FA 结尾；"
+                    "「指令长度」字节等于从该字节到数据末的总字节数；"
+                    "CRC-16/MODBUS（不含 FE FE）正确。\n\n"
+                )
+                return
+            for i, fr in enumerate(frames, 1):
+                self._append_result(format_single_board_protocol_detail(fr, i) + "\n\n")
+        except ValueError as e:
+            messagebox.showerror("单板测试", f"十六进制格式错误: {e}")
+        except Exception as e:
+            messagebox.showerror("单板测试", str(e))
 
     def _send_built_frame(self):
         if not self.serial_comm.is_connected():

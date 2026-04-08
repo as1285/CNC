@@ -137,6 +137,96 @@ def parse_hex_bytes(text: str) -> bytes:
     return bytes(int(p, 16) for p in parts)
 
 
+def _light_color_name(v: int) -> str:
+    m = {0: "不亮", 1: "绿", 2: "红", 3: "蓝", 4: "白"}
+    return m.get(v, f"值{v}")
+
+
+def _door_name(v: int) -> str:
+    m = {0: "关", 1: "开", 2: "不控制"}
+    return m.get(v, f"值{v}")
+
+
+def describe_poll_send_payload(data: bytes) -> str:
+    """轮询发送 30 字节数据区 → 协议字段说明文本。"""
+    if len(data) != POLL_DATA_LEN:
+        return ""
+    p = PollSendPayload.from_bytes(data)
+    dh = " ".join(f"{x:02X}" for x in p.tool_diameter)
+    ph = " ".join(f"{x:02X}" for x in p.tool_pitch)
+    lines = [
+        "  【轮询发送 · 数据区逐字段】",
+        f"  重置舵机零位: {p.reset_servo_zero} (0不校准 1校准)",
+        f"  刀库门开关: {p.door_switch} ({_door_name(p.door_switch)})",
+        f"  舵机速度: 高=0x{p.servo_speed_hi:02X} 低=0x{p.servo_speed_lo:02X}",
+        f"  灯1~5: {p.light1} {_light_color_name(p.light1)}, "
+        f"{p.light2} {_light_color_name(p.light2)}, "
+        f"{p.light3} {_light_color_name(p.light3)}, "
+        f"{p.light4} {_light_color_name(p.light4)}, "
+        f"{p.light5} {_light_color_name(p.light5)} (0不亮1绿2红3蓝4白)",
+        f"  亮度: {p.brightness}",
+        f"  RFID功率: {p.rfid_power} (0~20)",
+        f"  写入刀号: {p.write_tool_no} (0不写入 1~5刀号)",
+        f"  刀类: {p.tool_class}  角度: {p.angle}",
+        f"  刀具直径(6B): {dh}",
+        f"  刀具螺距(6B): {ph}",
+        f"  刀刃数: {p.blade_count}  刃长: {p.edge_length}  "
+        f"刀柄径: {p.shank_diameter}  总长: {p.total_length}",
+    ]
+    return "\n".join(lines)
+
+
+def describe_poll_response_payload(data: bytes) -> str:
+    """
+    轮询返回数据区字段示意（协议表「轮询数据返回」；段长因固件可能为 0x1D/0x1E 等）。
+    数据区 = segment[3:]，下列下标相对 data[0]。
+    """
+    if len(data) < 4:
+        return ""
+    lines = [
+        "  【轮询返回 · 数据区字段示意】",
+        "  (下标从数据区首字节计；与固件表对齐时：刀库门运动、舵机状态、RFID、安装位、刀号…)",
+    ]
+    b = data
+    lines.append(f"  [0] 刀库门是否在运动: {b[0]} (0未运动 1运动中)")
+    if len(b) > 1:
+        lines.append(f"  [1] 舵机状态码: {b[1]}")
+    if len(b) > 2:
+        lines.append(f"  [2] 当前RFID功率等: {b[2]}")
+    if len(b) > 3:
+        lines.append(f"  [3] 刀库安装位置: {b[3]} (约定 0/1 竖/横等以固件为准)")
+    if len(b) > 4:
+        lines.append(f"  [4] 刀号: {b[4]}")
+    if len(b) > 5:
+        lines.append(f"  [5] 刀类: {b[5]}")
+    if len(b) > 6:
+        lines.append(f"  [6] 角度: {b[6]}")
+    rest = len(b) - 7
+    if rest > 0:
+        tail = " ".join(f"{x:02X}" for x in b[7:])
+        lines.append(f"  [7..] 直径/螺距/刃长等及版本号等({rest} 字节): {tail}")
+    return "\n".join(lines)
+
+
+def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1) -> str:
+    """帧结构 + CRC + 按协议逐字段说明（若可识别）。"""
+    blocks = [format_frame_lines(frame, index)]
+    seg = frame.segment
+    data = frame.data_after_cmd
+    if seg and seg[0] == POLL_SEND_SEGMENT_LEN and len(data) == POLL_DATA_LEN:
+        blocks.append(describe_poll_send_payload(data))
+    elif seg and seg[0] == 0x1D and len(data) >= 5:
+        blocks.append(describe_poll_response_payload(data))
+    elif seg and seg[0] == 0x1E and len(data) >= 5:
+        blocks.append(describe_poll_response_payload(data))
+    else:
+        blocks.append(
+            f"  (段长 0x{seg[0]:02X}，参数区 {len(data)} 字节；"
+            "非 0x21 轮询发送或未实现的返回布局时仅显示 HEX，见上行。)"
+        )
+    return "\n".join(blocks)
+
+
 def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
     seg = frame.segment
     hex_full = seg.hex().upper()
