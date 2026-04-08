@@ -46,21 +46,6 @@ def _segment_from_hex_box(text: str) -> bytes:
     )
 
 
-def _frame_from_hex_box(text: bytes) -> bytes:
-    """得到待发送的完整帧字节。"""
-    if (
-        len(text) >= 7
-        and text[:2] == FRAME_HEADER
-        and text[-1] == 0xFA
-    ):
-        return text
-    if len(text) == POLL_CRC_SEGMENT_LEN and text[0] == POLL_LENGTH_BYTE:
-        return build_frame(text)
-    raise ValueError(
-        f"请输入完整帧（FE FE…FA），或 {POLL_CRC_SEGMENT_LEN} 字节指令段（首字节 0x{POLL_LENGTH_BYTE:02X}）"
-    )
-
-
 class SingleBoardTestModule:
     def __init__(self, main_window):
         self.main = main_window
@@ -398,13 +383,17 @@ class SingleBoardTestModule:
             sp.delete(0, tk.END)
             sp.insert(0, str(v))
 
+    def _build_poll_frame_bytes(self) -> bytes:
+        """由当前轮询参数组完整帧（FE FE…FA），与「生成整帧并填入下方」一致。"""
+        dev = int(self.sb_dev_var.get().strip(), 16) & 0xFF
+        cmd = int(self.sb_cmd_var.get().strip(), 16) & 0xFF
+        payload = self._payload_from_ui()
+        segment = build_poll_send_segment(dev, cmd, payload)
+        return build_frame(segment)
+
     def _fill_from_poll_params(self):
         try:
-            dev = int(self.sb_dev_var.get().strip(), 16) & 0xFF
-            cmd = int(self.sb_cmd_var.get().strip(), 16) & 0xFF
-            payload = self._payload_from_ui()
-            segment = build_poll_send_segment(dev, cmd, payload)
-            frame = build_frame(segment)
+            frame = self._build_poll_frame_bytes()
             self.sb_segment_text.delete("1.0", tk.END)
             self.sb_segment_text.insert("1.0", _hex_bytes(frame))
         except Exception as e:
@@ -536,15 +525,19 @@ class SingleBoardTestModule:
         if not self.serial_comm.is_connected():
             messagebox.showerror("错误", "请先连接串口")
             return
+        try:
+            frame = self._build_poll_frame_bytes()
+        except Exception as e:
+            messagebox.showerror("单板测试", str(e))
+            return
+        hex_out = _hex_bytes(frame)
+        self.sb_segment_text.delete("1.0", tk.END)
+        self.sb_segment_text.insert("1.0", hex_out)
 
         def work():
             try:
-                text = self.sb_segment_text.get("1.0", tk.END).strip()
-                raw = parse_hex_bytes(text)
-                frame = _frame_from_hex_box(raw)
-                hex_out = _hex_bytes(frame)
                 self.log(f"单板测试发送: {hex_out}")
-                self._append_result(f"已发送: {hex_out}\n\n")
+                self._append_result(f"已生成并发送: {hex_out}\n\n")
 
                 self.serial_comm.serial_port.write(frame)
                 resp = self._read_response()
