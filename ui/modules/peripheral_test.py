@@ -230,8 +230,6 @@ class PeripheralTestModule:
         ttk.Button(other_motion_frame, text="设置X零点", command=lambda: self.send_command("G10 L20 P1 X0")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_motion_frame, text="设置Y零点", command=lambda: self.send_command("G10 L20 P1 Y0")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_motion_frame, text="设置Z零点", command=lambda: self.send_command("G10 L20 P1 Z0")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(other_motion_frame, text="开始手轮", command=lambda: self.send_command(chr(0xB6))).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(other_motion_frame, text="关闭手轮", command=lambda: self.send_command(chr(0xB7))).pack(side=tk.LEFT, padx=5, pady=5)
     
     def create_rfid_tab(self):
         """创建RFID测试标签页"""
