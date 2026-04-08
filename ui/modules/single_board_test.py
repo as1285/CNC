@@ -5,6 +5,7 @@
 import threading
 import time
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk, scrolledtext, messagebox
 
 from core.single_board_protocol import (
@@ -433,12 +434,24 @@ class SingleBoardTestModule:
         return bytes(response)
 
     def _append_result(self, text: str):
+        if not text:
+            return
+        ts = datetime.now().strftime("%m-%d %H:%M:%S")
+        if "\n" in text:
+            first, rest = text.split("\n", 1)
+            text_out = f"{ts} {first}\n{rest}"
+        else:
+            text_out = f"{ts} {text}"
+
         def ui():
             if self.result_text and self.result_text.winfo_exists():
-                self.result_text.insert(tk.END, text)
+                self.result_text.insert(tk.END, text_out)
                 self.result_text.see(tk.END)
 
         self.main.root.after(0, ui)
+        # 同步到主窗口「日志」页（与收发结果框一致）
+        if text.strip():
+            self.log(f"[单板测试·收发]\n{text_out.rstrip()}", "INFO")
 
     def _crc_check_send_frame(self):
         """对「发送帧」框内容做 CRC-16/MODBUS 校验；错误则写回正确 CRC（不含 FE FE 的段参与校验）。"""

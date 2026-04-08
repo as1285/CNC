@@ -255,6 +255,7 @@ def describe_poll_response_payload(data: bytes) -> str:
     """
     轮询返回数据区字段示意（协议表「轮询数据返回」；段长因固件可能为 0x1D/0x1E 等）。
     数据区 = segment[3:]，下列下标相对 data[0]。
+    [7..] 中末尾 3 字节为版本号，按 v主.次.修订 显示（如 02 00 01→v2.0.1）。
     """
     if len(data) < 4:
         return ""
@@ -278,8 +279,22 @@ def describe_poll_response_payload(data: bytes) -> str:
         lines.append(f"  [6] 角度: {b[6]}")
     rest = len(b) - 7
     if rest > 0:
-        tail = " ".join(f"{x:02X}" for x in b[7:])
-        lines.append(f"  [7..] 直径/螺距/刃长等及版本号等({rest} 字节): {tail}")
+        if rest >= 3:
+            vm, vn, vp = b[-3], b[-2], b[-1]
+            ver = f"v{vm}.{vn}.{vp}"
+            mid = b[7:-3]
+            if mid:
+                lines.append(
+                    f"  [7..{len(b) - 4}] 直径/螺距/刃长等({len(mid)} 字节): "
+                    + " ".join(f"{x:02X}" for x in mid)
+                )
+            lines.append(
+                f"  [{len(b) - 3}..{len(b) - 1}] 版本号: {ver} "
+                f"(HEX {vm:02X} {vn:02X} {vp:02X}；例 02 00 01→v2.0.1)"
+            )
+        else:
+            tail = " ".join(f"{x:02X}" for x in b[7:])
+            lines.append(f"  [7..] 数据尾({rest} 字节，不足3字节无法拆版本): {tail}")
     return "\n".join(lines)
 
 
