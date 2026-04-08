@@ -3343,6 +3343,11 @@ class MainWindow:
         self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self.send_command, self.log)
         self.peripheral_test_module.create_peripheral_tab()
         
+        # 单板直连外设固件测试（协议字段顺序与主控不同，见 core/single_board_protocol）
+        from ui.modules.single_board_test import SingleBoardTestModule
+        self.single_board_module = SingleBoardTestModule(self)
+        self.single_board_module.create_tab()
+        
         # 创建OTA升级标签页
         from ui.modules.ota_upgrade import OTAUpgradeModule
         self.ota_upgrade_module = OTAUpgradeModule(self, self.notebook, self.serial_comm, self.log)
