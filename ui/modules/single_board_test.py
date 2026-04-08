@@ -13,6 +13,7 @@ from core.single_board_protocol import (
     PollSendPayload,
     build_frame,
     build_poll_send_segment,
+    crc16_modbus,
     format_frame_lines,
     format_single_board_protocol_detail,
     parse_all,
@@ -110,6 +111,9 @@ class SingleBoardTestModule:
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(seg_btns, text="发送组帧", command=self._send_built_frame).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Button(seg_btns, text="CRC校验", command=self._crc_check_send_frame).pack(
             side=tk.LEFT, padx=4
         )
 
@@ -420,6 +424,67 @@ class SingleBoardTestModule:
                 self.result_text.see(tk.END)
 
         self.main.root.after(0, ui)
+
+    def _crc_check_send_frame(self):
+        """对「发送帧」框内容做 CRC-16/MODBUS 校验；错误则写回正确 CRC（不含 FE FE 的段参与校验）。"""
+        try:
+            text = self.sb_segment_text.get("1.0", tk.END).strip()
+            if not text:
+                messagebox.showwarning("单板测试", "请先输入十六进制。")
+                return
+            raw = parse_hex_bytes(text)
+        except ValueError as e:
+            messagebox.showerror("单板测试", f"十六进制格式错误: {e}")
+            return
+
+        if (
+            len(raw) == POLL_SEND_SEGMENT_LEN
+            and raw[0] == POLL_SEND_SEGMENT_LEN
+        ):
+            try:
+                crc_calc = crc16_modbus(raw)
+                new_frame = build_frame(raw)
+            except ValueError as e:
+                messagebox.showerror("单板测试", str(e))
+                return
+            self.sb_segment_text.delete("1.0", tk.END)
+            self.sb_segment_text.insert("1.0", _hex_bytes(new_frame))
+            self._append_result(
+                f"CRC校验(指令段): MODBUS=0x{crc_calc:04X}，已生成完整帧并填入发送框。\n\n"
+            )
+            messagebox.showinfo(
+                "CRC校验",
+                f"已根据指令段生成完整帧（MODBUS CRC=0x{crc_calc:04X}）。",
+            )
+            return
+
+        if len(raw) < 7 or raw[:2] != FRAME_HEADER or raw[-1] != 0xFA:
+            messagebox.showwarning(
+                "单板测试",
+                "需要完整帧（FE FE 开头、FA 结尾），或单独的 0x21 指令段。",
+            )
+            return
+
+        segment = raw[2:-3]
+        crc_recv = (raw[-3] << 8) | raw[-2]
+        crc_calc = crc16_modbus(segment)
+        if crc_calc == crc_recv:
+            self._append_result(f"CRC校验: 正确 MODBUS=0x{crc_calc:04X}\n\n")
+            messagebox.showinfo("CRC校验", f"MODBUS CRC 正确：0x{crc_calc:04X}")
+            return
+
+        hi = (crc_calc >> 8) & 0xFF
+        lo = crc_calc & 0xFF
+        new_frame = raw[:-3] + bytes([hi, lo, 0xFA])
+        self.sb_segment_text.delete("1.0", tk.END)
+        self.sb_segment_text.insert("1.0", _hex_bytes(new_frame))
+        self._append_result(
+            f"CRC校验: 已修正 0x{crc_recv:04X} → 0x{crc_calc:04X}\n\n"
+        )
+        messagebox.showinfo(
+            "CRC校验",
+            f"CRC 已更新：收到 0x{crc_recv:04X} → 正确 0x{crc_calc:04X}",
+        )
 
     def _parse_raw_protocol(self):
         try:
