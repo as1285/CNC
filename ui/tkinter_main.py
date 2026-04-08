@@ -3913,7 +3913,11 @@ class MainWindow:
         """发送外设指令（与主控测试模块协议同步）"""
         try:
             # 构建协议帧
-            message_type = "队列消息"
+            # 对于点动停止指令（chr(0x85)），使用实时消息
+            if command == chr(0x85):
+                message_type = "实时消息"
+            else:
+                message_type = "队列消息"
             payload = command
             
             # 确定消息ID
@@ -3928,7 +3932,10 @@ class MainWindow:
             payload_length = len(payload_bytes)
             
             # 使用当前消息序号
-            sequence = int(self.main_control_sequence_var.get(), 16)
+            if message_type == "实时消息":
+                sequence = int(self.real_time_sequence_var.get(), 16)
+            else:
+                sequence = int(self.main_control_sequence_var.get(), 16)
             
             # 构建帧内容
             frame = bytearray(frame_header)
@@ -4027,7 +4034,10 @@ class MainWindow:
                                     correct_sequence = response_sequence
                                     self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
                                     # 更新序列号
-                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
+                                    if message_type == "实时消息":
+                                        self.real_time_sequence_var.set(f"{correct_sequence:X}")
+                                    else:
+                                        self.main_control_sequence_var.set(f"{correct_sequence:X}")
                                     # 重新发送指令
                                     self.log(f"重新发送外设指令: {command}")
                                     # 递归调用send_command重新发送指令
@@ -4043,7 +4053,10 @@ class MainWindow:
             
             # 更新序列号，与主控测试一致
             sequence = (sequence + 1) % 256
-            self.main_control_sequence_var.set(f"{sequence:X}")
+            if message_type == "实时消息":
+                self.real_time_sequence_var.set(f"{sequence:X}")
+            else:
+                self.main_control_sequence_var.set(f"{sequence:X}")
         except Exception as e:
             self.log(f"发送外设指令失败: {str(e)} - {command}")
 

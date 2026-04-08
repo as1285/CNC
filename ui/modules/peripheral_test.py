@@ -219,7 +219,7 @@ class PeripheralTestModule:
         self.motion_jog_speed_entry.grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
         
         ttk.Button(jog_frame, text="点动", command=self.jog_move).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(jog_frame, text="点动停止", command=lambda: self.send_command(chr(0x85))).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(jog_frame, text="点动停止", command=self.jog_stop).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
         
         # 其他运动控制
         other_motion_frame = ttk.LabelFrame(motion_tab, text="其他运动控制")
@@ -411,3 +411,10 @@ class PeripheralTestModule:
         power = self.rfid_power_var.get()
         if power:
             self.send_command(f"$46={power}")
+    
+    def jog_stop(self):
+        """点动停止"""
+        # 发送固定的点动停止指令
+        # FE FE 04 00 01 85 D7 1C FA
+        # 注意：这里使用chr(0x85)作为命令，send_command会自动处理序列号和CRC
+        self.send_command(chr(0x85))
