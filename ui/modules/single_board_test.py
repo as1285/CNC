@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
 
 from core.single_board_protocol import (
+    FRAME_HEADER,
     POLL_SEND_SEGMENT_LEN,
     PollSendPayload,
     build_frame,
@@ -33,6 +34,44 @@ def _bind_mousewheel(canvas: tk.Canvas, scrollable: tk.Misc):
     scrollable.bind("<Leave>", _unbind_from_mousewheel)
 
 
+def _hex_bytes(data: bytes) -> str:
+    return " ".join(f"{b:02X}" for b in data)
+
+
+def _segment_from_hex_box(text: str) -> bytes:
+    """从文本框解析出指令段：支持整帧（FE FE…FA）或纯指令段（首字节为长度）。"""
+    raw = parse_hex_bytes(text)
+    if (
+        len(raw) >= 7
+        and raw[:2] == FRAME_HEADER
+        and raw[-1] == 0xFA
+    ):
+        lb = raw[2]
+        if lb < 1 or 2 + lb + 2 + 1 != len(raw):
+            raise ValueError("整帧长度与「指令长度」字节不一致")
+        return raw[2 : 2 + lb]
+    if len(raw) == POLL_SEND_SEGMENT_LEN and raw[0] == POLL_SEND_SEGMENT_LEN:
+        return raw
+    raise ValueError(
+        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x22 的指令段"
+    )
+
+
+def _frame_from_hex_box(text: bytes) -> bytes:
+    """得到待发送的完整帧字节。"""
+    if (
+        len(text) >= 7
+        and text[:2] == FRAME_HEADER
+        and text[-1] == 0xFA
+    ):
+        return text
+    if len(text) == POLL_SEND_SEGMENT_LEN and text[0] == POLL_SEND_SEGMENT_LEN:
+        return build_frame(text)
+    raise ValueError(
+        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x22 的指令段"
+    )
+
+
 class SingleBoardTestModule:
     def __init__(self, main_window):
         self.main = main_window
@@ -45,15 +84,6 @@ class SingleBoardTestModule:
     def create_tab(self):
         tab = ttk.Frame(self.main.notebook)
         self.main.notebook.add(tab, text="单板测试")
-
-        hint = (
-            "帧格式: FE FE | 指令长度 | 设备id | 指令CMD | 数据… | CRC高位 | CRC低位 | FA\n"
-            "• CRC-16/MODBUS，校验范围不含 FE FE（从「指令长度」字节起至数据末字节）。\n"
-            "• 轮询发送指令长度固定 0x22（34 字节段）；数据区 31 字节对应协议 byte5~byte35 前数据字段。"
-        )
-        ttk.Label(tab, text=hint, wraplength=920, justify=tk.LEFT).pack(
-            anchor=tk.W, padx=10, pady=(8, 4)
-        )
 
         quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x22，参数可选）")
         quick.pack(fill=tk.BOTH, padx=10, pady=5)
@@ -71,10 +101,10 @@ class SingleBoardTestModule:
         self.sb_cmd_var = tk.StringVar(value="01")
         ttk.Entry(q_row, textvariable=self.sb_cmd_var, width=5).pack(side=tk.LEFT, padx=4)
         ttk.Button(
-            q_row, text="生成指令段并填入下方", command=self._fill_from_poll_params
+            q_row, text="生成整帧并填入下方", command=self._fill_from_poll_params
         ).pack(side=tk.LEFT, padx=12)
         ttk.Button(
-            q_row, text="从下方指令段读回参数", command=self._load_poll_params_from_hex
+            q_row, text="从下方读回参数", command=self._load_poll_params_from_hex
         ).pack(side=tk.LEFT, padx=4)
 
         scroll_wrap = ttk.Frame(quick)
@@ -100,7 +130,7 @@ class SingleBoardTestModule:
 
         self._build_poll_fields(inner)
 
-        seg_f = ttk.LabelFrame(tab, text="指令段（十六进制，从「指令长度」首字节到数据末；首字节须等于本段总字节数）")
+        seg_f = ttk.LabelFrame(tab, text="发送帧")
         seg_f.pack(fill=tk.BOTH, padx=10, pady=5)
         self.sb_segment_text = scrolledtext.ScrolledText(
             seg_f, height=5, font=("Consolas", 10), wrap=tk.WORD
@@ -109,13 +139,13 @@ class SingleBoardTestModule:
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(
-            seg_btns, text="填入轮询示例(22 01 01+补零)", command=self._fill_poll_example
+            seg_btns, text="填入轮询示例整帧", command=self._fill_poll_example
         ).pack(side=tk.LEFT, padx=4)
         ttk.Button(seg_btns, text="发送组帧", command=self._send_built_frame).pack(
             side=tk.LEFT, padx=4
         )
 
-        raw_f = ttk.LabelFrame(tab, text="原始整帧发送（已含 FE FE … CRC … FA）")
+        raw_f = ttk.LabelFrame(tab, text="备用发送")
         raw_f.pack(fill=tk.X, padx=10, pady=5)
         self.sb_raw_var = tk.StringVar()
         ttk.Entry(raw_f, textvariable=self.sb_raw_var, width=100).pack(
@@ -310,16 +340,16 @@ class SingleBoardTestModule:
             cmd = int(self.sb_cmd_var.get().strip(), 16) & 0xFF
             payload = self._payload_from_ui()
             segment = build_poll_send_segment(dev, cmd, payload)
-            hx = " ".join(f"{b:02X}" for b in segment)
+            frame = build_frame(segment)
             self.sb_segment_text.delete("1.0", tk.END)
-            self.sb_segment_text.insert("1.0", hx)
+            self.sb_segment_text.insert("1.0", _hex_bytes(frame))
         except Exception as e:
             messagebox.showerror("单板测试", str(e))
 
     def _load_poll_params_from_hex(self):
         try:
             text = self.sb_segment_text.get("1.0", tk.END).strip()
-            segment = parse_hex_bytes(text)
+            segment = _segment_from_hex_box(text)
             if len(segment) != POLL_SEND_SEGMENT_LEN or segment[0] != POLL_SEND_SEGMENT_LEN:
                 messagebox.showwarning(
                     "单板测试",
@@ -335,10 +365,9 @@ class SingleBoardTestModule:
             messagebox.showerror("单板测试", str(e))
 
     def _fill_poll_example(self):
-        seg = default_poll_send_segment()
-        hx = " ".join(f"{b:02X}" for b in seg)
+        frame = build_frame(default_poll_send_segment())
         self.sb_segment_text.delete("1.0", tk.END)
-        self.sb_segment_text.insert("1.0", hx)
+        self.sb_segment_text.insert("1.0", _hex_bytes(frame))
 
     def _read_response(self) -> bytes:
         port = self.serial_comm.serial_port
@@ -371,9 +400,9 @@ class SingleBoardTestModule:
         def work():
             try:
                 text = self.sb_segment_text.get("1.0", tk.END).strip()
-                segment = parse_hex_bytes(text)
-                frame = build_frame(segment)
-                hex_out = " ".join(f"{b:02X}" for b in frame)
+                raw = parse_hex_bytes(text)
+                frame = _frame_from_hex_box(raw)
+                hex_out = _hex_bytes(frame)
                 self.log(f"单板测试发送: {hex_out}")
                 self._append_result(f"已发送: {hex_out}\n\n")
 
