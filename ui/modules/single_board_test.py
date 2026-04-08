@@ -151,79 +151,122 @@ class SingleBoardTestModule:
         self._poll_spinboxes[key] = sp
         return sp
 
-    def _combo_inline(
+    def _spin_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        from_: int,
+        to: int,
+        default: int,
+        label_w: int = 8,
+        spin_w: int = 5,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        sp = tk.Spinbox(
+            f,
+            from_=from_,
+            to=to,
+            width=spin_w,
+            justify=tk.RIGHT,
+        )
+        sp.delete(0, tk.END)
+        sp.insert(0, str(default))
+        sp.pack(side=tk.LEFT, padx=(4, 0))
+        self._poll_spinboxes[key] = sp
+        return sp
+
+    def _combo_col(
         self,
         parent: ttk.Frame,
         key: str,
         label: str,
         pairs: list[tuple[str, int]],
         default_val: int,
-        combo_width: int = 10,
+        label_w: int = 10,
+        combo_w: int = 11,
     ):
         f = ttk.Frame(parent)
-        f.pack(side=tk.LEFT, padx=(6, 0), pady=2)
-        ttk.Label(f, text=label).pack(side=tk.LEFT, padx=(0, 2))
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
         labels = [f"{v} {t}" for t, v in pairs]
         val_to_label = {v: f"{v} {t}" for t, v in pairs}
         cb = ttk.Combobox(
-            f, values=labels, state="readonly", width=combo_width
+            f, values=labels, state="readonly", width=combo_w
         )
         cb.set(val_to_label.get(default_val, labels[0]))
-        cb.pack(side=tk.LEFT)
+        cb.pack(side=tk.LEFT, padx=(4, 0), fill=tk.X, expand=True)
         self._poll_combos[key] = cb
         return cb
 
     def _build_poll_fields(self, parent: ttk.Frame):
-        """参数分 4 行排列，避免单行过长需横向滚动。"""
-        r1 = ttk.Frame(parent)
-        r1.pack(fill=tk.X, pady=1)
-        r2 = ttk.Frame(parent)
-        r2.pack(fill=tk.X, pady=1)
-        r3 = ttk.Frame(parent)
-        r3.pack(fill=tk.X, pady=1)
-        r4 = ttk.Frame(parent)
-        r4.pack(fill=tk.X, pady=1)
+        """顶部一行四列分组：运动/门/速度、灯色、RFID/刀位、直径与螺距；下方一行刀刃与尺寸。"""
+        top = ttk.Frame(parent)
+        top.pack(fill=tk.X, pady=(0, 4))
 
-        self._combo_inline(
-            r1,
+        g1 = ttk.LabelFrame(top, text="运动 / 门 / 速度")
+        g1.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner1 = ttk.Frame(g1)
+        inner1.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._combo_col(
+            inner1,
             "reset",
-            "舵零",
+            "重置舵机零位",
             [("不校准", 0), ("校准", 1)],
             0,
+            label_w=12,
         )
-        self._combo_inline(
-            r1,
+        self._combo_col(
+            inner1,
             "door",
-            "门",
+            "刀库门开关",
             [("关", 0), ("开", 1), ("不控制", 2)],
             0,
+            label_w=12,
         )
-        self._spin_inline(r1, "sp_hi", "速H", 0, 255, 0)
-        self._spin_inline(r1, "sp_lo", "速L", 0, 255, 0)
-        for i in range(1, 5):
-            self._spin_inline(r1, f"light{i}", f"L{i}", 0, 4, 0)
+        self._spin_col(inner1, "sp_hi", "舵机速度 高", 0, 255, 0, label_w=12)
+        self._spin_col(inner1, "sp_lo", "舵机速度 低", 0, 255, 0, label_w=12)
 
-        self._spin_inline(r2, "light5", "L5", 0, 4, 0)
-        self._spin_inline(r2, "brightness", "亮", 0, 255, 0)
-        self._spin_inline(r2, "rfid", "RFID", 0, 20, 0)
-        self._spin_inline(r2, "tool_no", "刀号", 0, 5, 0)
-        self._spin_inline(r2, "tool_class", "刀类", 0, 255, 0)
-        self._spin_inline(r2, "angle", "角", 0, 255, 0)
-        for j in range(2):
-            self._spin_inline(r2, f"diam{j}", f"d{j}", 0, 255, 0)
+        g2 = ttk.LabelFrame(top, text="灯色")
+        g2.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner2 = ttk.Frame(g2)
+        inner2.pack(fill=tk.BOTH, padx=6, pady=4)
+        for i in range(1, 6):
+            self._spin_col(inner2, f"light{i}", f"灯{i}", 0, 4, 0, label_w=6)
 
-        for j in range(2, 6):
-            self._spin_inline(r3, f"diam{j}", f"d{j}", 0, 255, 0)
-        for j in range(4):
-            self._spin_inline(r3, f"pitch{j}", f"p{j}", 0, 255, 0)
+        g3 = ttk.LabelFrame(top, text="RFID / 刀位")
+        g3.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner3 = ttk.Frame(g3)
+        inner3.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._spin_col(inner3, "brightness", "亮度", 0, 255, 0, label_w=10)
+        self._spin_col(inner3, "rfid", "设置RFID功率", 0, 20, 0, label_w=12)
+        self._spin_col(inner3, "tool_no", "写入刀号", 0, 5, 0, label_w=10)
+        self._spin_col(inner3, "tool_class", "刀类", 0, 255, 0, label_w=8)
+        self._spin_col(inner3, "angle", "角度", 0, 255, 0, label_w=8)
 
-        for j in range(4, 6):
-            self._spin_inline(r4, f"pitch{j}", f"p{j}", 0, 255, 0)
-        self._spin_inline(r4, "blade", "刃数", 0, 255, 0)
-        self._spin_inline(r4, "edge", "刃长", 0, 255, 0)
-        self._spin_inline(r4, "shank", "柄径", 0, 255, 0)
-        self._spin_inline(r4, "totlen", "总长", 0, 255, 0)
-        self._spin_inline(r4, "usage", "时间", 0, 255, 0)
+        g4 = ttk.LabelFrame(top, text="刀具直径 / 螺距")
+        g4.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 0), pady=2, anchor=tk.N)
+        inner4 = ttk.Frame(g4)
+        inner4.pack(fill=tk.BOTH, padx=6, pady=4)
+        dcol = ttk.Frame(inner4)
+        dcol.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+        pcol = ttk.Frame(inner4)
+        pcol.pack(side=tk.LEFT, fill=tk.Y)
+        for j in range(6):
+            self._spin_col(dcol, f"diam{j}", f"直径 B{j}", 0, 255, 0, label_w=8)
+        for j in range(6):
+            self._spin_col(pcol, f"pitch{j}", f"螺距 B{j}", 0, 255, 0, label_w=8)
+
+        bottom = ttk.Frame(parent)
+        bottom.pack(fill=tk.X, pady=(2, 0))
+        ttk.Label(bottom, text="刀刃 / 尺寸 / 时间：").pack(side=tk.LEFT, padx=(0, 8))
+        self._spin_inline(bottom, "blade", "刃数", 0, 255, 0)
+        self._spin_inline(bottom, "edge", "刃长", 0, 255, 0)
+        self._spin_inline(bottom, "shank", "柄径", 0, 255, 0)
+        self._spin_inline(bottom, "totlen", "总长", 0, 255, 0)
+        self._spin_inline(bottom, "usage", "时间", 0, 255, 0)
 
     def _get_spin_int(self, key: str) -> int:
         sp = self._poll_spinboxes[key]
