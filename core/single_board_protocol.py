@@ -12,10 +12,13 @@
     14B 控制前缀 → 刀具直径 4B → 刀具螺距 4B → 使用时间 uint16 小端 → 刃数·刃长·柄径·总长 各 1B。
 
 部分文档示例帧头为 AA 55、帧尾为校验和与 CRLF；本工具组帧仍为 FE FE + MODBUS CRC + FA。
+
+**舵机监测响应**（整帧 37B）：FE FE + 指令段 32B（首字节 0x20）+ CRC2 + FA；字段见 `describe_servo_response_segment`。
 """
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass
 from typing import Generator, List, Optional, Tuple
 
@@ -28,6 +31,10 @@ POLL_CRC_SEGMENT_LEN = POLL_LENGTH_BYTE - 2  # 31
 POLL_DATA_LEN = POLL_CRC_SEGMENT_LEN - 3  # 28（长度+设备+CMD 后）
 # 兼容旧名：曾误把「长度字节」当作指令段总长
 POLL_SEND_SEGMENT_LEN = POLL_CRC_SEGMENT_LEN
+
+# 舵机监测响应（协议表）：整帧 37B = FE FE + 指令段 32B + CRC2 + FA；指令段首字节 0x20=32
+SERVO_RESPONSE_LENGTH_BYTE = 0x20
+SERVO_RESPONSE_SEGMENT_LEN = 32
 
 
 def crc_segment_len_from_length_byte(lb: int) -> int:
@@ -224,7 +231,8 @@ def describe_poll_send_payload(data: bytes) -> str:
         f"{POLL_DATA_LEN} 字节）",
         f"  重置舵机零位: {p.reset_servo_zero} (0不校准 1校准)",
         f"  刀库门开关: {p.door_switch} ({_door_name(p.door_switch)})",
-        f"  舵机速度: 高=0x{p.servo_speed_hi:02X} 低=0x{p.servo_speed_lo:02X}",
+        f"  舵机速度: 十进制={(p.servo_speed_hi << 8) | (p.servo_speed_lo & 0xFF)} "
+        f"(高=0x{p.servo_speed_hi:02X} 低=0x{p.servo_speed_lo:02X})",
         f"  灯1~5: {p.light1} {_light_color_name(p.light1)}, "
         f"{p.light2} {_light_color_name(p.light2)}, "
         f"{p.light3} {_light_color_name(p.light3)}, "
@@ -275,8 +283,94 @@ def describe_poll_response_payload(data: bytes) -> str:
     return "\n".join(lines)
 
 
+def _f32_le(buf: bytes, off: int) -> float:
+    return struct.unpack_from("<f", buf, off)[0]
+
+
+def describe_servo_response_segment(segment: bytes) -> str:
+    """
+    舵机监测响应指令段（32 字节，byte2~byte33，相对协议表「整帧」下标）。
+    segment[0]=长度 0x20；[1]命令 [2]子命令 [3]设备ID [4]舵机ID；
+    [5:7]舵机速度 uint16 小端；[7:11]舵机1~4位置；[11:15]使能；[15:19]故障；
+    [19:23][23:27]电压/电流 float32 小端；[27:31]舵机1~4温度；[31]预留。
+    """
+    if len(segment) != SERVO_RESPONSE_SEGMENT_LEN:
+        return ""
+    s = segment
+    # 与轮询发送侧一致：先高字节后低字节
+    spd = ((s[5] & 0xFF) << 8) | (s[6] & 0xFF)
+    v = _f32_le(s, 19)
+    c = _f32_le(s, 23)
+    lines = [
+        "  【舵机监测响应 · 字段解析】（指令段 32 字节，IEEE754 浮点为 little-endian）",
+        f"  [0] 长度: {s[0]} (0x{s[0]:02X})",
+        f"  [1] 命令: 0x{s[1]:02X}",
+        f"  [2] 子命令: 0x{s[2]:02X}",
+        f"  [3] 设备ID: 0x{s[3]:02X}",
+        f"  [4] 舵机ID: 0x{s[4]:02X}",
+        f"  [5:6] 舵机速度: 十进制={spd} (HEX {s[5]:02X} {s[6]:02X})",
+        f"  [7] 舵机1位置: {s[7]}",
+        f"  [8] 舵机2位置: {s[8]}",
+        f"  [9] 舵机3位置: {s[9]}",
+        f"  [10] 舵机4位置: {s[10]}",
+        f"  [11] 舵机1使能: {s[11]}",
+        f"  [12] 舵机2使能: {s[12]}",
+        f"  [13] 舵机3使能: {s[13]}",
+        f"  [14] 舵机4使能: {s[14]}",
+        f"  [15] 舵机1故障: {s[15]}",
+        f"  [16] 舵机2故障: {s[16]}",
+        f"  [17] 舵机3故障: {s[17]}",
+        f"  [18] 舵机4故障: {s[18]}",
+        f"  [19:22] 电压(float): {v:.6g}",
+        f"  [23:26] 电流(float): {c:.6g}",
+        f"  [27] 舵机1温度: {s[27]}",
+        f"  [28] 舵机2温度: {s[28]}",
+        f"  [29] 舵机3温度: {s[29]}",
+        f"  [30] 舵机4温度: {s[30]}",
+        f"  [31] 预留: {s[31]}",
+    ]
+    return "\n".join(lines)
+
+
+def format_servo_response_frame_lines(frame: SingleBoardFrame, index: int = 1) -> str:
+    """舵机监测响应帧的摘要行（与轮询发送段字段含义不同，勿混用 device/cmd 属性）。"""
+    seg = frame.segment
+    hex_full = seg.hex().upper()
+    lb_note = ""
+    if not frame.length_byte_matches_segment:
+        lb_note = (
+            f" 【注意】长度字节与段长关系见协议（0x20 对应 32 字节段）。"
+        )
+    cmd, sc, dev, sid = seg[1], seg[2], seg[3], seg[4]
+    lines = [
+        f"帧 {index}: 【舵机监测响应】长度=0x{frame.length_byte:02X} 段长={len(seg)}B "
+        f"命令=0x{cmd:02X} 子命令=0x{sc:02X} 设备ID=0x{dev:02X} 舵机ID=0x{sid:02X} "
+        f"MODBUS CRC={'通过' if frame.crc_valid else '失败'} (收到 0x{frame.crc_received:04X}){lb_note}",
+        f"  指令段(HEX): {' '.join(hex_full[i : i + 2] for i in range(0, len(hex_full), 2))}",
+    ]
+    if len(seg) > 5:
+        tail = seg[5:].hex().upper()
+        lines.append(
+            f"  自舵机速度起(HEX): {' '.join(tail[i : i + 2] for i in range(0, len(tail), 2))}"
+        )
+    return "\n".join(lines)
+
+
 def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1) -> str:
     """帧结构 + CRC + 按协议逐字段说明（若可识别）。"""
+    seg = frame.segment
+    if (
+        seg
+        and len(seg) == SERVO_RESPONSE_SEGMENT_LEN
+        and seg[0] == SERVO_RESPONSE_LENGTH_BYTE
+    ):
+        return "\n".join(
+            [
+                format_servo_response_frame_lines(frame, index),
+                describe_servo_response_segment(seg),
+            ]
+        )
+
     blocks = [format_frame_lines(frame, index)]
     seg = frame.segment
     data = frame.data_after_cmd

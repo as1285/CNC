@@ -16,7 +16,6 @@ from core.single_board_protocol import (
     build_poll_send_segment,
     crc16_modbus,
     crc_segment_len_from_length_byte,
-    format_frame_lines,
     format_single_board_protocol_detail,
     parse_all,
     parse_hex_bytes,
@@ -121,7 +120,7 @@ class SingleBoardTestModule:
         self.sb_segment_text.pack(fill=tk.X, padx=8, pady=8)
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
-        ttk.Button(seg_btns, text="发送组帧", command=self._send_built_frame).pack(
+        ttk.Button(seg_btns, text="生成帧并发送", command=self._send_built_frame).pack(
             side=tk.LEFT, padx=4
         )
         ttk.Button(seg_btns, text="CRC校验", command=self._crc_check_send_frame).pack(
@@ -253,8 +252,16 @@ class SingleBoardTestModule:
             0,
             label_w=12,
         )
-        self._spin_col(inner1, "sp_hi", "舵机速度 高", 0, 255, 0, label_w=12)
-        self._spin_col(inner1, "sp_lo", "舵机速度 低", 0, 255, 0, label_w=12)
+        self._spin_col(
+            inner1,
+            "sp_speed",
+            "舵机速度(十进制)",
+            0,
+            65535,
+            0,
+            label_w=12,
+            spin_w=6,
+        )
 
         g2 = ttk.LabelFrame(top, text="灯色")
         g2.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
@@ -317,11 +324,12 @@ class SingleBoardTestModule:
     def _payload_from_ui(self) -> PollSendPayload:
         reset_map = [("不校准", 0), ("校准", 1)]
         door_map = [("关", 0), ("开", 1), ("不控制", 2)]
+        _sp = self._get_spin_int("sp_speed") & 0xFFFF
         return PollSendPayload(
             reset_servo_zero=self._get_combo_val("reset", reset_map),
             door_switch=self._get_combo_val("door", door_map),
-            servo_speed_hi=self._get_spin_int("sp_hi"),
-            servo_speed_lo=self._get_spin_int("sp_lo"),
+            servo_speed_hi=(_sp >> 8) & 0xFF,
+            servo_speed_lo=_sp & 0xFF,
             light1=self._get_spin_int("light1"),
             light2=self._get_spin_int("light2"),
             light3=self._get_spin_int("light3"),
@@ -352,9 +360,11 @@ class SingleBoardTestModule:
     def _apply_payload_to_ui(self, p: PollSendPayload):
         self._set_combo_by_val("reset", [("不校准", 0), ("校准", 1)], p.reset_servo_zero)
         self._set_combo_by_val("door", [("关", 0), ("开", 1), ("不控制", 2)], p.door_switch)
+        sp_comb = ((p.servo_speed_hi & 0xFF) << 8) | (p.servo_speed_lo & 0xFF)
+        sp = self._poll_spinboxes["sp_speed"]
+        sp.delete(0, tk.END)
+        sp.insert(0, str(sp_comb))
         for k, v in [
-            ("sp_hi", p.servo_speed_hi),
-            ("sp_lo", p.servo_speed_lo),
             ("light1", p.light1),
             ("light2", p.light2),
             ("light3", p.light3),
@@ -545,7 +555,9 @@ class SingleBoardTestModule:
                 self._append_result(f"收到: {resp.hex().upper()}\n\n")
                 frames = parse_all(resp)
                 for i, fr in enumerate(frames, 1):
-                    self._append_result(format_frame_lines(fr, i) + "\n\n")
+                    self._append_result(
+                        format_single_board_protocol_detail(fr, i) + "\n\n"
+                    )
                 if not frames:
                     self._append_result(
                         "(未按单板协议解析出完整帧；请核对长度字节是否与段长一致、CRC 为 MODBUS。)\n\n"
@@ -586,7 +598,9 @@ class SingleBoardTestModule:
                 self._append_result(f"收到: {resp.hex().upper()}\n\n")
                 raw_frames = parse_all(resp)
                 for i, fr in enumerate(raw_frames, 1):
-                    self._append_result(format_frame_lines(fr, i) + "\n\n")
+                    self._append_result(
+                        format_single_board_protocol_detail(fr, i) + "\n\n"
+                    )
                 if not raw_frames:
                     self._append_result(
                         "(未解析出单板帧，可核对原始十六进制或 MODBUS CRC。)\n\n"
