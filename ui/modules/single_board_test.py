@@ -19,20 +19,6 @@ from core.single_board_protocol import (
 )
 
 
-def _bind_mousewheel(canvas: tk.Canvas, scrollable: tk.Misc):
-    def _on_mousewheel(event):
-        canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-
-    def _bind_to_mousewheel(_event):
-        canvas.bind_all("<MouseWheel>", _on_mousewheel)
-
-    def _unbind_from_mousewheel(_event):
-        canvas.unbind_all("<MouseWheel>")
-
-    scrollable.bind("<Enter>", _bind_to_mousewheel)
-    scrollable.bind("<Leave>", _unbind_from_mousewheel)
-
-
 def _hex_bytes(data: bytes) -> str:
     return " ".join(f"{b:02X}" for b in data)
 
@@ -107,25 +93,25 @@ class SingleBoardTestModule:
         ).pack(side=tk.LEFT, padx=4)
 
         scroll_wrap = ttk.Frame(quick)
-        scroll_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
-        canvas = tk.Canvas(scroll_wrap, height=260, highlightthickness=0)
-        vsb = ttk.Scrollbar(scroll_wrap, orient="vertical", command=canvas.yview)
+        scroll_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
+        h_wrap = ttk.Frame(scroll_wrap)
+        h_wrap.pack(fill=tk.X)
+        canvas = tk.Canvas(h_wrap, height=44, highlightthickness=0)
+        hsb = ttk.Scrollbar(h_wrap, orient="horizontal", command=canvas.xview)
         inner = ttk.Frame(canvas)
         inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
 
         def _on_inner_configure(_event=None):
             canvas.configure(scrollregion=canvas.bbox("all"))
-            canvas.itemconfigure(inner_id, width=canvas.winfo_width())
 
         def _on_canvas_configure(event):
-            canvas.itemconfigure(inner_id, width=event.width)
+            canvas.itemconfigure(inner_id, height=event.height)
 
         inner.bind("<Configure>", _on_inner_configure)
         canvas.bind("<Configure>", _on_canvas_configure)
-        canvas.configure(yscrollcommand=vsb.set)
-        vsb.pack(side=tk.RIGHT, fill=tk.Y)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        _bind_mousewheel(canvas, inner)
+        canvas.configure(xscrollcommand=hsb.set)
+        canvas.pack(side=tk.TOP, fill=tk.X, expand=True)
+        hsb.pack(side=tk.BOTTOM, fill=tk.X)
 
         self._build_poll_fields(inner)
 
@@ -158,7 +144,7 @@ class SingleBoardTestModule:
         )
         self.result_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
-    def _spin(
+    def _spin_inline(
         self,
         parent: ttk.Frame,
         key: str,
@@ -166,11 +152,11 @@ class SingleBoardTestModule:
         from_: int,
         to: int,
         default: int,
-        width: int = 5,
+        width: int = 4,
     ):
         f = ttk.Frame(parent)
-        f.pack(fill=tk.X, pady=1)
-        ttk.Label(f, text=label, width=22, anchor=tk.W).pack(side=tk.LEFT)
+        f.pack(side=tk.LEFT, padx=(6, 0), pady=2)
+        ttk.Label(f, text=label).pack(side=tk.LEFT, padx=(0, 2))
         sp = tk.Spinbox(
             f,
             from_=from_,
@@ -180,69 +166,66 @@ class SingleBoardTestModule:
         )
         sp.delete(0, tk.END)
         sp.insert(0, str(default))
-        sp.pack(side=tk.LEFT, padx=4)
+        sp.pack(side=tk.LEFT)
         self._poll_spinboxes[key] = sp
         return sp
 
-    def _combo(self, parent: ttk.Frame, key: str, label: str, pairs: list[tuple[str, int]], default_val: int):
+    def _combo_inline(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        pairs: list[tuple[str, int]],
+        default_val: int,
+        combo_width: int = 10,
+    ):
         f = ttk.Frame(parent)
-        f.pack(fill=tk.X, pady=1)
-        ttk.Label(f, text=label, width=22, anchor=tk.W).pack(side=tk.LEFT)
+        f.pack(side=tk.LEFT, padx=(6, 0), pady=2)
+        ttk.Label(f, text=label).pack(side=tk.LEFT, padx=(0, 2))
         labels = [f"{v} {t}" for t, v in pairs]
         val_to_label = {v: f"{v} {t}" for t, v in pairs}
-        cb = ttk.Combobox(f, values=labels, state="readonly", width=18)
+        cb = ttk.Combobox(
+            f, values=labels, state="readonly", width=combo_width
+        )
         cb.set(val_to_label.get(default_val, labels[0]))
-        cb.pack(side=tk.LEFT, padx=4)
+        cb.pack(side=tk.LEFT)
         self._poll_combos[key] = cb
         return cb
 
     def _build_poll_fields(self, inner: ttk.Frame):
-        col1 = ttk.LabelFrame(inner, text="运动 / 门 / 速度")
-        col1.grid(row=0, column=0, padx=6, pady=4, sticky=tk.NSEW)
-        self._combo(
-            col1,
+        """单行横向排列；字段较多时使用底部横向滚动条。"""
+        self._combo_inline(
+            inner,
             "reset",
-            "重置舵机零位",
+            "舵零",
             [("不校准", 0), ("校准", 1)],
             0,
         )
-        self._combo(
-            col1,
+        self._combo_inline(
+            inner,
             "door",
-            "刀库门开关",
+            "门",
             [("关", 0), ("开", 1), ("不控制", 2)],
             0,
         )
-        self._spin(col1, "sp_hi", "舵机速度 高字节", 0, 255, 0)
-        self._spin(col1, "sp_lo", "舵机速度 低字节", 0, 255, 0)
-
-        col2 = ttk.LabelFrame(inner, text="灯色 (0不亮 1绿 2红 3蓝 4白)")
-        col2.grid(row=0, column=1, padx=6, pady=4, sticky=tk.NSEW)
+        self._spin_inline(inner, "sp_hi", "速H", 0, 255, 0)
+        self._spin_inline(inner, "sp_lo", "速L", 0, 255, 0)
         for i in range(1, 6):
-            self._spin(col2, f"light{i}", f"灯{i} 颜色", 0, 4, 0)
-
-        col3 = ttk.LabelFrame(inner, text="RFID / 刀位")
-        col3.grid(row=1, column=0, padx=6, pady=4, sticky=tk.NSEW)
-        self._spin(col3, "brightness", "亮度", 0, 255, 0)
-        self._spin(col3, "rfid", "设置RFID功率", 0, 20, 0)
-        self._spin(col3, "tool_no", "写入刀号 (0不写入)", 0, 5, 0)
-        self._spin(col3, "tool_class", "刀类", 0, 255, 0)
-        self._spin(col3, "angle", "角度", 0, 255, 0)
-
-        col4 = ttk.LabelFrame(inner, text="刀具直径 / 螺距（各 6 字节，原始值 0~255）")
-        col4.grid(row=1, column=1, padx=6, pady=4, sticky=tk.NSEW)
+            self._spin_inline(inner, f"light{i}", f"L{i}", 0, 4, 0)
+        self._spin_inline(inner, "brightness", "亮", 0, 255, 0)
+        self._spin_inline(inner, "rfid", "RFID", 0, 20, 0)
+        self._spin_inline(inner, "tool_no", "刀号", 0, 5, 0)
+        self._spin_inline(inner, "tool_class", "刀类", 0, 255, 0)
+        self._spin_inline(inner, "angle", "角", 0, 255, 0)
         for j in range(6):
-            self._spin(col4, f"diam{j}", f"直径 B{j}", 0, 255, 0)
+            self._spin_inline(inner, f"diam{j}", f"d{j}", 0, 255, 0)
         for j in range(6):
-            self._spin(col4, f"pitch{j}", f"螺距 B{j}", 0, 255, 0)
-
-        col5 = ttk.LabelFrame(inner, text="刀刃 / 尺寸 / 时间")
-        col5.grid(row=2, column=0, columnspan=2, padx=6, pady=4, sticky=tk.NSEW)
-        self._spin(col5, "blade", "刀刃数", 0, 255, 0)
-        self._spin(col5, "edge", "刃长", 0, 255, 0)
-        self._spin(col5, "shank", "刀柄直径", 0, 255, 0)
-        self._spin(col5, "totlen", "总长", 0, 255, 0)
-        self._spin(col5, "usage", "使用时间", 0, 255, 0)
+            self._spin_inline(inner, f"pitch{j}", f"p{j}", 0, 255, 0)
+        self._spin_inline(inner, "blade", "刃数", 0, 255, 0)
+        self._spin_inline(inner, "edge", "刃长", 0, 255, 0)
+        self._spin_inline(inner, "shank", "柄径", 0, 255, 0)
+        self._spin_inline(inner, "totlen", "总长", 0, 255, 0)
+        self._spin_inline(inner, "usage", "时间", 0, 255, 0)
 
     def _get_spin_int(self, key: str) -> int:
         sp = self._poll_spinboxes[key]
