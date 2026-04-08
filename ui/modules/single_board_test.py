@@ -13,7 +13,6 @@ from core.single_board_protocol import (
     PollSendPayload,
     build_frame,
     build_poll_send_segment,
-    default_poll_send_segment,
     format_frame_lines,
     parse_all,
     parse_hex_bytes,
@@ -138,9 +137,6 @@ class SingleBoardTestModule:
         self.sb_segment_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
-        ttk.Button(
-            seg_btns, text="填入轮询示例整帧", command=self._fill_poll_example
-        ).pack(side=tk.LEFT, padx=4)
         ttk.Button(seg_btns, text="发送组帧", command=self._send_built_frame).pack(
             side=tk.LEFT, padx=4
         )
@@ -363,11 +359,6 @@ class SingleBoardTestModule:
             self.sb_cmd_var.set(f"{segment[2]:02X}")
         except Exception as e:
             messagebox.showerror("单板测试", str(e))
-
-    def _fill_poll_example(self):
-        frame = build_frame(default_poll_send_segment())
-        self.sb_segment_text.delete("1.0", tk.END)
-        self.sb_segment_text.insert("1.0", _hex_bytes(frame))
 
     def _read_response(self) -> bytes:
         port = self.serial_comm.serial_port
