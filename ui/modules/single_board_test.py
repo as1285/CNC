@@ -97,11 +97,11 @@ class SingleBoardTestModule:
         self._build_poll_fields(params_wrap)
 
         seg_f = ttk.LabelFrame(tab, text="发送帧")
-        seg_f.pack(fill=tk.BOTH, padx=10, pady=5)
+        seg_f.pack(fill=tk.X, padx=10, pady=5)
         self.sb_segment_text = scrolledtext.ScrolledText(
-            seg_f, height=5, font=("Consolas", 10), wrap=tk.WORD
+            seg_f, height=3, font=("Consolas", 10), wrap=tk.WORD
         )
-        self.sb_segment_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self.sb_segment_text.pack(fill=tk.X, padx=8, pady=8)
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(seg_btns, text="发送组帧", command=self._send_built_frame).pack(
