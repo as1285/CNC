@@ -9,11 +9,13 @@ from tkinter import ttk, scrolledtext, messagebox
 
 from core.single_board_protocol import (
     FRAME_HEADER,
-    POLL_SEND_SEGMENT_LEN,
+    POLL_CRC_SEGMENT_LEN,
+    POLL_LENGTH_BYTE,
     PollSendPayload,
     build_frame,
     build_poll_send_segment,
     crc16_modbus,
+    crc_segment_len_from_length_byte,
     format_frame_lines,
     format_single_board_protocol_detail,
     parse_all,
@@ -34,13 +36,14 @@ def _segment_from_hex_box(text: str) -> bytes:
         and raw[-1] == 0xFA
     ):
         lb = raw[2]
-        if lb < 1 or 2 + lb + 2 + 1 != len(raw):
+        seg_len = crc_segment_len_from_length_byte(lb)
+        if seg_len < 1 or 2 + seg_len + 2 + 1 != len(raw):
             raise ValueError("整帧长度与「指令长度」字节不一致")
-        return raw[2 : 2 + lb]
-    if len(raw) == POLL_SEND_SEGMENT_LEN and raw[0] == POLL_SEND_SEGMENT_LEN:
+        return raw[2 : 2 + seg_len]
+    if len(raw) == POLL_CRC_SEGMENT_LEN and raw[0] == POLL_LENGTH_BYTE:
         return raw
     raise ValueError(
-        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x21 的指令段"
+        f"请输入完整帧（FE FE…FA），或 {POLL_CRC_SEGMENT_LEN} 字节指令段（首字节 0x{POLL_LENGTH_BYTE:02X}）"
     )
 
 
@@ -52,10 +55,10 @@ def _frame_from_hex_box(text: bytes) -> bytes:
         and text[-1] == 0xFA
     ):
         return text
-    if len(text) == POLL_SEND_SEGMENT_LEN and text[0] == POLL_SEND_SEGMENT_LEN:
+    if len(text) == POLL_CRC_SEGMENT_LEN and text[0] == POLL_LENGTH_BYTE:
         return build_frame(text)
     raise ValueError(
-        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x21 的指令段"
+        f"请输入完整帧（FE FE…FA），或 {POLL_CRC_SEGMENT_LEN} 字节指令段（首字节 0x{POLL_LENGTH_BYTE:02X}）"
     )
 
 
@@ -72,15 +75,23 @@ class SingleBoardTestModule:
         tab = ttk.Frame(self.main.notebook)
         self.main.notebook.add(tab, text="单板测试")
 
-        quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x21，参数可选）")
+        quick = ttk.LabelFrame(
+            tab,
+            text=(
+                f"轮询组帧（长度字节 0x{POLL_LENGTH_BYTE:02X}=含帧头共33B，"
+                f"CRC段 {POLL_CRC_SEGMENT_LEN}B）"
+            ),
+        )
         quick.pack(fill=tk.BOTH, padx=10, pady=5)
 
         q_row = ttk.Frame(quick)
         q_row.pack(fill=tk.X, padx=8, pady=4)
         ttk.Label(q_row, text="指令长度:").pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Label(q_row, text=f"{POLL_SEND_SEGMENT_LEN:02X} (固定)", width=12).pack(
-            side=tk.LEFT, padx=4
-        )
+        ttk.Label(
+            q_row,
+            text=f"0x{POLL_LENGTH_BYTE:02X} / 段{POLL_CRC_SEGMENT_LEN}B",
+            width=14,
+        ).pack(side=tk.LEFT, padx=4)
         ttk.Label(q_row, text="设备id(HEX):").pack(side=tk.LEFT, padx=(12, 4))
         self.sb_dev_var = tk.StringVar(value="01")
         ttk.Entry(q_row, textvariable=self.sb_dev_var, width=5).pack(side=tk.LEFT, padx=4)
@@ -218,7 +229,7 @@ class SingleBoardTestModule:
         return cb
 
     def _build_poll_fields(self, parent: ttk.Frame):
-        """顶部一行四列分组；数据区 30 字节（直径/螺距各 6 字节）。"""
+        """数据区 28B：前缀14B → 直径4 → 螺距4 → 使用时间2 → 刃数·刃长·柄径·总长 各1B；长度字节0x21=含帧头33B。"""
         top = ttk.Frame(parent)
         top.pack(fill=tk.X, pady=(0, 4))
 
@@ -275,18 +286,21 @@ class SingleBoardTestModule:
         dcol.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
         pcol = ttk.Frame(inner4)
         pcol.pack(side=tk.LEFT, fill=tk.Y)
-        for j in range(6):
+        for j in range(4):
             self._spin_col(dcol, f"diam{j}", f"直径 B{j}", 0, 255, 0, label_w=8)
-        for j in range(6):
+        for j in range(4):
             self._spin_col(pcol, f"pitch{j}", f"螺距 B{j}", 0, 255, 0, label_w=8)
 
         bottom = ttk.Frame(parent)
         bottom.pack(fill=tk.X, pady=(2, 0))
-        ttk.Label(bottom, text="刀刃 / 尺寸：").pack(side=tk.LEFT, padx=(0, 8))
-        self._spin_inline(bottom, "blade", "刃数", 0, 255, 0)
-        self._spin_inline(bottom, "edge", "刃长", 0, 255, 0)
-        self._spin_inline(bottom, "shank", "柄径", 0, 255, 0)
-        self._spin_inline(bottom, "totlen", "总长", 0, 255, 0)
+        ttk.Label(bottom, text="使用时间 → 刃数/刃长/柄径/总长（协议顺序）：").pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        self._spin_inline(bottom, "usage", "使用时间", 0, 65535, 0, width=6)
+        self._spin_inline(bottom, "blade", "刃数", 0, 255, 0, width=4)
+        self._spin_inline(bottom, "edge", "刃长", 0, 255, 0, width=4)
+        self._spin_inline(bottom, "shank", "柄径", 0, 255, 0, width=4)
+        self._spin_inline(bottom, "totlen", "总长", 0, 255, 0, width=4)
 
     def _get_spin_int(self, key: str) -> int:
         sp = self._poll_spinboxes[key]
@@ -318,8 +332,9 @@ class SingleBoardTestModule:
             write_tool_no=self._get_spin_int("tool_no"),
             tool_class=self._get_spin_int("tool_class"),
             angle=self._get_spin_int("angle"),
-            tool_diameter=tuple(self._get_spin_int(f"diam{j}") for j in range(6)),
-            tool_pitch=tuple(self._get_spin_int(f"pitch{j}") for j in range(6)),
+            tool_diameter=tuple(self._get_spin_int(f"diam{j}") for j in range(4)),
+            tool_pitch=tuple(self._get_spin_int(f"pitch{j}") for j in range(4)),
+            usage_time=self._get_spin_int("usage"),
             blade_count=self._get_spin_int("blade"),
             edge_length=self._get_spin_int("edge"),
             shank_diameter=self._get_spin_int("shank"),
@@ -354,15 +369,16 @@ class SingleBoardTestModule:
             sp = self._poll_spinboxes[k]
             sp.delete(0, tk.END)
             sp.insert(0, str(v))
-        for j in range(6):
+        for j in range(4):
             sp = self._poll_spinboxes[f"diam{j}"]
             sp.delete(0, tk.END)
             sp.insert(0, str(p.tool_diameter[j]))
-        for j in range(6):
+        for j in range(4):
             sp = self._poll_spinboxes[f"pitch{j}"]
             sp.delete(0, tk.END)
             sp.insert(0, str(p.tool_pitch[j]))
         for k, v in [
+            ("usage", p.usage_time),
             ("blade", p.blade_count),
             ("edge", p.edge_length),
             ("shank", p.shank_diameter),
@@ -388,10 +404,10 @@ class SingleBoardTestModule:
         try:
             text = self.sb_segment_text.get("1.0", tk.END).strip()
             segment = _segment_from_hex_box(text)
-            if len(segment) != POLL_SEND_SEGMENT_LEN or segment[0] != POLL_SEND_SEGMENT_LEN:
+            if len(segment) != POLL_CRC_SEGMENT_LEN or segment[0] != POLL_LENGTH_BYTE:
                 messagebox.showwarning(
                     "单板测试",
-                    f"指令段须为 {POLL_SEND_SEGMENT_LEN} 字节且首字节为 {POLL_SEND_SEGMENT_LEN:02X}。",
+                    f"指令段须为 {POLL_CRC_SEGMENT_LEN} 字节且首字节为 0x{POLL_LENGTH_BYTE:02X}。",
                 )
                 return
             data = segment[3:]
@@ -437,10 +453,7 @@ class SingleBoardTestModule:
             messagebox.showerror("单板测试", f"十六进制格式错误: {e}")
             return
 
-        if (
-            len(raw) == POLL_SEND_SEGMENT_LEN
-            and raw[0] == POLL_SEND_SEGMENT_LEN
-        ):
+        if len(raw) == POLL_CRC_SEGMENT_LEN and raw[0] == POLL_LENGTH_BYTE:
             try:
                 crc_calc = crc16_modbus(raw)
                 new_frame = build_frame(raw)
@@ -461,7 +474,7 @@ class SingleBoardTestModule:
         if len(raw) < 7 or raw[:2] != FRAME_HEADER or raw[-1] != 0xFA:
             messagebox.showwarning(
                 "单板测试",
-                "需要完整帧（FE FE 开头、FA 结尾），或单独的 0x21 指令段。",
+                f"需要完整帧（FE FE…FA），或 {POLL_CRC_SEGMENT_LEN} 字节指令段（首字节 0x{POLL_LENGTH_BYTE:02X}）。",
             )
             return
 

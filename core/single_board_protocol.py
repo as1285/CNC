@@ -5,8 +5,13 @@
     FE FE | 指令长度 | 设备id | 指令CMD | 数据… | CRC高位 | CRC低位 | FA
 
 - **CRC-16/MODBUS**（多项式 0xA001，初值 0xFFFF），与主控侧 `utils.crc_utils.calculate_crc` 不同。
-- **CRC 计算范围**：不含帧头 FE FE；对「从指令长度字节起至数据末字节」整段做 MODBUS CRC（即首字节为长度、且长度值等于该段总字节数）。
-- 指令长度字节 = 从该字节起至数据区最后一个字节的**总字节数**（含长度自身）。
+- **CRC 计算范围**：不含帧头 FE FE；对「从指令长度字节起至数据末字节」整段做 MODBUS CRC。
+- **指令长度字节 0x21**：表示 **含 FE FE 两字节帧头在内共 33（0x21）字节**；故 FE FE 之后、参与 CRC 的指令段长度为 **31 字节**（≠ 0x21）。其它指令仍满足「长度字节 == 该指令段字节数」。
+
+**数据区（segment[3:]）28 字节**::
+    14B 控制前缀 → 刀具直径 4B → 刀具螺距 4B → 使用时间 uint16 小端 → 刃数·刃长·柄径·总长 各 1B。
+
+部分文档示例帧头为 AA 55、帧尾为校验和与 CRLF；本工具组帧仍为 FE FE + MODBUS CRC + FA。
 """
 
 from __future__ import annotations
@@ -16,6 +21,26 @@ from typing import Generator, List, Optional, Tuple
 
 FRAME_HEADER = b"\xFE\xFE"
 FRAME_TAIL = b"\xFA"
+
+# 轮询：长度字段 0x21 表示「含 FE FE 帧头在内共 33 字节」，故 FE FE 之后参与 CRC 的指令段为 31 字节
+POLL_LENGTH_BYTE = 0x21
+POLL_CRC_SEGMENT_LEN = POLL_LENGTH_BYTE - 2  # 31
+POLL_DATA_LEN = POLL_CRC_SEGMENT_LEN - 3  # 28（长度+设备+CMD 后）
+# 兼容旧名：曾误把「长度字节」当作指令段总长
+POLL_SEND_SEGMENT_LEN = POLL_CRC_SEGMENT_LEN
+
+
+def crc_segment_len_from_length_byte(lb: int) -> int:
+    """由长度字段得到 FE FE 之后、CRC 之前的指令段字节数。"""
+    if lb == POLL_LENGTH_BYTE:
+        return POLL_CRC_SEGMENT_LEN
+    return lb
+
+
+def _length_field_matches_segment(lb: int, seg_len: int) -> bool:
+    if lb == POLL_LENGTH_BYTE:
+        return seg_len == POLL_CRC_SEGMENT_LEN
+    return lb == seg_len
 
 
 def crc16_modbus(data: bytes) -> int:
@@ -35,10 +60,10 @@ def crc16_modbus(data: bytes) -> int:
 class SingleBoardFrame:
     """解析得到的一帧（长度字段起至数据末为 segment）。"""
 
-    segment: bytes  # 含首字节「指令长度」；须 len(segment)==segment[0]，容错解析时可能不一致
+    segment: bytes  # 含首字节「指令长度」；轮询发送 0x21 时 len(segment)==31，容错解析时可能不一致
     crc_received: int
     crc_valid: bool
-    # True：首字节「指令长度」== len(segment)；False：CRC 按实际字节算通过，但长度字段与实长不符
+    # True：长度字段与段长一致（轮询 0x21 对应 31 字节段）；False：CRC 通过但长度语义不符
     length_byte_matches_segment: bool = True
 
     @property
@@ -60,16 +85,16 @@ class SingleBoardFrame:
 
 def build_frame(segment: bytes) -> bytes:
     """
-    组完整帧。segment 必须从「指令长度」字节开始，且 segment[0] == len(segment)。
-    例：轮询发送 0x21 字节段 -> 首字节 0x21，其后 32 字节为「设备id+CMD+数据」…
+    组完整帧。segment 为 FE FE 之后、CRC 之前的指令段（首字节为「指令长度」）。
+    一般约定 segment[0] == len(segment)；轮询发送时首字节固定 0x21 且 len(segment)==31（0x21 表示含帧头共 33 字节）。
     """
     if not segment:
         raise ValueError("指令段为空")
     lb = segment[0]
-    if lb != len(segment):
+    if not _length_field_matches_segment(lb, len(segment)):
         raise ValueError(
-            f"指令长度字节为 0x{lb:02X}，但本段实际为 {len(segment)} 字节；"
-            "首字节须等于本段总字节数（含自身）。"
+            f"指令长度字节为 0x{lb:02X}，与本段长度 {len(segment)} 字节不符；"
+            "轮询发送时应为 31 字节且首字节 0x21，其它指令时首字节须等于段总长。"
         )
     crc = crc16_modbus(segment)
     hi = (crc >> 8) & 0xFF
@@ -114,7 +139,7 @@ def _try_parse_lenient_trailing_fa(
     if crc_recv != crc_calc:
         return None
     lb = segment[0]
-    length_ok = lb == len(segment)
+    length_ok = _length_field_matches_segment(lb, len(segment))
     frame = SingleBoardFrame(
         segment=segment,
         crc_received=crc_recv,
@@ -132,10 +157,11 @@ def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, 
     lb = data[start + 2]
     if lb < 1:
         return None
-    total = 2 + lb + 2 + 1
+    seg_len = crc_segment_len_from_length_byte(lb)
+    total = 2 + seg_len + 2 + 1
     if start + total > len(data):
         return _try_parse_lenient_trailing_fa(data, start)
-    seg_end = start + 2 + lb
+    seg_end = start + 2 + seg_len
     segment = data[start + 2 : seg_end]
     crc_hi = data[seg_end]
     crc_lo = data[seg_end + 1]
@@ -148,7 +174,7 @@ def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, 
         segment=segment,
         crc_received=crc_recv,
         crc_valid=crc_valid,
-        length_byte_matches_segment=True,
+        length_byte_matches_segment=_length_field_matches_segment(lb, len(segment)),
     )
     return frame, start + total
 
@@ -208,10 +234,11 @@ def describe_poll_send_payload(data: bytes) -> str:
         f"  RFID功率: {p.rfid_power} (0~20)",
         f"  写入刀号: {p.write_tool_no} (0不写入 1~5刀号)",
         f"  刀类: {p.tool_class}  角度: {p.angle}",
-        f"  刀具直径(6B): {dh}",
-        f"  刀具螺距(6B): {ph}",
-        f"  刀刃数: {p.blade_count}  刃长: {p.edge_length}  "
-        f"刀柄径: {p.shank_diameter}  总长: {p.total_length}",
+        f"  刀具直径(4B): {dh}",
+        f"  刀具螺距(4B): {ph}",
+        f"  使用时间: uint16 小端 — {p.usage_time}",
+        f"  刃数/刃长/柄径/总长: 各 1 字节 — "
+        f"{p.blade_count}, {p.edge_length}, {p.shank_diameter}, {p.total_length}",
     ]
     return "\n".join(lines)
 
@@ -255,9 +282,9 @@ def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1)
     data = frame.data_after_cmd
     if seg and len(data) == POLL_DATA_LEN:
         blocks.append(describe_poll_send_payload(data))
-    elif seg and seg[0] == POLL_SEND_SEGMENT_LEN and len(data) != POLL_DATA_LEN:
+    elif seg and seg[0] == POLL_LENGTH_BYTE and len(data) != POLL_DATA_LEN:
         blocks.append(
-            f"  (长度字节为 0x{POLL_SEND_SEGMENT_LEN:02X} 时数据区应为 {POLL_DATA_LEN} 字节，"
+            f"  (长度字节为 0x{POLL_LENGTH_BYTE:02X} 时数据区应为 {POLL_DATA_LEN} 字节，"
             f"当前 {len(data)} 字节，与协议不符；请补全数据或改正长度字节。)"
         )
     elif seg and seg[0] == 0x1D and len(data) >= 5:
@@ -267,7 +294,7 @@ def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1)
     else:
         blocks.append(
             f"  (段长 0x{seg[0]:02X}，参数区 {len(data)} 字节；"
-            f"非 0x{POLL_SEND_SEGMENT_LEN:02X} 轮询发送或未实现的返回布局时仅显示 HEX，见上行。)"
+            f"非 0x{POLL_LENGTH_BYTE:02X} 轮询发送或未实现的返回布局时仅显示 HEX，见上行。)"
         )
     return "\n".join(blocks)
 
@@ -298,12 +325,10 @@ def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
     return "\n".join(lines)
 
 
-# 轮询发送：指令长度字节 0x21（33 字节段 = 长度 + 设备id + CMD + 30 字节数据）
-POLL_SEND_SEGMENT_LEN = 0x21
-# segment[3:] 为数据区，共 30 字节（不含 FE FE；「指令长度」不含帧头）
-POLL_DATA_LEN = POLL_SEND_SEGMENT_LEN - 3  # 30
+# POLL_LENGTH_BYTE / POLL_CRC_SEGMENT_LEN / POLL_DATA_LEN 见文件顶部常量
 
-# 数据区相对 segment[3] 的偏移（与协议表「长度字节之后」字段一致）
+# 数据区相对 segment[3] 的偏移（28 字节）
+# 14B 前缀 → 直径4 → 螺距4 → 使用时间2 → 刃数·刃长·柄径·总长 各1B
 OFF_RESET_SERVO = 0  # 1 校准 / 0 不校准
 OFF_DOOR = 1  # 0 关 / 1 开 / 2 不控制
 OFF_SPEED_HI = 2
@@ -318,17 +343,26 @@ OFF_RFID_POWER = 10  # 0~20
 OFF_WRITE_TOOL_NO = 11  # 0 不写入；1~5 刀号
 OFF_TOOL_CLASS = 12
 OFF_ANGLE = 13
-OFF_TOOL_DIAM = 14  # 6 字节
-OFF_TOOL_PITCH = 20  # 6 字节
-OFF_BLADE_COUNT = 26
-OFF_EDGE_LEN = 27
-OFF_SHANK_DIAM = 28
-OFF_TOTAL_LEN = 29  # 数据区末字节（共 30 字节）
+OFF_TOOL_DIAM = 14  # 4 字节（协议 byte19~22）
+OFF_TOOL_PITCH = 18  # 4 字节（协议 byte23~26）
+OFF_USAGE_TIME = 22  # uint16 LE
+OFF_BLADE_COUNT = 24
+OFF_EDGE_LEN = 25
+OFF_SHANK_DIAM = 26
+OFF_TOTAL_LEN = 27
+
+
+def _u16_le(data: bytes, off: int) -> int:
+    return int.from_bytes(data[off : off + 2], "little")
+
+
+def _set_u16_le(buf: bytearray, off: int, v: int) -> None:
+    buf[off : off + 2] = (int(v) & 0xFFFF).to_bytes(2, "little")
 
 
 @dataclass
 class PollSendPayload:
-    """轮询发送数据区 segment[3:]，共 30 字节（位于「设备id、CMD」之后）。"""
+    """轮询发送数据区 segment[3:]，共 28 字节（「设备id、CMD」之后；长度字节 0x21 含帧头共 33 字节）。"""
 
     reset_servo_zero: int = 0  # 0/1
     door_switch: int = 0  # 0/1/2
@@ -344,11 +378,12 @@ class PollSendPayload:
     write_tool_no: int = 0
     tool_class: int = 0
     angle: int = 0
-    tool_diameter: Tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
-    tool_pitch: Tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
-    blade_count: int = 0
+    tool_diameter: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    tool_pitch: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    usage_time: int = 0  # 0~65535，uint16 小端
+    blade_count: int = 0  # 0~255
     edge_length: int = 0
-    shank_diameter: int = 0
+    shank_diameter: int = 0  # 线包 1 字节
     total_length: int = 0
 
     def to_bytes(self) -> bytes:
@@ -387,14 +422,15 @@ class PollSendPayload:
         b[OFF_WRITE_TOOL_NO] = wn
         b[OFF_TOOL_CLASS] = _u8("tool_class", self.tool_class)
         b[OFF_ANGLE] = _u8("angle", self.angle)
-        if len(self.tool_diameter) != 6:
-            raise ValueError("刀具直径 须为 6 字节")
-        if len(self.tool_pitch) != 6:
-            raise ValueError("刀具螺距 须为 6 字节")
+        if len(self.tool_diameter) != 4:
+            raise ValueError("刀具直径 须为 4 字节")
+        if len(self.tool_pitch) != 4:
+            raise ValueError("刀具螺距 须为 4 字节")
         for j, v in enumerate(self.tool_diameter):
             b[OFF_TOOL_DIAM + j] = _u8(f"tool_diameter[{j}]", v)
         for j, v in enumerate(self.tool_pitch):
             b[OFF_TOOL_PITCH + j] = _u8(f"tool_pitch[{j}]", v)
+        _set_u16_le(b, OFF_USAGE_TIME, self.usage_time)
         b[OFF_BLADE_COUNT] = _u8("blade_count", self.blade_count)
         b[OFF_EDGE_LEN] = _u8("edge_length", self.edge_length)
         b[OFF_SHANK_DIAM] = _u8("shank_diameter", self.shank_diameter)
@@ -423,8 +459,9 @@ class PollSendPayload:
             write_tool_no=d[OFF_WRITE_TOOL_NO],
             tool_class=d[OFF_TOOL_CLASS],
             angle=d[OFF_ANGLE],
-            tool_diameter=tuple(d[OFF_TOOL_DIAM : OFF_TOOL_DIAM + 6]),
-            tool_pitch=tuple(d[OFF_TOOL_PITCH : OFF_TOOL_PITCH + 6]),
+            tool_diameter=tuple(d[OFF_TOOL_DIAM : OFF_TOOL_DIAM + 4]),
+            tool_pitch=tuple(d[OFF_TOOL_PITCH : OFF_TOOL_PITCH + 4]),
+            usage_time=_u16_le(d, OFF_USAGE_TIME),
             blade_count=d[OFF_BLADE_COUNT],
             edge_length=d[OFF_EDGE_LEN],
             shank_diameter=d[OFF_SHANK_DIAM],
@@ -437,20 +474,22 @@ def build_poll_send_segment(
     cmd: int = 0x01,
     payload: Optional[PollSendPayload] = None,
 ) -> bytes:
-    """组轮询发送指令段：固定长度 0x21（33 字节）。"""
+    """组轮询发送指令段：首字节 0x21，总长 31 字节（FE FE 之后、CRC 之前）。"""
     if payload is None:
         data = bytes(POLL_DATA_LEN)
     else:
         data = payload.to_bytes()
     body = bytes([device_id & 0xFF, cmd & 0xFF]) + data
-    segment = bytes([POLL_SEND_SEGMENT_LEN]) + body
-    if len(segment) != POLL_SEND_SEGMENT_LEN or segment[0] != POLL_SEND_SEGMENT_LEN:
-        raise ValueError("轮询指令段长度须为 0x21")
+    segment = bytes([POLL_LENGTH_BYTE]) + body
+    if len(segment) != POLL_CRC_SEGMENT_LEN or segment[0] != POLL_LENGTH_BYTE:
+        raise ValueError(
+            f"轮询指令段须为 {POLL_CRC_SEGMENT_LEN} 字节且首字节为 0x{POLL_LENGTH_BYTE:02X}"
+        )
     return segment
 
 
 def default_poll_send_segment() -> bytes:
-    """轮询发送示例指令段（33 字节）：21 01 01 + 30 个 00。"""
+    """轮询发送示例指令段（31 字节）：21 01 01 + 28 个 00 数据。"""
     return build_poll_send_segment()
 
 
