@@ -61,7 +61,7 @@ class SingleBoardFrame:
 def build_frame(segment: bytes) -> bytes:
     """
     组完整帧。segment 必须从「指令长度」字节开始，且 segment[0] == len(segment)。
-    例：轮询发送 0x21 字节段 -> 首字节 0x21，其后 32 字节为设备id/CMD/参数…
+    例：轮询发送 0x1F 字节段 -> 首字节 0x1F，其后 30 字节为「设备id+CMD+数据」…
     """
     if not segment:
         raise ValueError("指令段为空")
@@ -187,14 +187,15 @@ def _door_name(v: int) -> str:
 
 
 def describe_poll_send_payload(data: bytes) -> str:
-    """轮询发送 30 字节数据区 → 协议字段说明文本。"""
+    """轮询发送数据区（长度字节之后、设备id/CMD 之后）→ 协议字段说明文本。"""
     if len(data) != POLL_DATA_LEN:
         return ""
     p = PollSendPayload.from_bytes(data)
     dh = " ".join(f"{x:02X}" for x in p.tool_diameter)
     ph = " ".join(f"{x:02X}" for x in p.tool_pitch)
     lines = [
-        "  【轮询发送 · 数据区逐字段】",
+        "  【轮询发送 · 数据区逐字段】（紧跟「设备id + CMD」之后，共 "
+        f"{POLL_DATA_LEN} 字节）",
         f"  重置舵机零位: {p.reset_servo_zero} (0不校准 1校准)",
         f"  刀库门开关: {p.door_switch} ({_door_name(p.door_switch)})",
         f"  舵机速度: 高=0x{p.servo_speed_hi:02X} 低=0x{p.servo_speed_lo:02X}",
@@ -207,8 +208,8 @@ def describe_poll_send_payload(data: bytes) -> str:
         f"  RFID功率: {p.rfid_power} (0~20)",
         f"  写入刀号: {p.write_tool_no} (0不写入 1~5刀号)",
         f"  刀类: {p.tool_class}  角度: {p.angle}",
-        f"  刀具直径(6B): {dh}",
-        f"  刀具螺距(6B): {ph}",
+        f"  刀具直径(5B): {dh}",
+        f"  刀具螺距(5B): {ph}",
         f"  刀刃数: {p.blade_count}  刃长: {p.edge_length}  "
         f"刀柄径: {p.shank_diameter}  总长: {p.total_length}",
     ]
@@ -266,7 +267,7 @@ def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1)
     else:
         blocks.append(
             f"  (段长 0x{seg[0]:02X}，参数区 {len(data)} 字节；"
-            "非 0x21 轮询发送或未实现的返回布局时仅显示 HEX，见上行。)"
+            f"非 0x{POLL_SEND_SEGMENT_LEN:02X} 轮询发送或未实现的返回布局时仅显示 HEX，见上行。)"
         )
     return "\n".join(blocks)
 
@@ -297,12 +298,12 @@ def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
     return "\n".join(lines)
 
 
-# 轮询数据发送：指令长度字节 0x21，设备 0x01，CMD 0x01，数据区 30 字节（共 33 字节段）
-POLL_SEND_SEGMENT_LEN = 0x21
-# 指令段内偏移：segment[0]=长度, [1]=设备id, [2]=CMD, [3:33] 为协议数据区（30 字节）
-POLL_DATA_LEN = POLL_SEND_SEGMENT_LEN - 3  # 30
+# 轮询发送：指令长度字节 0x1F（31 字节段 = 长度 + 设备id + CMD + 28 字节数据）
+POLL_SEND_SEGMENT_LEN = 0x1F
+# segment[3:] 为数据区，共 28 字节（不含 FE FE；「指令长度」不含帧头）
+POLL_DATA_LEN = POLL_SEND_SEGMENT_LEN - 3  # 28
 
-# 数据区相对 segment[3] 的偏移（与协议表「帧内 byte5 起」一一对应）
+# 数据区相对 segment[3] 的偏移（与协议表「长度字节之后」字段一致）
 OFF_RESET_SERVO = 0  # 1 校准 / 0 不校准
 OFF_DOOR = 1  # 0 关 / 1 开 / 2 不控制
 OFF_SPEED_HI = 2
@@ -317,18 +318,17 @@ OFF_RFID_POWER = 10  # 0~20
 OFF_WRITE_TOOL_NO = 11  # 0 不写入；1~5 刀号
 OFF_TOOL_CLASS = 12
 OFF_ANGLE = 13
-# 以下占位与协议表「刀具直径 / 螺距」多格一致：各 6 字节原始数据（可按固件约定解释）
-OFF_TOOL_DIAM = 14  # 6 字节
-OFF_TOOL_PITCH = 20  # 6 字节
-OFF_BLADE_COUNT = 26
-OFF_EDGE_LEN = 27
-OFF_SHANK_DIAM = 28
-OFF_TOTAL_LEN = 29  # 数据区末字节（共 30 字节，无单独「使用时间」字节）
+OFF_TOOL_DIAM = 14  # 5 字节
+OFF_TOOL_PITCH = 19  # 5 字节
+OFF_BLADE_COUNT = 24
+OFF_EDGE_LEN = 25
+OFF_SHANK_DIAM = 26
+OFF_TOTAL_LEN = 27  # 数据区末字节（共 28 字节）
 
 
 @dataclass
 class PollSendPayload:
-    """轮询发送数据区（segment[3:33]，共 30 字节）。"""
+    """轮询发送数据区 segment[3:]，共 28 字节（位于「设备id、CMD」之后）。"""
 
     reset_servo_zero: int = 0  # 0/1
     door_switch: int = 0  # 0/1/2
@@ -344,8 +344,8 @@ class PollSendPayload:
     write_tool_no: int = 0
     tool_class: int = 0
     angle: int = 0
-    tool_diameter: Tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
-    tool_pitch: Tuple[int, int, int, int, int, int] = (0, 0, 0, 0, 0, 0)
+    tool_diameter: Tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
+    tool_pitch: Tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
     blade_count: int = 0
     edge_length: int = 0
     shank_diameter: int = 0
@@ -387,10 +387,10 @@ class PollSendPayload:
         b[OFF_WRITE_TOOL_NO] = wn
         b[OFF_TOOL_CLASS] = _u8("tool_class", self.tool_class)
         b[OFF_ANGLE] = _u8("angle", self.angle)
-        if len(self.tool_diameter) != 6:
-            raise ValueError("刀具直径 须为 6 字节")
-        if len(self.tool_pitch) != 6:
-            raise ValueError("刀具螺距 须为 6 字节")
+        if len(self.tool_diameter) != 5:
+            raise ValueError("刀具直径 须为 5 字节")
+        if len(self.tool_pitch) != 5:
+            raise ValueError("刀具螺距 须为 5 字节")
         for j, v in enumerate(self.tool_diameter):
             b[OFF_TOOL_DIAM + j] = _u8(f"tool_diameter[{j}]", v)
         for j, v in enumerate(self.tool_pitch):
@@ -423,8 +423,8 @@ class PollSendPayload:
             write_tool_no=d[OFF_WRITE_TOOL_NO],
             tool_class=d[OFF_TOOL_CLASS],
             angle=d[OFF_ANGLE],
-            tool_diameter=tuple(d[OFF_TOOL_DIAM : OFF_TOOL_DIAM + 6]),
-            tool_pitch=tuple(d[OFF_TOOL_PITCH : OFF_TOOL_PITCH + 6]),
+            tool_diameter=tuple(d[OFF_TOOL_DIAM : OFF_TOOL_DIAM + 5]),
+            tool_pitch=tuple(d[OFF_TOOL_PITCH : OFF_TOOL_PITCH + 5]),
             blade_count=d[OFF_BLADE_COUNT],
             edge_length=d[OFF_EDGE_LEN],
             shank_diameter=d[OFF_SHANK_DIAM],
@@ -437,7 +437,7 @@ def build_poll_send_segment(
     cmd: int = 0x01,
     payload: Optional[PollSendPayload] = None,
 ) -> bytes:
-    """组轮询发送指令段：固定长度 0x21。"""
+    """组轮询发送指令段：固定长度 0x1F（31 字节）。"""
     if payload is None:
         data = bytes(POLL_DATA_LEN)
     else:
@@ -445,12 +445,12 @@ def build_poll_send_segment(
     body = bytes([device_id & 0xFF, cmd & 0xFF]) + data
     segment = bytes([POLL_SEND_SEGMENT_LEN]) + body
     if len(segment) != POLL_SEND_SEGMENT_LEN or segment[0] != POLL_SEND_SEGMENT_LEN:
-        raise ValueError("轮询指令段长度须为 0x21")
+        raise ValueError("轮询指令段长度须为 0x1F")
     return segment
 
 
 def default_poll_send_segment() -> bytes:
-    """轮询发送示例指令段（33 字节）：21 01 01 + 30 个 00。"""
+    """轮询发送示例指令段（31 字节）：1F 01 01 + 28 个 00。"""
     return build_poll_send_segment()
 
 

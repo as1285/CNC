@@ -39,7 +39,7 @@ def _segment_from_hex_box(text: str) -> bytes:
     if len(raw) == POLL_SEND_SEGMENT_LEN and raw[0] == POLL_SEND_SEGMENT_LEN:
         return raw
     raise ValueError(
-        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x21 的指令段"
+        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x1F 的指令段"
     )
 
 
@@ -54,7 +54,7 @@ def _frame_from_hex_box(text: bytes) -> bytes:
     if len(text) == POLL_SEND_SEGMENT_LEN and text[0] == POLL_SEND_SEGMENT_LEN:
         return build_frame(text)
     raise ValueError(
-        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x21 的指令段"
+        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x1F 的指令段"
     )
 
 
@@ -71,7 +71,7 @@ class SingleBoardTestModule:
         tab = ttk.Frame(self.main.notebook)
         self.main.notebook.add(tab, text="单板测试")
 
-        quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x21，参数可选）")
+        quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x1F，参数可选）")
         quick.pack(fill=tk.BOTH, padx=10, pady=5)
 
         q_row = ttk.Frame(quick)
@@ -214,7 +214,7 @@ class SingleBoardTestModule:
         return cb
 
     def _build_poll_fields(self, parent: ttk.Frame):
-        """顶部一行四列分组：运动/门/速度、灯色、RFID/刀位、直径与螺距；下方一行刀刃与尺寸（协议无使用时间字节）。"""
+        """顶部一行四列分组；数据区 28 字节（直径/螺距各 5 字节）。"""
         top = ttk.Frame(parent)
         top.pack(fill=tk.X, pady=(0, 4))
 
@@ -271,9 +271,9 @@ class SingleBoardTestModule:
         dcol.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
         pcol = ttk.Frame(inner4)
         pcol.pack(side=tk.LEFT, fill=tk.Y)
-        for j in range(6):
+        for j in range(5):
             self._spin_col(dcol, f"diam{j}", f"直径 B{j}", 0, 255, 0, label_w=8)
-        for j in range(6):
+        for j in range(5):
             self._spin_col(pcol, f"pitch{j}", f"螺距 B{j}", 0, 255, 0, label_w=8)
 
         bottom = ttk.Frame(parent)
@@ -314,8 +314,8 @@ class SingleBoardTestModule:
             write_tool_no=self._get_spin_int("tool_no"),
             tool_class=self._get_spin_int("tool_class"),
             angle=self._get_spin_int("angle"),
-            tool_diameter=tuple(self._get_spin_int(f"diam{j}") for j in range(6)),
-            tool_pitch=tuple(self._get_spin_int(f"pitch{j}") for j in range(6)),
+            tool_diameter=tuple(self._get_spin_int(f"diam{j}") for j in range(5)),
+            tool_pitch=tuple(self._get_spin_int(f"pitch{j}") for j in range(5)),
             blade_count=self._get_spin_int("blade"),
             edge_length=self._get_spin_int("edge"),
             shank_diameter=self._get_spin_int("shank"),
@@ -350,11 +350,11 @@ class SingleBoardTestModule:
             sp = self._poll_spinboxes[k]
             sp.delete(0, tk.END)
             sp.insert(0, str(v))
-        for j in range(6):
+        for j in range(5):
             sp = self._poll_spinboxes[f"diam{j}"]
             sp.delete(0, tk.END)
             sp.insert(0, str(p.tool_diameter[j]))
-        for j in range(6):
+        for j in range(5):
             sp = self._poll_spinboxes[f"pitch{j}"]
             sp.delete(0, tk.END)
             sp.insert(0, str(p.tool_pitch[j]))
