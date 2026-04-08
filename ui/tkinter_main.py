@@ -248,17 +248,21 @@ class MainWindow:
         payload_text.insert(tk.END, "$X")
         self.main_control_payload_text = payload_text
         
-        ttk.Label(config_frame, text="消息序号 (十六进制):").grid(row=2, column=0, padx=(0, 8), pady=4, sticky=tk.W)
+        ttk.Label(config_frame, text="队列消息序号 (十六进制):").grid(row=2, column=0, padx=(0, 8), pady=4, sticky=tk.W)
         self.main_control_sequence_var = tk.StringVar(value="0")
         ttk.Entry(config_frame, textvariable=self.main_control_sequence_var, width=12).grid(row=2, column=1, padx=0, pady=4, sticky=tk.W)
         
-        ttk.Label(config_frame, text="输入指令:").grid(row=3, column=0, padx=(0, 8), pady=4, sticky=tk.W)
+        ttk.Label(config_frame, text="实时消息序号 (十六进制):").grid(row=3, column=0, padx=(0, 8), pady=4, sticky=tk.W)
+        self.real_time_sequence_var = tk.StringVar(value="0")
+        ttk.Entry(config_frame, textvariable=self.real_time_sequence_var, width=12).grid(row=3, column=1, padx=0, pady=4, sticky=tk.W)
+        
+        ttk.Label(config_frame, text="输入指令:").grid(row=4, column=0, padx=(0, 8), pady=4, sticky=tk.W)
         self.main_control_input_var = tk.StringVar(value="FE FE 01 00 02 24 58 28 2F FA")
         input_entry = ttk.Entry(config_frame, textvariable=self.main_control_input_var, font=("Consolas", 10))
-        input_entry.grid(row=3, column=1, columnspan=2, padx=0, pady=4, sticky="ew")
+        input_entry.grid(row=4, column=1, columnspan=2, padx=0, pady=4, sticky="ew")
         
         send_crc_inner = ttk.Frame(config_frame)
-        send_crc_inner.grid(row=3, column=3, padx=(8, 0), pady=4, sticky=tk.E)
+        send_crc_inner.grid(row=4, column=3, padx=(8, 0), pady=4, sticky=tk.E)
         ttk.Button(send_crc_inner, text="发送指令", command=self.send_main_control_input_command).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(send_crc_inner, text="CRC校验", command=self.check_input_crc).pack(side=tk.LEFT)
         
