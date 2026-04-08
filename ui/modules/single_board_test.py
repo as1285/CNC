@@ -565,7 +565,8 @@ class SingleBoardTestModule:
             except Exception as e:
                 self.log(f"单板测试发送失败: {e}", "ERROR")
                 self.main.root.after(
-                    0, lambda: messagebox.showerror("单板测试", str(e))
+                    0,
+                    lambda err=e: messagebox.showerror("单板测试", str(err)),
                 )
 
         threading.Thread(target=work, daemon=True).start()
@@ -608,7 +609,8 @@ class SingleBoardTestModule:
             except Exception as e:
                 self.log(f"单板测试原始发送失败: {e}", "ERROR")
                 self.main.root.after(
-                    0, lambda: messagebox.showerror("单板测试", str(e))
+                    0,
+                    lambda err=e: messagebox.showerror("单板测试", str(err)),
                 )
 
         threading.Thread(target=work, daemon=True).start()

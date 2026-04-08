@@ -292,7 +292,9 @@ def describe_servo_response_segment(segment: bytes) -> str:
     舵机监测响应指令段（32 字节，byte2~byte33，相对协议表「整帧」下标）。
     segment[0]=长度 0x20；[1]命令 [2]子命令 [3]设备ID [4]舵机ID；
     [5:7]舵机速度 uint16 小端；[7:11]舵机1~4位置；[11:15]使能；[15:19]故障；
-    [19:23][23:27]电压/电流 float32 小端；[27:31]舵机1~4温度；[31]预留。
+    [19:22][23:26]电压/电流 float32 小端（与版本字节区重叠时以固件为准）；
+    版本号三段：协议表 byte26~28 = 整帧下标 [25][26][27] = 段内 [23][24][25]（例 v1.0.0→01 00 00）；
+    [27:31]舵机1~4温度；[31]预留。
     """
     if len(segment) != SERVO_RESPONSE_SEGMENT_LEN:
         return ""
@@ -323,6 +325,8 @@ def describe_servo_response_segment(segment: bytes) -> str:
         f"  [18] 舵机4故障: {s[18]}",
         f"  [19:22] 电压(float): {v:.6g}",
         f"  [23:26] 电流(float): {c:.6g}",
+        f"  [23][24][25] 版本号: v{s[23]}.{s[24]}.{s[25]} "
+        f"(HEX {s[23]:02X} {s[24]:02X} {s[25]:02X}；协议 byte26~28→整帧[25]~[27]→段内 23~25；例 v1.0.0→01 00 00)",
         f"  [27] 舵机1温度: {s[27]}",
         f"  [28] 舵机2温度: {s[28]}",
         f"  [29] 舵机3温度: {s[29]}",
@@ -342,8 +346,10 @@ def format_servo_response_frame_lines(frame: SingleBoardFrame, index: int = 1) -
             f" 【注意】长度字节与段长关系见协议（0x20 对应 32 字节段）。"
         )
     cmd, sc, dev, sid = seg[1], seg[2], seg[3], seg[4]
+    ver = f"v{seg[23]}.{seg[24]}.{seg[25]}"
     lines = [
         f"帧 {index}: 【舵机监测响应】长度=0x{frame.length_byte:02X} 段长={len(seg)}B "
+        f"版本={ver} "
         f"命令=0x{cmd:02X} 子命令=0x{sc:02X} 设备ID=0x{dev:02X} 舵机ID=0x{sid:02X} "
         f"MODBUS CRC={'通过' if frame.crc_valid else '失败'} (收到 0x{frame.crc_received:04X}){lb_note}",
         f"  指令段(HEX): {' '.join(hex_full[i : i + 2] for i in range(0, len(hex_full), 2))}",
