@@ -233,6 +233,11 @@ class SingleBoardTestModule:
         g2.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
         inner2 = ttk.Frame(g2)
         inner2.pack(fill=tk.BOTH, padx=6, pady=4)
+        ttk.Label(
+            inner2,
+            text="取值：0不亮 · 1绿 · 2红 · 3蓝 · 4白",
+            font=("TkDefaultFont", 8),
+        ).pack(anchor=tk.W, pady=(0, 4))
         for i in range(1, 6):
             self._spin_col(inner2, f"light{i}", f"灯{i}", 0, 4, 0, label_w=6)
 
