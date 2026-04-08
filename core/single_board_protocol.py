@@ -59,7 +59,7 @@ class SingleBoardFrame:
 def build_frame(segment: bytes) -> bytes:
     """
     组完整帧。segment 必须从「指令长度」字节开始，且 segment[0] == len(segment)。
-    例：轮询发送 0x22 字节段 -> 首字节 0x22，其后 33 字节为设备id/CMD/参数…
+    例：轮询发送 0x21 字节段 -> 首字节 0x21，其后 32 字节为设备id/CMD/参数…
     """
     if not segment:
         raise ValueError("指令段为空")
@@ -156,10 +156,10 @@ def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
     return "\n".join(lines)
 
 
-# 轮询数据发送示例：长度 0x22，设备 0x01，CMD 0x01，其余填 0（共 34 字节段）
-POLL_SEND_SEGMENT_LEN = 0x22
-# 指令段内偏移：segment[0]=长度, [1]=设备id, [2]=CMD, [3:34] 为协议数据区（31 字节）
-POLL_DATA_LEN = POLL_SEND_SEGMENT_LEN - 3  # 31
+# 轮询数据发送：指令长度字节 0x21，设备 0x01，CMD 0x01，数据区 30 字节（共 33 字节段）
+POLL_SEND_SEGMENT_LEN = 0x21
+# 指令段内偏移：segment[0]=长度, [1]=设备id, [2]=CMD, [3:33] 为协议数据区（30 字节）
+POLL_DATA_LEN = POLL_SEND_SEGMENT_LEN - 3  # 30
 
 # 数据区相对 segment[3] 的偏移（与协议表「帧内 byte5 起」一一对应）
 OFF_RESET_SERVO = 0  # 1 校准 / 0 不校准
@@ -182,13 +182,12 @@ OFF_TOOL_PITCH = 20  # 6 字节
 OFF_BLADE_COUNT = 26
 OFF_EDGE_LEN = 27
 OFF_SHANK_DIAM = 28
-OFF_TOTAL_LEN = 29
-OFF_USAGE_TIME = 30  # 1 字节（余量已含于 31 字节数据区内）
+OFF_TOTAL_LEN = 29  # 数据区末字节（共 30 字节，无单独「使用时间」字节）
 
 
 @dataclass
 class PollSendPayload:
-    """轮询发送数据区（segment[3:34]，共 31 字节），字段与协议文档 byte5~byte35 前数据区一致。"""
+    """轮询发送数据区（segment[3:33]，共 30 字节）。"""
 
     reset_servo_zero: int = 0  # 0/1
     door_switch: int = 0  # 0/1/2
@@ -210,7 +209,6 @@ class PollSendPayload:
     edge_length: int = 0
     shank_diameter: int = 0
     total_length: int = 0
-    usage_time: int = 0
 
     def to_bytes(self) -> bytes:
         b = bytearray(POLL_DATA_LEN)
@@ -260,7 +258,6 @@ class PollSendPayload:
         b[OFF_EDGE_LEN] = _u8("edge_length", self.edge_length)
         b[OFF_SHANK_DIAM] = _u8("shank_diameter", self.shank_diameter)
         b[OFF_TOTAL_LEN] = _u8("total_length", self.total_length)
-        b[OFF_USAGE_TIME] = _u8("usage_time", self.usage_time)
         if len(b) != POLL_DATA_LEN:
             raise RuntimeError("内部错误：负载长度")
         return bytes(b)
@@ -291,7 +288,6 @@ class PollSendPayload:
             edge_length=d[OFF_EDGE_LEN],
             shank_diameter=d[OFF_SHANK_DIAM],
             total_length=d[OFF_TOTAL_LEN],
-            usage_time=d[OFF_USAGE_TIME],
         )
 
 
@@ -300,7 +296,7 @@ def build_poll_send_segment(
     cmd: int = 0x01,
     payload: Optional[PollSendPayload] = None,
 ) -> bytes:
-    """组轮询发送指令段：固定长度 0x22。"""
+    """组轮询发送指令段：固定长度 0x21。"""
     if payload is None:
         data = bytes(POLL_DATA_LEN)
     else:
@@ -308,12 +304,12 @@ def build_poll_send_segment(
     body = bytes([device_id & 0xFF, cmd & 0xFF]) + data
     segment = bytes([POLL_SEND_SEGMENT_LEN]) + body
     if len(segment) != POLL_SEND_SEGMENT_LEN or segment[0] != POLL_SEND_SEGMENT_LEN:
-        raise ValueError("轮询指令段长度须为 0x22")
+        raise ValueError("轮询指令段长度须为 0x21")
     return segment
 
 
 def default_poll_send_segment() -> bytes:
-    """轮询发送示例指令段（34 字节）：22 01 01 + 31 个 00。"""
+    """轮询发送示例指令段（33 字节）：21 01 01 + 30 个 00。"""
     return build_poll_send_segment()
 
 

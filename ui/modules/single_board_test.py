@@ -38,7 +38,7 @@ def _segment_from_hex_box(text: str) -> bytes:
     if len(raw) == POLL_SEND_SEGMENT_LEN and raw[0] == POLL_SEND_SEGMENT_LEN:
         return raw
     raise ValueError(
-        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x22 的指令段"
+        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x21 的指令段"
     )
 
 
@@ -53,7 +53,7 @@ def _frame_from_hex_box(text: bytes) -> bytes:
     if len(text) == POLL_SEND_SEGMENT_LEN and text[0] == POLL_SEND_SEGMENT_LEN:
         return build_frame(text)
     raise ValueError(
-        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x22 的指令段"
+        "请输入完整帧（FE FE 开头、FA 结尾），或长度为 0x21 的指令段"
     )
 
 
@@ -70,7 +70,7 @@ class SingleBoardTestModule:
         tab = ttk.Frame(self.main.notebook)
         self.main.notebook.add(tab, text="单板测试")
 
-        quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x22，参数可选）")
+        quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x21，参数可选）")
         quick.pack(fill=tk.BOTH, padx=10, pady=5)
 
         q_row = ttk.Frame(quick)
@@ -202,7 +202,7 @@ class SingleBoardTestModule:
         return cb
 
     def _build_poll_fields(self, parent: ttk.Frame):
-        """顶部一行四列分组：运动/门/速度、灯色、RFID/刀位、直径与螺距；下方一行刀刃与尺寸。"""
+        """顶部一行四列分组：运动/门/速度、灯色、RFID/刀位、直径与螺距；下方一行刀刃与尺寸（协议无使用时间字节）。"""
         top = ttk.Frame(parent)
         top.pack(fill=tk.X, pady=(0, 4))
 
@@ -266,12 +266,11 @@ class SingleBoardTestModule:
 
         bottom = ttk.Frame(parent)
         bottom.pack(fill=tk.X, pady=(2, 0))
-        ttk.Label(bottom, text="刀刃 / 尺寸 / 时间：").pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(bottom, text="刀刃 / 尺寸：").pack(side=tk.LEFT, padx=(0, 8))
         self._spin_inline(bottom, "blade", "刃数", 0, 255, 0)
         self._spin_inline(bottom, "edge", "刃长", 0, 255, 0)
         self._spin_inline(bottom, "shank", "柄径", 0, 255, 0)
         self._spin_inline(bottom, "totlen", "总长", 0, 255, 0)
-        self._spin_inline(bottom, "usage", "时间", 0, 255, 0)
 
     def _get_spin_int(self, key: str) -> int:
         sp = self._poll_spinboxes[key]
@@ -309,7 +308,6 @@ class SingleBoardTestModule:
             edge_length=self._get_spin_int("edge"),
             shank_diameter=self._get_spin_int("shank"),
             total_length=self._get_spin_int("totlen"),
-            usage_time=self._get_spin_int("usage"),
         )
 
     def _set_combo_by_val(self, key: str, mapping: list[tuple[str, int]], val: int):
@@ -353,7 +351,6 @@ class SingleBoardTestModule:
             ("edge", p.edge_length),
             ("shank", p.shank_diameter),
             ("totlen", p.total_length),
-            ("usage", p.usage_time),
         ]:
             sp = self._poll_spinboxes[k]
             sp.delete(0, tk.END)
