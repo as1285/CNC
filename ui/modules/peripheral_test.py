@@ -350,9 +350,6 @@ class PeripheralTestModule:
         function_frame = ttk.LabelFrame(handwheel_tab, text="功能测试")
         function_frame.pack(padx=10, pady=10, fill=tk.X)
         
-        ttk.Button(function_frame, text="分中功能测试", command=lambda: self.send_command("M141")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(function_frame, text="屏幕显示测试", command=lambda: self.send_command("M142")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(function_frame, text="自动锁定测试", command=lambda: self.send_command("M143")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(function_frame, text="查询版本号", command=lambda: self.send_command("M144")).pack(side=tk.LEFT, padx=5, pady=5)
     
     def change_tool(self):
