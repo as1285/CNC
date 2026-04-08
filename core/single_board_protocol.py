@@ -35,9 +35,11 @@ def crc16_modbus(data: bytes) -> int:
 class SingleBoardFrame:
     """解析得到的一帧（长度字段起至数据末为 segment）。"""
 
-    segment: bytes  # 含首字节「指令长度」，长度==len(segment)
+    segment: bytes  # 含首字节「指令长度」；须 len(segment)==segment[0]，容错解析时可能不一致
     crc_received: int
     crc_valid: bool
+    # True：首字节「指令长度」== len(segment)；False：CRC 按实际字节算通过，但长度字段与实长不符
+    length_byte_matches_segment: bool = True
 
     @property
     def length_byte(self) -> int:
@@ -84,6 +86,44 @@ def build_frame_from_body(length_byte: int, body: bytes) -> bytes:
     return build_frame(segment)
 
 
+def _try_parse_lenient_trailing_fa(
+    data: bytes, start: int
+) -> Optional[tuple[SingleBoardFrame, int]]:
+    """
+    当「指令长度」声称的字节数超过缓冲区实际长度，但整段 FE FE…FA 的 CRC 正确时，
+    按「从长度字节到 CRC 前」的实际长度作为指令段解析（常见于长度字段多写 2 等错误）。
+    """
+    rem = len(data) - start
+    if rem < 7:
+        return None
+    if data[start : start + 2] != FRAME_HEADER:
+        return None
+    if data[start + rem - 1] != FRAME_TAIL[0]:
+        return None
+    seglen = rem - 5
+    if seglen < 1:
+        return None
+    seg_end = start + 2 + seglen
+    segment = data[start + 2 : seg_end]
+    crc_hi = data[seg_end]
+    crc_lo = data[seg_end + 1]
+    if data[seg_end + 2] != FRAME_TAIL[0]:
+        return None
+    crc_recv = (crc_hi << 8) | crc_lo
+    crc_calc = crc16_modbus(segment)
+    if crc_recv != crc_calc:
+        return None
+    lb = segment[0]
+    length_ok = lb == len(segment)
+    frame = SingleBoardFrame(
+        segment=segment,
+        crc_received=crc_recv,
+        crc_valid=True,
+        length_byte_matches_segment=length_ok,
+    )
+    return frame, start + rem
+
+
 def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, int]]:
     if start + 2 + 1 + 2 + 1 > len(data):
         return None
@@ -94,11 +134,9 @@ def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, 
         return None
     total = 2 + lb + 2 + 1
     if start + total > len(data):
-        return None
+        return _try_parse_lenient_trailing_fa(data, start)
     seg_end = start + 2 + lb
     segment = data[start + 2 : seg_end]
-    if len(segment) != lb:
-        return None
     crc_hi = data[seg_end]
     crc_lo = data[seg_end + 1]
     if data[seg_end + 2] != 0xFA:
@@ -110,6 +148,7 @@ def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, 
         segment=segment,
         crc_received=crc_recv,
         crc_valid=crc_valid,
+        length_byte_matches_segment=True,
     )
     return frame, start + total
 
@@ -213,8 +252,13 @@ def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1)
     blocks = [format_frame_lines(frame, index)]
     seg = frame.segment
     data = frame.data_after_cmd
-    if seg and seg[0] == POLL_SEND_SEGMENT_LEN and len(data) == POLL_DATA_LEN:
+    if seg and len(data) == POLL_DATA_LEN:
         blocks.append(describe_poll_send_payload(data))
+    elif seg and seg[0] == POLL_SEND_SEGMENT_LEN and len(data) != POLL_DATA_LEN:
+        blocks.append(
+            f"  (长度字节为 0x{POLL_SEND_SEGMENT_LEN:02X} 时数据区应为 {POLL_DATA_LEN} 字节，"
+            f"当前 {len(data)} 字节，与协议不符；请补全数据或改正长度字节。)"
+        )
     elif seg and seg[0] == 0x1D and len(data) >= 5:
         blocks.append(describe_poll_response_payload(data))
     elif seg and seg[0] == 0x1E and len(data) >= 5:
@@ -234,10 +278,17 @@ def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
     cmd = frame.cmd
     dev_s = f"0x{dev:02X}" if dev is not None else "—"
     cmd_s = f"0x{cmd:02X}" if cmd is not None else "—"
+    lb_note = ""
+    if not frame.length_byte_matches_segment:
+        lb_note = (
+            f" 【注意】指令长度字节声称 0x{frame.length_byte:02X}（{frame.length_byte} 字节段），"
+            f"实际本段 {len(seg)} 字节（CRC 按实际 {len(seg)} 字节校验通过；"
+            f"组帧时应使首字节=段总长，或补全缺失数据）。"
+        )
     lines = [
-        f"帧 {index}: 指令长度=0x{frame.length_byte:02X} ({len(seg)} 字节) "
+        f"帧 {index}: 指令长度字节=0x{frame.length_byte:02X} 实长={len(seg)} 字节 "
         f"设备id={dev_s} CMD={cmd_s} "
-        f"MODBUS CRC={'通过' if frame.crc_valid else '失败'} (收到 0x{frame.crc_received:04X})",
+        f"MODBUS CRC={'通过' if frame.crc_valid else '失败'} (收到 0x{frame.crc_received:04X}){lb_note}",
         f"  指令段(HEX): {' '.join(hex_full[i : i + 2] for i in range(0, len(hex_full), 2))}",
     ]
     if len(seg) > 3:
