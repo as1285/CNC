@@ -66,17 +66,24 @@ cnc4_test_tool/
 ├── requirements.txt        # Python 依赖
 ├── README.md
 ├── config/                 # 配置常量与 ConfigManager
+│   ├── __init__.py
 │   ├── config.py
 │   └── config_manager.py
 ├── core/
 │   ├── serial_communication.py  # 串口与协议收发
 │   ├── ota_upgrade.py           # OTA / Ymodem 逻辑
-│   └── database.py              # ota_test.db（测试记录与 OTA 界面配置）
+│   ├── database.py              # ota_test.db（测试记录与 OTA 界面配置）
+│   └── single_board_protocol.py # 单板协议解析
+├── docs/
+│   └── 项目说明.md              # 项目文档
+├── scripts/
+│   └── build_tool_rfid_test_cases.py # RFID 测试用例构建脚本
 ├── ui/
 │   ├── tkinter_main.py          # 主窗口与大部分标签页
 │   └── modules/
 │       ├── peripheral_test.py   # 外设测试
-│       └── ota_upgrade.py       # OTA 界面
+│       ├── ota_upgrade.py       # OTA 界面
+│       └── single_board_test.py # 单板测试
 └── utils/
     └── crc_utils.py             # CRC16
 ```
@@ -87,6 +94,28 @@ cnc4_test_tool/
 
 - `ota_test.db` — OTA 测试记录与 OTA 页保存的串口/固件路径等  
 - `execution_records.db` — 「效率」页执行记录  
+
+---
+
+## 代码统计
+
+| 文件 | 代码行数 |
+|------|--------|
+| main.py | 13 |
+| config/__init__.py | 1 |
+| config/config.py | ~30 |
+| config/config_manager.py | ~50 |
+| core/serial_communication.py | ~200 |
+| core/ota_upgrade.py | ~150 |
+| core/database.py | ~80 |
+| core/single_board_protocol.py | ~100 |
+| scripts/build_tool_rfid_test_cases.py | ~50 |
+| ui/tkinter_main.py | ~4000 |
+| ui/modules/peripheral_test.py | ~1300 |
+| ui/modules/ota_upgrade.py | ~300 |
+| ui/modules/single_board_test.py | ~200 |
+| utils/crc_utils.py | ~20 |
+| **总计** | **~6500** |
 
 ---
 
@@ -138,3 +167,27 @@ cnc4_test_tool/
 - 合并 **`MainWindow` 重复 `__init__`**：统一为「串口 + 日志 + 主控测试 + 导入用例 + 外设/OTA/效率/稳定性」，并补全统计字段与 `load_config()` 调用；已移除「首页」标签页。  
 - **`requirements.txt`**：补充 `matplotlib`、`pandas`、`openpyxl`；移除未在代码中使用的 `psutil`。  
 - README 删除已不存在的独立「自动用例」标签页描述，改为与 **导入用例测试（Excel）** 一致；补充外设子标签、数据库文件与目录说明。
+- **新增文件**：
+  - `core/single_board_protocol.py`：单板协议解析
+  - `ui/modules/single_board_test.py`：单板测试模块
+  - `docs/项目说明.md`：项目文档
+  - `scripts/build_tool_rfid_test_cases.py`：RFID 测试用例构建脚本
+
+---
+
+## 外设测试模块
+
+外设测试模块包含多个子标签，每个子标签对应不同的外设测试功能：
+
+- **刀库测试**：刀库舵机控制、LED 灯控制、RFID 读取等
+- **主轴控制**：主轴末端板控制、探针步进控制、激光器控制等
+- **探针测试**：探针功能测试
+- **辅助设备**：辅助设备功能测试
+- **运动控制**：运动控制功能测试
+- **RFID 测试**：RFID 读写测试
+- **右龙门接口版测试**：右龙门接口板功能测试
+- **第四轴测试**：第四轴功能测试
+- **电动虎钳测试**：电动虎钳控制测试
+- **手轮测试**：手轮功能测试
+
+每个外设测试模块都支持协议解析、错误处理和测试结果显示，与主控测试模块保持一致的界面风格和操作方式。

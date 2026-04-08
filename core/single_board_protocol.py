@@ -203,10 +203,35 @@ def parse_all(data: bytes) -> List[SingleBoardFrame]:
 
 
 def parse_hex_bytes(text: str) -> bytes:
-    parts = text.replace(",", " ").split()
-    if not parts:
-        return b""
-    return bytes(int(p, 16) for p in parts)
+    """将文本解析为 bytes。
+
+    支持：空格/逗号/换行分隔的片段；无分隔的连续十六进制（按每 2 个字符一字节）；
+    片段形如 ``0xFF`` 表示单字节。
+    """
+    out = bytearray()
+    for raw in text.replace(",", " ").split():
+        part = raw.strip()
+        if not part:
+            continue
+        if part.lower().startswith("0x"):
+            v = int(part, 0)
+            if not 0 <= v <= 255:
+                raise ValueError(f"0x 形式字节须在 0–255: {part!r}")
+            out.append(v)
+            continue
+        if not all(c in "0123456789abcdefABCDEF" for c in part):
+            raise ValueError(f"含非十六进制字符: {part!r}")
+        n = len(part)
+        if n % 2 == 0:
+            out.extend(int(part[i : i + 2], 16) for i in range(0, n, 2))
+        else:
+            v = int(part, 16)
+            if not 0 <= v <= 255:
+                raise ValueError(
+                    "奇数位连续十六进制无法对应单字节；请改为偶数个字符（每字节 2 位十六进制）"
+                )
+            out.append(v)
+    return bytes(out)
 
 
 def _light_color_name(v: int) -> str:
@@ -259,12 +284,10 @@ def describe_poll_response_payload(data: bytes) -> str:
     """
     if len(data) < 4:
         return ""
-    lines = [
-        "  【轮询返回 · 数据区字段示意】",
-        "  (下标从数据区首字节计；与固件表对齐时：刀库门运动、舵机状态、RFID、安装位、刀号…)",
-    ]
     b = data
-    lines.append(f"  [0] 刀库门是否在运动: {b[0]} (0未运动 1运动中)")
+    lines = [
+        f"  [0] 刀库门是否在运动: {b[0]} (0未运动 1运动中)",
+    ]
     if len(b) > 1:
         lines.append(f"  [1] 舵机状态码: {b[1]}")
     if len(b) > 2:
@@ -421,17 +444,10 @@ def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
     cmd = frame.cmd
     dev_s = f"0x{dev:02X}" if dev is not None else "—"
     cmd_s = f"0x{cmd:02X}" if cmd is not None else "—"
-    lb_note = ""
-    if not frame.length_byte_matches_segment:
-        lb_note = (
-            f" 【注意】指令长度字节声称 0x{frame.length_byte:02X}（{frame.length_byte} 字节段），"
-            f"实际本段 {len(seg)} 字节（CRC 按实际 {len(seg)} 字节校验通过；"
-            f"组帧时应使首字节=段总长，或补全缺失数据）。"
-        )
     lines = [
         f"帧 {index}: 指令长度字节=0x{frame.length_byte:02X} 实长={len(seg)} 字节 "
         f"设备id={dev_s} CMD={cmd_s} "
-        f"MODBUS CRC={'通过' if frame.crc_valid else '失败'} (收到 0x{frame.crc_received:04X}){lb_note}",
+        f"MODBUS CRC={'通过' if frame.crc_valid else '失败'} (收到 0x{frame.crc_received:04X})",
         f"  指令段(HEX): {' '.join(hex_full[i : i + 2] for i in range(0, len(hex_full), 2))}",
     ]
     if len(seg) > 3:

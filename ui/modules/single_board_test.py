@@ -235,7 +235,7 @@ class SingleBoardTestModule:
             "door",
             "刀库门开关",
             [("关", 0), ("开", 1), ("不控制", 2)],
-            0,
+            2,
             label_w=12,
         )
         self._spin_col(
@@ -436,7 +436,8 @@ class SingleBoardTestModule:
     def _append_result(self, text: str):
         if not text:
             return
-        ts = datetime.now().strftime("%m-%d %H:%M:%S")
+        now = datetime.now()
+        ts = f"{now.strftime('%m-%d %H:%M:%S')}.{now.microsecond // 1000:03d}"
         if "\n" in text:
             first, rest = text.split("\n", 1)
             text_out = f"{ts} {first}\n{rest}"
@@ -551,6 +552,16 @@ class SingleBoardTestModule:
             try:
                 self.log(f"单板测试发送: {hex_out}")
                 self._append_result(f"已生成并发送: {hex_out}\n\n")
+                out_frames = parse_all(frame)
+                for i, fr in enumerate(out_frames, 1):
+                    self._append_result(
+                        format_single_board_protocol_detail(fr, i) + "\n\n"
+                    )
+                if not out_frames:
+                    self._append_result(
+                        "(发送帧未按单板协议解析出完整帧；请核对 FE FE…FA、"
+                        "长度字节与段长、MODBUS CRC。)\n\n"
+                    )
 
                 self.serial_comm.serial_port.write(frame)
                 resp = self._read_response()
@@ -585,13 +596,10 @@ class SingleBoardTestModule:
         def work():
             try:
                 raw = parse_hex_bytes(self.sb_raw_var.get())
-                if len(raw) < 7 or raw[:2] != b"\xFE\xFE" or raw[-1] != 0xFA:
+                if not raw:
                     self.main.root.after(
                         0,
-                        lambda: messagebox.showwarning(
-                            "单板测试",
-                            "原始帧应以 FE FE 开头、以 FA 结尾；长度须满足 2+指令段+2(CRC)+1。",
-                        ),
+                        lambda: messagebox.showwarning("单板测试", "请输入十六进制。"),
                     )
                     return
                 hex_out = " ".join(f"{b:02X}" for b in raw)
