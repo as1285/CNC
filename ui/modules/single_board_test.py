@@ -9,12 +9,28 @@ from tkinter import ttk, scrolledtext, messagebox
 
 from core.single_board_protocol import (
     POLL_SEND_SEGMENT_LEN,
+    PollSendPayload,
     build_frame,
+    build_poll_send_segment,
     default_poll_send_segment,
     format_frame_lines,
     parse_all,
     parse_hex_bytes,
 )
+
+
+def _bind_mousewheel(canvas: tk.Canvas, scrollable: tk.Misc):
+    def _on_mousewheel(event):
+        canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def _bind_to_mousewheel(_event):
+        canvas.bind_all("<MouseWheel>", _on_mousewheel)
+
+    def _unbind_from_mousewheel(_event):
+        canvas.unbind_all("<MouseWheel>")
+
+    scrollable.bind("<Enter>", _bind_to_mousewheel)
+    scrollable.bind("<Leave>", _unbind_from_mousewheel)
 
 
 class SingleBoardTestModule:
@@ -23,6 +39,8 @@ class SingleBoardTestModule:
         self.serial_comm = main_window.serial_comm
         self.log = main_window.log
         self.result_text = None
+        self._poll_spinboxes: dict[str, tk.Spinbox] = {}
+        self._poll_combos: dict[str, ttk.Combobox] = {}
 
     def create_tab(self):
         tab = ttk.Frame(self.main.notebook)
@@ -31,28 +49,56 @@ class SingleBoardTestModule:
         hint = (
             "帧格式: FE FE | 指令长度 | 设备id | 指令CMD | 数据… | CRC高位 | CRC低位 | FA\n"
             "• CRC-16/MODBUS，校验范围不含 FE FE（从「指令长度」字节起至数据末字节）。\n"
-            "• 指令长度字节 = 从该字节到数据区末尾的总字节数（含自身）。与主控测试 CRC 完全独立。"
+            "• 轮询发送指令长度固定 0x22（34 字节段）；数据区 31 字节对应协议 byte5~byte35 前数据字段。"
         )
         ttk.Label(tab, text=hint, wraplength=920, justify=tk.LEFT).pack(
             anchor=tk.W, padx=10, pady=(8, 4)
         )
 
-        quick = ttk.LabelFrame(tab, text="快捷组帧（自动补零）")
-        quick.pack(fill=tk.X, padx=10, pady=5)
-        q1 = ttk.Frame(quick)
-        q1.pack(fill=tk.X, padx=8, pady=4)
-        ttk.Label(q1, text="指令长度(HEX):").pack(side=tk.LEFT, padx=(0, 4))
-        self.sb_len_var = tk.StringVar(value=f"{POLL_SEND_SEGMENT_LEN:02X}")
-        ttk.Entry(q1, textvariable=self.sb_len_var, width=5).pack(side=tk.LEFT, padx=4)
-        ttk.Label(q1, text="设备id:").pack(side=tk.LEFT, padx=(12, 4))
+        quick = ttk.LabelFrame(tab, text="轮询组帧（固定长度 0x22，参数可选）")
+        quick.pack(fill=tk.BOTH, padx=10, pady=5)
+
+        q_row = ttk.Frame(quick)
+        q_row.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Label(q_row, text="指令长度:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(q_row, text=f"{POLL_SEND_SEGMENT_LEN:02X} (固定)", width=12).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Label(q_row, text="设备id(HEX):").pack(side=tk.LEFT, padx=(12, 4))
         self.sb_dev_var = tk.StringVar(value="01")
-        ttk.Entry(q1, textvariable=self.sb_dev_var, width=5).pack(side=tk.LEFT, padx=4)
-        ttk.Label(q1, text="指令CMD:").pack(side=tk.LEFT, padx=(8, 4))
+        ttk.Entry(q_row, textvariable=self.sb_dev_var, width=5).pack(side=tk.LEFT, padx=4)
+        ttk.Label(q_row, text="指令CMD(HEX):").pack(side=tk.LEFT, padx=(8, 4))
         self.sb_cmd_var = tk.StringVar(value="01")
-        ttk.Entry(q1, textvariable=self.sb_cmd_var, width=5).pack(side=tk.LEFT, padx=4)
+        ttk.Entry(q_row, textvariable=self.sb_cmd_var, width=5).pack(side=tk.LEFT, padx=4)
         ttk.Button(
-            q1, text="生成指令段并填入下方", command=self._fill_quick_segment
+            q_row, text="生成指令段并填入下方", command=self._fill_from_poll_params
         ).pack(side=tk.LEFT, padx=12)
+        ttk.Button(
+            q_row, text="从下方指令段读回参数", command=self._load_poll_params_from_hex
+        ).pack(side=tk.LEFT, padx=4)
+
+        scroll_wrap = ttk.Frame(quick)
+        scroll_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+        canvas = tk.Canvas(scroll_wrap, height=260, highlightthickness=0)
+        vsb = ttk.Scrollbar(scroll_wrap, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _on_inner_configure(_event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfigure(inner_id, width=canvas.winfo_width())
+
+        def _on_canvas_configure(event):
+            canvas.itemconfigure(inner_id, width=event.width)
+
+        inner.bind("<Configure>", _on_inner_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+        canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        _bind_mousewheel(canvas, inner)
+
+        self._build_poll_fields(inner)
 
         seg_f = ttk.LabelFrame(tab, text="指令段（十六进制，从「指令长度」首字节到数据末；首字节须等于本段总字节数）")
         seg_f.pack(fill=tk.BOTH, padx=10, pady=5)
@@ -82,37 +128,217 @@ class SingleBoardTestModule:
         out_f = ttk.LabelFrame(tab, text="收发结果")
         out_f.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
         self.result_text = scrolledtext.ScrolledText(
-            out_f, height=18, font=("Consolas", 10), wrap=tk.WORD
+            out_f, height=12, font=("Consolas", 10), wrap=tk.WORD
         )
         self.result_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+    def _spin(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        from_: int,
+        to: int,
+        default: int,
+        width: int = 5,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=22, anchor=tk.W).pack(side=tk.LEFT)
+        sp = tk.Spinbox(
+            f,
+            from_=from_,
+            to=to,
+            width=width,
+            justify=tk.RIGHT,
+        )
+        sp.delete(0, tk.END)
+        sp.insert(0, str(default))
+        sp.pack(side=tk.LEFT, padx=4)
+        self._poll_spinboxes[key] = sp
+        return sp
+
+    def _combo(self, parent: ttk.Frame, key: str, label: str, pairs: list[tuple[str, int]], default_val: int):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=22, anchor=tk.W).pack(side=tk.LEFT)
+        labels = [f"{v} {t}" for t, v in pairs]
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = ttk.Combobox(f, values=labels, state="readonly", width=18)
+        cb.set(val_to_label.get(default_val, labels[0]))
+        cb.pack(side=tk.LEFT, padx=4)
+        self._poll_combos[key] = cb
+        return cb
+
+    def _build_poll_fields(self, inner: ttk.Frame):
+        col1 = ttk.LabelFrame(inner, text="运动 / 门 / 速度")
+        col1.grid(row=0, column=0, padx=6, pady=4, sticky=tk.NSEW)
+        self._combo(
+            col1,
+            "reset",
+            "重置舵机零位",
+            [("不校准", 0), ("校准", 1)],
+            0,
+        )
+        self._combo(
+            col1,
+            "door",
+            "刀库门开关",
+            [("关", 0), ("开", 1), ("不控制", 2)],
+            0,
+        )
+        self._spin(col1, "sp_hi", "舵机速度 高字节", 0, 255, 0)
+        self._spin(col1, "sp_lo", "舵机速度 低字节", 0, 255, 0)
+
+        col2 = ttk.LabelFrame(inner, text="灯色 (0不亮 1绿 2红 3蓝 4白)")
+        col2.grid(row=0, column=1, padx=6, pady=4, sticky=tk.NSEW)
+        for i in range(1, 6):
+            self._spin(col2, f"light{i}", f"灯{i} 颜色", 0, 4, 0)
+
+        col3 = ttk.LabelFrame(inner, text="RFID / 刀位")
+        col3.grid(row=1, column=0, padx=6, pady=4, sticky=tk.NSEW)
+        self._spin(col3, "brightness", "亮度", 0, 255, 0)
+        self._spin(col3, "rfid", "设置RFID功率", 0, 20, 0)
+        self._spin(col3, "tool_no", "写入刀号 (0不写入)", 0, 5, 0)
+        self._spin(col3, "tool_class", "刀类", 0, 255, 0)
+        self._spin(col3, "angle", "角度", 0, 255, 0)
+
+        col4 = ttk.LabelFrame(inner, text="刀具直径 / 螺距（各 6 字节，原始值 0~255）")
+        col4.grid(row=1, column=1, padx=6, pady=4, sticky=tk.NSEW)
+        for j in range(6):
+            self._spin(col4, f"diam{j}", f"直径 B{j}", 0, 255, 0)
+        for j in range(6):
+            self._spin(col4, f"pitch{j}", f"螺距 B{j}", 0, 255, 0)
+
+        col5 = ttk.LabelFrame(inner, text="刀刃 / 尺寸 / 时间")
+        col5.grid(row=2, column=0, columnspan=2, padx=6, pady=4, sticky=tk.NSEW)
+        self._spin(col5, "blade", "刀刃数", 0, 255, 0)
+        self._spin(col5, "edge", "刃长", 0, 255, 0)
+        self._spin(col5, "shank", "刀柄直径", 0, 255, 0)
+        self._spin(col5, "totlen", "总长", 0, 255, 0)
+        self._spin(col5, "usage", "使用时间", 0, 255, 0)
+
+    def _get_spin_int(self, key: str) -> int:
+        sp = self._poll_spinboxes[key]
+        return int(sp.get().strip(), 10)
+
+    def _get_combo_val(self, key: str, mapping: list[tuple[str, int]]) -> int:
+        cb = self._poll_combos[key]
+        text = cb.get()
+        for label, val in mapping:
+            if f"{val} {label}" == text:
+                return val
+        return mapping[0][1]
+
+    def _payload_from_ui(self) -> PollSendPayload:
+        reset_map = [("不校准", 0), ("校准", 1)]
+        door_map = [("关", 0), ("开", 1), ("不控制", 2)]
+        return PollSendPayload(
+            reset_servo_zero=self._get_combo_val("reset", reset_map),
+            door_switch=self._get_combo_val("door", door_map),
+            servo_speed_hi=self._get_spin_int("sp_hi"),
+            servo_speed_lo=self._get_spin_int("sp_lo"),
+            light1=self._get_spin_int("light1"),
+            light2=self._get_spin_int("light2"),
+            light3=self._get_spin_int("light3"),
+            light4=self._get_spin_int("light4"),
+            light5=self._get_spin_int("light5"),
+            brightness=self._get_spin_int("brightness"),
+            rfid_power=self._get_spin_int("rfid"),
+            write_tool_no=self._get_spin_int("tool_no"),
+            tool_class=self._get_spin_int("tool_class"),
+            angle=self._get_spin_int("angle"),
+            tool_diameter=tuple(self._get_spin_int(f"diam{j}") for j in range(6)),
+            tool_pitch=tuple(self._get_spin_int(f"pitch{j}") for j in range(6)),
+            blade_count=self._get_spin_int("blade"),
+            edge_length=self._get_spin_int("edge"),
+            shank_diameter=self._get_spin_int("shank"),
+            total_length=self._get_spin_int("totlen"),
+            usage_time=self._get_spin_int("usage"),
+        )
+
+    def _set_combo_by_val(self, key: str, mapping: list[tuple[str, int]], val: int):
+        cb = self._poll_combos[key]
+        for label, v in mapping:
+            if v == val:
+                cb.set(f"{v} {label}")
+                return
+        cb.set(f"{mapping[0][1]} {mapping[0][0]}")
+
+    def _apply_payload_to_ui(self, p: PollSendPayload):
+        self._set_combo_by_val("reset", [("不校准", 0), ("校准", 1)], p.reset_servo_zero)
+        self._set_combo_by_val("door", [("关", 0), ("开", 1), ("不控制", 2)], p.door_switch)
+        for k, v in [
+            ("sp_hi", p.servo_speed_hi),
+            ("sp_lo", p.servo_speed_lo),
+            ("light1", p.light1),
+            ("light2", p.light2),
+            ("light3", p.light3),
+            ("light4", p.light4),
+            ("light5", p.light5),
+            ("brightness", p.brightness),
+            ("rfid", p.rfid_power),
+            ("tool_no", p.write_tool_no),
+            ("tool_class", p.tool_class),
+            ("angle", p.angle),
+        ]:
+            sp = self._poll_spinboxes[k]
+            sp.delete(0, tk.END)
+            sp.insert(0, str(v))
+        for j in range(6):
+            sp = self._poll_spinboxes[f"diam{j}"]
+            sp.delete(0, tk.END)
+            sp.insert(0, str(p.tool_diameter[j]))
+        for j in range(6):
+            sp = self._poll_spinboxes[f"pitch{j}"]
+            sp.delete(0, tk.END)
+            sp.insert(0, str(p.tool_pitch[j]))
+        for k, v in [
+            ("blade", p.blade_count),
+            ("edge", p.edge_length),
+            ("shank", p.shank_diameter),
+            ("totlen", p.total_length),
+            ("usage", p.usage_time),
+        ]:
+            sp = self._poll_spinboxes[k]
+            sp.delete(0, tk.END)
+            sp.insert(0, str(v))
+
+    def _fill_from_poll_params(self):
+        try:
+            dev = int(self.sb_dev_var.get().strip(), 16) & 0xFF
+            cmd = int(self.sb_cmd_var.get().strip(), 16) & 0xFF
+            payload = self._payload_from_ui()
+            segment = build_poll_send_segment(dev, cmd, payload)
+            hx = " ".join(f"{b:02X}" for b in segment)
+            self.sb_segment_text.delete("1.0", tk.END)
+            self.sb_segment_text.insert("1.0", hx)
+        except Exception as e:
+            messagebox.showerror("单板测试", str(e))
+
+    def _load_poll_params_from_hex(self):
+        try:
+            text = self.sb_segment_text.get("1.0", tk.END).strip()
+            segment = parse_hex_bytes(text)
+            if len(segment) != POLL_SEND_SEGMENT_LEN or segment[0] != POLL_SEND_SEGMENT_LEN:
+                messagebox.showwarning(
+                    "单板测试",
+                    f"指令段须为 {POLL_SEND_SEGMENT_LEN} 字节且首字节为 {POLL_SEND_SEGMENT_LEN:02X}。",
+                )
+                return
+            data = segment[3:]
+            p = PollSendPayload.from_bytes(data)
+            self._apply_payload_to_ui(p)
+            self.sb_dev_var.set(f"{segment[1]:02X}")
+            self.sb_cmd_var.set(f"{segment[2]:02X}")
+        except Exception as e:
+            messagebox.showerror("单板测试", str(e))
 
     def _fill_poll_example(self):
         seg = default_poll_send_segment()
         hx = " ".join(f"{b:02X}" for b in seg)
         self.sb_segment_text.delete("1.0", tk.END)
         self.sb_segment_text.insert("1.0", hx)
-
-    def _fill_quick_segment(self):
-        try:
-            lb = int(self.sb_len_var.get().strip(), 16) & 0xFF
-            dev = int(self.sb_dev_var.get().strip(), 16) & 0xFF
-            cmd = int(self.sb_cmd_var.get().strip(), 16) & 0xFF
-            if lb < 3:
-                messagebox.showwarning("单板测试", "指令长度至少为 3（长度+设备+CMD）")
-                return
-            pad = lb - 1 - 2
-            if pad < 0:
-                return
-            body = bytes([dev, cmd]) + bytes(pad)
-            segment = bytes([lb]) + body
-            if len(segment) != lb:
-                messagebox.showerror("单板测试", "内部长度错误")
-                return
-            hx = " ".join(f"{b:02X}" for b in segment)
-            self.sb_segment_text.delete("1.0", tk.END)
-            self.sb_segment_text.insert("1.0", hx)
-        except Exception as e:
-            messagebox.showerror("单板测试", str(e))
 
     def _read_response(self) -> bytes:
         port = self.serial_comm.serial_port
