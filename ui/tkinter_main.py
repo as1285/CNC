@@ -3065,7 +3065,10 @@ class MainWindow:
                                 }
                                 error_num = payload_str.split(':')[1].strip()
                                 if error_num in error_code_map:
-                                    ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
+                                    error_explanation = error_code_map[error_num]
+                                    ui_updates.append(f"  错误解释: {error_explanation}\n")
+                                    # 记录错误解释到日志
+                                    self.log(f"协议解析: 帧 {i+1} - 错误解释: {error_explanation}")
                             elif payload_str.startswith('<') and payload_str.endswith('>'):
                                 # 解析状态信息
                                 status_info = payload_str.strip('<>')
@@ -3550,8 +3553,9 @@ class MainWindow:
         run_frame = ttk.Frame(right_frame)
         run_frame.pack(fill=tk.X, padx=10, pady=10)
         
-        ttk.Button(run_frame, text="运行程序", style="Accent.TButton", width=15).pack(side=tk.LEFT, padx=10, pady=5)
-        ttk.Button(run_frame, text="停止", width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="运行程序", command=lambda: self.send_command("$BS"), style="Accent.TButton", width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="执行GCODE", command=self.execute_gcode, style="Accent.TButton", width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="停止", command=lambda: self.send_command("$BE"), width=15).pack(side=tk.LEFT, padx=10, pady=5)
         
         # 状态信息
         status_frame = ttk.Frame(right_frame)
@@ -3637,8 +3641,8 @@ class MainWindow:
         ttk.Label(spindle_grid, textvariable=self.spindle_temp_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
         
         ttk.Label(spindle_grid, text="实际进给与进给速度:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
-        self.feed_rate_var = tk.StringVar(value="-")
-        ttk.Label(spindle_grid, textvariable=self.feed_rate_var, width=15, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
+        self.actual_feed_rate_var = tk.StringVar(value="-")
+        ttk.Label(spindle_grid, textvariable=self.actual_feed_rate_var, width=15, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
         
         # 运动与位置坐标
         position_frame = ttk.Frame(status_frame)
@@ -4521,6 +4525,39 @@ M30
             self.log("生成简单GCODE成功")
         except Exception as e:
             self.log(f"生成简单GCODE失败: {str(e)}")
+    
+    def execute_gcode(self):
+        """执行GCODE列表里面的指令"""
+        try:
+            # 从GCODE编辑器中获取内容
+            gcode_content = self.gcode_text.get(1.0, tk.END)
+            # 按行分割GCODE指令
+            gcode_lines = gcode_content.strip().split('\n')
+            
+            if not gcode_lines:
+                self.log("GCODE列表为空，无法执行")
+                return
+            
+            self.log(f"开始执行GCODE，共{len(gcode_lines)}行指令")
+            
+            # 逐行执行GCODE指令
+            for i, line in enumerate(gcode_lines, 1):
+                # 去除注释和空白
+                line = line.strip()
+                if not line or line.startswith(';'):
+                    continue
+                
+                # 发送GCODE指令
+                self.send_command(line)
+                self.log(f"执行第{i}行: {line}")
+                
+                # 可以添加适当的延迟，确保指令执行完成
+                import time
+                time.sleep(0.1)
+            
+            self.log("GCODE执行完成")
+        except Exception as e:
+            self.log(f"执行GCODE失败: {str(e)}")
     
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
