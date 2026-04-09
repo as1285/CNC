@@ -129,6 +129,17 @@ class MainWindow:
         self.history_max_length = 50
         self.last_status = {}
         
+        # 创建顶部按钮框架
+        top_frame = ttk.Frame(root)
+        top_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=5)
+        
+        # 在右上角添加急停和解锁按钮
+        right_frame = ttk.Frame(top_frame)
+        right_frame.pack(side=tk.RIGHT)
+        
+        ttk.Button(right_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
+        ttk.Button(right_frame, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
+        
         # 创建标签页
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -2080,17 +2091,38 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 发送指定的指令：FE FE 04 00 01 3F D1 8D FA
-            # 解析十六进制指令
-            command_hex = "FE FE 04 00 01 3F D1 8D FA"
-            hex_bytes = command_hex.split()
-            frame_data = bytes([int(b, 16) for b in hex_bytes])
+            # 获取当前实时消息序列号
+            try:
+                sequence = int(self.real_time_sequence_var.get(), 16)
+            except ValueError:
+                sequence = 0
+            
+            # 构建获取机器信息指令
+            # FE FE 04 [sequence] 01 3F [CRC] FA
+            payload = b'\x3F'
+            message_id = 0x04
+            payload_length = len(payload)
+            
+            # 构建帧头
+            frame = b'\xFE\xFE'
+            frame += bytes([message_id])
+            frame += bytes([sequence])
+            frame += bytes([payload_length])
+            frame += payload
+            
+            # 计算CRC
+            crc = self.calculate_crc(frame[2:])
+            frame += crc.to_bytes(2, byteorder='big')
+            frame += b'\xFA'
+            
+            # 转换为十六进制字符串
+            command_hex = ' '.join(f'{b:02X}' for b in frame)
             
             # 显示发送的指令
             self.main_control_result_text.insert(tk.END, f"发送获取机器信息指令: {command_hex}\n")
             
             # 发送命令
-            success, response_info = self.serial_comm.send_command(frame_data)
+            success, response_info = self.serial_comm.send_command(frame)
             response = response_info.get('raw', b'') if success else b''
             
             if response:
@@ -2099,7 +2131,6 @@ class MainWindow:
                 self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
                 
                 # 解析响应帧，寻找正确的序列号
-                current_seq = None
                 index = 0
                 while index < len(response):
                     # 寻找FE FE帧头
@@ -2110,7 +2141,7 @@ class MainWindow:
                             continue
                         
                         message_id = response[index + 2]
-                        sequence = response[index + 3]
+                        response_sequence = response[index + 3]
                         payload_length = response[index + 4]
                         expected_length = 8 + payload_length
                         
@@ -2119,7 +2150,6 @@ class MainWindow:
                             continue
                         
                         payload = response[index + 5:index + 5 + payload_length]
-                        crc_received = (response[index + 5 + payload_length] << 8) | response[index + 6 + payload_length]
                         frame_tail = response[index + 7 + payload_length]
                         
                         # 检查帧尾是否正确
@@ -2130,13 +2160,28 @@ class MainWindow:
                         # 检查是否是消息序号错误
                         if payload_length > 0 and payload[0] == 0x03:
                             # 提取正确的序列号
-                            correct_sequence = sequence
+                            correct_sequence = response_sequence
                             self.real_time_sequence_var.set(f"{correct_sequence:X}")
                             self.main_control_result_text.insert(tk.END, f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n")
                             
+                            # 使用正确的序列号重新构建指令
+                            frame = b'\xFE\xFE'
+                            frame += bytes([0x04])
+                            frame += bytes([correct_sequence])
+                            frame += bytes([1])
+                            frame += b'\x3F'
+                            
+                            # 计算CRC
+                            crc = self.calculate_crc(frame[2:])
+                            frame += crc.to_bytes(2, byteorder='big')
+                            frame += b'\xFA'
+                            
+                            # 转换为十六进制字符串
+                            corrected_command_hex = ' '.join(f'{b:02X}' for b in frame)
+                            
                             # 重新发送指令
-                            self.main_control_result_text.insert(tk.END, "重新发送指令...\n")
-                            success, response_info = self.serial_comm.send_command(frame_data)
+                            self.main_control_result_text.insert(tk.END, f"重新发送指令: {corrected_command_hex}\n")
+                            success, response_info = self.serial_comm.send_command(frame)
                             response = response_info.get('raw', b'') if success else b''
                             
                             if response:
@@ -2958,18 +3003,7 @@ class MainWindow:
             
             # 准备UI更新内容
             if frames_info:
-                # 先显示所有载荷
-                for i, frame_info in enumerate(frames_info):
-                    if frame_info['payload_length'] > 0:
-                        payload_info = frame_info['payload_info']
-                        if payload_info['type'] == 'text':
-                            c = enrich_grbl_error_lines(payload_info['content'])
-                            ui_updates.append(c if c.endswith('\n') else c + '\n')
-                        else:
-                            ui_updates.append(f"{payload_info['content']}\n")
-                ui_updates.append("\n")
-                
-                # 然后显示帧的详细信息
+                # 显示帧的详细信息
                 ui_updates.append("=== 所有帧 ===\n")
                 for i, frame_info in enumerate(frames_info):
                     # 显示帧信息
@@ -3321,6 +3355,12 @@ class MainWindow:
         from ui.modules.ota_upgrade import OTAUpgradeModule
         self.ota_upgrade_module = OTAUpgradeModule(self, self.notebook, self.serial_comm, self.log)
         
+        # 创建控制台标签页
+        self.create_console_tab()
+        
+        # 创建快速调试标签页
+        self.create_quick_debug_tab()
+        
         # 创建效率标签页（放在外设测试后面）
         self.create_tool_tab()
         
@@ -3329,6 +3369,261 @@ class MainWindow:
 
 
     
+    def create_console_tab(self):
+        """创建控制台标签页"""
+        console_tab = ttk.Frame(self.notebook)
+        self.notebook.add(console_tab, text="控制台")
+        
+        # 创建主框架，分为左右两部分
+        main_frame = ttk.Frame(console_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 左侧：GCODE部分
+        left_frame = ttk.Frame(main_frame)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # GCODE子标签页
+        sub_notebook = ttk.Notebook(left_frame)
+        sub_notebook.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        # 控制台子标签页
+        control_sub_tab = ttk.Frame(sub_notebook)
+        sub_notebook.add(control_sub_tab, text="控制台")
+        
+        # 控制台内容
+        control_frame = ttk.Frame(control_sub_tab)
+        control_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 机械回零和检查工件零位按钮
+        zero_frame = ttk.Frame(control_frame)
+        zero_frame.pack(padx=10, pady=10, fill=tk.X)
+        ttk.Button(zero_frame, text="机械回零", command=lambda: self.send_command("$H")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(zero_frame, text="检查工件零位", command=lambda: self.send_command("G54 G90 G0 X0 Y0 Z10")).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 主轴转速
+        spindle_frame = ttk.Frame(control_frame)
+        spindle_frame.pack(padx=10, pady=10, fill=tk.X)
+        ttk.Label(spindle_frame, text="主轴转速:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.spindle_speed_var = tk.StringVar(value="2000")
+        ttk.Entry(spindle_frame, textvariable=self.spindle_speed_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(spindle_frame, text="启动主轴", command=lambda: self.send_command(f"M03 S{self.spindle_speed_var.get()}")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(spindle_frame, text="停止主轴", command=lambda: self.send_command("M05")).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 方向控制按钮
+        direction_frame = ttk.Frame(control_frame)
+        direction_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 进给速度和速率设置
+        speed_frame = ttk.Frame(direction_frame)
+        speed_frame.pack(padx=10, pady=10, fill=tk.X)
+        ttk.Label(speed_frame, text="进给:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.feed_rate_var = tk.StringVar(value="5")
+        ttk.Combobox(speed_frame, textvariable=self.feed_rate_var, values=["1", "5", "10", "20", "50"], width=5).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(speed_frame, text="mm/min").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(speed_frame, text="速率:").pack(side=tk.LEFT, padx=5, pady=5)
+        self.speed_var = tk.StringVar(value="2000")
+        ttk.Entry(speed_frame, textvariable=self.speed_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 方向按钮网格
+        btn_frame = ttk.Frame(direction_frame)
+        btn_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 第一行
+        ttk.Button(btn_frame, text="Y+", command=lambda: self.send_command(f"$J=G21G91X0Y{self.feed_rate_var.get()}Z0F{self.speed_var.get()}")).grid(row=0, column=1, padx=5, pady=5)
+        ttk.Button(btn_frame, text="Z+", command=lambda: self.send_command(f"$J=G21G91X0Y0Z{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=0, column=2, padx=5, pady=5)
+        ttk.Button(btn_frame, text="A+", command=lambda: self.send_command(f"$J=G21G91A{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=0, column=3, padx=5, pady=5)
+        
+        # 第二行
+        ttk.Button(btn_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.feed_rate_var.get()}Y0Z0F{self.speed_var.get()}")).grid(row=1, column=0, padx=5, pady=5)
+        ttk.Button(btn_frame, text="||", command=lambda: self.send_command("!"), style="Accent.TButton").grid(row=1, column=1, padx=5, pady=5)
+        ttk.Button(btn_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.feed_rate_var.get()}Y0Z0F{self.speed_var.get()}")).grid(row=1, column=2, padx=5, pady=5)
+        
+        # 第三行
+        ttk.Button(btn_frame, text="Y-", command=lambda: self.send_command(f"$J=G21G91X0Y-{self.feed_rate_var.get()}Z0F{self.speed_var.get()}")).grid(row=2, column=1, padx=5, pady=5)
+        ttk.Button(btn_frame, text="Z-", command=lambda: self.send_command(f"$J=G21G91X0Y0Z-{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=2, column=2, padx=5, pady=5)
+        ttk.Button(btn_frame, text="A-", command=lambda: self.send_command(f"$J=G21G91A-{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=2, column=3, padx=5, pady=5)
+        
+        # 关闭按钮
+        ttk.Button(control_frame, text="关闭", command=lambda: self.send_command("M05")).pack(padx=10, pady=10)
+        
+        # GCODE子标签页
+        gcode_sub_tab = ttk.Frame(sub_notebook)
+        sub_notebook.add(gcode_sub_tab, text="Gcode")
+        
+        # GCODE内容
+        gcode_frame = ttk.Frame(gcode_sub_tab)
+        gcode_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 顶部：文件操作
+        file_frame = ttk.Frame(gcode_frame)
+        file_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Button(file_frame, text="导入GCODE文件", command=self.import_gcode_file).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(file_frame, text="生成简单GCODE", command=self.generate_simple_gcode).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 选项
+        option_frame = ttk.Frame(gcode_frame)
+        option_frame.pack(fill=tk.X, padx=10, pady=5)
+        
+        ttk.Checkbutton(option_frame, text="圆弧拟合").pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Checkbutton(option_frame, text="曲面拟合").pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Checkbutton(option_frame, text="角度补偿").pack(side=tk.LEFT, padx=10, pady=5)
+        
+        # GCODE文本框
+        gcode_text_frame = ttk.LabelFrame(gcode_frame, text="GCODE内容")
+        gcode_text_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        self.gcode_text = scrolledtext.ScrolledText(gcode_text_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 调试台子标签页
+        debug_sub_tab = ttk.Frame(sub_notebook)
+        sub_notebook.add(debug_sub_tab, text="调试台")
+        
+        # 调试台内容
+        debug_frame = ttk.Frame(debug_sub_tab)
+        debug_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 调试输入
+        input_frame = ttk.Frame(debug_frame)
+        input_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        self.debug_input_var = tk.StringVar()
+        ttk.Entry(input_frame, textvariable=self.debug_input_var, width=50).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(input_frame, text="发送", command=lambda: self.send_command(self.debug_input_var.get())).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(input_frame, text="清除", command=lambda: self.debug_input_var.set("")).pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 调试输出
+        output_frame = ttk.LabelFrame(debug_frame, text="调试输出")
+        output_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        self.debug_output_text = scrolledtext.ScrolledText(output_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
+        self.debug_output_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 右侧：加工部分
+        right_frame = ttk.Frame(main_frame)
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Gcode文件加工指引
+        guide_frame = ttk.LabelFrame(right_frame, text="Gcode文件加工指引")
+        guide_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 步骤标签
+        steps_frame = ttk.Frame(guide_frame)
+        steps_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Label(steps_frame, text="Step1: 文件导入", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=20, pady=5)
+        ttk.Label(steps_frame, text="Step2: 自动分中", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=20, pady=5)
+        ttk.Label(steps_frame, text="Step3: 启动加工", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=20, pady=5)
+        
+        # 温馨提示
+        tip_frame = ttk.Frame(guide_frame)
+        tip_frame.pack(fill=tk.X, padx=10, pady=10)
+        ttk.Label(tip_frame, text="温馨提示: 请记得装夹毛坯放置刀具", foreground="red").pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 加工进度
+        progress_frame = ttk.LabelFrame(right_frame, text="加工进度")
+        progress_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 进度条
+        self.progress_var = tk.DoubleVar(value=0)
+        progress_bar = ttk.Progressbar(progress_frame, variable=self.progress_var, maximum=100)
+        progress_bar.pack(padx=10, pady=10, fill=tk.X)
+        
+        # 进度信息
+        progress_info_frame = ttk.Frame(progress_frame)
+        progress_info_frame.pack(fill=tk.X, padx=10, pady=5)
+        
+        ttk.Label(progress_info_frame, text="0%").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(progress_info_frame, text="预计时间: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
+        ttk.Label(progress_info_frame, text="剩余: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
+        
+        # 运行和停止按钮
+        run_frame = ttk.Frame(right_frame)
+        run_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Button(run_frame, text="运行程序", style="Accent.TButton", width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="停止", width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        
+        # 状态信息
+        status_frame = ttk.Frame(right_frame)
+        status_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        status_grid = ttk.Frame(status_frame)
+        status_grid.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        ttk.Label(status_grid, text="当前刀号: T0").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(status_grid, text="进给速度: 0").grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(status_grid, text="主轴转速: 0").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+
+    def create_quick_debug_tab(self):
+        """创建快速调试标签页"""
+        quick_debug_tab = ttk.Frame(self.notebook)
+        self.notebook.add(quick_debug_tab, text="快速调试")
+        
+        # 创建主框架
+        main_frame = ttk.Frame(quick_debug_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 左侧：控制按钮区域
+        left_frame = ttk.Frame(main_frame)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 控制按钮
+        control_frame = ttk.LabelFrame(left_frame, text="控制按钮")
+        control_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 控制按钮网格
+        control_grid = ttk.Frame(control_frame)
+        control_grid.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 右侧：日志结果显示区域
+        right_frame = ttk.LabelFrame(main_frame, text="日志结果")
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 日志结果文本框
+        self.quick_debug_result_text = scrolledtext.ScrolledText(
+            right_frame, height=20, font=("Consolas", 10), wrap=tk.WORD
+        )
+        self.quick_debug_result_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 第一列控制项
+        controls1 = [
+            ("空气净化", [("开", "M102"), ("关", "M103")]),
+            ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
+            ("加工除屑（右）", [("开", "M106"), ("关", "M107")]),
+            ("台面吹洁", [("开", "M105"), ("关", "M107")]),
+            ("摄像头磁铁", [("开", "M125"), ("关", "M126")]),
+            ("照明灯", [("开", "M138"), ("关", "M139")]),
+            ("真空吸盘", [("开", "M125"), ("关", "M126")]),
+            ("喷笔电磁阀", [("开", "M7"), ("关", "M9")])
+        ]
+        
+        for i, (label, buttons) in enumerate(controls1):
+            ttk.Label(control_grid, text=label).grid(row=i, column=0, padx=5, pady=5, sticky=tk.W)
+            for j, (button_text, command) in enumerate(buttons):
+                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(row=i, column=j+1, padx=5, pady=5)
+        
+        # 第二列控制项
+        controls2 = [
+            ("RFID电磁铁", [("开", "M125"), ("关", "M126")]),
+            ("RFID读写器", [("上翻", "M113"), ("下翻", "M114")]),
+            ("刀库门", [("开", "M117"), ("关", "M118")]),
+            ("读取刀库全部信息", [("移动读取", "M127")]),
+            ("探针", [("上移", "M121"), ("下移", "M122")]),
+            ("描边激光", [("开", "0xB4"), ("关", "0xB5")]),
+            ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
+            ("水箱电磁阀（左）", [("开", "M7"), ("关", "M9")]),
+            ("水箱电磁阀（右）", [("开", "M8"), ("关", "M9")])
+        ]
+        
+        for i, (label, buttons) in enumerate(controls2):
+            ttk.Label(control_grid, text=label).grid(row=i, column=3, padx=5, pady=5, sticky=tk.W)
+            for j, (button_text, command) in enumerate(buttons):
+                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(row=i, column=j+4, padx=5, pady=5)
+        
+
+
     def create_stability_test_tab(self):
         """创建稳定性测试标签页"""
         stability_tab = ttk.Frame(self.notebook)
@@ -3997,6 +4292,49 @@ class MainWindow:
             messagebox.showerror("错误", f"导出失败: {str(e)}")
             self.log(f"导出稳定性测试结果失败: {str(e)}")
 
+    def import_gcode_file(self):
+        """导入GCODE文件"""
+        try:
+            file_path = filedialog.askopenfilename(
+                title="选择GCODE文件",
+                filetypes=[("GCODE文件", "*.nc *.gcode *.txt"), ("所有文件", "*.*")]
+            )
+            if file_path:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    gcode_content = f.read()
+                self.gcode_text.delete(1.0, tk.END)
+                self.gcode_text.insert(tk.END, gcode_content)
+                self.log(f"导入GCODE文件成功: {file_path}")
+        except Exception as e:
+            self.log(f"导入GCODE文件失败: {str(e)}")
+    
+    def generate_simple_gcode(self):
+        """生成简单GCODE"""
+        try:
+            # 生成一个简单的矩形切割GCODE
+            gcode = """
+G21
+G54 G90
+M06 T1
+M03 S1000
+M09
+G0 G54 G90 X0 Y0
+G0 Z2
+G1 Z-3 F100
+G1 X10 Y0 F400
+G1 X10 Y10
+G1 X0 Y10
+G1 X0 Y0
+G0 Z10
+M05
+M30
+            """
+            self.gcode_text.delete(1.0, tk.END)
+            self.gcode_text.insert(tk.END, gcode)
+            self.log("生成简单GCODE成功")
+        except Exception as e:
+            self.log(f"生成简单GCODE失败: {str(e)}")
+    
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
         try:
@@ -4075,27 +4413,21 @@ class MainWindow:
                 self.log(f"直接读取到外设响应数据: {response.hex().upper()}")
             else:
                 self.log(f"未接收到外设响应数据: {command}")
+                # 在快速调试标签页显示未收到响应
+                if hasattr(self, "quick_debug_result_text"):
+                    rt = self.quick_debug_result_text
+                    rt.delete(1.0, tk.END)
+                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                    rt.insert(tk.END, "未收到响应\n")
             
             if response:
                 hex_response = " ".join(f"{b:02X}" for b in response)
-                if hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
-                    rt = self.peripheral_test_module.result_text
-                    rt.delete(1.0, tk.END)
-                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
-                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                    self._parse_frame(
-                        response,
-                        "外设指令响应",
-                        result_widget=rt,
-                    )
-                else:
-                    self._parse_frame(response, "外设响应数据")
-                self.log(f"接收外设响应: {hex_response}")
                 
                 # 检查是否是消息序号错误
                 # 解析响应帧，检查是否有错误码0x03
                 index = 0
                 response_data = response
+                sequence_error = False
                 while index < len(response_data):
                     # 寻找帧头 FE FE
                     if response_data[index:index+2] == b'\xFE\xFE':
@@ -4132,6 +4464,31 @@ class MainWindow:
                                     self.send_command(command)
                                     return
                     index += 1
+                
+                # 如果不是序列号错误，显示解析结果
+                if hasattr(self, "quick_debug_result_text"):
+                    rt = self.quick_debug_result_text
+                    rt.delete(1.0, tk.END)
+                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
+                    self._parse_frame(
+                        response,
+                        "快速调试指令响应",
+                        result_widget=rt,
+                    )
+                elif hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
+                    rt = self.peripheral_test_module.result_text
+                    rt.delete(1.0, tk.END)
+                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
+                    self._parse_frame(
+                        response,
+                        "外设指令响应",
+                        result_widget=rt,
+                    )
+                else:
+                    self._parse_frame(response, "外设响应数据")
+                self.log(f"接收外设响应: {hex_response}")
             else:
                 self.log(f"未收到外设响应: {command}")
                 if hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
