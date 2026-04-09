@@ -3044,6 +3044,28 @@ class MainWindow:
                                 alarm_num = payload_str.split(':')[1].strip()
                                 if alarm_num in alarm_code_map:
                                     ui_updates.append(f"  报警解释: {alarm_code_map[alarm_num]}\n")
+                            elif payload_str.startswith('error:'):
+                                error_code_map = {
+                                    '0': '一切正常',
+                                    '1': 'CRC校验失败',
+                                    '2': '队列缓冲区满',
+                                    '3': '消息序号错误',
+                                    '4': '载荷超出255字节',
+                                    '5': '帧尾丢失',
+                                    '6': '载荷长度错误',
+                                    '7': '消息类型错误',
+                                    '8': '未知错误',
+                                    '9': '急停状态，需要解锁急停',
+                                    '10': '设备未初始化',
+                                    '11': '参数错误',
+                                    '12': '操作不允许',
+                                    '13': '设备忙',
+                                    '14': '通信超时',
+                                    '15': '硬件错误'
+                                }
+                                error_num = payload_str.split(':')[1].strip()
+                                if error_num in error_code_map:
+                                    ui_updates.append(f"  错误解释: {error_code_map[error_num]}\n")
                             elif payload_str.startswith('<') and payload_str.endswith('>'):
                                 # 解析状态信息
                                 status_info = payload_str.strip('<>')
@@ -3358,6 +3380,9 @@ class MainWindow:
         # 创建控制台标签页
         self.create_console_tab()
         
+        # 创建设备信息标签页
+        self.create_device_info_tab()
+        
         # 创建快速调试标签页
         self.create_quick_debug_tab()
         
@@ -3504,23 +3529,6 @@ class MainWindow:
         right_frame = ttk.Frame(main_frame)
         right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        # Gcode文件加工指引
-        guide_frame = ttk.LabelFrame(right_frame, text="Gcode文件加工指引")
-        guide_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 步骤标签
-        steps_frame = ttk.Frame(guide_frame)
-        steps_frame.pack(fill=tk.X, padx=10, pady=10)
-        
-        ttk.Label(steps_frame, text="Step1: 文件导入", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=20, pady=5)
-        ttk.Label(steps_frame, text="Step2: 自动分中", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=20, pady=5)
-        ttk.Label(steps_frame, text="Step3: 启动加工", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=20, pady=5)
-        
-        # 温馨提示
-        tip_frame = ttk.Frame(guide_frame)
-        tip_frame.pack(fill=tk.X, padx=10, pady=10)
-        ttk.Label(tip_frame, text="温馨提示: 请记得装夹毛坯放置刀具", foreground="red").pack(side=tk.LEFT, padx=5, pady=5)
-        
         # 加工进度
         progress_frame = ttk.LabelFrame(right_frame, text="加工进度")
         progress_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -3555,6 +3563,185 @@ class MainWindow:
         ttk.Label(status_grid, text="当前刀号: T0").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         ttk.Label(status_grid, text="进给速度: 0").grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         ttk.Label(status_grid, text="主轴转速: 0").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+
+    def create_device_info_tab(self):
+        """创建设备信息标签页"""
+        device_info_tab = ttk.Frame(self.notebook)
+        self.notebook.add(device_info_tab, text="设备信息")
+        
+        # 主框架
+        main_frame = ttk.Frame(device_info_tab)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 顶部：查询按钮
+        top_frame = ttk.Frame(main_frame)
+        top_frame.pack(fill=tk.X, padx=10, pady=10)
+        ttk.Button(top_frame, text="查询设备信息", command=self.update_device_info, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        
+        # 左侧：设备基本信息
+        left_frame = ttk.Frame(main_frame)
+        left_frame.pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=10)
+        
+        # 设备信息
+        info_frame = ttk.LabelFrame(left_frame, text="设备信息")
+        info_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        info_grid = ttk.Frame(info_frame)
+        info_grid.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        ttk.Label(info_grid, text="设备型号:", width=15, anchor=tk.E).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(info_grid, text="NestWorks CNC V1").grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(info_grid, text="连接方式:", width=15, anchor=tk.E).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(info_grid, text="LAN / WiFi / USB").grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(info_grid, text="累计工作时长:", width=15, anchor=tk.E).grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
+        self.work_hours_var = tk.StringVar(value="-")
+        ttk.Label(info_grid, textvariable=self.work_hours_var).grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(info_grid, text="当前固件版本:", width=15, anchor=tk.E).grid(row=3, column=0, padx=5, pady=5, sticky=tk.W)
+        self.firmware_version_var = tk.StringVar(value="-")
+        ttk.Label(info_grid, textvariable=self.firmware_version_var).grid(row=3, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(info_grid, text="最新固件版本:", width=15, anchor=tk.E).grid(row=4, column=0, padx=5, pady=5, sticky=tk.W)
+        self.latest_firmware_var = tk.StringVar(value="-")
+        ttk.Label(info_grid, textvariable=self.latest_firmware_var).grid(row=4, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        # 右侧：状态参数和机床参数
+        right_frame = ttk.Frame(main_frame)
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 状态参数
+        status_frame = ttk.LabelFrame(right_frame, text="状态参数")
+        status_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 主轴核心状态
+        spindle_frame = ttk.Frame(status_frame)
+        spindle_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Label(spindle_frame, text="主轴核心状态", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        
+        spindle_grid = ttk.Frame(spindle_frame)
+        spindle_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
+        
+        ttk.Label(spindle_grid, text="主轴状态:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.spindle_status_var = tk.StringVar(value="-")
+        ttk.Label(spindle_grid, textvariable=self.spindle_status_var, width=15, relief=tk.SUNKEN).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(spindle_grid, text="主轴转速:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        self.spindle_speed_var = tk.StringVar(value="-")
+        ttk.Label(spindle_grid, textvariable=self.spindle_speed_var, width=10, relief=tk.SUNKEN).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(spindle_grid, text="主轴温度:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        self.spindle_temp_var = tk.StringVar(value="0°C")
+        ttk.Label(spindle_grid, textvariable=self.spindle_temp_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(spindle_grid, text="实际进给与进给速度:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
+        self.feed_rate_var = tk.StringVar(value="-")
+        ttk.Label(spindle_grid, textvariable=self.feed_rate_var, width=15, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
+        
+        # 运动与位置坐标
+        position_frame = ttk.Frame(status_frame)
+        position_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Label(position_frame, text="运动与位置坐标", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        
+        position_grid = ttk.Frame(position_frame)
+        position_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
+        
+        ttk.Label(position_grid, text="机械坐标:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.machine_coords_var = tk.StringVar(value="X:0.00 Y:0.00 Z:0.00 A:0.00")
+        ttk.Label(position_grid, textvariable=self.machine_coords_var, width=20, relief=tk.SUNKEN).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(position_grid, text="工件坐标:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        self.workpiece_coords_var = tk.StringVar(value="X:0.00 Y:0.00 Z:0.00 A:0.00")
+        ttk.Label(position_grid, textvariable=self.workpiece_coords_var, width=20, relief=tk.SUNKEN).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(position_grid, text="当前工作坐标系:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        self.work_coords_system_var = tk.StringVar(value="G54")
+        ttk.Label(position_grid, textvariable=self.work_coords_system_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(position_grid, text="进给速度:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
+        self.feed_speed_var = tk.StringVar(value="-")
+        ttk.Label(position_grid, textvariable=self.feed_speed_var, width=10, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
+        
+        # 加工任务时状态
+        task_frame = ttk.Frame(status_frame)
+        task_frame.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Label(task_frame, text="加工任务时状态", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        
+        task_grid = ttk.Frame(task_frame)
+        task_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
+        
+        ttk.Label(task_grid, text="机器状态:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.machine_status_var = tk.StringVar(value="-")
+        ttk.Label(task_grid, textvariable=self.machine_status_var, width=15, relief=tk.SUNKEN).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(task_grid, text="当前执行行数:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        self.current_line_var = tk.StringVar(value="-")
+        ttk.Label(task_grid, textvariable=self.current_line_var, width=10, relief=tk.SUNKEN).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(task_grid, text="当前刀号:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        self.current_tool_var = tk.StringVar(value="-")
+        ttk.Label(task_grid, textvariable=self.current_tool_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        ttk.Label(task_grid, text="最近正在执行Gcode:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
+        self.current_gcode_var = tk.StringVar(value="-")
+        ttk.Label(task_grid, textvariable=self.current_gcode_var, width=20, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
+        
+        # 机床参数
+        machine_frame = ttk.LabelFrame(right_frame, text="机床参数")
+        machine_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        machine_grid = ttk.Frame(machine_frame)
+        machine_grid.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 最大工作行程
+        ttk.Label(machine_grid, text="最大工作行程", font=("Arial", 10, "bold")).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
+        
+        ttk.Label(machine_grid, text="X轴: 234.84mm").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="Y轴: 217.00mm").grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="Z轴: 132.43mm").grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
+        
+        # 导出机床参数
+        ttk.Label(machine_grid, text="导出机床参数").grid(row=3, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(machine_grid, text="后处理文件").grid(row=3, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        # 刀具系统
+        ttk.Label(machine_grid, text="刀具系统", font=("Arial", 10, "bold")).grid(row=4, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
+        
+        ttk.Label(machine_grid, text="RFD自动换刀").grid(row=5, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="最大刀具容量: 5").grid(row=5, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="最大刀具直径: 6mm").grid(row=6, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="最大刀具长度: 60mm").grid(row=6, column=1, padx=5, pady=5, sticky=tk.W)
+        
+        # 控制元件
+        ttk.Label(machine_grid, text="控制元件", font=("Arial", 10, "bold")).grid(row=7, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
+        
+        ttk.Label(machine_grid, text="GYBL").grid(row=8, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="主轴最高转速: 18,000 RPM").grid(row=9, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(machine_grid, text="电机: 3轴步进").grid(row=9, column=1, padx=5, pady=5, sticky=tk.W)
+    
+    def update_device_info(self):
+        """更新设备信息"""
+        # 发送设备信息查询命令
+        command = "FE FE 04 01 01 3F E6 BD FA"
+        response = self.send_command(command)
+        
+        # 检查响应中是否包含error:9
+        if response:
+            # 将十六进制响应转换为字符串
+            try:
+                # 查找error:9的十六进制表示
+                if "6572726F723A39" in response:
+                    # 弹框提示急停解锁
+                    tk.messagebox.showwarning("急停警告", "设备处于急停状态，请解锁急停")
+            except Exception as e:
+                self.log(f"解析响应失败: {str(e)}")
+        
+        # 记录日志
+        self.log("设备信息已更新")
 
     def create_quick_debug_tab(self):
         """创建快速调试标签页"""
@@ -4502,8 +4689,12 @@ M30
                 self.real_time_sequence_var.set(f"{sequence:X}")
             else:
                 self.main_control_sequence_var.set(f"{sequence:X}")
+            
+            # 返回响应内容
+            return response.hex().upper() if response else None
         except Exception as e:
             self.log(f"发送外设指令失败: {str(e)} - {command}")
+            return None
 
     def on_close(self):
         """窗口关闭处理"""
