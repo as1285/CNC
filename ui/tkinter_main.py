@@ -3497,12 +3497,37 @@ class MainWindow:
         ttk.Checkbutton(option_frame, text="曲面拟合").pack(side=tk.LEFT, padx=10, pady=5)
         ttk.Checkbutton(option_frame, text="角度补偿").pack(side=tk.LEFT, padx=10, pady=5)
         
-        # GCODE文本框
-        gcode_text_frame = ttk.LabelFrame(gcode_frame, text="GCODE内容")
-        gcode_text_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        # GCODE内容和解释
+        gcode_content_frame = ttk.LabelFrame(gcode_frame, text="GCODE内容")
+        gcode_content_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        self.gcode_text = scrolledtext.ScrolledText(gcode_text_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
-        self.gcode_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        # 左右分割
+        gcode_split_frame = ttk.Frame(gcode_content_frame)
+        gcode_split_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # 左侧：GCODE代码
+        left_gcode_frame = ttk.Frame(gcode_split_frame)
+        left_gcode_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        left_gcode_frame.pack_propagate(False)
+        left_gcode_frame.config(width=300)
+        
+        self.gcode_text = scrolledtext.ScrolledText(left_gcode_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_text.pack(fill=tk.BOTH, expand=True)
+        
+        # 右侧：GCODE解释
+        right_explanation_frame = ttk.Frame(gcode_split_frame)
+        right_explanation_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        right_explanation_frame.pack_propagate(False)
+        right_explanation_frame.config(width=400)
+        
+        ttk.Label(right_explanation_frame, text="GCODE解释", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        
+        self.gcode_explanation_text = scrolledtext.ScrolledText(right_explanation_frame, height=18, font=("Arial", 10), wrap=tk.WORD)
+        self.gcode_explanation_text.pack(fill=tk.BOTH, expand=True)
+        
+        # 绑定GCODE文本框的事件，当内容变化时更新解释
+        self.gcode_text.bind('<<Modified>>', self.update_gcode_explanation)
+        self.gcode_text.bind('<ButtonRelease-1>', self.update_gcode_explanation)
         
         # 调试台子标签页
         debug_sub_tab = ttk.Frame(sub_notebook)
@@ -3545,7 +3570,8 @@ class MainWindow:
         progress_info_frame = ttk.Frame(progress_frame)
         progress_info_frame.pack(fill=tk.X, padx=10, pady=5)
         
-        ttk.Label(progress_info_frame, text="0%").pack(side=tk.LEFT, padx=5, pady=5)
+        self.progress_percent_var = tk.StringVar(value="0%")
+        ttk.Label(progress_info_frame, textvariable=self.progress_percent_var).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(progress_info_frame, text="预计时间: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
         ttk.Label(progress_info_frame, text="剩余: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
         
@@ -3555,7 +3581,9 @@ class MainWindow:
         
         ttk.Button(run_frame, text="运行程序", command=lambda: self.send_command("$BS"), style="Accent.TButton", width=15).pack(side=tk.LEFT, padx=10, pady=5)
         ttk.Button(run_frame, text="执行GCODE", command=self.execute_gcode, style="Accent.TButton", width=15).pack(side=tk.LEFT, padx=10, pady=5)
-        ttk.Button(run_frame, text="停止", command=lambda: self.send_command("$BE"), width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="加工中暂停", command=lambda: self.send_command("FE FE 04 00 01 21 22 72 FA"), width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="加工暂停后开始", command=lambda: self.send_command("FE FE 04 00 01 7E 89 68 FA"), width=15).pack(side=tk.LEFT, padx=10, pady=5)
+        ttk.Button(run_frame, text="gcode结束", command=lambda: self.send_command("$BE"), width=15).pack(side=tk.LEFT, padx=10, pady=5)
         
         # 状态信息
         status_frame = ttk.Frame(right_frame)
@@ -4502,20 +4530,39 @@ class MainWindow:
     def generate_simple_gcode(self):
         """生成简单GCODE"""
         try:
-            # 生成一个简单的矩形切割GCODE
+            # 生成不包含换刀和绝对位置数据的简单GCODE，使用相对坐标
             gcode = """
 G21
-G54 G90
-M06 T1
+G91
 M03 S1000
 M09
-G0 G54 G90 X0 Y0
 G0 Z2
 G1 Z-3 F100
-G1 X10 Y0 F400
-G1 X10 Y10
-G1 X0 Y10
-G1 X0 Y0
+
+# X轴来回移动
+G1 X10 F400
+G1 X-10
+G1 X10
+G1 X-10
+
+# Y轴来回移动
+G1 Y10
+G1 Y-10
+G1 Y10
+G1 Y-10
+
+# Z轴来回移动
+G1 Z2
+G1 Z-2
+G1 Z2
+G1 Z-2
+
+# XYZ组合移动
+G1 X5 Y5 Z1
+G1 X-5 Y-5 Z-1
+G1 X5 Y-5 Z1
+G1 X-5 Y5 Z-1
+
 G0 Z10
 M05
 M30
@@ -4534,30 +4581,112 @@ M30
             # 按行分割GCODE指令
             gcode_lines = gcode_content.strip().split('\n')
             
-            if not gcode_lines:
+            # 过滤掉注释和空白行
+            valid_lines = [line.strip() for line in gcode_lines if line.strip() and not line.strip().startswith(';')]
+            
+            if not valid_lines:
                 self.log("GCODE列表为空，无法执行")
                 return
             
-            self.log(f"开始执行GCODE，共{len(gcode_lines)}行指令")
+            total_lines = len(valid_lines)
+            self.log(f"开始执行GCODE，共{total_lines}行有效指令")
+            
+            # 重置进度条
+            self.progress_var.set(0)
             
             # 逐行执行GCODE指令
+            for i, line in enumerate(valid_lines, 1):
+                # 发送GCODE指令
+                self.send_command(line)
+                self.log(f"执行第{i}行: {line}")
+                
+                # 更新进度条和进度百分比
+                progress = (i / total_lines) * 100
+                self.progress_var.set(progress)
+                self.progress_percent_var.set(f"{int(progress)}%")
+                
+                # 可以添加适当的延迟，确保指令执行完成
+                import time
+                time.sleep(0.2)
+            
+            # 完成后设置进度为100%
+            self.progress_var.set(100)
+            self.progress_percent_var.set("100%")
+            self.log("GCODE执行完成")
+        except Exception as e:
+            self.log(f"执行GCODE失败: {str(e)}")
+    
+    def update_gcode_explanation(self, event=None):
+        """更新GCODE解释"""
+        try:
+            # 从GCODE编辑器中获取内容
+            gcode_content = self.gcode_text.get(1.0, tk.END)
+            # 按行分割GCODE指令
+            gcode_lines = gcode_content.strip().split('\n')
+            
+            # 定义GCODE指令解释字典
+            gcode_explanations = {
+                'G21': '设置单位为毫米',
+                'G54': '使用工件坐标系1',
+                'G90': '使用绝对坐标',
+                'M06': '换刀',
+                'T1': '选择刀具1',
+                'M03': '主轴正转',
+                'S1000': '主轴转速设置为1000rpm',
+                'M09': '冷却液关闭',
+                'G0': '快速移动',
+                'G1': '线性进给',
+                'F100': '进给速度设置为100mm/min',
+                'F400': '进给速度设置为400mm/min',
+                'M05': '主轴停止',
+                'M30': '程序结束并复位'
+            }
+            
+            # 生成解释
+            explanation = []
             for i, line in enumerate(gcode_lines, 1):
                 # 去除注释和空白
                 line = line.strip()
                 if not line or line.startswith(';'):
                     continue
                 
-                # 发送GCODE指令
-                self.send_command(line)
-                self.log(f"执行第{i}行: {line}")
+                # 解析行中的指令
+                commands = line.split()
+                line_explanation = f"第{i}行: {line}\n"
                 
-                # 可以添加适当的延迟，确保指令执行完成
-                import time
-                time.sleep(0.1)
+                for cmd in commands:
+                    if cmd in gcode_explanations:
+                        line_explanation += f"  - {cmd}: {gcode_explanations[cmd]}\n"
+                    else:
+                        # 尝试解析坐标指令
+                        if cmd.startswith('X'):
+                            line_explanation += f"  - X坐标: {cmd[1:]}\n"
+                        elif cmd.startswith('Y'):
+                            line_explanation += f"  - Y坐标: {cmd[1:]}\n"
+                        elif cmd.startswith('Z'):
+                            line_explanation += f"  - Z坐标: {cmd[1:]}\n"
+                        elif cmd.startswith('A'):
+                            line_explanation += f"  - A轴: {cmd[1:]}\n"
+                        elif cmd.startswith('F'):
+                            line_explanation += f"  - 进给速度: {cmd[1:]}mm/min\n"
+                        elif cmd.startswith('S'):
+                            line_explanation += f"  - 主轴转速: {cmd[1:]}rpm\n"
+                        elif cmd.startswith('T'):
+                            line_explanation += f"  - 刀具号: {cmd[1:]}\n"
+                
+                explanation.append(line_explanation)
             
-            self.log("GCODE执行完成")
+            # 更新解释文本框
+            self.gcode_explanation_text.delete(1.0, tk.END)
+            if explanation:
+                self.gcode_explanation_text.insert(tk.END, '\n'.join(explanation))
+            else:
+                self.gcode_explanation_text.insert(tk.END, "请输入GCODE代码以查看解释")
+                
+            # 重置修改标志
+            self.gcode_text.edit_modified(False)
         except Exception as e:
-            self.log(f"执行GCODE失败: {str(e)}")
+            self.log(f"更新GCODE解释失败: {str(e)}")
     
     def send_command(self, command):
         """发送外设指令（与主控测试模块协议同步）"""
