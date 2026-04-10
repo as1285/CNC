@@ -683,7 +683,7 @@ class MainWindow:
         # 日志级别
         ttk.Label(search_frame, text="日志级别:").pack(side=tk.LEFT, padx=10, pady=5)
         self.log_level_var = tk.StringVar(value="全部")
-        log_level_combo = ttk.Combobox(search_frame, textvariable=self.log_level_var, values=["全部", "INFO", "ERROR", "WARNING", "DEBUG"], width=10)
+        log_level_combo = ttk.Combobox(search_frame, textvariable=self.log_level_var, values=["全部", "INFO", "ERROR", "WARNING", "DEBUG", "GCODE"], width=10)
         log_level_combo.pack(side=tk.LEFT, padx=5, pady=5)
         
         # 应用级别过滤按钮
@@ -707,6 +707,7 @@ class MainWindow:
         self.log_text.tag_config('ERROR', foreground='#ff0000')
         self.log_text.tag_config('WARNING', foreground='#ff8c00')
         self.log_text.tag_config('DEBUG', foreground='#0066cc')
+        self.log_text.tag_config('GCODE', foreground='#008000') # 绿色用于GCODE日志
         
         # 保存原始日志内容，格式为 [(log_message, level), ...]
         self.original_log_content = []
@@ -2111,7 +2112,7 @@ class MainWindow:
             frame += payload
             
             # 计算CRC
-            crc = self.calculate_crc(frame[2:])
+            crc = calculate_crc(frame[2:])
             frame += crc.to_bytes(2, byteorder='big')
             frame += b'\xFA'
             
@@ -2172,7 +2173,7 @@ class MainWindow:
                             frame += b'\x3F'
                             
                             # 计算CRC
-                            crc = self.calculate_crc(frame[2:])
+                            crc = calculate_crc(frame[2:])
                             frame += crc.to_bytes(2, byteorder='big')
                             frame += b'\xFA'
                             
@@ -3529,16 +3530,16 @@ class MainWindow:
         self.gcode_text.bind('<<Modified>>', self.update_gcode_explanation)
         self.gcode_text.bind('<ButtonRelease-1>', self.update_gcode_explanation)
         
-        # 调试台子标签页
-        debug_sub_tab = ttk.Frame(sub_notebook)
-        sub_notebook.add(debug_sub_tab, text="调试台")
+        # GCODE运行日志子标签页
+        gcode_run_log_sub_tab = ttk.Frame(sub_notebook)
+        sub_notebook.add(gcode_run_log_sub_tab, text="当前GCODE运行日志")
         
-        # 调试台内容
-        debug_frame = ttk.Frame(debug_sub_tab)
-        debug_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        # 日志内容
+        log_frame = ttk.Frame(gcode_run_log_sub_tab)
+        log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # 调试输入
-        input_frame = ttk.Frame(debug_frame)
+        input_frame = ttk.Frame(log_frame)
         input_frame.pack(fill=tk.X, padx=10, pady=10)
         
         self.debug_input_var = tk.StringVar()
@@ -3546,12 +3547,12 @@ class MainWindow:
         ttk.Button(input_frame, text="发送", command=lambda: self.send_command(self.debug_input_var.get())).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(input_frame, text="清除", command=lambda: self.debug_input_var.set("")).pack(side=tk.LEFT, padx=5, pady=5)
         
-        # 调试输出
-        output_frame = ttk.LabelFrame(debug_frame, text="调试输出")
+        # 日志输出
+        output_frame = ttk.LabelFrame(log_frame, text="日志输出")
         output_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        self.debug_output_text = scrolledtext.ScrolledText(output_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
-        self.debug_output_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.gcode_run_log_text = scrolledtext.ScrolledText(output_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_run_log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # 右侧：加工部分
         right_frame = ttk.Frame(main_frame)
@@ -3574,6 +3575,10 @@ class MainWindow:
         ttk.Label(progress_info_frame, textvariable=self.progress_percent_var).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(progress_info_frame, text="预计时间: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
         ttk.Label(progress_info_frame, text="剩余: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
+        
+        # 当前执行的GCODE
+        self.gcode_execution_text = scrolledtext.ScrolledText(progress_frame, height=10, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_execution_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 运行和停止按钮
         run_frame = ttk.Frame(right_frame)
@@ -4523,9 +4528,9 @@ class MainWindow:
                     gcode_content = f.read()
                 self.gcode_text.delete(1.0, tk.END)
                 self.gcode_text.insert(tk.END, gcode_content)
-                self.log(f"导入GCODE文件成功: {file_path}")
+                self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
         except Exception as e:
-            self.log(f"导入GCODE文件失败: {str(e)}")
+            self.log(f"导入GCODE文件失败: {str(e)}", level="ERROR")
     
     def generate_simple_gcode(self):
         """生成简单GCODE"""
@@ -4569,12 +4574,16 @@ M30
             """
             self.gcode_text.delete(1.0, tk.END)
             self.gcode_text.insert(tk.END, gcode)
-            self.log("生成简单GCODE成功")
+            self.log("生成简单GCODE成功", level="GCODE")
         except Exception as e:
-            self.log(f"生成简单GCODE失败: {str(e)}")
+            self.log(f"生成简单GCODE失败: {str(e)}", level="ERROR")
     
     def execute_gcode(self):
-        """执行GCODE列表里面的指令"""
+        """在独立线程中执行GCODE列表里面的指令"""
+        threading.Thread(target=self._execute_gcode_worker, daemon=True).start()
+
+    def _execute_gcode_worker(self):
+        """GCODE执行的工作线程"""
         try:
             # 从GCODE编辑器中获取内容
             gcode_content = self.gcode_text.get(1.0, tk.END)
@@ -4589,32 +4598,64 @@ M30
                 return
             
             total_lines = len(valid_lines)
-            self.log(f"开始执行GCODE，共{total_lines}行有效指令")
+            self.log(f"开始执行GCODE，共{total_lines}行有效指令", level="GCODE")
             
-            # 重置进度条
+            # 重置进度条和执行文本
             self.progress_var.set(0)
+            self.progress_percent_var.set("0%")
+            self.gcode_execution_text.delete(1.0, tk.END)
+            self.gcode_execution_text.insert(tk.END, f"开始执行，总计 {total_lines} 行\n")
+            
+            # 同时在GCODE运行日志中显示
+            self.gcode_run_log_text.delete(1.0, tk.END)
+            self.gcode_run_log_text.insert(tk.END, f"开始执行GCODE，共 {total_lines} 行有效指令\n")
             
             # 逐行执行GCODE指令
             for i, line in enumerate(valid_lines, 1):
                 # 发送GCODE指令
-                self.send_command(line)
-                self.log(f"执行第{i}行: {line}")
+                self.send_command(line, log_level="GCODE")
+                
+                # 更新UI：日志、执行文本、进度条
+                self.log(f"GCODE进度: [{i}/{total_lines}] 执行指令: {line}", level="GCODE")
+                
+                # 在执行文本框中显示当前指令
+                self.gcode_execution_text.insert(tk.END, f"[{i}/{total_lines}] {line}\n")
+                self.gcode_execution_text.see(tk.END)
+                
+                # 在GCODE运行日志中显示
+                self.gcode_run_log_text.insert(tk.END, f"[{i}/{total_lines}] {line}\n")
+                self.gcode_run_log_text.see(tk.END)
                 
                 # 更新进度条和进度百分比
                 progress = (i / total_lines) * 100
                 self.progress_var.set(progress)
                 self.progress_percent_var.set(f"{int(progress)}%")
                 
+                # 强制更新UI（虽然在子线程，但tkinter的set/insert在某些平台上会有延迟或刷新不及时）
+                self.root.update_idletasks()
+                
                 # 可以添加适当的延迟，确保指令执行完成
-                import time
                 time.sleep(0.2)
             
             # 完成后设置进度为100%
             self.progress_var.set(100)
             self.progress_percent_var.set("100%")
-            self.log("GCODE执行完成")
+            self.gcode_execution_text.insert(tk.END, "GCODE执行完成\n")
+            self.gcode_execution_text.see(tk.END)
+            
+            # 在GCODE运行日志中显示
+            self.gcode_run_log_text.insert(tk.END, "GCODE执行完成\n")
+            self.gcode_run_log_text.see(tk.END)
+            self.log("GCODE执行完成", level="GCODE")
         except Exception as e:
-            self.log(f"执行GCODE失败: {str(e)}")
+            error_msg = f"执行GCODE失败: {str(e)}"
+            self.log(error_msg, level="ERROR")
+            self.gcode_execution_text.insert(tk.END, f"错误: {error_msg}\n")
+            self.gcode_execution_text.see(tk.END)
+            
+            # 在GCODE运行日志中显示
+            self.gcode_run_log_text.insert(tk.END, f"错误: {error_msg}\n")
+            self.gcode_run_log_text.see(tk.END)
     
     def update_gcode_explanation(self, event=None):
         """更新GCODE解释"""
@@ -4688,7 +4729,7 @@ M30
         except Exception as e:
             self.log(f"更新GCODE解释失败: {str(e)}")
     
-    def send_command(self, command):
+    def send_command(self, command, log_level="INFO"):
         """发送外设指令（与主控测试模块协议同步）"""
         try:
             # 构建协议帧
@@ -4731,12 +4772,12 @@ M30
             
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
-                self.log(f"发送指令失败: 串口未连接 - {command}")
+                self.log(f"发送指令失败: 串口未连接 - {command}", level="ERROR")
                 return
             
             # 记录日志
             hex_frame = ' '.join(f'{b:02X}' for b in frame)
-            self.log(f"发送外设指令: {command} -> {hex_frame}")
+            self.log(f"发送外设指令: {command} -> {hex_frame}", level=log_level)
             
             # 直接使用串口write方法发送数据
             self.serial_comm.serial_port.write(frame)
