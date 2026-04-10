@@ -2,6 +2,8 @@ import tkinter as tk
 from tkinter import ttk
 import tkinter.scrolledtext as scrolledtext
 
+from ui.ui_style import FONT_MONO, PAD_PAGE
+
 class PeripheralTestModule:
     def __init__(self, parent, notebook, send_command, log):
         self.parent = parent
@@ -18,7 +20,7 @@ class PeripheralTestModule:
         
         # 创建左右布局
         content_frame = ttk.Frame(peripheral_tab)
-        content_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        content_frame.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
         
         # 左侧：测试配置
         left_frame = ttk.Frame(content_frame)
@@ -32,7 +34,7 @@ class PeripheralTestModule:
         right_frame = ttk.LabelFrame(content_frame, text="测试结果", width=400)
         right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5)
         
-        self.result_text = scrolledtext.ScrolledText(right_frame, height=30, font=('Consolas', 10))
+        self.result_text = scrolledtext.ScrolledText(right_frame, height=30, font=FONT_MONO)
         self.result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 刀库测试

@@ -6,6 +6,56 @@ from config.config import SERIAL_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
+
+def _hex_spaced(raw: bytes) -> str:
+    return " ".join(f"{b:02X}" for b in raw)
+
+
+def parse_fe_fe_payload_strings(raw: bytes) -> str:
+    """从串口原始字节中提取 FE FE 协议帧内的可打印载荷；多帧以 | 连接。"""
+    response_str = ""
+    index = 0
+    while index < len(raw):
+        if index + 1 < len(raw) and raw[index] == 0xFE and raw[index + 1] == 0xFE:
+            if index + 8 <= len(raw):
+                payload_length = raw[index + 4]
+                if index + 5 + payload_length + 3 <= len(raw):
+                    payload = raw[index + 5 : index + 5 + payload_length]
+                    try:
+                        payload_str = payload.decode("utf-8", errors="ignore")
+                        payload_str = "".join(
+                            c for c in payload_str if 32 <= ord(c) <= 126 or c in "\r\n\t"
+                        )
+                        if payload_str:
+                            if response_str:
+                                response_str += " | "
+                            response_str += payload_str
+                    except Exception:
+                        hex_str = " ".join(f"{b:02X}" for b in payload)
+                        if response_str:
+                            response_str += " | "
+                        response_str += hex_str
+                    index += 5 + payload_length + 3
+                    continue
+                index += 2
+            else:
+                index += 2
+        else:
+            index += 1
+    return response_str
+
+
+def format_serial_chunk_with_parse(label: str, raw: bytes) -> str:
+    """日志一行：十六进制 + 自动协议载荷解析（若有）。"""
+    if not raw:
+        return f"{label}: (空)"
+    parsed = parse_fe_fe_payload_strings(raw)
+    hx = _hex_spaced(raw)
+    if parsed:
+        return f"{label}: {hx}  |  解析: {parsed}"
+    return f"{label}: {hx}"
+
+
 class OTAUpgrade:
     def __init__(self, serial_comm):
         self.serial_comm = serial_comm
@@ -71,51 +121,8 @@ class OTAUpgrade:
             success, response_info = self.serial_comm.send_command(bytes(frame))
             if success:
                 response = response_info.get('raw', b'')
-                # 转换响应为十六进制字符串，用于日志显示
-                response_hex = ' '.join(f'{b:02X}' for b in response)
-                self._log(f"接收数据: {response_hex}")
-                
-                # 解析响应
-                response_str = ""
-                # 只解析载荷数据，支持多个帧
-                index = 0
-                while index < len(response):
-                    # 寻找帧头
-                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
-                        # 检查最小帧长度
-                        if index + 8 <= len(response):
-                            # 提取载荷长度
-                            payload_length = response[index + 4]
-                            # 检查响应长度是否足够
-                            if index + 5 + payload_length + 3 <= len(response):  # 帧头(2) + 消息类型(1) + 序列号(1) + 载荷长度(1) + 载荷(n) + CRC(2) + 帧尾(1)
-                                # 提取载荷部分
-                                payload = response[index + 5:index + 5 + payload_length]
-                                # 解析载荷为字符串
-                                try:
-                                    payload_str = payload.decode('utf-8', errors='ignore')
-                                    # 过滤掉非可打印字符
-                                    payload_str = ''.join(c for c in payload_str if 32 <= ord(c) <= 126 or c in '\r\n\t')
-                                    if payload_str:
-                                        if response_str:
-                                            response_str += " | "
-                                        response_str += payload_str
-                                except:
-                                    # 如果解码失败，显示十六进制
-                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                    if response_str:
-                                        response_str += " | "
-                                    response_str += hex_str
-                                # 移动到下一个帧
-                                index += 5 + payload_length + 3
-                            else:
-                                # 帧长度不足，跳过
-                                index += 2
-                        else:
-                            # 帧长度不足，跳过
-                            index += 2
-                    else:
-                        # 不是帧头，跳过
-                        index += 1
+                self._log(format_serial_chunk_with_parse("接收数据", response))
+                response_str = parse_fe_fe_payload_strings(response)
                 
                 # 检查响应中的序列号是否与发送的序列号匹配
                 if 'sequence' in response_info:
@@ -201,51 +208,8 @@ class OTAUpgrade:
             success, response_info = self.serial_comm.send_command(bytes(frame))
             if success:
                 response = response_info.get('raw', b'')
-                # 转换响应为十六进制字符串，用于日志显示
-                response_hex = ' '.join(f'{b:02X}' for b in response)
-                self._log(f"接收数据: {response_hex}")
-                
-                # 解析响应
-                response_str = ""
-                # 只解析载荷数据，支持多个帧
-                index = 0
-                while index < len(response):
-                    # 寻找帧头
-                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
-                        # 检查最小帧长度
-                        if index + 8 <= len(response):
-                            # 提取载荷长度
-                            payload_length = response[index + 4]
-                            # 检查响应长度是否足够
-                            if index + 5 + payload_length + 3 <= len(response):  # 帧头(2) + 消息类型(1) + 序列号(1) + 载荷长度(1) + 载荷(n) + CRC(2) + 帧尾(1)
-                                # 提取载荷部分
-                                payload = response[index + 5:index + 5 + payload_length]
-                                # 解析载荷为字符串
-                                try:
-                                    payload_str = payload.decode('utf-8', errors='ignore')
-                                    # 过滤掉非可打印字符
-                                    payload_str = ''.join(c for c in payload_str if 32 <= ord(c) <= 126 or c in '\r\n\t')
-                                    if payload_str:
-                                        if response_str:
-                                            response_str += " | "
-                                        response_str += payload_str
-                                except:
-                                    # 如果解码失败，显示十六进制
-                                    hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                    if response_str:
-                                        response_str += " | "
-                                    response_str += hex_str
-                                # 移动到下一个帧
-                                index += 5 + payload_length + 3
-                            else:
-                                # 帧长度不足，跳过
-                                index += 2
-                        else:
-                            # 帧长度不足，跳过
-                            index += 2
-                    else:
-                        # 不是帧头，跳过
-                        index += 1
+                self._log(format_serial_chunk_with_parse("接收数据", response))
+                response_str = parse_fe_fe_payload_strings(response)
                 
                 # 检查响应中的序列号是否与发送的序列号匹配
                 if 'sequence' in response_info:
@@ -369,7 +333,7 @@ class OTAUpgrade:
                     data = getc(1024, 1)  # 读取更多数据
                     if data:
                         buffer += data
-                        self._log(f"收到数据: {data.hex()}")
+                        self._log(format_serial_chunk_with_parse("收到数据", data))
                         
                         # 检查是否需要解锁
                         response_str = buffer.decode('utf-8', errors='ignore')
@@ -393,7 +357,11 @@ class OTAUpgrade:
                     time.sleep(0.1)
                 else:
                     self.transfer_in_progress = False
-                    return False, f"超时，未收到设备的C，收到的内容: {buffer.hex()}"
+                    buf_parsed = parse_fe_fe_payload_strings(buffer)
+                    suffix = f"  |  解析: {buf_parsed}" if buf_parsed else ""
+                    return False, (
+                        f"超时，未收到设备的C，收到的内容: {_hex_spaced(buffer)}{suffix}"
+                    )
                 
                 # 发送文件
                 file_size = os.path.getsize(file_path)
@@ -405,20 +373,24 @@ class OTAUpgrade:
                 transfer_completed = False
                 
                 # 使用ymodem库发送文件，添加超时处理
-                def progress_callback(progress, filename, bytes_sent, bytes_total):
+                # ymodem.Socket.ModemSocket.send 回调签名为:
+                #   callback(task_index, task.name, task.total, task.sent)
+                # 第1个是文件序号(非百分比)，第3个为总字节数，第4个为已发送字节数 —— 勿与参数名 bytes_sent/total 顺序混淆
+                def progress_callback(task_index, filename, bytes_total, bytes_sent):
                     nonlocal transfer_completed
                     
-                    # 记录原始参数值，便于调试
-                    self._log(f"进度回调参数: progress={progress}, filename={filename}, bytes_sent={bytes_sent}, bytes_total={bytes_total}")
+                    self._log(
+                        f"进度回调: 文件序号={task_index}, name={filename}, "
+                        f"bytes_sent={bytes_sent}, bytes_total={bytes_total}"
+                    )
                     
                     # 如果已经完成传输，不再更新进度
                     if transfer_completed:
                         return
                     
-                    # 正确计算进度: progress = bytes_sent / bytes_total * 100%
+                    # 进度 = bytes_sent / bytes_total * 100%
                     if bytes_total > 0:
                         percent = int((bytes_sent / bytes_total) * 100)
-                        # 确保百分比在0-100之间
                         percent = min(100, max(0, percent))
                     else:
                         percent = 0
@@ -464,21 +436,8 @@ class OTAUpgrade:
                     return False, "Ymodem传输失败"
                 
                 self._log("文件传输成功")
-                
-                # 等待1秒
-                self._log("等待1秒，准备退出Bootloader模式")
-                time.sleep(1)
-                
-                # 退出Bootloader模式
-                self._log("退出Bootloader模式")
-                exit_success, exit_response = self.exit_bootloader()
-                if exit_success:
-                    self._log("成功退出Bootloader模式")
-                else:
-                    self._log(f"退出Bootloader模式失败: {exit_response}")
-                
-                # 等待2秒，确保设备完全退出Bootloader模式
-                self._log("等待2秒，确保设备完全退出Bootloader模式")
+                # 不自动发送 0xEE 退出 Bootloader；需要时请手动在界面点击「0xEE 退出Bootloader」
+                self._log("等待2秒后发送版本号查询指令")
                 time.sleep(2)
                 
                 # 发送版本号查询指令
@@ -510,16 +469,19 @@ class OTAUpgrade:
                 success, response_info = self.serial_comm.send_command(bytes(frame))
                 if success:
                     response = response_info.get('raw', b'')
-                    # 转换响应为十六进制字符串，用于日志显示
-                    response_hex = ' '.join(f'{b:02X}' for b in response)
-                    self._log(f"接收数据: {response_hex}")
-                    
-                    # 解析响应
-                    response_str = response.decode('utf-8', errors='ignore')
-                    self._log(f"解析版本号响应: {response_str}")
+                    self._log(format_serial_chunk_with_parse("接收数据", response))
+                    response_str = parse_fe_fe_payload_strings(response)
+                    plain = response.decode("utf-8", errors="ignore")
+                    self._log(f"解析版本号响应: {plain}")
+                    for_version_check = (
+                        response_str + plain if response_str else plain
+                    )
                     
                     # 检查是否包含版本号信息
-                    if "main-version:" in response_str or "magazine_tool-version:" in response_str:
+                    if (
+                        "main-version:" in for_version_check
+                        or "magazine_tool-version:" in for_version_check
+                    ):
                         self._log("检测到版本号信息，升级成功")
                         self.set_mode("APP")
                         return True, "升级成功"
@@ -534,11 +496,12 @@ class OTAUpgrade:
                 while time.time() - start_time < 60:  # 60秒超时
                     data = getc(1024, 1)
                     if data:
-                        # 转换为十六进制字符串，用于日志显示
-                        data_hex = ' '.join(f'{b:02X}' for b in data)
-                        self._log(f"接收升级结果数据: {data_hex}")
+                        self._log(format_serial_chunk_with_parse("接收升级结果数据", data))
                         
                         response_str += data.decode('utf-8', errors='ignore')
+                        pc = parse_fe_fe_payload_strings(data)
+                        if pc:
+                            response_str += pc
                         self._log(f"解析升级结果: {response_str}")
                         
                         # 检查是否是升级结果消息

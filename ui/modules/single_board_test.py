@@ -8,6 +8,8 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import ttk, scrolledtext, messagebox
 
+from ui.ui_style import FONT_MONO, FONT_UI_SMALL
+
 from core.single_board_protocol import (
     FRAME_HEADER,
     POLL_CRC_SEGMENT_LEN,
@@ -99,7 +101,7 @@ class SingleBoardTestModule:
         self.sb_segment_text = scrolledtext.ScrolledText(
             seg_f,
             height=3,
-            font=("Consolas", 10),
+            font=FONT_MONO,
             wrap=tk.WORD,
             state=tk.NORMAL,
         )
@@ -133,7 +135,7 @@ class SingleBoardTestModule:
         out_f = ttk.LabelFrame(tab, text="收发结果")
         out_f.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
         self.result_text = scrolledtext.ScrolledText(
-            out_f, height=12, font=("Consolas", 10), wrap=tk.WORD
+            out_f, height=12, font=FONT_MONO, wrap=tk.WORD
         )
         self.result_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
@@ -256,7 +258,7 @@ class SingleBoardTestModule:
         ttk.Label(
             inner2,
             text="取值：0不亮 · 1绿 · 2红 · 3蓝 · 4白",
-            font=("TkDefaultFont", 8),
+            font=FONT_UI_SMALL,
         ).pack(anchor=tk.W, pady=(0, 4))
         for i in range(1, 6):
             self._spin_col(inner2, f"light{i}", f"灯{i}", 0, 4, 0, label_w=6)

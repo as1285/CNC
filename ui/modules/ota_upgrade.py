@@ -1,9 +1,12 @@
+import json
+import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading
 import time
 from core.ota_upgrade import OTAUpgrade
 from core.database import DatabaseManager
+from ui.ui_style import FONT_HEADING, FONT_MONO, PAD_PAGE
 
 class OTAUpgradeModule:
     def __init__(self, parent, notebook, serial_comm, log_callback):
@@ -43,20 +46,115 @@ class OTAUpgradeModule:
                 root.after(0, lambda m=log_message: self._append_ota_log_text(m))
             else:
                 self._append_ota_log_text(log_message)
+
+    def _ota_prefs_path(self):
+        return os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "config", "ota_ui_prefs.json")
+        )
+
+    def _load_ota_ui_prefs(self):
+        try:
+            with open(self._ota_prefs_path(), "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _save_ota_ui_prefs(self, data):
+        try:
+            os.makedirs(os.path.dirname(self._ota_prefs_path()), exist_ok=True)
+            with open(self._ota_prefs_path(), "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def _apply_ota_log_font(self, *args):
+        try:
+            sz = int(self.ota_log_font_size.get())
+            sz = max(8, min(20, sz))
+            if hasattr(self, "log_text") and self.log_text.winfo_exists():
+                self.log_text.configure(font=(FONT_MONO[0], sz))
+            merged = self._load_ota_ui_prefs()
+            merged["log_font_size"] = sz
+            self._save_ota_ui_prefs(merged)
+        except (tk.TclError, ValueError):
+            pass
+
+    def _restore_ota_sash(self, pos):
+        try:
+            self.ota_paned.sashpos(0, int(pos))
+        except (tk.TclError, ValueError):
+            pass
+
+    def _on_ota_paned_release(self, event=None):
+        try:
+            merged = self._load_ota_ui_prefs()
+            merged["sash_pos"] = self.ota_paned.sashpos(0)
+            self._save_ota_ui_prefs(merged)
+        except Exception:
+            pass
     
     def create_ota_tab(self):
-        """创建OTA升级标签页"""
+        """创建OTA升级标签页（上区可滚动，下区日志；分隔条可调）"""
         ota_tab = ttk.Frame(self.notebook)
         self.notebook.add(ota_tab, text="OTA升级")
-        
-        # 主框架
-        main_frame = ttk.Frame(ota_tab)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
 
-        
+        prefs = self._load_ota_ui_prefs()
+        fs = int(prefs.get("log_font_size", 9))
+        fs = max(8, min(20, fs))
+        self.ota_log_font_size = tk.IntVar(value=fs)
+
+        self.ota_paned = ttk.PanedWindow(ota_tab, orient=tk.VERTICAL)
+        self.ota_paned.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
+
+        # ---------- 上：可滚动内容 ----------
+        upper_wrap = ttk.Frame(self.ota_paned)
+        canvas = tk.Canvas(upper_wrap, highlightthickness=0)
+        vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
+
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        def _inner_canvas_width(event):
+            canvas.itemconfigure(canvas_win, width=max(event.width, 1))
+
+        canvas.bind("<Configure>", _inner_canvas_width)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
+
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        font_bar = ttk.Frame(inner)
+        font_bar.pack(fill=tk.X, padx=8, pady=(2, 6))
+        ttk.Label(font_bar, text="日志字体:").pack(side=tk.LEFT, padx=(0, 4))
+        self._ota_font_spin = tk.Spinbox(
+            font_bar,
+            from_=8,
+            to=20,
+            width=4,
+            textvariable=self.ota_log_font_size,
+        )
+        self._ota_font_spin.pack(side=tk.LEFT, padx=4)
+        ttk.Label(
+            font_bar,
+            text="拖动中间分隔条可调整控制区/日志区高度；上方区域可滚动。",
+        ).pack(side=tk.LEFT, padx=10)
+
+        self.ota_log_font_size.trace_add("write", lambda *a: self._apply_ota_log_font())
+
         # 2. 指令发送区
-        command_frame = ttk.LabelFrame(main_frame, text="指令控制")
+        command_frame = ttk.LabelFrame(inner, text="指令控制")
         command_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # APP模式指令
@@ -93,19 +191,21 @@ class OTAUpgradeModule:
 
         
         # 3. Ymodem升级区
-        ymodem_frame = ttk.LabelFrame(main_frame, text="Ymodem升级")
+        ymodem_frame = ttk.LabelFrame(inner, text="Ymodem升级")
         ymodem_frame.pack(fill=tk.X, padx=5, pady=5)
+        ymodem_frame.columnconfigure(1, weight=1)
+        ymodem_frame.columnconfigure(2, weight=1)
         
         # 选择bin文件
         ttk.Label(ymodem_frame, text="固件文件A:", width=10).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.bin_path_var = tk.StringVar()
-        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var, width=40).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var).grid(row=0, column=1, padx=5, pady=5, sticky=tk.EW)
         ttk.Button(ymodem_frame, text="浏览", command=self.select_bin_file).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 选择bin文件B
         ttk.Label(ymodem_frame, text="固件文件B:", width=10).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
         self.bin_path_var_b = tk.StringVar()
-        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var_b, width=40).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var_b).grid(row=1, column=1, padx=5, pady=5, sticky=tk.EW)
         ttk.Button(ymodem_frame, text="浏览", command=lambda: self.select_bin_file(bin_type="b")).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 开始传输按钮
@@ -115,18 +215,11 @@ class OTAUpgradeModule:
         # 传输进度条
         ttk.Label(ymodem_frame, text="传输进度:").grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
         self.progress_var = tk.DoubleVar()
-        self.progress_bar = ttk.Progressbar(ymodem_frame, variable=self.progress_var, maximum=100, length=300)
-        self.progress_bar.grid(row=2, column=2, padx=5, pady=5, sticky=tk.W)
+        self.progress_bar = ttk.Progressbar(ymodem_frame, variable=self.progress_var, maximum=100)
+        self.progress_bar.grid(row=2, column=2, padx=5, pady=5, sticky=tk.EW)
         
-        # 4. 日志显示区
-        log_frame = ttk.LabelFrame(main_frame, text="日志显示")
-        log_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        
-        self.log_text = tk.Text(log_frame, wrap=tk.WORD, height=10)
-        self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        
-        # 5. 自动化测试区
-        test_frame = ttk.LabelFrame(main_frame, text="自动化测试")
+        # 5. 自动化测试区（置于日志上方，避免被挤出可视区）
+        test_frame = ttk.LabelFrame(inner, text="自动化测试")
         test_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # 测试项选择
@@ -159,16 +252,35 @@ class OTAUpgradeModule:
         
         # 模式显示
         self.mode_var = tk.StringVar(value="当前模式: APP")
-        ttk.Label(main_frame, textvariable=self.mode_var).pack(anchor=tk.W, padx=5, pady=5)
+        ttk.Label(inner, textvariable=self.mode_var).pack(anchor=tk.W, padx=5, pady=5)
         
         # 统计信息显示
         self.stats_var = tk.StringVar(value="平均时间: --秒 | 成功次数: 0")
-        stats_label = ttk.Label(main_frame, textvariable=self.stats_var, font=('Arial', 10, 'bold'))
-        stats_label.pack(anchor=tk.E, padx=5, pady=5)
+        self.stats_label = ttk.Label(inner, textvariable=self.stats_var, font=FONT_HEADING)
+        self.stats_label.pack(anchor=tk.E, padx=5, pady=(0, 8))
+
+        # 4. 日志显示区（下方面板，与上区分隔条可调）
+        log_frame = ttk.LabelFrame(self.ota_paned, text="日志显示")
+        self.log_text = tk.Text(log_frame, wrap=tk.WORD, font=(FONT_MONO[0], fs))
+        self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        self.ota_paned.add(upper_wrap, weight=3)
+        self.ota_paned.add(log_frame, weight=2)
+        try:
+            self.ota_paned.paneconfigure(upper_wrap, minsize=180)
+            self.ota_paned.paneconfigure(log_frame, minsize=100)
+        except tk.TclError:
+            pass
+        self.ota_paned.bind("<ButtonRelease-1>", self._on_ota_paned_release)
+
+        spos = prefs.get("sash_pos")
+        if spos is not None:
+            self.parent.root.after(150, lambda p=spos: self._restore_ota_sash(p))
         
         # 初始化
         self.load_config()
         self.ota_upgrade.set_transfer_callback(self.update_progress)
+        self._apply_ota_log_font()
     
 
     

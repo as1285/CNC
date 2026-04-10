@@ -146,3 +146,5 @@ Thumbs.db
 execution_records.db
 profile.out
 test_*.py
+ota_test.db
+config/ota_ui_prefs.json

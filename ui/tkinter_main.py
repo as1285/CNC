@@ -15,6 +15,18 @@ from core.serial_communication import SerialCommunication
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
+from ui.ui_style import (
+    FONT_HEADING,
+    FONT_MONO,
+    FONT_MONO_HEADING,
+    FONT_MONO_SMALL,
+    FONT_STATUS,
+    FONT_UI,
+    PAD_PAGE,
+    PAD_SECTION,
+    configure_global_style,
+    configure_main_window_layout,
+)
 
 # Grbl 文本载荷 error:N 的中文说明（与 _parse_frame 帧详情共用）
 GRBL_ERROR_CODE_EXPLANATIONS = {
@@ -36,6 +48,79 @@ def _payload_is_printable_ascii(payload: bytes) -> bool:
     except UnicodeDecodeError:
         return False
     return bool(s) and all(32 <= ord(c) <= 126 or c in "\r\n\t" for c in s)
+
+
+def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
+    """校验快速调试单条指令的响应：各 FE FE 帧 CRC 通过；0x02 协议错误码为 0x00；0x03 失败；0x06 文本含 error: 时需为 error:0。"""
+    if not frame_data:
+        return False, "无响应数据"
+    index = 0
+    found_valid = False
+    while index < len(frame_data):
+        if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
+            if index + 8 > len(frame_data):
+                return False, "帧头后数据不足"
+            message_id = frame_data[index + 2]
+            payload_length = frame_data[index + 4]
+            expected_length = 8 + payload_length
+            if index + expected_length > len(frame_data):
+                return False, "帧长度不足"
+            frame = frame_data[index : index + expected_length]
+            payload = frame[5 : 5 + payload_length]
+            crc_received = (frame[5 + payload_length] << 8) | frame[5 + payload_length + 1]
+            frame_tail = frame[5 + payload_length + 2]
+            if frame_tail != 0xFA:
+                return False, f"帧尾错误 0x{frame_tail:02X}"
+            crc_calculated = calculate_crc(frame[0 : 5 + payload_length])
+            if crc_received != crc_calculated:
+                return False, "CRC校验失败"
+            found_valid = True
+            if message_id == 0x03:
+                ec = payload[0] if payload_length > 0 else 0xFF
+                return False, f"队列失败响应 错误码 0x{ec:02X}"
+            if message_id == 0x02 and payload_length > 0:
+                if payload[0] != 0x00:
+                    return False, f"错误码 0x{payload[0]:02X}"
+            if message_id == 0x06 and payload_length > 0 and _payload_is_printable_ascii(payload):
+                s = payload.decode("utf-8", errors="replace")
+                for line in s.replace("\r\n", "\n").split("\n"):
+                    line = line.strip()
+                    if line.lower().startswith("error:"):
+                        part = line.split(":", 1)[1].strip().split()
+                        if not part:
+                            return False, line
+                        try:
+                            num = int(part[0])
+                            if num != 0:
+                                return False, f"Grbl error:{num}"
+                        except ValueError:
+                            return False, line
+            index += expected_length
+        else:
+            index += 1
+    if not found_valid:
+        return False, "未解析到有效帧"
+    return True, ""
+
+
+# 快速调试「一键自检」核心指令（与各「开」/动作一致，去重后顺序）
+QUICK_DEBUG_SELFTEST_STEPS = [
+    ("空气净化 开", "M102"),
+    ("加工除屑（左）开", "M104"),
+    ("加工除屑（右）开", "M106"),
+    ("台面吹洁 开", "M105"),
+    ("摄像头磁铁/真空/RFID电磁 开", "M125"),
+    ("照明灯 开", "M138"),
+    ("喷笔电磁阀 开", "M7"),
+    ("RFID读写器 上翻", "M113"),
+    ("RFID读写器 下翻", "M114"),
+    ("刀库门 开", "M117"),
+    ("读取刀库全部信息", "M127"),
+    ("探针 上移", "M121"),
+    ("探针 下移", "M122"),
+    ("描边激光 开", "0xB4"),
+    ("冷却开02 / 水箱电磁阀（右）开", "M8"),
+]
 
 
 def enrich_grbl_error_lines(text: str) -> str:
@@ -82,8 +167,7 @@ class MainWindow:
         except:
             pass
         
-        # 设置窗口最小尺寸
-        self.root.minsize(800, 600)
+        configure_main_window_layout(self.root)
         
         # 主题相关
         self.current_theme = ui_config.get("theme", "light")
@@ -131,18 +215,32 @@ class MainWindow:
         
         # 创建顶部按钮框架
         top_frame = ttk.Frame(root)
-        top_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=5)
+        top_frame.pack(side=tk.TOP, fill=tk.X, padx=PAD_PAGE[0], pady=(PAD_PAGE[1], 6))
         
         # 在右上角添加急停和解锁按钮
         right_frame = ttk.Frame(top_frame)
         right_frame.pack(side=tk.RIGHT)
         
-        ttk.Button(right_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
-        ttk.Button(right_frame, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
+        # 创建按钮框架
+        button_frame = ttk.Frame(right_frame)
+        button_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
+        ttk.Button(button_frame, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
+        
+        # 创建状态标签框架
+        status_frame = ttk.Frame(right_frame)
+        status_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        self.estop_status_var = tk.StringVar(value="")
+        self.unlock_status_var = tk.StringVar(value="")
+        
+        ttk.Label(status_frame, textvariable=self.unlock_status_var, font=FONT_UI, foreground="green").pack(side=tk.RIGHT, padx=5)
+        ttk.Label(status_frame, textvariable=self.estop_status_var, font=FONT_UI, foreground="red").pack(side=tk.RIGHT, padx=5)
         
         # 创建标签页
         self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill=tk.BOTH, expand=True)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=(0, PAD_PAGE[1]))
         
         # 创建串口配置标签页
         self.create_serial_tab()
@@ -178,8 +276,15 @@ class MainWindow:
         # 创建状态栏
         self.status_var = tk.StringVar()
         self.status_var.set("未连接")
-        self.status_bar = tk.Label(self.root, textvariable=self.status_var, bd=1, relief=tk.SUNKEN, anchor=tk.W)
-        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.status_bar = tk.Label(
+            self.root,
+            textvariable=self.status_var,
+            bd=1,
+            relief=tk.SUNKEN,
+            anchor=tk.W,
+            font=FONT_STATUS,
+        )
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=2, pady=1)
         
         # 自动搜索并连接串口
         self.auto_connect_serial()
@@ -254,7 +359,7 @@ class MainWindow:
         ttk.Radiobutton(message_type_frame, text="实时消息", variable=self.main_control_message_type_var, value="实时消息").pack(side=tk.LEFT)
         
         ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=(0, 8), pady=4, sticky=tk.NW)
-        payload_text = tk.Text(config_frame, height=3, width=48, wrap=tk.WORD, font=("Consolas", 10))
+        payload_text = tk.Text(config_frame, height=3, width=48, wrap=tk.WORD, font=FONT_MONO)
         payload_text.grid(row=1, column=1, columnspan=3, padx=0, pady=4, sticky="nsew")
         payload_text.insert(tk.END, "$X")
         self.main_control_payload_text = payload_text
@@ -269,7 +374,7 @@ class MainWindow:
         
         ttk.Label(config_frame, text="输入指令:").grid(row=4, column=0, padx=(0, 8), pady=4, sticky=tk.W)
         self.main_control_input_var = tk.StringVar(value="FE FE 01 00 02 24 58 28 2F FA")
-        input_entry = ttk.Entry(config_frame, textvariable=self.main_control_input_var, font=("Consolas", 10))
+        input_entry = ttk.Entry(config_frame, textvariable=self.main_control_input_var, font=FONT_MONO)
         input_entry.grid(row=4, column=1, columnspan=2, padx=0, pady=4, sticky="ew")
         
         send_crc_inner = ttk.Frame(config_frame)
@@ -304,7 +409,7 @@ class MainWindow:
         result_frame.columnconfigure(0, weight=1)
         
         self.main_control_result_text = scrolledtext.ScrolledText(
-            result_frame, height=12, font=("Consolas", 10), wrap=tk.WORD
+            result_frame, height=12, font=FONT_MONO, wrap=tk.WORD
         )
         self.main_control_result_text.grid(row=0, column=0, sticky="nsew")
         
@@ -316,8 +421,8 @@ class MainWindow:
         tree = ttk.Treeview(tree_wrap, columns=columns, show="headings")
         
         style = ttk.Style()
-        style.configure("MainCtrlProtocol.Treeview", font=("Consolas", 9), rowheight=22)
-        style.configure("MainCtrlProtocol.Treeview.Heading", font=("Consolas", 9, "bold"))
+        style.configure("MainCtrlProtocol.Treeview", font=FONT_MONO_SMALL, rowheight=24)
+        style.configure("MainCtrlProtocol.Treeview.Heading", font=FONT_MONO_HEADING)
         tree.configure(style="MainCtrlProtocol.Treeview")
         
         tree.heading("command", text="发送指令")
@@ -512,7 +617,7 @@ class MainWindow:
         detail_frame = ttk.LabelFrame(scrollable_frame, text="用例详情")
         detail_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
-        self.case_detail_text = scrolledtext.ScrolledText(detail_frame, height=20, font=('Consolas', 10))
+        self.case_detail_text = scrolledtext.ScrolledText(detail_frame, height=20, font=FONT_MONO)
         self.case_detail_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 执行按钮
@@ -525,7 +630,7 @@ class MainWindow:
         result_frame = ttk.LabelFrame(scrollable_frame, text="测试结果")
         result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
-        self.test_case_result_text = scrolledtext.ScrolledText(result_frame, height=20, font=('Consolas', 10))
+        self.test_case_result_text = scrolledtext.ScrolledText(result_frame, height=20, font=FONT_MONO)
         self.test_case_result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
     
     def create_serial_tab(self):
@@ -698,7 +803,7 @@ class MainWindow:
         log_frame = ttk.LabelFrame(scrollable_frame, text="日志内容")
         log_frame.pack(padx=10, pady=10, fill=tk.X)
         
-        self.log_text = scrolledtext.ScrolledText(log_frame, font=('Consolas', 9), height=20)
+        self.log_text = scrolledtext.ScrolledText(log_frame, font=FONT_MONO_SMALL, height=20)
         self.log_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         self.log_text.config(state=tk.DISABLED)
         
@@ -1098,86 +1203,38 @@ class MainWindow:
 
     def setup_theme(self):
         """设置主题"""
-        # 创建样式
         self.style = ttk.Style()
-        
-        # 重置样式
-        self.style.theme_use('clam')
-        
-        # 获取主题颜色
-        bg = self.theme_config.get('bg', '#f0f0f0')
-        fg = self.theme_config.get('fg', '#000000')
-        button_bg = self.theme_config.get('button_bg', '#e0e0e0')
-        button_fg = self.theme_config.get('button_fg', '#000000')
-        frame_bg = self.theme_config.get('frame_bg', '#ffffff')
-        frame_fg = self.theme_config.get('frame_fg', '#000000')
-        text_bg = self.theme_config.get('text_bg', '#ffffff')
-        text_fg = self.theme_config.get('text_fg', '#000000')
-        accent = self.theme_config.get('accent', '#0066cc')
-        
-        # 设置根窗口颜色
-        self.root.configure(bg=bg)
-        
-        # 设置样式
-        self.style.configure('.',
-                           background=bg,
-                           foreground=fg,
-                           fieldbackground=text_bg,
-                           font=('Arial', 9))
-        
-        # 设置标签样式
-        self.style.configure('TLabel',
-                           background=bg,
-                           foreground=fg)
-        
-        # 设置按钮样式
-        self.style.configure('TButton',
-                           background=button_bg,
-                           foreground=button_fg,
-                           borderwidth=1,
-                           relief='raised')
-        
-        # 设置强调按钮样式
-        self.style.configure('Accent.TButton',
-                           background=accent,
-                           foreground='white',
-                           borderwidth=1,
-                           relief='raised')
-        
-        # 设置框架样式
-        self.style.configure('TLabelframe',
-                           background=bg,
-                           foreground=fg)
-        
-        self.style.configure('TLabelframe.Label',
-                           background=bg,
-                           foreground=fg)
-        
-        # 设置输入框样式
-        self.style.configure('TEntry',
-                           background=text_bg,
-                           foreground=text_fg,
-                           borderwidth=1,
-                           relief='sunken')
-        
-        # 设置组合框样式
-        self.style.configure('TCombobox',
-                           background=text_bg,
-                           foreground=text_fg,
-                           fieldbackground=text_bg)
-        
-        # 设置文本框样式
-        if hasattr(self, 'response_text'):
-            self.response_text.configure(bg=text_bg, fg=text_fg)
-        
+        self.style.theme_use("clam")
 
-        
-        if hasattr(self, 'log_text'):
+        bg = self.theme_config.get("bg", "#f0f0f0")
+        fg = self.theme_config.get("fg", "#000000")
+        button_bg = self.theme_config.get("button_bg", "#e0e0e0")
+        button_fg = self.theme_config.get("button_fg", "#000000")
+        text_bg = self.theme_config.get("text_bg", "#ffffff")
+        text_fg = self.theme_config.get("text_fg", "#000000")
+        accent = self.theme_config.get("accent", "#0066cc")
+
+        self.root.configure(bg=bg)
+
+        configure_global_style(
+            self.style,
+            bg=bg,
+            fg=fg,
+            text_bg=text_bg,
+            text_fg=text_fg,
+            button_bg=button_bg,
+            button_fg=button_fg,
+            accent=accent,
+        )
+
+        if hasattr(self, "response_text"):
+            self.response_text.configure(bg=text_bg, fg=text_fg)
+
+        if hasattr(self, "log_text"):
             self.log_text.configure(bg=text_bg, fg=text_fg)
-        
-        # 更新状态栏
-        if hasattr(self, 'status_bar'):
-            self.status_bar.configure(bg=bg, fg=fg)
+
+        if hasattr(self, "status_bar"):
+            self.status_bar.configure(bg=bg, fg=fg, font=FONT_STATUS)
     
     def switch_theme(self):
         """切换主题"""
@@ -1939,6 +1996,10 @@ class MainWindow:
                 messagebox.showerror("错误", "串口未连接")
                 return
 
+            # 清空状态标签
+            self.estop_status_var.set("")
+            self.unlock_status_var.set("")
+
             from utils.crc_utils import calculate_crc
 
             def build_estop_frame(seq_byte):
@@ -1982,6 +2043,8 @@ class MainWindow:
                 self.main_control_result_text.insert(tk.END, "\n")
                 self._parse_frame(response, "急停响应")
                 self.main_control_sequence_var.set(f"{seq:X}")
+                # 更新状态标签
+                self.estop_status_var.set("急停成功")
                 break
             else:
                 self.main_control_result_text.insert(tk.END, f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n")
@@ -2207,6 +2270,10 @@ class MainWindow:
                 messagebox.showerror("错误", "串口未连接")
                 return
             
+            # 清空状态标签
+            self.estop_status_var.set("")
+            self.unlock_status_var.set("")
+            
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
@@ -2237,6 +2304,8 @@ class MainWindow:
                 
                 # 记录日志
                 self.log(f"发送解锁指令成功")
+                # 更新状态标签
+                self.unlock_status_var.set("解锁成功")
             else:
                 # 显示失败结果
                 self.main_control_result_text.insert(tk.END, f"未收到响应\n")
@@ -2966,12 +3035,12 @@ class MainWindow:
                         })
                         
                         # 记录详细的解析结果到日志
-                        self.log(f"协议解析: 帧 {frame_count} - 消息类型: {message_type}, 序列号: {sequence}, 载荷长度: {payload_length} 字节")
-                        if error_code:
-                            self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
                         if payload_content:
                             self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
-                        self.log(f"协议解析: 帧 {frame_count} - CRC验证: {'通过' if crc_valid else '失败'}")
+                        if not crc_valid:
+                            self.log(f"协议解析: 帧 {frame_count} - CRC验证: 失败")
+                        if error_code and "一切正常" not in error_code:
+                            self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
                         
                         # 处理序列号错误：当收到消息序号错误（0x03）时，使用响应中的序列号作为正确的序列号
                         if message_id == 0x03 and payload_length > 0:
@@ -3512,7 +3581,7 @@ class MainWindow:
         left_gcode_frame.pack_propagate(False)
         left_gcode_frame.config(width=300)
         
-        self.gcode_text = scrolledtext.ScrolledText(left_gcode_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_text = scrolledtext.ScrolledText(left_gcode_frame, height=20, font=FONT_MONO, wrap=tk.WORD)
         self.gcode_text.pack(fill=tk.BOTH, expand=True)
         
         # 右侧：GCODE解释
@@ -3521,9 +3590,9 @@ class MainWindow:
         right_explanation_frame.pack_propagate(False)
         right_explanation_frame.config(width=400)
         
-        ttk.Label(right_explanation_frame, text="GCODE解释", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        ttk.Label(right_explanation_frame, text="GCODE解释", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
         
-        self.gcode_explanation_text = scrolledtext.ScrolledText(right_explanation_frame, height=18, font=("Arial", 10), wrap=tk.WORD)
+        self.gcode_explanation_text = scrolledtext.ScrolledText(right_explanation_frame, height=18, font=FONT_UI, wrap=tk.WORD)
         self.gcode_explanation_text.pack(fill=tk.BOTH, expand=True)
         
         # 绑定GCODE文本框的事件，当内容变化时更新解释
@@ -3551,7 +3620,7 @@ class MainWindow:
         output_frame = ttk.LabelFrame(log_frame, text="日志输出")
         output_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        self.gcode_run_log_text = scrolledtext.ScrolledText(output_frame, height=20, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_run_log_text = scrolledtext.ScrolledText(output_frame, height=20, font=FONT_MONO, wrap=tk.WORD)
         self.gcode_run_log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # 右侧：加工部分
@@ -3577,7 +3646,7 @@ class MainWindow:
         ttk.Label(progress_info_frame, text="剩余: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
         
         # 当前执行的GCODE
-        self.gcode_execution_text = scrolledtext.ScrolledText(progress_frame, height=10, font=("Consolas", 10), wrap=tk.WORD)
+        self.gcode_execution_text = scrolledtext.ScrolledText(progress_frame, height=10, font=FONT_MONO, wrap=tk.WORD)
         self.gcode_execution_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 运行和停止按钮
@@ -3656,7 +3725,7 @@ class MainWindow:
         spindle_frame = ttk.Frame(status_frame)
         spindle_frame.pack(fill=tk.X, padx=10, pady=10)
         
-        ttk.Label(spindle_frame, text="主轴核心状态", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        ttk.Label(spindle_frame, text="主轴核心状态", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
         
         spindle_grid = ttk.Frame(spindle_frame)
         spindle_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
@@ -3681,7 +3750,7 @@ class MainWindow:
         position_frame = ttk.Frame(status_frame)
         position_frame.pack(fill=tk.X, padx=10, pady=10)
         
-        ttk.Label(position_frame, text="运动与位置坐标", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        ttk.Label(position_frame, text="运动与位置坐标", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
         
         position_grid = ttk.Frame(position_frame)
         position_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
@@ -3706,7 +3775,7 @@ class MainWindow:
         task_frame = ttk.Frame(status_frame)
         task_frame.pack(fill=tk.X, padx=10, pady=10)
         
-        ttk.Label(task_frame, text="加工任务时状态", font=("Arial", 10, "bold")).pack(anchor=tk.W, padx=5, pady=5)
+        ttk.Label(task_frame, text="加工任务时状态", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
         
         task_grid = ttk.Frame(task_frame)
         task_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
@@ -3735,7 +3804,7 @@ class MainWindow:
         machine_grid.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 最大工作行程
-        ttk.Label(machine_grid, text="最大工作行程", font=("Arial", 10, "bold")).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
+        ttk.Label(machine_grid, text="最大工作行程", font=FONT_HEADING).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
         
         ttk.Label(machine_grid, text="X轴: 234.84mm").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
         ttk.Label(machine_grid, text="Y轴: 217.00mm").grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
@@ -3746,7 +3815,7 @@ class MainWindow:
         ttk.Button(machine_grid, text="后处理文件").grid(row=3, column=1, padx=5, pady=5, sticky=tk.W)
         
         # 刀具系统
-        ttk.Label(machine_grid, text="刀具系统", font=("Arial", 10, "bold")).grid(row=4, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
+        ttk.Label(machine_grid, text="刀具系统", font=FONT_HEADING).grid(row=4, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
         
         ttk.Label(machine_grid, text="RFD自动换刀").grid(row=5, column=0, padx=5, pady=5, sticky=tk.W)
         ttk.Label(machine_grid, text="最大刀具容量: 5").grid(row=5, column=1, padx=5, pady=5, sticky=tk.W)
@@ -3754,7 +3823,7 @@ class MainWindow:
         ttk.Label(machine_grid, text="最大刀具长度: 60mm").grid(row=6, column=1, padx=5, pady=5, sticky=tk.W)
         
         # 控制元件
-        ttk.Label(machine_grid, text="控制元件", font=("Arial", 10, "bold")).grid(row=7, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
+        ttk.Label(machine_grid, text="控制元件", font=FONT_HEADING).grid(row=7, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
         
         ttk.Label(machine_grid, text="GYBL").grid(row=8, column=0, padx=5, pady=5, sticky=tk.W)
         ttk.Label(machine_grid, text="主轴最高转速: 18,000 RPM").grid(row=9, column=0, padx=5, pady=5, sticky=tk.W)
@@ -3800,6 +3869,23 @@ class MainWindow:
         # 控制按钮网格
         control_grid = ttk.Frame(control_frame)
         control_grid.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        self._quick_debug_selftest_busy = False
+        selftest_row = ttk.Frame(control_grid)
+        selftest_row.grid(row=0, column=0, columnspan=6, sticky=tk.W, padx=5, pady=(0, 8))
+        ttk.Label(selftest_row, text="一键自检:").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(
+            selftest_row,
+            text="开始自检",
+            command=self.start_quick_debug_selftest,
+        ).pack(side=tk.LEFT, padx=4)
+        self.quick_debug_selftest_indicator = tk.Canvas(
+            selftest_row, width=22, height=22, highlightthickness=0
+        )
+        self.quick_debug_selftest_indicator.pack(side=tk.LEFT, padx=8)
+        self._quick_debug_selftest_light = self.quick_debug_selftest_indicator.create_oval(
+            2, 2, 20, 20, fill="#888888", outline=""
+        )
         
         # 右侧：日志结果显示区域
         right_frame = ttk.LabelFrame(main_frame, text="日志结果")
@@ -3807,7 +3893,7 @@ class MainWindow:
         
         # 日志结果文本框
         self.quick_debug_result_text = scrolledtext.ScrolledText(
-            right_frame, height=20, font=("Consolas", 10), wrap=tk.WORD
+            right_frame, height=20, font=FONT_MONO, wrap=tk.WORD
         )
         self.quick_debug_result_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
@@ -3824,9 +3910,11 @@ class MainWindow:
         ]
         
         for i, (label, buttons) in enumerate(controls1):
-            ttk.Label(control_grid, text=label).grid(row=i, column=0, padx=5, pady=5, sticky=tk.W)
+            ttk.Label(control_grid, text=label).grid(row=i + 1, column=0, padx=5, pady=5, sticky=tk.W)
             for j, (button_text, command) in enumerate(buttons):
-                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(row=i, column=j+1, padx=5, pady=5)
+                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(
+                    row=i + 1, column=j + 1, padx=5, pady=5
+                )
         
         # 第二列控制项
         controls2 = [
@@ -3842,11 +3930,88 @@ class MainWindow:
         ]
         
         for i, (label, buttons) in enumerate(controls2):
-            ttk.Label(control_grid, text=label).grid(row=i, column=3, padx=5, pady=5, sticky=tk.W)
+            ttk.Label(control_grid, text=label).grid(row=i + 1, column=3, padx=5, pady=5, sticky=tk.W)
             for j, (button_text, command) in enumerate(buttons):
-                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(row=i, column=j+4, padx=5, pady=5)
+                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(
+                    row=i + 1, column=j + 4, padx=5, pady=5
+                )
         
 
+    def _set_quick_debug_selftest_light(self, state: str):
+        """state: 'idle' | 'ok' | 'fail'"""
+        colors = {"idle": "#888888", "ok": "#22c55e", "fail": "#ef4444"}
+        c = colors.get(state, colors["idle"])
+        try:
+            self.quick_debug_selftest_indicator.itemconfig(self._quick_debug_selftest_light, fill=c)
+        except tk.TclError:
+            pass
+
+    def start_quick_debug_selftest(self):
+        """快速调试：顺序发送核心指令并校验响应，全部通过亮绿灯，否则红灯。"""
+        if getattr(self, "_quick_debug_selftest_busy", False):
+            return
+        if not self.serial_comm.is_connected():
+            messagebox.showerror("错误", "串口未连接")
+            return
+        self._quick_debug_selftest_busy = True
+        self._set_quick_debug_selftest_light("idle")
+        self._quick_debug_selftest_idx = 0
+        self._quick_debug_selftest_results = []
+        rt = self.quick_debug_result_text
+        rt.delete(1.0, tk.END)
+        rt.insert(tk.END, "=== 一键自检开始 ===\n")
+        rt.insert(tk.END, f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令\n\n")
+        self._quick_debug_selftest_run_next()
+
+    def _quick_debug_selftest_run_next(self):
+        if not getattr(self, "_quick_debug_selftest_busy", False):
+            return
+        steps = QUICK_DEBUG_SELFTEST_STEPS
+        idx = self._quick_debug_selftest_idx
+        if idx >= len(steps):
+            self._quick_debug_selftest_finish()
+            return
+        name, cmd = steps[idx]
+        rt = self.quick_debug_result_text
+        rt.insert(tk.END, f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... ")
+        rt.see(tk.END)
+        self.root.update_idletasks()
+
+        ret = self.send_command(cmd, quick_debug_ui=False)
+        ok = False
+        reason = ""
+        if ret is None:
+            reason = "未收到响应或发送失败"
+        else:
+            try:
+                resp = bytes.fromhex(ret)
+            except ValueError:
+                reason = "响应格式异常"
+            else:
+                ok, reason = validate_quick_debug_response(resp)
+
+        line_tail = "通过\n" if ok else f"失败 — {reason}\n"
+        rt.insert(tk.END, line_tail)
+        rt.see(tk.END)
+        self._quick_debug_selftest_results.append((name, cmd, ok, reason))
+        if not ok:
+            self._quick_debug_selftest_finish()
+            return
+        self._quick_debug_selftest_idx = idx + 1
+        self.root.after(30, self._quick_debug_selftest_run_next)
+
+    def _quick_debug_selftest_finish(self):
+        self._quick_debug_selftest_busy = False
+        results = getattr(self, "_quick_debug_selftest_results", [])
+        all_ok = bool(results) and all(r[2] for r in results)
+        self._set_quick_debug_selftest_light("ok" if all_ok else "fail")
+        rt = self.quick_debug_result_text
+        rt.insert(tk.END, "\n=== 自检结束 ===\n")
+        rt.insert(
+            tk.END,
+            "全部通过，通信校验正常。\n" if all_ok else "存在失败项，请查看上述步骤。\n",
+        )
+        rt.see(tk.END)
 
     def create_stability_test_tab(self):
         """创建稳定性测试标签页"""
@@ -3855,7 +4020,7 @@ class MainWindow:
         
         # 测试配置区域
         config_frame = ttk.LabelFrame(stability_tab, text="测试配置")
-        config_frame.pack(padx=10, pady=10, fill=tk.X)
+        config_frame.pack(padx=PAD_SECTION[0], pady=PAD_SECTION[1], fill=tk.X)
         
         # 测试时间设置
         time_frame = ttk.Frame(config_frame)
@@ -3881,7 +4046,7 @@ class MainWindow:
         cmd_frame.pack(padx=10, pady=5, fill=tk.X)
         ttk.Label(cmd_frame, text="测试命令:").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(cmd_frame, text="（每行一个命令）").pack(side=tk.LEFT, padx=5, pady=5)
-        self.stability_test_cmd_text = tk.Text(cmd_frame, height=3, width=30, wrap=tk.WORD)
+        self.stability_test_cmd_text = tk.Text(cmd_frame, height=3, width=30, wrap=tk.WORD, font=FONT_MONO)
         self.stability_test_cmd_text.pack(side=tk.LEFT, padx=5, pady=5)
         self.stability_test_cmd_text.insert(tk.END, "$X")
         
@@ -3898,7 +4063,7 @@ class MainWindow:
         result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 测试结果文本框
-        self.stability_test_text = tk.Text(result_frame, height=10, wrap=tk.WORD)
+        self.stability_test_text = tk.Text(result_frame, height=10, wrap=tk.WORD, font=FONT_MONO)
         self.stability_test_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 统计数据显示区域
@@ -4729,8 +4894,9 @@ M30
         except Exception as e:
             self.log(f"更新GCODE解释失败: {str(e)}")
     
-    def send_command(self, command, log_level="INFO"):
-        """发送外设指令（与主控测试模块协议同步）"""
+    def send_command(self, command, log_level="INFO", quick_debug_ui=True):
+        """发送外设指令（与主控测试模块协议同步）。
+        quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。"""
         try:
             # 构建协议帧
             # 对于点动停止指令（chr(0x85)），使用实时消息
@@ -4773,7 +4939,7 @@ M30
             # 检查串口是否连接
             if not self.serial_comm.is_connected():
                 self.log(f"发送指令失败: 串口未连接 - {command}", level="ERROR")
-                return
+                return None
             
             # 记录日志
             hex_frame = ' '.join(f'{b:02X}' for b in frame)
@@ -4808,7 +4974,7 @@ M30
             else:
                 self.log(f"未接收到外设响应数据: {command}")
                 # 在快速调试标签页显示未收到响应
-                if hasattr(self, "quick_debug_result_text"):
+                if quick_debug_ui and hasattr(self, "quick_debug_result_text"):
                     rt = self.quick_debug_result_text
                     rt.delete(1.0, tk.END)
                     rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
@@ -4855,37 +5021,40 @@ M30
                                     # 重新发送指令
                                     self.log(f"重新发送外设指令: {command}")
                                     # 递归调用send_command重新发送指令
-                                    self.send_command(command)
+                                    self.send_command(command, log_level=log_level, quick_debug_ui=quick_debug_ui)
                                     return
                     index += 1
                 
                 # 如果不是序列号错误，显示解析结果
-                if hasattr(self, "quick_debug_result_text"):
-                    rt = self.quick_debug_result_text
-                    rt.delete(1.0, tk.END)
-                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
-                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                    self._parse_frame(
-                        response,
-                        "快速调试指令响应",
-                        result_widget=rt,
-                    )
-                elif hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
-                    rt = self.peripheral_test_module.result_text
-                    rt.delete(1.0, tk.END)
-                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
-                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                    self._parse_frame(
-                        response,
-                        "外设指令响应",
-                        result_widget=rt,
-                    )
-                else:
-                    self._parse_frame(response, "外设响应数据")
+                if quick_debug_ui:
+                    if hasattr(self, "quick_debug_result_text"):
+                        rt = self.quick_debug_result_text
+                        rt.delete(1.0, tk.END)
+                        rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                        rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
+                        self._parse_frame(
+                            response,
+                            "快速调试指令响应",
+                            result_widget=rt,
+                        )
+                    elif hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
+                        rt = self.peripheral_test_module.result_text
+                        rt.delete(1.0, tk.END)
+                        rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                        rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
+                        self._parse_frame(
+                            response,
+                            "外设指令响应",
+                            result_widget=rt,
+                        )
+                    else:
+                        self._parse_frame(response, "外设响应数据")
                 self.log(f"接收外设响应: {hex_response}")
             else:
                 self.log(f"未收到外设响应: {command}")
-                if hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
+                if quick_debug_ui and hasattr(self, "peripheral_test_module") and getattr(
+                    self.peripheral_test_module, "result_text", None
+                ):
                     rt = self.peripheral_test_module.result_text
                     rt.delete(1.0, tk.END)
                     rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n未收到响应\n")
