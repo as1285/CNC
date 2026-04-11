@@ -1,0 +1,92 @@
+"""
+从 G 代码文本中移除换刀相关指令，便于在无刀库机床上运行 CAM 导出的大文件。
+
+- 删除行内 **M6 / M06** 及紧随的 **Tn**（不删 M60、M600 等）。
+- 可选删除整行仅含 **刀具号 T** 的行（如 ``T1``、``N10 T2``）。
+"""
+from __future__ import annotations
+
+import re
+from typing import Tuple
+
+# M6 / M06，及可选的 T
+_RE_M6_T = re.compile(r"\s*\bM0?6(?![0-9])(?:\s+T\d+)?\b", re.IGNORECASE)
+_RE_PARENS = re.compile(r"\([^)]*\)")
+_RE_TONLY = re.compile(r"^(?:N\d+\s+)?T\d+\s*$", re.IGNORECASE)
+_RE_N_ONLY = re.compile(r"^N\d+\s*$", re.IGNORECASE)
+
+
+def _bare_code_for_check(code_main: str) -> str:
+    s = _RE_PARENS.sub("", code_main)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _process_main(main: str, strip_m6: bool) -> str:
+    if strip_m6:
+        main = _RE_M6_T.sub("", main)
+    return re.sub(r"\s+", " ", main).strip()
+
+
+def strip_tool_change_from_gcode(
+    text: str,
+    *,
+    strip_m6: bool = True,
+    strip_standalone_t: bool = True,
+) -> Tuple[str, int, int]:
+    """
+    处理整段 G 代码（可数万行，按行线性扫描）。
+
+    :return: (新文本, 删除的行数, 被改写去除了 M6/T 片段的行数)
+    """
+    lines_removed = 0
+    lines_modified = 0
+    out_lines: list[str] = []
+
+    for raw in text.splitlines(True):
+        nl = ""
+        if raw.endswith("\r\n"):
+            body, nl = raw[:-2], "\r\n"
+        elif raw.endswith("\n"):
+            body, nl = raw[:-1], "\n"
+        elif raw.endswith("\r"):
+            body, nl = raw[:-1], "\r"
+        else:
+            body, nl = raw, ""
+
+        if not body.strip():
+            out_lines.append(body + nl)
+            continue
+
+        main, sep, comment = body.partition(";")
+        if sep and not main.strip():
+            out_lines.append(body + nl)
+            continue
+
+        orig_body = body
+        had_m6 = bool(_RE_M6_T.search(main))
+        new_main = _process_main(main, strip_m6)
+        bare = _bare_code_for_check(new_main)
+
+        if strip_standalone_t and bare and _RE_TONLY.match(bare):
+            lines_removed += 1
+            continue
+
+        if not bare:
+            lines_removed += 1
+            continue
+
+        # 原行有换刀指令，去掉后只剩行号（如 N100 M6 T1）→ 整行删除；纯 N 行保留
+        if bare and _RE_N_ONLY.match(bare) and had_m6 and strip_m6:
+            lines_removed += 1
+            continue
+
+        new_body = new_main
+        if sep:
+            new_body += sep + comment
+
+        if new_body != orig_body:
+            lines_modified += 1
+
+        out_lines.append(new_body + nl)
+
+    return ("".join(out_lines), lines_removed, lines_modified)

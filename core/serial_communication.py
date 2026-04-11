@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 # 发送后读响应的时序（与设备缓冲匹配，勿随意改小）
 POST_SEND_SETTLE_SEC = 0.2
 RESPONSE_TOTAL_TIMEOUT_SEC = 3.0
-AFTER_FA_DRAIN_SEC = 0.1
+# 收到数据后若一段时间内无新字节则认为一帧/多帧已发完（避免仅读到首帧 FA 就 break 丢后续 FE FE…FA）
+RESPONSE_RX_IDLE_SEC = 0.08
 SERIAL_POLL_INTERVAL_SEC = 0.01
 
 
@@ -105,19 +106,18 @@ class SerialCommunication:
         return self.serial_port and self.serial_port.is_open
 
     def _read_raw_response_after_send(self):
-        """发送后从串口读取，直到出现帧尾 FA 或超时（两处发送路径共用）。"""
+        """发送后读取响应：总超时内读满缓冲区，收到字节后若线路静默 RESPONSE_RX_IDLE_SEC 则结束（支持多帧 FE FE…FA）。"""
         time.sleep(POST_SEND_SETTLE_SEC)
         response = bytearray()
         start = time.time()
+        last_rx = start
         while time.time() - start < RESPONSE_TOTAL_TIMEOUT_SEC:
             if self.serial_port.in_waiting > 0:
                 data = self.serial_port.read(self.serial_port.in_waiting)
                 response.extend(data)
-                if b'\xFA' in response:
-                    time.sleep(AFTER_FA_DRAIN_SEC)
-                    if self.serial_port.in_waiting > 0:
-                        response.extend(self.serial_port.read(self.serial_port.in_waiting))
-                    break
+                last_rx = time.time()
+            elif response and (time.time() - last_rx) >= RESPONSE_RX_IDLE_SEC:
+                break
             time.sleep(SERIAL_POLL_INTERVAL_SEC)
         return bytes(response)
     

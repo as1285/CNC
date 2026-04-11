@@ -1,0 +1,95 @@
+"""
+使用 NumPy 随机数生成器生成用于测试的简易 G 代码（Grbl/Marlin 风格）。
+每次调用可用不同 seed，得到不同随机轨迹；行数由调用方指定。
+
+默认假定 **XY 移动范围 15mm×15mm**，使用 **G90 绝对坐标**，
+X/Y 限制在边距内；Z 与抬刀高度随小行程收紧。
+"""
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+# 简易生成工作区（mm）：15×15，四周留小边
+WORK_XY_MM = 15.0
+XY_MARGIN_MM = 1.0
+XY_LO = XY_MARGIN_MM
+XY_HI = WORK_XY_MM - XY_MARGIN_MM
+Z_MIN = -1.5
+Z_MAX = 1.5
+Z_CLEARANCE = 3.0  # 结束抬刀（mm），勿大于常见小行程 Z
+
+HEADER = [
+    "G21 ; mm",
+    "G90 ; 绝对坐标，行程限制在工作台范围内",
+    "M03 S1000",
+    "M09",
+    f"G0 X{WORK_XY_MM / 2:.3f} Y{WORK_XY_MM / 2:.3f} Z1",
+    "G1 Z-0.5 F100",
+]
+FOOTER = [
+    f"G0 Z{Z_CLEARANCE}",
+    "M05",
+    "M30",
+]
+
+
+def _random_body_line(rng: np.random.Generator) -> str:
+    """单条随机进给运动（绝对坐标 G90，X/Y 在 [XY_LO, XY_HI]）。"""
+    mode = rng.integers(0, 12)
+    f = int(rng.integers(200, 900))
+
+    if mode <= 3:
+        x = float(rng.uniform(XY_LO, XY_HI))
+        return f"G1 X{x:.3f} F{f}"
+    if mode <= 6:
+        y = float(rng.uniform(XY_LO, XY_HI))
+        return f"G1 Y{y:.3f} F{f}"
+    if mode <= 8:
+        z = float(rng.uniform(Z_MIN, Z_MAX))
+        return f"G1 Z{z:.3f} F{f}"
+    if mode == 9:
+        x = float(rng.uniform(XY_LO, XY_HI))
+        y = float(rng.uniform(XY_LO, XY_HI))
+        return f"G1 X{x:.3f} Y{y:.3f} F{f}"
+    if mode == 10:
+        x = float(rng.uniform(XY_LO, XY_HI))
+        y = float(rng.uniform(XY_LO, XY_HI))
+        z = float(rng.uniform(Z_MIN, Z_MAX))
+        return f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{f}"
+    # 偶尔快速抬刀（略高于工件表面）
+    z = float(rng.uniform(1.0, min(2.5, Z_CLEARANCE)))
+    return f"G0 Z{z:.3f}"
+
+
+def generate_random_gcode_program(total_lines: int, seed: int | None = None) -> str:
+    """
+    生成随机测试 G 代码，总行数（含表头表尾）尽量等于 ``total_lines``。
+
+    :param total_lines: 期望总行数，过小则自动压缩为最短可执行片段
+    :param seed: 传入则可复现；默认 None 时用当前时间纳秒，每次点击结果不同
+    """
+    n = int(total_lines)
+    if n < 1:
+        n = 1
+    if n > 100_000:
+        n = 100_000
+
+    if seed is None:
+        seed = time.time_ns() & 0xFFFFFFFFFFFFFFFF
+    rng = np.random.default_rng(seed)
+
+    h, t = len(HEADER), len(FOOTER)
+    if n <= h:
+        lines = HEADER[:n]
+    elif n <= h + t:
+        # 表头占满后只放部分结尾
+        rest = n - h
+        lines = HEADER + FOOTER[:rest]
+    else:
+        body_n = n - h - t
+        body = [_random_body_line(rng) for _ in range(body_n)]
+        lines = HEADER + body + FOOTER
+
+    return "\n".join(lines) + "\n"

@@ -133,28 +133,58 @@ def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
     return True, ""
 
 
-# 快速调试「一键自检」核心指令（与各「开」/动作一致，去重后顺序）
-QUICK_DEBUG_SELFTEST_STEPS = [
-    ("空气净化 开", "M102"),
-    ("加工除屑（左）开", "M104"),
-    ("加工除屑（右）开", "M106"),
-    ("台面吹洁 开", "M105"),
-    ("摄像头磁铁/真空/RFID电磁 开", "M125"),
-    ("照明灯 开", "M138"),
-    ("喷笔电磁阀 开", "M7"),
-    ("RFID读写器 上翻", "M113"),
-    ("RFID读写器 下翻", "M114"),
-    ("刀库门 开", "M117"),
-    ("读取刀库全部信息", "M127"),
-    ("探针 上移", "M121"),
-    ("探针 下移", "M122"),
-    ("描边激光 开", "0xB4"),
-    ("冷却开02 / 水箱电磁阀（右）开", "M8"),
+# 快速调试左侧两列控制项（与界面一致；一键自检按顺序测试每个按钮的指令，含开/关等全部）
+QUICK_DEBUG_CONTROLS_COL1 = [
+    ("空气净化", [("开", "M102"), ("关", "M103")]),
+    ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
+    ("加工除屑（右）", [("开", "M106"), ("关", "M107")]),
+    ("台面吹洁", [("开", "M105"), ("关", "M107")]),
+    ("摄像头磁铁", [("开", "M125"), ("关", "M126")]),
+    ("照明灯", [("开", "M138"), ("关", "M139")]),
+    ("真空吸盘", [("开", "M125"), ("关", "M126")]),
+    ("喷笔电磁阀", [("开", "M7"), ("关", "M9")]),
 ]
+
+QUICK_DEBUG_CONTROLS_COL2 = [
+    ("RFID电磁铁", [("开", "M125"), ("关", "M126")]),
+    ("RFID读写器", [("上翻", "M113"), ("下翻", "M114")]),
+    ("刀库门", [("开", "M117"), ("关", "M118")]),
+    ("读取刀库全部信息", [("移动读取", "M127")]),
+    ("探针", [("上移", "M121"), ("下移", "M122")]),
+    ("描边激光", [("开", "0xB4"), ("关", "0xB5")]),
+    ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
+    ("水箱电磁阀（左）", [("开", "M7"), ("关", "M9")]),
+    ("水箱电磁阀（右）", [("开", "M8"), ("关", "M9")]),
+]
+
+
+def _build_quick_debug_selftest_steps():
+    """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。"""
+    steps = []
+    for label, buttons in QUICK_DEBUG_CONTROLS_COL1:
+        for btn_text, cmd in buttons:
+            key = f"{label}|{btn_text}"
+            steps.append((key, f"{label} {btn_text}", cmd))
+    for label, buttons in QUICK_DEBUG_CONTROLS_COL2:
+        for btn_text, cmd in buttons:
+            key = f"{label}|{btn_text}"
+            steps.append((key, f"{label} {btn_text}", cmd))
+    return steps
+
+
+QUICK_DEBUG_SELFTEST_STEPS = _build_quick_debug_selftest_steps()
 
 # 控制台「执行GCODE」：行间发送间隔；全部行发出后再等待一段时间再置「完成」（设备运动常滞后于上位机）
 GCODE_EXEC_LINE_DELAY_SEC = 0.5
 GCODE_EXEC_FINISH_SETTLE_SEC = 3.0
+
+
+def _gcode_format_hms(total_seconds: float) -> str:
+    """界面显示用 时:分:秒（加工进度预计/剩余）。"""
+    s = max(0, int(round(total_seconds)))
+    h, r = divmod(s, 3600)
+    m, sec = divmod(r, 60)
+    return f"{h:02d}:{m:02d}:{sec:02d}"
 
 
 class MainWindow:
@@ -225,6 +255,8 @@ class MainWindow:
         self._gcode_stop_event = threading.Event()
         # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
         self._send_command_lock = threading.RLock()
+        # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
+        self._last_send_command_failure = None
 
         # 顶部工具条（单行：状态 + 急停/解锁，压缩竖向留白）
         top_frame = ttk.Frame(root)
@@ -3495,9 +3527,6 @@ class MainWindow:
         # 创建控制台标签页
         self.create_console_tab()
         
-        # 创建设备信息标签页
-        self.create_device_info_tab()
-        
         # 创建快速调试标签页
         self.create_quick_debug_tab()
         
@@ -3599,7 +3628,12 @@ class MainWindow:
         file_frame.pack(fill=tk.X, padx=10, pady=10)
         
         ttk.Button(file_frame, text="导入GCODE文件", command=self.import_gcode_file).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(file_frame, text="行数").pack(side=tk.LEFT, padx=(8, 2))
+        self.simple_gcode_lines_var = tk.StringVar(value="200")
+        ttk.Entry(file_frame, textvariable=self.simple_gcode_lines_var, width=7).pack(side=tk.LEFT, padx=2)
         ttk.Button(file_frame, text="生成简单GCODE", command=self.generate_simple_gcode).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(file_frame, text="校验GCODE", command=self.validate_gcode_in_editor).pack(side=tk.LEFT, padx=8, pady=5)
+        ttk.Button(file_frame, text="检测分析", command=self.analyze_gcode_in_editor).pack(side=tk.LEFT, padx=5, pady=5)
         
         # 选项
         option_frame = ttk.Frame(gcode_frame)
@@ -3608,6 +3642,32 @@ class MainWindow:
         ttk.Checkbutton(option_frame, text="圆弧拟合").pack(side=tk.LEFT, padx=10, pady=5)
         ttk.Checkbutton(option_frame, text="曲面拟合").pack(side=tk.LEFT, padx=10, pady=5)
         ttk.Checkbutton(option_frame, text="角度补偿").pack(side=tk.LEFT, padx=10, pady=5)
+
+        gcode_strip_frame = ttk.Frame(gcode_frame)
+        gcode_strip_frame.pack(fill=tk.X, padx=10, pady=(0, 4))
+        self.gcode_strip_m6_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            gcode_strip_frame,
+            text="清理：删除 M6/M06 换刀",
+            variable=self.gcode_strip_m6_var,
+        ).pack(side=tk.LEFT, padx=8)
+        self.gcode_strip_tonly_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            gcode_strip_frame,
+            text="清理：删除仅含 T 刀号的行",
+            variable=self.gcode_strip_tonly_var,
+        ).pack(side=tk.LEFT, padx=8)
+        self.gcode_strip_after_import_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            gcode_strip_frame,
+            text="导入后自动清理",
+            variable=self.gcode_strip_after_import_var,
+        ).pack(side=tk.LEFT, padx=8)
+        ttk.Button(
+            gcode_strip_frame,
+            text="立即清理换刀相关",
+            command=self.strip_tool_change_in_editor,
+        ).pack(side=tk.LEFT, padx=12)
         
         # GCODE内容和解释
         gcode_content_frame = ttk.LabelFrame(gcode_frame, text="GCODE内容")
@@ -3640,31 +3700,15 @@ class MainWindow:
         # 绑定GCODE文本框的事件，当内容变化时更新解释
         self.gcode_text.bind('<<Modified>>', self.update_gcode_explanation)
         self.gcode_text.bind('<ButtonRelease-1>', self.update_gcode_explanation)
-        
-        # GCODE运行日志子标签页
-        gcode_run_log_sub_tab = ttk.Frame(sub_notebook)
-        sub_notebook.add(gcode_run_log_sub_tab, text="当前GCODE运行日志")
-        
-        # 日志内容
-        log_frame = ttk.Frame(gcode_run_log_sub_tab)
-        log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 调试输入
-        input_frame = ttk.Frame(log_frame)
-        input_frame.pack(fill=tk.X, padx=10, pady=10)
-        
+
+        # 快速调试输入（原在「当前GCODE运行日志」子页，现并入 Gcode 页底部）
+        debug_row = ttk.Frame(gcode_frame)
+        debug_row.pack(fill=tk.X, padx=10, pady=(0, 10))
         self.debug_input_var = tk.StringVar()
-        ttk.Entry(input_frame, textvariable=self.debug_input_var, width=50).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(input_frame, text="发送", command=lambda: self.send_command(self.debug_input_var.get())).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(input_frame, text="清除", command=lambda: self.debug_input_var.set("")).pack(side=tk.LEFT, padx=5, pady=5)
-        
-        # 日志输出
-        output_frame = ttk.LabelFrame(log_frame, text="日志输出")
-        output_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        self.gcode_run_log_text = scrolledtext.ScrolledText(output_frame, height=20, font=FONT_MONO, wrap=tk.WORD)
-        self.gcode_run_log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
+        ttk.Entry(debug_row, textvariable=self.debug_input_var, width=50).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(debug_row, text="发送", command=lambda: self.send_command(self.debug_input_var.get())).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(debug_row, text="清除", command=lambda: self.debug_input_var.set("")).pack(side=tk.LEFT, padx=5, pady=5)
+
         # 右侧：加工部分
         right_frame = ttk.Frame(main_frame)
         right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -3684,9 +3728,19 @@ class MainWindow:
         
         self.progress_percent_var = tk.StringVar(value="0%")
         ttk.Label(progress_info_frame, textvariable=self.progress_percent_var).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(progress_info_frame, text="预计时间: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
-        ttk.Label(progress_info_frame, text="剩余: 00:00:00").pack(side=tk.RIGHT, padx=5, pady=5)
-        
+        self.gcode_estimated_time_var = tk.StringVar(value="预计时间: 00:00:00")
+        self.gcode_remaining_time_var = tk.StringVar(value="剩余: 00:00:00")
+        ttk.Label(progress_info_frame, textvariable=self.gcode_estimated_time_var).pack(side=tk.RIGHT, padx=5, pady=5)
+        ttk.Label(progress_info_frame, textvariable=self.gcode_remaining_time_var).pack(side=tk.RIGHT, padx=5, pady=5)
+
+        self.gcode_stop_reason_var = tk.StringVar(value="停止原因: —")
+        ttk.Label(
+            progress_frame,
+            textvariable=self.gcode_stop_reason_var,
+            font=FONT_UI,
+            foreground="#555555",
+        ).pack(anchor=tk.W, padx=10, pady=(0, 4))
+
         # 当前执行的GCODE
         self.gcode_execution_text = scrolledtext.ScrolledText(progress_frame, height=10, font=FONT_MONO, wrap=tk.WORD)
         self.gcode_execution_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
@@ -3718,196 +3772,6 @@ class MainWindow:
             width=14,
         ).pack(side=tk.LEFT, padx=8, pady=4)
         ttk.Button(run_row2, text="gcode结束", command=self.on_gcode_end_button, width=14).pack(side=tk.LEFT, padx=8, pady=4)
-        
-        # 状态信息
-        status_frame = ttk.Frame(right_frame)
-        status_frame.pack(fill=tk.X, padx=10, pady=10)
-        
-        status_grid = ttk.Frame(status_frame)
-        status_grid.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        ttk.Label(status_grid, text="当前刀号: T0").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(status_grid, text="进给速度: 0").grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(status_grid, text="主轴转速: 0").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-
-    def create_device_info_tab(self):
-        """创建设备信息标签页"""
-        device_info_tab = ttk.Frame(self.notebook)
-        self.notebook.add(device_info_tab, text="设备信息")
-        
-        # 主框架
-        main_frame = ttk.Frame(device_info_tab)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 顶部：查询按钮
-        top_frame = ttk.Frame(main_frame)
-        top_frame.pack(fill=tk.X, padx=10, pady=10)
-        ttk.Button(top_frame, text="查询设备信息", command=self.update_device_info, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        
-        # 左侧：设备基本信息
-        left_frame = ttk.Frame(main_frame)
-        left_frame.pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=10)
-        
-        # 设备信息
-        info_frame = ttk.LabelFrame(left_frame, text="设备信息")
-        info_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        info_grid = ttk.Frame(info_frame)
-        info_grid.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
-        
-        ttk.Label(info_grid, text="设备型号:", width=15, anchor=tk.E).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(info_grid, text="NestWorks CNC V1").grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(info_grid, text="连接方式:", width=15, anchor=tk.E).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(info_grid, text="LAN / WiFi / USB").grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(info_grid, text="累计工作时长:", width=15, anchor=tk.E).grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
-        self.work_hours_var = tk.StringVar(value="-")
-        ttk.Label(info_grid, textvariable=self.work_hours_var).grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(info_grid, text="当前固件版本:", width=15, anchor=tk.E).grid(row=3, column=0, padx=5, pady=5, sticky=tk.W)
-        self.firmware_version_var = tk.StringVar(value="-")
-        ttk.Label(info_grid, textvariable=self.firmware_version_var).grid(row=3, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(info_grid, text="最新固件版本:", width=15, anchor=tk.E).grid(row=4, column=0, padx=5, pady=5, sticky=tk.W)
-        self.latest_firmware_var = tk.StringVar(value="-")
-        ttk.Label(info_grid, textvariable=self.latest_firmware_var).grid(row=4, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        # 右侧：状态参数和机床参数
-        right_frame = ttk.Frame(main_frame)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 状态参数
-        status_frame = ttk.LabelFrame(right_frame, text="状态参数")
-        status_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 主轴核心状态
-        spindle_frame = ttk.Frame(status_frame)
-        spindle_frame.pack(fill=tk.X, padx=10, pady=10)
-        
-        ttk.Label(spindle_frame, text="主轴核心状态", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
-        
-        spindle_grid = ttk.Frame(spindle_frame)
-        spindle_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
-        
-        ttk.Label(spindle_grid, text="主轴状态:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.spindle_status_var = tk.StringVar(value="-")
-        ttk.Label(spindle_grid, textvariable=self.spindle_status_var, width=15, relief=tk.SUNKEN).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(spindle_grid, text="主轴转速:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.spindle_speed_var = tk.StringVar(value="-")
-        ttk.Label(spindle_grid, textvariable=self.spindle_speed_var, width=10, relief=tk.SUNKEN).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(spindle_grid, text="主轴温度:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        self.spindle_temp_var = tk.StringVar(value="0°C")
-        ttk.Label(spindle_grid, textvariable=self.spindle_temp_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(spindle_grid, text="实际进给与进给速度:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
-        self.actual_feed_rate_var = tk.StringVar(value="-")
-        ttk.Label(spindle_grid, textvariable=self.actual_feed_rate_var, width=15, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        # 运动与位置坐标
-        position_frame = ttk.Frame(status_frame)
-        position_frame.pack(fill=tk.X, padx=10, pady=10)
-        
-        ttk.Label(position_frame, text="运动与位置坐标", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
-        
-        position_grid = ttk.Frame(position_frame)
-        position_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
-        
-        ttk.Label(position_grid, text="机械坐标:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.machine_coords_var = tk.StringVar(value="X:0.00 Y:0.00 Z:0.00 A:0.00")
-        ttk.Label(position_grid, textvariable=self.machine_coords_var, width=20, relief=tk.SUNKEN).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(position_grid, text="工件坐标:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.workpiece_coords_var = tk.StringVar(value="X:0.00 Y:0.00 Z:0.00 A:0.00")
-        ttk.Label(position_grid, textvariable=self.workpiece_coords_var, width=20, relief=tk.SUNKEN).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(position_grid, text="当前工作坐标系:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        self.work_coords_system_var = tk.StringVar(value="G54")
-        ttk.Label(position_grid, textvariable=self.work_coords_system_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(position_grid, text="进给速度:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
-        self.feed_speed_var = tk.StringVar(value="-")
-        ttk.Label(position_grid, textvariable=self.feed_speed_var, width=10, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        # 加工任务时状态
-        task_frame = ttk.Frame(status_frame)
-        task_frame.pack(fill=tk.X, padx=10, pady=10)
-        
-        ttk.Label(task_frame, text="加工任务时状态", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
-        
-        task_grid = ttk.Frame(task_frame)
-        task_grid.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
-        
-        ttk.Label(task_grid, text="机器状态:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.machine_status_var = tk.StringVar(value="-")
-        ttk.Label(task_grid, textvariable=self.machine_status_var, width=15, relief=tk.SUNKEN).grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(task_grid, text="当前执行行数:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.current_line_var = tk.StringVar(value="-")
-        ttk.Label(task_grid, textvariable=self.current_line_var, width=10, relief=tk.SUNKEN).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(task_grid, text="当前刀号:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        self.current_tool_var = tk.StringVar(value="-")
-        ttk.Label(task_grid, textvariable=self.current_tool_var, width=10, relief=tk.SUNKEN).grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(task_grid, text="最近正在执行Gcode:").grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
-        self.current_gcode_var = tk.StringVar(value="-")
-        ttk.Label(task_grid, textvariable=self.current_gcode_var, width=20, relief=tk.SUNKEN).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        # 机床参数
-        machine_frame = ttk.LabelFrame(right_frame, text="机床参数")
-        machine_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        machine_grid = ttk.Frame(machine_frame)
-        machine_grid.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
-        
-        # 最大工作行程
-        ttk.Label(machine_grid, text="最大工作行程", font=FONT_HEADING).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
-        
-        ttk.Label(machine_grid, text="X轴: 234.84mm").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="Y轴: 217.00mm").grid(row=1, column=1, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="Z轴: 132.43mm").grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
-        
-        # 导出机床参数
-        ttk.Label(machine_grid, text="导出机床参数").grid(row=3, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(machine_grid, text="后处理文件").grid(row=3, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        # 刀具系统
-        ttk.Label(machine_grid, text="刀具系统", font=FONT_HEADING).grid(row=4, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
-        
-        ttk.Label(machine_grid, text="RFD自动换刀").grid(row=5, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="最大刀具容量: 5").grid(row=5, column=1, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="最大刀具直径: 6mm").grid(row=6, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="最大刀具长度: 60mm").grid(row=6, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        # 控制元件
-        ttk.Label(machine_grid, text="控制元件", font=FONT_HEADING).grid(row=7, column=0, padx=5, pady=5, sticky=tk.W, columnspan=2)
-        
-        ttk.Label(machine_grid, text="GYBL").grid(row=8, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="主轴最高转速: 18,000 RPM").grid(row=9, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(machine_grid, text="电机: 3轴步进").grid(row=9, column=1, padx=5, pady=5, sticky=tk.W)
-    
-    def update_device_info(self):
-        """更新设备信息"""
-        # 发送设备信息查询命令
-        command = "FE FE 04 01 01 3F E6 BD FA"
-        response = self.send_command(command)
-        
-        # 检查响应中是否包含error:9
-        if response:
-            # 将十六进制响应转换为字符串
-            try:
-                # 查找error:9的十六进制表示
-                if "6572726F723A39" in response:
-                    # 弹框提示急停解锁
-                    tk.messagebox.showwarning("急停警告", "设备处于急停状态，请解锁急停")
-            except Exception as e:
-                self.log(f"解析响应失败: {str(e)}")
-        
-        # 记录日志
-        self.log("设备信息已更新")
 
     def create_quick_debug_tab(self):
         """创建快速调试标签页"""
@@ -3946,6 +3810,12 @@ class MainWindow:
         self._quick_debug_selftest_light = self.quick_debug_selftest_indicator.create_oval(
             2, 2, 20, 20, fill="#888888", outline=""
         )
+
+        self._quick_debug_light_by_key = {}
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL1):
+            self._quick_debug_place_control_buttons(control_grid, i + 1, 0, label, buttons)
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL2):
+            self._quick_debug_place_control_buttons(control_grid, i + 1, 3, label, buttons)
         
         # 右侧：日志结果显示区域
         right_frame = ttk.LabelFrame(main_frame, text="日志结果")
@@ -3956,46 +3826,41 @@ class MainWindow:
             right_frame, height=20, font=FONT_MONO, wrap=tk.WORD
         )
         self.quick_debug_result_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 第一列控制项
-        controls1 = [
-            ("空气净化", [("开", "M102"), ("关", "M103")]),
-            ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
-            ("加工除屑（右）", [("开", "M106"), ("关", "M107")]),
-            ("台面吹洁", [("开", "M105"), ("关", "M107")]),
-            ("摄像头磁铁", [("开", "M125"), ("关", "M126")]),
-            ("照明灯", [("开", "M138"), ("关", "M139")]),
-            ("真空吸盘", [("开", "M125"), ("关", "M126")]),
-            ("喷笔电磁阀", [("开", "M7"), ("关", "M9")])
-        ]
-        
-        for i, (label, buttons) in enumerate(controls1):
-            ttk.Label(control_grid, text=label).grid(row=i + 1, column=0, padx=5, pady=5, sticky=tk.W)
-            for j, (button_text, command) in enumerate(buttons):
-                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(
-                    row=i + 1, column=j + 1, padx=5, pady=5
-                )
-        
-        # 第二列控制项
-        controls2 = [
-            ("RFID电磁铁", [("开", "M125"), ("关", "M126")]),
-            ("RFID读写器", [("上翻", "M113"), ("下翻", "M114")]),
-            ("刀库门", [("开", "M117"), ("关", "M118")]),
-            ("读取刀库全部信息", [("移动读取", "M127")]),
-            ("探针", [("上移", "M121"), ("下移", "M122")]),
-            ("描边激光", [("开", "0xB4"), ("关", "0xB5")]),
-            ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
-            ("水箱电磁阀（左）", [("开", "M7"), ("关", "M9")]),
-            ("水箱电磁阀（右）", [("开", "M8"), ("关", "M9")])
-        ]
-        
-        for i, (label, buttons) in enumerate(controls2):
-            ttk.Label(control_grid, text=label).grid(row=i + 1, column=3, padx=5, pady=5, sticky=tk.W)
-            for j, (button_text, command) in enumerate(buttons):
-                ttk.Button(control_grid, text=button_text, command=lambda cmd=command: self.send_command(cmd)).grid(
-                    row=i + 1, column=j + 4, padx=5, pady=5
-                )
-        
+
+    def _quick_debug_place_control_buttons(self, grid, row_idx, col_label, label, buttons):
+        """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
+        ttk.Label(grid, text=label).grid(row=row_idx, column=col_label, padx=5, pady=5, sticky=tk.W)
+        for j, (btn_text, cmd) in enumerate(buttons):
+            key = f"{label}|{btn_text}"
+            cell = ttk.Frame(grid)
+            cell.grid(row=row_idx, column=col_label + 1 + j, padx=2, pady=5, sticky=tk.W)
+            ttk.Button(
+                cell,
+                text=btn_text,
+                width=5,
+                command=lambda c=cmd: self.send_command(c),
+            ).pack(side=tk.LEFT)
+            cv = tk.Canvas(cell, width=20, height=20, highlightthickness=0)
+            cv.pack(side=tk.LEFT, padx=(6, 0))
+            oid = cv.create_oval(2, 2, 18, 18, fill="#888888", outline="")
+            self._quick_debug_light_by_key[key] = (cv, oid)
+
+    def _set_quick_debug_button_light(self, key: str, state: str):
+        """单个控制按钮旁指示灯：idle 灰 / ok 绿 / fail 红。"""
+        colors = {"idle": "#888888", "ok": "#22c55e", "fail": "#ef4444"}
+        c = colors.get(state, colors["idle"])
+        pair = self._quick_debug_light_by_key.get(key)
+        if not pair:
+            return
+        cv, oid = pair
+        try:
+            cv.itemconfig(oid, fill=c)
+        except tk.TclError:
+            pass
+
+    def _reset_all_quick_debug_button_lights(self):
+        for key in self._quick_debug_light_by_key:
+            self._set_quick_debug_button_light(key, "idle")
 
     def _set_quick_debug_selftest_light(self, state: str):
         """state: 'idle' | 'ok' | 'fail'"""
@@ -4015,12 +3880,14 @@ class MainWindow:
             return
         self._quick_debug_selftest_busy = True
         self._set_quick_debug_selftest_light("idle")
+        if getattr(self, "_quick_debug_light_by_key", None):
+            self._reset_all_quick_debug_button_lights()
         self._quick_debug_selftest_idx = 0
         self._quick_debug_selftest_results = []
         rt = self.quick_debug_result_text
         rt.delete(1.0, tk.END)
         rt.insert(tk.END, "=== 一键自检开始 ===\n")
-        rt.insert(tk.END, f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令\n\n")
+        rt.insert(tk.END, f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（各按钮开/关等均检测）\n\n")
         self._quick_debug_selftest_run_next()
 
     def _quick_debug_selftest_run_next(self):
@@ -4031,7 +3898,7 @@ class MainWindow:
         if idx >= len(steps):
             self._quick_debug_selftest_finish()
             return
-        name, cmd = steps[idx]
+        key, name, cmd = steps[idx]
         rt = self.quick_debug_result_text
         rt.insert(tk.END, f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... ")
         rt.see(tk.END)
@@ -4054,9 +3921,8 @@ class MainWindow:
         rt.insert(tk.END, line_tail)
         rt.see(tk.END)
         self._quick_debug_selftest_results.append((name, cmd, ok, reason))
-        if not ok:
-            self._quick_debug_selftest_finish()
-            return
+        if getattr(self, "_quick_debug_light_by_key", None):
+            self._set_quick_debug_button_light(key, "ok" if ok else "fail")
         self._quick_debug_selftest_idx = idx + 1
         self.root.after(30, self._quick_debug_selftest_run_next)
 
@@ -4067,9 +3933,12 @@ class MainWindow:
         self._set_quick_debug_selftest_light("ok" if all_ok else "fail")
         rt = self.quick_debug_result_text
         rt.insert(tk.END, "\n=== 自检结束 ===\n")
+        n_ok = sum(1 for r in results if r[2])
         rt.insert(
             tk.END,
-            "全部通过，通信校验正常。\n" if all_ok else "存在失败项，请查看上述步骤。\n",
+            f"通过 {n_ok}/{len(results)} 项，通信校验正常。\n"
+            if all_ok
+            else f"通过 {n_ok}/{len(results)} 项，存在失败项（红灯已标于对应按钮）。\n",
         )
         rt.see(tk.END)
 
@@ -4751,55 +4620,133 @@ class MainWindow:
             if file_path:
                 with open(file_path, 'r', encoding='utf-8') as f:
                     gcode_content = f.read()
+                if self.gcode_strip_after_import_var.get():
+                    from utils.gcode_strip import strip_tool_change_from_gcode
+
+                    gcode_content, n_rem, n_mod = strip_tool_change_from_gcode(
+                        gcode_content,
+                        strip_m6=self.gcode_strip_m6_var.get(),
+                        strip_standalone_t=self.gcode_strip_tonly_var.get(),
+                    )
+                    self.log(
+                        f"导入后已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
+                        level="GCODE",
+                    )
                 self.gcode_text.delete(1.0, tk.END)
                 self.gcode_text.insert(tk.END, gcode_content)
+                self.gcode_text.edit_modified(True)
+                self.update_gcode_explanation()
                 self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
         except Exception as e:
             self.log(f"导入GCODE文件失败: {str(e)}", level="ERROR")
-    
-    def generate_simple_gcode(self):
-        """生成简单GCODE（程序化展开为数百行：相对坐标 G91，往复与组合运动）"""
+
+    def strip_tool_change_in_editor(self):
+        """按当前勾选项从编辑器中移除换刀指令（适合大文件，单行扫描）。"""
         try:
-            lines = [
-                "G21",
-                "G91",
-                "M03 S1000",
-                "M09",
-                "G0 Z2",
-                "G1 Z-3 F100",
-            ]
-            # 多段相似测试，段内距离/进给略变化（约 28 段 × 17 行 + 头尾 ≈ 480 行）
-            for seg in range(1, 29):
-                d = 5 + (seg % 11) * 2  # 5,7,...,25
-                feed = 360 + (seg % 8) * 35
-                lines.append(f"# --- 段 {seg} ---")
-                lines.append(f"G1 X{d} F{feed}")
-                lines.append(f"G1 X{-d}")
-                lines.append(f"G1 X{d // 2} F{feed + 20}")
-                lines.append(f"G1 X{-d // 2}")
-                lines.append(f"G1 Y{d}")
-                lines.append(f"G1 Y{-d}")
-                lines.append(f"G1 Y{d // 3}")
-                lines.append(f"G1 Y{-d // 3}")
-                lines.append("G1 Z2")
-                lines.append("G1 Z-2")
-                lines.append("G1 Z1")
-                lines.append("G1 Z-1")
-                hx = max(1, d // 2)
-                hy = max(1, d // 2)
-                hz = max(1, d // 8)
-                lines.append(f"G1 X{hx} Y{hy} Z{hz}")
-                lines.append(f"G1 X{-hx} Y{-hy} Z{-hz}")
-                lines.append(f"G1 X{hx} Y{-hy} Z{hz}")
-                lines.append(f"G1 X{-hx} Y{hy} Z{-hz}")
-            lines.extend(["G0 Z10", "M05", "M30"])
-            gcode = "\n".join(lines) + "\n"
+            from utils.gcode_strip import strip_tool_change_from_gcode
+
+            text = self.gcode_text.get(1.0, tk.END)
+            if text.endswith("\n"):
+                text = text[:-1]
+            new_t, n_rem, n_mod = strip_tool_change_from_gcode(
+                text,
+                strip_m6=self.gcode_strip_m6_var.get(),
+                strip_standalone_t=self.gcode_strip_tonly_var.get(),
+            )
+            self.gcode_text.delete(1.0, tk.END)
+            self.gcode_text.insert(tk.END, new_t)
+            self.gcode_text.edit_modified(True)
+            self.update_gcode_explanation()
+            self.log(
+                f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
+                level="GCODE",
+            )
+            messagebox.showinfo(
+                "清理完成",
+                f"已删除 {n_rem} 行，改写 {n_mod} 行。",
+            )
+        except Exception as e:
+            messagebox.showerror("错误", str(e))
+            self.log(f"换刀清理失败: {e}", level="ERROR")
+
+    def generate_simple_gcode(self):
+        """使用 NumPy 随机数生成简单 G 代码（相对坐标 G91）；行数由「行数」输入框指定，每次随机轨迹不同。"""
+        try:
+            raw = (self.simple_gcode_lines_var.get() or "200").strip()
+            try:
+                n_lines = int(raw)
+            except ValueError:
+                messagebox.showerror("错误", "行数请输入整数")
+                return
+            if n_lines < 1:
+                messagebox.showerror("错误", "行数至少为 1")
+                return
+            if n_lines > 100_000:
+                messagebox.showerror("错误", "行数过大（最大 100000）")
+                return
+            from utils.gcode_third_party import generate_gcode_program
+
+            gcode = generate_gcode_program(n_lines, seed=None)
+            count = len(gcode.splitlines())
             self.gcode_text.delete(1.0, tk.END)
             self.gcode_text.insert(tk.END, gcode)
-            self.log(f"生成简单GCODE成功（共 {len(lines)} 行）", level="GCODE")
+            self.update_gcode_explanation()
+            self.log(
+                f"生成简单GCODE成功（gscrib 优先，否则 NumPy；共 {count} 行）",
+                level="GCODE",
+            )
         except Exception as e:
             self.log(f"生成简单GCODE失败: {str(e)}", level="ERROR")
+
+    def validate_gcode_in_editor(self):
+        """使用 pygcode 校验当前编辑器中的 G 代码。"""
+        try:
+            from utils.gcode_third_party import validate_gcode_text
+
+            text = self.gcode_text.get(1.0, tk.END)
+            r = validate_gcode_text(text)
+            if r.ok:
+                messagebox.showinfo(
+                    "GCODE 校验",
+                    f"校验通过。已检查 {r.lines_checked} 条非空指令行。",
+                )
+                self.log(f"GCODE 校验通过，已检查 {r.lines_checked} 行", level="GCODE")
+            else:
+                detail = "\n".join(r.errors[:40])
+                if len(r.errors) > 40:
+                    detail += f"\n… 共 {len(r.errors)} 处错误"
+                messagebox.showerror("GCODE 校验失败", detail)
+                self.log(f"GCODE 校验失败: {len(r.errors)} 处", level="ERROR")
+        except Exception as e:
+            messagebox.showerror("错误", str(e))
+            self.log(f"GCODE 校验异常: {e}", level="ERROR")
+
+    def analyze_gcode_in_editor(self):
+        """使用 pygcode 检测分析：统计与 XYZ 范围。"""
+        try:
+            from utils.gcode_third_party import analyze_gcode_text, format_analyze_report_zh
+
+            text = self.gcode_text.get(1.0, tk.END)
+            a = analyze_gcode_text(text)
+            if a.get("error"):
+                messagebox.showwarning("检测分析", a["error"])
+                return
+            msg = format_analyze_report_zh(a)
+            self.gcode_explanation_text.delete(1.0, tk.END)
+            self.gcode_explanation_text.insert(tk.END, msg)
+            self.log("GCODE 检测分析已写入右侧「GCODE解释」", level="GCODE")
+        except Exception as e:
+            messagebox.showerror("错误", str(e))
+            self.log(f"GCODE 检测分析异常: {e}", level="ERROR")
     
+    def _gcode_ui_set_eta(self, remaining_sec: float, estimated_total_sec: float):
+        """主线程安全更新加工进度区预计/剩余时间。"""
+        self.gcode_estimated_time_var.set(f"预计时间: {_gcode_format_hms(estimated_total_sec)}")
+        self.gcode_remaining_time_var.set(f"剩余: {_gcode_format_hms(remaining_sec)}")
+
+    def _gcode_ui_set_stop_reason(self, text: str):
+        self.gcode_stop_reason_var.set(f"停止原因: {text}")
+
     def execute_gcode(self):
         """在独立线程中执行GCODE列表里面的指令"""
         self._gcode_stop_event.clear()
@@ -4837,31 +4784,44 @@ class MainWindow:
             
             total_lines = len(valid_lines)
             self.log(f"开始执行GCODE，共{total_lines}行有效指令", level="GCODE")
-            
+
+            estimated_total_sec = total_lines * GCODE_EXEC_LINE_DELAY_SEC
+            gcode_stop_reason_detail = None
+
             # 重置进度条和执行文本
             self.progress_var.set(0)
             self.progress_percent_var.set("0%")
+            self.root.after(0, lambda e=estimated_total_sec: self._gcode_ui_set_eta(e, e))
+            self.root.after(0, lambda: self._gcode_ui_set_stop_reason("执行中…"))
             self.gcode_execution_text.delete(1.0, tk.END)
             self.gcode_execution_text.insert(tk.END, f"开始执行，总计 {total_lines} 行\n")
-            
-            # 同时在GCODE运行日志中显示
-            self.gcode_run_log_text.delete(1.0, tk.END)
-            self.gcode_run_log_text.insert(tk.END, f"开始执行GCODE，共 {total_lines} 行有效指令\n")
             
             # 逐行执行GCODE指令
             executed_count = 0
             for i, line in enumerate(valid_lines, 1):
                 if self._gcode_stop_event.is_set():
+                    gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
                     break
                 # 发送GCODE指令
                 ret = self.send_command(line, log_level="GCODE")
                 if not self.serial_comm.is_connected():
                     self._gcode_stop_event.set()
+                    gcode_stop_reason_detail = "串口断开"
                     self.log("串口未连接，已中止 GCODE 执行", level="ERROR")
+                    break
+                fail = getattr(self, "_last_send_command_failure", None)
+                if fail:
+                    self._gcode_stop_event.set()
+                    gcode_stop_reason_detail = f"{fail} | 行 {i}/{total_lines}: {line[:100]}"
+                    self.log(
+                        f"GCODE 因发送失败已中止: {fail} — {line[:160]}",
+                        level="ERROR",
+                    )
                     break
                 if response_hex_contains_grbl_error(ret, 9):
                     self._gcode_stop_event.set()
                     executed_count = i
+                    gcode_stop_reason_detail = "Grbl error:9（G-code 锁定）"
                     self.log(
                         f"设备返回 Grbl error:9（G-code 锁定），已中止 GCODE（第 {i}/{total_lines} 行: {line}）",
                         level="GCODE",
@@ -4876,14 +4836,15 @@ class MainWindow:
                 self.gcode_execution_text.insert(tk.END, f"[{i}/{total_lines}] {line}\n")
                 self.gcode_execution_text.see(tk.END)
                 
-                # 在GCODE运行日志中显示
-                self.gcode_run_log_text.insert(tk.END, f"[{i}/{total_lines}] {line}\n")
-                self.gcode_run_log_text.see(tk.END)
-                
                 # 更新进度条和进度百分比
                 progress = (i / total_lines) * 100
                 self.progress_var.set(progress)
                 self.progress_percent_var.set(f"{int(progress)}%")
+                rem_sec = (total_lines - i) * GCODE_EXEC_LINE_DELAY_SEC
+                self.root.after(
+                    0,
+                    lambda r=rem_sec, e=estimated_total_sec: self._gcode_ui_set_eta(r, e),
+                )
                 
                 # 强制更新UI（虽然在子线程，但tkinter的set/insert在某些平台上会有延迟或刷新不及时）
                 self.root.update_idletasks()
@@ -4895,21 +4856,20 @@ class MainWindow:
                         break
                     time.sleep(0.05)
                 if self._gcode_stop_event.is_set():
+                    gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
                     break
             
             if self._gcode_stop_event.is_set():
                 done = executed_count
-                self.log(f"GCODE已停止（已执行约 {done}/{total_lines} 行）", level="GCODE")
+                reason = gcode_stop_reason_detail or "用户请求停止"
+                self.log(f"GCODE已停止（已执行约 {done}/{total_lines} 行）原因: {reason}", level="GCODE")
+                self.root.after(0, lambda r=reason: self._gcode_ui_set_stop_reason(r))
+                self.root.after(0, lambda: self._gcode_ui_set_eta(0, estimated_total_sec))
                 self.gcode_execution_text.insert(
                     tk.END,
-                    f"GCODE已停止（已执行 {done}/{total_lines} 行）\n",
+                    f"GCODE已停止（已执行 {done}/{total_lines} 行）\n停止原因: {reason}\n",
                 )
                 self.gcode_execution_text.see(tk.END)
-                self.gcode_run_log_text.insert(
-                    tk.END,
-                    f"GCODE已停止（已执行 {done}/{total_lines} 行）\n",
-                )
-                self.gcode_run_log_text.see(tk.END)
                 return
             
             # 末行已发出后设备仍可能运动数秒；再置 100% 与「完成」避免界面早于实际停稳
@@ -4928,22 +4888,19 @@ class MainWindow:
             # 完成后设置进度为100%
             self.progress_var.set(100)
             self.progress_percent_var.set("100%")
+            self.root.after(0, lambda: self._gcode_ui_set_eta(0, estimated_total_sec))
+            self.root.after(0, lambda: self._gcode_ui_set_stop_reason("—（全部发送完成）"))
             self.gcode_execution_text.insert(tk.END, "GCODE执行完成\n")
             self.gcode_execution_text.see(tk.END)
             
-            # 在GCODE运行日志中显示
-            self.gcode_run_log_text.insert(tk.END, "GCODE执行完成\n")
-            self.gcode_run_log_text.see(tk.END)
             self.log("GCODE执行完成", level="GCODE")
         except Exception as e:
             error_msg = f"执行GCODE失败: {str(e)}"
             self.log(error_msg, level="ERROR")
+            self.root.after(0, lambda m=str(e)[:120]: self._gcode_ui_set_stop_reason(f"异常: {m}"))
             self.gcode_execution_text.insert(tk.END, f"错误: {error_msg}\n")
             self.gcode_execution_text.see(tk.END)
             
-            # 在GCODE运行日志中显示
-            self.gcode_run_log_text.insert(tk.END, f"错误: {error_msg}\n")
-            self.gcode_run_log_text.see(tk.END)
     
     def update_gcode_explanation(self, event=None):
         """更新GCODE解释"""
@@ -5029,7 +4986,11 @@ class MainWindow:
 
     def send_command(self, command, log_level="INFO", quick_debug_ui=True, _seq_retries_remaining=3):
         """发送外设指令（与主控测试模块协议同步）。
-        quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。"""
+        quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
+
+        发送失败（异常或串口未连接）时设置 ``self._last_send_command_failure``；
+        成功则保持为 ``None``。GCODE 等可根据此字段立即中止，避免在写端口失败后继续下发。"""
+        self._last_send_command_failure = None
         try:
             with self._send_command_lock:
                 return self._send_command_impl(
@@ -5039,12 +5000,16 @@ class MainWindow:
                     _seq_retries_remaining=_seq_retries_remaining,
                 )
         except PermissionError as e:
+            self._last_send_command_failure = (
+                f"串口写入被拒绝（PermissionError）: {e}"
+            )
             self.log(
                 f"发送外设指令失败: 串口写入被拒绝（可能被其他线程占用或端口异常），请重连串口或关闭其他占用该端口的程序。{e} — {command}",
                 level="ERROR",
             )
             return None
         except Exception as e:
+            self._last_send_command_failure = f"{type(e).__name__}: {e}"
             self.log(f"发送外设指令失败: {str(e)} - {command}")
             return None
 
@@ -5099,6 +5064,7 @@ class MainWindow:
 
         # 检查串口是否连接
         if not self.serial_comm.is_connected():
+            self._last_send_command_failure = "串口未连接"
             self.log(f"发送指令失败: 串口未连接 - {command}", level="ERROR")
             return None
 
@@ -5150,10 +5116,14 @@ class MainWindow:
                         frame_tail = response_data[index + 5 + payload_length + 2]
 
                         if frame_tail == 0xFA and payload_length > 0:
+                            # 0x06 状态上报为可打印文本时，首字节不是「序号错误」码，勿逐字节扫描（否则会在载荷内误判 0x03 并递归重发导致 return None）
+                            if message_id == 0x06 and _payload_is_printable_ascii(payload):
+                                index += frame_length
+                                continue
                             error_code = payload[0]
                             resp_mid = message_id
                             if error_code != 0x03:
-                                index += 1
+                                index += frame_length
                                 continue
                             if _seq_retries_remaining <= 0:
                                 self.log("消息序号错误：已达自动重试上限，请检查「队列/实时消息序号」或设备状态")
