@@ -318,10 +318,16 @@ class OTAUpgrade:
             with open(file_path, 'rb') as f:
                 # 初始化Ymodem
                 def getc(size, timeout=10):
-                    return self.serial_comm.serial_port.read(size) if self.serial_comm.serial_port else b''
-                
+                    if not self.serial_comm.serial_port:
+                        return b''
+                    with self.serial_comm.port_lock:
+                        return self.serial_comm.serial_port.read(size)
+
                 def putc(data, timeout=10):
-                    return self.serial_comm.serial_port.write(data) if self.serial_comm.serial_port else 0
+                    if not self.serial_comm.serial_port:
+                        return 0
+                    with self.serial_comm.port_lock:
+                        return self.serial_comm.serial_port.write(data)
                 
                 from ymodem.Socket import ModemSocket, ProtocolType
                 

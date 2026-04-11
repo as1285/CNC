@@ -16,6 +16,19 @@ GRBL_ERROR_CODE_EXPLANATIONS = {
 }
 
 
+def response_hex_contains_grbl_error(response_hex: str | None, error_num: int) -> bool:
+    """判断串口返回的原始十六进制串（如 send_command 的返回值）中是否含 Grbl ``error:N``（在原始字节中匹配，避免二进制帧破坏解码）。"""
+    if not response_hex:
+        return False
+    try:
+        data = bytes.fromhex(response_hex.replace(" ", ""))
+    except ValueError:
+        return False
+    # 大小写不敏感：在 bytes 上匹配 ASCII 子串
+    pat = re.compile(rf"(?i)error:\s*{error_num}(?![0-9])".encode("ascii"))
+    return pat.search(data) is not None
+
+
 def enrich_grbl_error_lines(text: str) -> str:
     """在含 error:N 的行末追加中文说明（大小写不敏感）；单行内多段 `a | b | error:1` 同样会匹配到 error:1。"""
     if not text:

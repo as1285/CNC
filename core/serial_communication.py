@@ -45,6 +45,21 @@ class SerialCommunication:
         self._buffer_lock = threading.Lock()
         self._response_buffer = bytearray()
         self._response_event = threading.Event()
+        # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
+        self._port_lock = threading.RLock()
+
+    @property
+    def port_lock(self):
+        """供单板/OTA 等与 send_command 共享同一互斥，避免并发访问串口。"""
+        return self._port_lock
+
+    def write_frame_and_read_raw(self, frame: bytes) -> bytes:
+        """发送一帧并读取响应（与 send_command 共用 _port_lock）。"""
+        if not self.is_connected():
+            return b""
+        with self._port_lock:
+            self.serial_port.write(frame)
+            return self._read_raw_response_after_send()
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -144,18 +159,19 @@ class SerialCommunication:
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
-                    self.serial_port.write(frame)
-                    response = self._read_raw_response_after_send()
-                    
+                    with self._port_lock:
+                        self.serial_port.write(frame)
+                        response = self._read_raw_response_after_send()
+
                     # 记录接收到的响应数据
                     if response:
                         self._log(f"直接读取到响应数据: {response.hex().upper()}")
                     else:
                         self._log("未接收到响应数据")
-                    
+
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
-                    
+
                     # 添加帧信息到响应
                     frame_info = {
                         'frame': bytes(frame),
@@ -169,7 +185,7 @@ class SerialCommunication:
                         'frame_tail': FRAME_TAIL
                     }
                     response_info['frame_info'] = frame_info
-                    
+
                 else:
                     # 不是完整的帧，需要构建帧
                     # 自动确定消息类型
@@ -212,18 +228,19 @@ class SerialCommunication:
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
-                    self.serial_port.write(frame)
-                    response = self._read_raw_response_after_send()
-                    
+                    with self._port_lock:
+                        self.serial_port.write(frame)
+                        response = self._read_raw_response_after_send()
+
                     # 记录接收到的响应数据
                     if response:
                         self._log(f"直接读取到响应数据: {response.hex().upper()}")
                     else:
                         self._log("未接收到响应数据")
-                    
+
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
-                    
+
                     # 添加帧信息到响应
                     frame_info = {
                         'frame': bytes(frame),
@@ -237,7 +254,7 @@ class SerialCommunication:
                         'frame_tail': FRAME_TAIL
                     }
                     response_info['frame_info'] = frame_info
-                    
+
                     # 如果响应成功，更新序号
                     if response_info.get('error_code') == 0x00:
                         if message_type == MESSAGE_TYPE_QUEUE:

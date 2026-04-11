@@ -357,11 +357,10 @@ class OTAUpgradeModule:
         try:
             # 直接发送原始指令
             self.log(f"发送{dev_name}进入升级模式指令: {command.hex()}")
-            self.serial_comm.serial_port.write(command)
-            self.serial_comm.serial_port.flush()
-            
-            # 接收响应
-            response = self.serial_comm._receive_response()
+            with self.serial_comm.port_lock:
+                self.serial_comm.serial_port.write(command)
+                self.serial_comm.serial_port.flush()
+                response = self.serial_comm._receive_response()
             if response:
                 self.log(f"收到响应: {response.hex()}")
             else:
@@ -396,11 +395,10 @@ class OTAUpgradeModule:
         try:
             # 直接发送原始指令
             self.log(f"发送{dev_name}BOOT-READY指令: {command.hex()}")
-            self.serial_comm.serial_port.write(command)
-            self.serial_comm.serial_port.flush()
-            
-            # 接收响应
-            response = self.serial_comm._receive_response()
+            with self.serial_comm.port_lock:
+                self.serial_comm.serial_port.write(command)
+                self.serial_comm.serial_port.flush()
+                response = self.serial_comm._receive_response()
             if response:
                 self.log(f"收到响应: {response.hex()}")
             else:

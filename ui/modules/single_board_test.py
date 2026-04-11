@@ -612,8 +612,9 @@ class SingleBoardTestModule:
                         "长度字节与段长、MODBUS CRC。)\n\n"
                     )
 
-                self.serial_comm.serial_port.write(frame)
-                resp = self._read_response()
+                with self.serial_comm.port_lock:
+                    self.serial_comm.serial_port.write(frame)
+                    resp = self._read_response()
                 if not resp:
                     self._append_result("未收到响应\n\n")
                     return
@@ -654,8 +655,9 @@ class SingleBoardTestModule:
                 hex_out = " ".join(f"{b:02X}" for b in raw)
                 self.log(f"单板测试原始发送: {hex_out}")
                 self._append_result(f"已发送(原始): {hex_out}\n\n")
-                self.serial_comm.serial_port.write(raw)
-                resp = self._read_response()
+                with self.serial_comm.port_lock:
+                    self.serial_comm.serial_port.write(raw)
+                    resp = self._read_response()
                 if not resp:
                     self._append_result("未收到响应\n\n")
                     return
