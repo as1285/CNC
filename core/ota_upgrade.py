@@ -3,6 +3,7 @@ import threading
 import logging
 from ymodem import Socket
 from config.config import SERIAL_TIMEOUT
+from utils.grbl_errors import enrich_grbl_error_lines
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,9 @@ def parse_fe_fe_payload_strings(raw: bytes) -> str:
                 index += 2
         else:
             index += 1
-    return response_str
+    if not response_str:
+        return response_str
+    return enrich_grbl_error_lines(response_str)
 
 
 def format_serial_chunk_with_parse(label: str, raw: bytes) -> str:
@@ -113,67 +116,67 @@ class OTAUpgrade:
             sent_sequence = self.sequence
             
             # 转换为十六进制字符串，用于日志显示
-            frame_hex = ' '.join(f'{b:02X}' for b in frame)
             self._log(f"发送APP指令: {command}")
-            self._log(f"发送数据: {frame_hex}")
+            # 完整帧十六进制由 serial_comm.send_command 统一记录为「发送数据」，此处不再重复打印
             
             # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
             success, response_info = self.serial_comm.send_command(bytes(frame))
-            if success:
-                response = response_info.get('raw', b'')
-                self._log(format_serial_chunk_with_parse("接收数据", response))
-                response_str = parse_fe_fe_payload_strings(response)
+            if not success:
+                err = response_info if isinstance(response_info, str) else str(response_info)
+                return False, err
+            response = response_info.get('raw', b'')
+            self._log(format_serial_chunk_with_parse("接收数据", response))
+            response_str = parse_fe_fe_payload_strings(response)
+            
+            # 检查响应中的序列号是否与发送的序列号匹配
+            if 'sequence' in response_info:
+                response_sequence = response_info['sequence']
+                error_code = response_info.get('error_code', 0)
                 
-                # 检查响应中的序列号是否与发送的序列号匹配
-                if 'sequence' in response_info:
-                    response_sequence = response_info['sequence']
-                    error_code = response_info.get('error_code', 0)
-                    
-                    # 检查是否是消息序号错误
-                    if error_code == 0x03:  # 消息序号错误
-                        self._log(f"消息序号错误，调整序列号为: {response_sequence}")
-                        # 调整序列号为设备期望的值
-                        self.sequence = response_sequence
-                        # 重新发送指令
-                        return self.send_app_command(command)
-                    elif response_sequence == sent_sequence:
-                        self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
-                        # 序列号自增，0-255循环
-                        self.sequence = (self.sequence + 1) % 256
-                    else:
-                        self._log(f"序列号校验失败: 发送={sent_sequence}, 接收={response_sequence}")
-                        # 调整序列号为设备返回的值
-                        self.sequence = response_sequence
-                else:
+                # 检查是否是消息序号错误
+                if error_code == 0x03:  # 消息序号错误
+                    self._log(f"消息序号错误，调整序列号为: {response_sequence}")
+                    # 调整序列号为设备期望的值
+                    self.sequence = response_sequence
+                    # 重新发送指令
+                    return self.send_app_command(command)
+                elif response_sequence == sent_sequence:
+                    self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
                     # 序列号自增，0-255循环
                     self.sequence = (self.sequence + 1) % 256
-                
-                # 检查是否进入Bootloader
-                if "[ENTER_OTA_MODE]" in response_str:
-                    self.set_mode("Bootloader")
-                    self._log("进入Bootloader模式")
-                
-                # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
-                if b'C' in response or 0x43 in response:
-                    self.set_mode("Ymodem")
-                    self._log("收到Ymodem特征响应，进入Ymodem模式")
-                
-                # 检查是否需要解锁
-                if "MSG:Please unlock" in response_str:
-                    self._log("设备需要解锁，发送解锁指令")
-                    # 发送解锁指令
-                    unlock_success, unlock_response = self.send_app_command("$X")
-                    if unlock_success:
-                        self._log("解锁成功，重新发送原指令")
-                        # 重新发送原指令
-                        return self.send_app_command(command)
-                    else:
-                        self._log(f"解锁失败: {unlock_response}", "ERROR")
-                        return False, f"解锁失败: {unlock_response}"
-                
-                self._log(f"指令响应: {response_str}")
-                return True, response_str
-            return False, "发送失败"
+                else:
+                    self._log(f"序列号校验失败: 发送={sent_sequence}, 接收={response_sequence}")
+                    # 调整序列号为设备返回的值
+                    self.sequence = response_sequence
+            else:
+                # 序列号自增，0-255循环
+                self.sequence = (self.sequence + 1) % 256
+            
+            # 检查是否进入Bootloader
+            if "[ENTER_OTA_MODE]" in response_str:
+                self.set_mode("Bootloader")
+                self._log("进入Bootloader模式")
+            
+            # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
+            if b'C' in response or 0x43 in response:
+                self.set_mode("Ymodem")
+                self._log("收到Ymodem特征响应，进入Ymodem模式")
+            
+            # 检查是否需要解锁
+            if "MSG:Please unlock" in response_str:
+                self._log("设备需要解锁，发送解锁指令")
+                # 发送解锁指令
+                unlock_success, unlock_response = self.send_app_command("$X")
+                if unlock_success:
+                    self._log("解锁成功，重新发送原指令")
+                    # 重新发送原指令
+                    return self.send_app_command(command)
+                else:
+                    self._log(f"解锁失败: {unlock_response}", "ERROR")
+                    return False, f"解锁失败: {unlock_response}"
+            
+            self._log(f"指令响应: {response_str}")
+            return True, response_str
         except Exception as e:
             return False, f"发送指令失败: {str(e)}"
     
@@ -200,79 +203,79 @@ class OTAUpgrade:
             sent_sequence = self.sequence
             
             # 转换为十六进制字符串，用于日志显示
-            frame_hex = ' '.join(f'{b:02X}' for b in frame)
             self._log(f"发送Bootloader指令: 0x{command:02X}")
-            self._log(f"发送数据: {frame_hex}")
+            # 完整帧十六进制由 serial_comm.send_command 统一记录，此处不再重复
             
             # 将bytearray转换为bytes类型，确保send_command方法能正确识别完整帧
             success, response_info = self.serial_comm.send_command(bytes(frame))
-            if success:
-                response = response_info.get('raw', b'')
-                self._log(format_serial_chunk_with_parse("接收数据", response))
-                response_str = parse_fe_fe_payload_strings(response)
+            if not success:
+                err = response_info if isinstance(response_info, str) else str(response_info)
+                return False, err
+            response = response_info.get('raw', b'')
+            self._log(format_serial_chunk_with_parse("接收数据", response))
+            response_str = parse_fe_fe_payload_strings(response)
+            
+            # 检查响应中的序列号是否与发送的序列号匹配
+            if 'sequence' in response_info:
+                response_sequence = response_info['sequence']
+                error_code = response_info.get('error_code', 0)
                 
-                # 检查响应中的序列号是否与发送的序列号匹配
-                if 'sequence' in response_info:
-                    response_sequence = response_info['sequence']
-                    error_code = response_info.get('error_code', 0)
-                    
-                    # 检查是否是消息序号错误
-                    if error_code == 0x03:  # 消息序号错误
-                        self._log(f"消息序号错误，调整序列号为: {response_sequence}")
-                        # 调整序列号为设备期望的值
-                        self.sequence = response_sequence
-                        # 重新发送指令
-                        return self.send_bootloader_command(command)
-                    elif response_sequence == sent_sequence:
-                        self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
-                        # 序列号自增，0-255循环
-                        self.sequence = (self.sequence + 1) % 256
-                    else:
-                        self._log(f"序列号校验失败: 发送={sent_sequence}, 接收={response_sequence}")
-                        # 调整序列号为设备返回的值
-                        self.sequence = response_sequence
-                else:
+                # 检查是否是消息序号错误
+                if error_code == 0x03:  # 消息序号错误
+                    self._log(f"消息序号错误，调整序列号为: {response_sequence}")
+                    # 调整序列号为设备期望的值
+                    self.sequence = response_sequence
+                    # 重新发送指令
+                    return self.send_bootloader_command(command)
+                elif response_sequence == sent_sequence:
+                    self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
                     # 序列号自增，0-255循环
                     self.sequence = (self.sequence + 1) % 256
-                
-                # 检查响应
-                if "[BEGIN_UPDATE]" in response_str:
-                    self.set_mode("Ymodem")
-                    self._log("进入Ymodem模式")
-                elif "[UPDATE_SUCCESS]" in response_str:
-                    self._log("升级成功")
-                elif "[UPDATE_FAIL]" in response_str:
-                    self._log("升级失败")
-                elif "[UPDATE_TIMEOUT]" in response_str:
-                    self._log("升级超时")
-                
-                # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
-                if b'C' in response or 0x43 in response:
-                    self.set_mode("Ymodem")
-                    self._log("收到Ymodem特征响应，进入Ymodem模式")
-                
-                # 如果收到了Bootloader相关的响应，更新模式
-                if any(msg in response_str for msg in ["[BEGIN_UPDATE]", "[UPDATE_SUCCESS]", "[UPDATE_FAIL]", "[UPDATE_TIMEOUT]"]):
-                    if self.current_mode not in ["Bootloader", "Ymodem"]:
-                        self.set_mode("Bootloader")
-                        self._log("自动切换到Bootloader模式")
-                
-                # 检查是否需要解锁
-                if "MSG:Please unlock" in response_str:
-                    self._log("设备需要解锁，发送解锁指令")
-                    # 发送解锁指令
-                    unlock_success, unlock_response = self.send_app_command("$X")
-                    if unlock_success:
-                        self._log("解锁成功，重新发送原指令")
-                        # 重新发送原指令
-                        return self.send_bootloader_command(command)
-                    else:
-                        self._log(f"解锁失败: {unlock_response}", "ERROR")
-                        return False, f"解锁失败: {unlock_response}"
-                
-                self._log(f"指令响应: {response_str}")
-                return True, response_str
-            return False, "发送失败"
+                else:
+                    self._log(f"序列号校验失败: 发送={sent_sequence}, 接收={response_sequence}")
+                    # 调整序列号为设备返回的值
+                    self.sequence = response_sequence
+            else:
+                # 序列号自增，0-255循环
+                self.sequence = (self.sequence + 1) % 256
+            
+            # 检查响应
+            if "[BEGIN_UPDATE]" in response_str:
+                self.set_mode("Ymodem")
+                self._log("进入Ymodem模式")
+            elif "[UPDATE_SUCCESS]" in response_str:
+                self._log("升级成功")
+            elif "[UPDATE_FAIL]" in response_str:
+                self._log("升级失败")
+            elif "[UPDATE_TIMEOUT]" in response_str:
+                self._log("升级超时")
+            
+            # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
+            if b'C' in response or 0x43 in response:
+                self.set_mode("Ymodem")
+                self._log("收到Ymodem特征响应，进入Ymodem模式")
+            
+            # 如果收到了Bootloader相关的响应，更新模式
+            if any(msg in response_str for msg in ["[BEGIN_UPDATE]", "[UPDATE_SUCCESS]", "[UPDATE_FAIL]", "[UPDATE_TIMEOUT]"]):
+                if self.current_mode not in ["Bootloader", "Ymodem"]:
+                    self.set_mode("Bootloader")
+                    self._log("自动切换到Bootloader模式")
+            
+            # 检查是否需要解锁
+            if "MSG:Please unlock" in response_str:
+                self._log("设备需要解锁，发送解锁指令")
+                # 发送解锁指令
+                unlock_success, unlock_response = self.send_app_command("$X")
+                if unlock_success:
+                    self._log("解锁成功，重新发送原指令")
+                    # 重新发送原指令
+                    return self.send_bootloader_command(command)
+                else:
+                    self._log(f"解锁失败: {unlock_response}", "ERROR")
+                    return False, f"解锁失败: {unlock_response}"
+            
+            self._log(f"指令响应: {response_str}")
+            return True, response_str
         except Exception as e:
             return False, f"发送指令失败: {str(e)}"
     
@@ -436,91 +439,8 @@ class OTAUpgrade:
                     return False, "Ymodem传输失败"
                 
                 self._log("文件传输成功")
-                # 不自动发送 0xEE 退出 Bootloader；需要时请手动在界面点击「0xEE 退出Bootloader」
-                self._log("等待2秒后发送版本号查询指令")
-                time.sleep(2)
-                
-                # 发送版本号查询指令
-                self._log("发送版本号查询指令")
-                
-                # 构建版本号查询指令
-                frame = bytearray()
-                frame.extend(b'\xFE\xFE')  # 帧头
-                frame.append(0x01)  # 消息类型
-                frame.append(self.sequence)  # 序列号
-                frame.append(0x02)  # 载荷长度
-                frame.extend(b'$V')  # 版本查询指令
-                
-                # 计算CRC
-                from utils.crc_utils import calculate_crc
-                crc = calculate_crc(bytes(frame))
-                frame.append((crc >> 8) & 0xFF)
-                frame.append(crc & 0xFF)
-                frame.append(0xFA)  # 帧尾
-                
-                # 记录发送的序列号
-                sent_sequence = self.sequence
-                
-                # 转换为十六进制字符串，用于日志显示
-                frame_hex = ' '.join(f'{b:02X}' for b in frame)
-                self._log(f"发送版本号查询指令: {frame_hex}")
-                
-                # 发送指令
-                success, response_info = self.serial_comm.send_command(bytes(frame))
-                if success:
-                    response = response_info.get('raw', b'')
-                    self._log(format_serial_chunk_with_parse("接收数据", response))
-                    response_str = parse_fe_fe_payload_strings(response)
-                    plain = response.decode("utf-8", errors="ignore")
-                    self._log(f"解析版本号响应: {plain}")
-                    for_version_check = (
-                        response_str + plain if response_str else plain
-                    )
-                    
-                    # 检查是否包含版本号信息
-                    if (
-                        "main-version:" in for_version_check
-                        or "magazine_tool-version:" in for_version_check
-                    ):
-                        self._log("检测到版本号信息，升级成功")
-                        self.set_mode("APP")
-                        return True, "升级成功"
-                    else:
-                        self._log("未检测到版本号信息")
-                else:
-                    self._log("发送版本号查询指令失败")
-                
-                # 如果发送版本号查询失败，继续等待升级结果
-                start_time = time.time()
-                response_str = ""
-                while time.time() - start_time < 60:  # 60秒超时
-                    data = getc(1024, 1)
-                    if data:
-                        self._log(format_serial_chunk_with_parse("接收升级结果数据", data))
-                        
-                        response_str += data.decode('utf-8', errors='ignore')
-                        pc = parse_fe_fe_payload_strings(data)
-                        if pc:
-                            response_str += pc
-                        self._log(f"解析升级结果: {response_str}")
-                        
-                        # 检查是否是升级结果消息
-                        if "[UPDATE_SUCCESS]" in response_str:
-                            self._log("升级成功")
-                            self.set_mode("APP")
-                            return True, "升级成功"
-                        elif "[UPDATE_FAIL]" in response_str:
-                            self._log("升级失败")
-                            self.set_mode("APP")
-                            return False, "升级失败"
-                        # 检查是否包含版本号信息
-                        elif "main-version:" in response_str or "magazine_tool-version:" in response_str:
-                            self._log("检测到版本号信息，升级成功")
-                            self.set_mode("APP")
-                            return True, "升级成功"
-                        # 忽略序列号校验相关的响应，继续等待升级结果
-                self._log("升级超时")
-                return False, "升级超时"
+                # 传输结束后不再自动发送任何指令（如 $V）；退出 Bootloader 等请使用界面按钮手动操作
+                return True, "文件传输成功"
         except Exception as e:
             self._log(f"Ymodem传输失败: {str(e)}")
             return False, f"Ymodem传输失败: {str(e)}"

@@ -7,6 +7,7 @@ import os
 import csv
 import re
 from utils.crc_utils import calculate_crc
+from utils.grbl_errors import GRBL_ERROR_CODE_EXPLANATIONS, enrich_grbl_error_lines
 
 # 添加项目根目录到Python模块搜索路径
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -27,17 +28,6 @@ from ui.ui_style import (
     configure_global_style,
     configure_main_window_layout,
 )
-
-# Grbl 文本载荷 error:N 的中文说明（与 _parse_frame 帧详情共用）
-GRBL_ERROR_CODE_EXPLANATIONS = {
-    '1': '没有找到预期的命令字母，G代码字由一个字母和一个值组成。',
-    '2': '数字格式错误，缺少预期的G代码字值或数值格式无效。',
-    '3': 'Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。',
-    '8': 'Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。',
-    '9': 'G-code lock，G-code指令在报警或点动状态下被锁定。',
-    '20': '不支持的命令，在块中发现不支持或无效的g代码命令。',
-}
-
 
 def _payload_is_printable_ascii(payload: bytes) -> bool:
     """状态上报等文本流载荷：可打印 ASCII 时不应按队列协议解释首字节为错误码。"""
@@ -122,29 +112,9 @@ QUICK_DEBUG_SELFTEST_STEPS = [
     ("冷却开02 / 水箱电磁阀（右）开", "M8"),
 ]
 
-
-def enrich_grbl_error_lines(text: str) -> str:
-    """在含 error:N 的行末追加中文说明（大小写不敏感）。"""
-    if not text:
-        return text
-    had_trailing_nl = text.endswith('\n') or text.endswith('\r\n')
-    norm = text.replace('\r\n', '\n').rstrip('\n')
-    if not norm:
-        return '\n' if had_trailing_nl else text
-    out_lines = []
-    for line in norm.split('\n'):
-        m = re.search(r'(?i)error:\s*(\d+)', line)
-        if m:
-            num = m.group(1)
-            expl = GRBL_ERROR_CODE_EXPLANATIONS.get(num)
-            if expl:
-                out_lines.append(f"{line.rstrip()}    — {expl}")
-                continue
-        out_lines.append(line)
-    result = '\n'.join(out_lines)
-    if had_trailing_nl:
-        result += '\n'
-    return result
+# 控制台「执行GCODE」：行间发送间隔；全部行发出后再等待一段时间再置「完成」（设备运动常滞后于上位机）
+GCODE_EXEC_LINE_DELAY_SEC = 0.5
+GCODE_EXEC_FINISH_SETTLE_SEC = 3.0
 
 
 class MainWindow:
@@ -213,30 +183,37 @@ class MainWindow:
         self.history_max_length = 50
         self.last_status = {}
         
-        # 创建顶部按钮框架
+        # 顶部工具条（单行：状态 + 急停/解锁，压缩竖向留白）
         top_frame = ttk.Frame(root)
-        top_frame.pack(side=tk.TOP, fill=tk.X, padx=PAD_PAGE[0], pady=(PAD_PAGE[1], 6))
-        
-        # 在右上角添加急停和解锁按钮
+        top_frame.pack(side=tk.TOP, fill=tk.X, padx=PAD_PAGE[0], pady=(4, 2))
+
         right_frame = ttk.Frame(top_frame)
         right_frame.pack(side=tk.RIGHT)
-        
-        # 创建按钮框架
+
         button_frame = ttk.Frame(right_frame)
-        button_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        ttk.Button(button_frame, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
-        ttk.Button(button_frame, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.RIGHT, padx=5, pady=5)
-        
-        # 创建状态标签框架
-        status_frame = ttk.Frame(right_frame)
-        status_frame.pack(fill=tk.X, padx=5, pady=5)
-        
+        button_frame.pack(fill=tk.X, padx=(4, 0), pady=1)
+
         self.estop_status_var = tk.StringVar(value="")
         self.unlock_status_var = tk.StringVar(value="")
-        
-        ttk.Label(status_frame, textvariable=self.unlock_status_var, font=FONT_UI, foreground="green").pack(side=tk.RIGHT, padx=5)
-        ttk.Label(status_frame, textvariable=self.estop_status_var, font=FONT_UI, foreground="red").pack(side=tk.RIGHT, padx=5)
+
+        ttk.Label(button_frame, textvariable=self.unlock_status_var, font=FONT_STATUS, foreground="green").pack(
+            side=tk.RIGHT, padx=(8, 4)
+        )
+        ttk.Label(button_frame, textvariable=self.estop_status_var, font=FONT_STATUS, foreground="red").pack(
+            side=tk.RIGHT, padx=(4, 0)
+        )
+        ttk.Button(
+            button_frame,
+            text="解锁",
+            command=self.unlock_machine,
+            style="ToolbarAccent.TButton",
+        ).pack(side=tk.RIGHT, padx=(4, 0), pady=1)
+        ttk.Button(
+            button_frame,
+            text="急停",
+            command=self.send_main_control_emergency_stop,
+            style="ToolbarAccent.TButton",
+        ).pack(side=tk.RIGHT, padx=(4, 0), pady=1)
         
         # 创建标签页
         self.notebook = ttk.Notebook(root)
@@ -381,6 +358,13 @@ class MainWindow:
         send_crc_inner.grid(row=4, column=3, padx=(8, 0), pady=4, sticky=tk.E)
         ttk.Button(send_crc_inner, text="发送指令", command=self.send_main_control_input_command).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(send_crc_inner, text="CRC校验", command=self.check_input_crc).pack(side=tk.LEFT)
+
+        self.main_control_send_raw_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            config_frame,
+            text="原样发送（不自动改序号/CRC，发送后不自增序号）",
+            variable=self.main_control_send_raw_var,
+        ).grid(row=5, column=0, columnspan=4, padx=(0, 8), pady=(4, 0), sticky=tk.W)
         
         # --- 常用操作（高亮按钮与解析类按钮分区）---
         actions_frame = ttk.LabelFrame(left_pane, text="常用操作", padding=8)
@@ -1756,31 +1740,34 @@ class MainWindow:
             
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
-            
-            # 获取当前消息序列号
-            current_seq = self.get_current_sequence()
-            if current_seq is None:
-                # 如果无法获取当前序列号，尝试从输入框获取
-                try:
-                    current_seq = int(self.main_control_sequence_var.get(), 16)
-                    # 确保序列号在0-255的范围内
-                    current_seq = current_seq % 256
-                    self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
-                except ValueError:
+
+            raw_send = bool(self.main_control_send_raw_var.get())
+
+            # 获取当前消息序列号（仅「自动模式」用于改写帧与自增）
+            current_seq = None
+            if not raw_send:
+                current_seq = self.get_current_sequence()
+                if current_seq is None:
                     try:
-                        # 如果十六进制解析失败，尝试解析为十进制
-                        current_seq = int(self.main_control_sequence_var.get())
-                        # 确保序列号在0-255的范围内
+                        current_seq = int(self.main_control_sequence_var.get(), 16)
                         current_seq = current_seq % 256
                         self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
                     except ValueError:
-                        # 如果都失败，使用默认值0
-                        current_seq = 0
-                        self.main_control_sequence_var.set(f"{current_seq}")
-                        self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+                        try:
+                            current_seq = int(self.main_control_sequence_var.get())
+                            current_seq = current_seq % 256
+                            self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                        except ValueError:
+                            current_seq = 0
+                            self.main_control_sequence_var.set(f"{current_seq}")
+                            self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+                else:
+                    self.main_control_result_text.insert(tk.END, f"当前消息序列号: {current_seq}\n\n")
             else:
-                # 使用获取到的序列号
-                self.main_control_result_text.insert(tk.END, f"当前消息序列号: {current_seq}\n\n")
+                self.main_control_result_text.insert(
+                    tk.END,
+                    "原样发送：按输入框十六进制直接下发，不修改序号与CRC，发送后不自增界面序号。\n\n",
+                )
             
             # 获取输入的十六进制字符串
             input_hex = self.main_control_input_var.get().strip()
@@ -1835,40 +1822,49 @@ class MainWindow:
                 if len(frame_data) != expected_length:
                     self.main_control_result_text.insert(tk.END, f"第 {i+1} 条指令长度错误，跳过\n")
                     continue
+
+                if raw_send:
+                    self.main_control_result_text.insert(tk.END, f"第 {i+1} 条指令（原样发送）:\n")
+                    if len(frame_data) > 3:
+                        self.main_control_result_text.insert(
+                            tk.END, f"帧内序号字节: 0x{frame_data[3]:02X}\n"
+                        )
+                    hex_frame = " ".join(f"{b:02X}" for b in frame_data)
+                    self.main_control_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
+                    if hasattr(self.serial_comm, "serial_port") and self.serial_comm.serial_port:
+                        success, response_info = self.serial_comm.send_command(frame_data)
+                        response = response_info.get("raw", b"") if success else b""
+                        if response:
+                            hex_response = " ".join(f"{b:02X}" for b in response)
+                            self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                            self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                            responses.append(response)
+                        else:
+                            self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                        processed_frames.append(frame_data)
+                    else:
+                        self.main_control_result_text.insert(tk.END, "串口未连接，跳过发送\n")
+                    continue
                 
-                # 如果获取到了当前序列号，更新帧中的序列号
+                # 自动：按界面序号重写帧内序号并重新计算 CRC
                 if current_seq is not None:
-                    # 更新帧中的序列号
-                    frame_data = frame_data[:3] + current_seq.to_bytes(1, byteorder='big') + frame_data[4:]
+                    frame_data = frame_data[:3] + current_seq.to_bytes(1, byteorder="big") + frame_data[4:]
                     
-                    # 重新计算CRC
                     from utils.crc_utils import calculate_crc
-                    frame_to_crc = frame_data[0:-3]  # 不包括CRC和帧尾
+                    frame_to_crc = frame_data[0:-3]
                     crc_calculated = calculate_crc(frame_to_crc)
+                    frame_data = frame_data[0:-3] + crc_calculated.to_bytes(2, byteorder="big") + frame_data[-1:]
                     
-                    # 构建修正后的帧数据
-                    frame_data = frame_data[0:-3] + crc_calculated.to_bytes(2, byteorder='big') + frame_data[-1:]
-                    
-                    # 显示序列号和CRC修正信息
                     self.main_control_result_text.insert(tk.END, f"第 {i+1} 条指令:\n")
                     self.main_control_result_text.insert(tk.END, f"序列号更新: {current_seq}\n")
                     self.main_control_result_text.insert(tk.END, f"CRC值已重新计算\n")
                 else:
-                    # 计算正确的CRC值
                     from utils.crc_utils import calculate_crc
-                    frame_to_crc = frame_data[0:-3]  # 不包括CRC和帧尾
+                    frame_to_crc = frame_data[0:-3]
                     crc_calculated = calculate_crc(frame_to_crc)
-                    
-                    # 提取当前CRC值（大端字节序）
                     crc_received = (frame_data[-3] << 8) | frame_data[-2]
-                    
-                    # 如果CRC值不正确，修正它
                     if crc_received != crc_calculated:
-                        # 构建修正后的帧数据
-                        corrected_frame = frame_data[0:-3] + crc_calculated.to_bytes(2, byteorder='big') + frame_data[-1:]
-                        frame_data = corrected_frame
-                        
-                        # 显示CRC修正信息
+                        frame_data = frame_data[0:-3] + crc_calculated.to_bytes(2, byteorder="big") + frame_data[-1:]
                         self.main_control_result_text.insert(tk.END, f"第 {i+1} 条指令:\n")
                         self.main_control_result_text.insert(tk.END, f"CRC值修正:\n")
                         self.main_control_result_text.insert(tk.END, f"原CRC值: 0x{crc_received:04X}\n")
@@ -1876,40 +1872,28 @@ class MainWindow:
                 
                 # 发送指令
                 if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                    # 显示发送的序列号
                     self.main_control_result_text.insert(tk.END, f"发送序列号: {current_seq}\n")
                     
-                    # 显示发送结果
                     hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
                     self.main_control_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
                     
-                    # 提取载荷
                     if len(frame_data) >= 9:
-                        # 提取载荷长度
                         payload_length = frame_data[4]
-                        # 提取载荷
                         payload = frame_data[5:5+payload_length]
                         
-                        # 发送命令
                         success, response_info = self.serial_comm.send_command(frame_data)
                         response = response_info.get('raw', b'') if success else b''
                         
                         if response:
-                            # 显示原始响应数据
                             hex_response = ' '.join(f'{b:02X}' for b in response)
                             self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                            
-                            # 解析响应帧
                             self._parse_frame(response, f"第 {i+1} 条指令的响应")
-                            
                             responses.append(response)
                         else:
                             self.main_control_result_text.insert(tk.END, "未收到响应\n")
                     
-                    # 添加到处理后的帧列表
                     processed_frames.append(frame_data)
                     
-                    # 每条指令发送后递增序列号
                     if current_seq is not None:
                         current_seq = (current_seq + 1) % 256
                 else:
@@ -4698,48 +4682,45 @@ class MainWindow:
             self.log(f"导入GCODE文件失败: {str(e)}", level="ERROR")
     
     def generate_simple_gcode(self):
-        """生成简单GCODE"""
+        """生成简单GCODE（程序化展开为数百行：相对坐标 G91，往复与组合运动）"""
         try:
-            # 生成不包含换刀和绝对位置数据的简单GCODE，使用相对坐标
-            gcode = """
-G21
-G91
-M03 S1000
-M09
-G0 Z2
-G1 Z-3 F100
-
-# X轴来回移动
-G1 X10 F400
-G1 X-10
-G1 X10
-G1 X-10
-
-# Y轴来回移动
-G1 Y10
-G1 Y-10
-G1 Y10
-G1 Y-10
-
-# Z轴来回移动
-G1 Z2
-G1 Z-2
-G1 Z2
-G1 Z-2
-
-# XYZ组合移动
-G1 X5 Y5 Z1
-G1 X-5 Y-5 Z-1
-G1 X5 Y-5 Z1
-G1 X-5 Y5 Z-1
-
-G0 Z10
-M05
-M30
-            """
+            lines = [
+                "G21",
+                "G91",
+                "M03 S1000",
+                "M09",
+                "G0 Z2",
+                "G1 Z-3 F100",
+            ]
+            # 多段相似测试，段内距离/进给略变化（约 28 段 × 17 行 + 头尾 ≈ 480 行）
+            for seg in range(1, 29):
+                d = 5 + (seg % 11) * 2  # 5,7,...,25
+                feed = 360 + (seg % 8) * 35
+                lines.append(f"# --- 段 {seg} ---")
+                lines.append(f"G1 X{d} F{feed}")
+                lines.append(f"G1 X{-d}")
+                lines.append(f"G1 X{d // 2} F{feed + 20}")
+                lines.append(f"G1 X{-d // 2}")
+                lines.append(f"G1 Y{d}")
+                lines.append(f"G1 Y{-d}")
+                lines.append(f"G1 Y{d // 3}")
+                lines.append(f"G1 Y{-d // 3}")
+                lines.append("G1 Z2")
+                lines.append("G1 Z-2")
+                lines.append("G1 Z1")
+                lines.append("G1 Z-1")
+                hx = max(1, d // 2)
+                hy = max(1, d // 2)
+                hz = max(1, d // 8)
+                lines.append(f"G1 X{hx} Y{hy} Z{hz}")
+                lines.append(f"G1 X{-hx} Y{-hy} Z{-hz}")
+                lines.append(f"G1 X{hx} Y{-hy} Z{hz}")
+                lines.append(f"G1 X{-hx} Y{hy} Z{-hz}")
+            lines.extend(["G0 Z10", "M05", "M30"])
+            gcode = "\n".join(lines) + "\n"
             self.gcode_text.delete(1.0, tk.END)
             self.gcode_text.insert(tk.END, gcode)
-            self.log("生成简单GCODE成功", level="GCODE")
+            self.log(f"生成简单GCODE成功（共 {len(lines)} 行）", level="GCODE")
         except Exception as e:
             self.log(f"生成简单GCODE失败: {str(e)}", level="ERROR")
     
@@ -4799,8 +4780,16 @@ M30
                 # 强制更新UI（虽然在子线程，但tkinter的set/insert在某些平台上会有延迟或刷新不及时）
                 self.root.update_idletasks()
                 
-                # 可以添加适当的延迟，确保指令执行完成
-                time.sleep(0.2)
+                # 行间间隔，给控制器/队列消化时间（可调 GCODE_EXEC_LINE_DELAY_SEC）
+                time.sleep(GCODE_EXEC_LINE_DELAY_SEC)
+            
+            # 末行已发出后设备仍可能运动数秒；再置 100% 与「完成」避免界面早于实际停稳
+            if GCODE_EXEC_FINISH_SETTLE_SEC > 0:
+                self.log(
+                    f"已发送全部 GCODE，等待设备运动结束（{GCODE_EXEC_FINISH_SETTLE_SEC:.1f}s）…",
+                    level="GCODE",
+                )
+                time.sleep(GCODE_EXEC_FINISH_SETTLE_SEC)
             
             # 完成后设置进度为100%
             self.progress_var.set(100)

@@ -6,7 +6,13 @@ import threading
 import time
 from core.ota_upgrade import OTAUpgrade
 from core.database import DatabaseManager
-from ui.ui_style import FONT_HEADING, FONT_MONO, PAD_PAGE
+from ui.ui_style import (
+    FONT_MONO,
+    FONT_OTA,
+    FONT_OTA_HEADING,
+    PAD_PAGE,
+    configure_ota_tab_styles,
+)
 
 class OTAUpgradeModule:
     def __init__(self, parent, notebook, serial_comm, log_callback):
@@ -97,9 +103,10 @@ class OTAUpgradeModule:
         """创建OTA升级标签页（上区可滚动，下区日志；分隔条可调）"""
         ota_tab = ttk.Frame(self.notebook)
         self.notebook.add(ota_tab, text="OTA升级")
+        configure_ota_tab_styles(ttk.Style(self.parent.root))
 
         prefs = self._load_ota_ui_prefs()
-        fs = int(prefs.get("log_font_size", 9))
+        fs = int(prefs.get("log_font_size", 8))
         fs = max(8, min(20, fs))
         self.ota_log_font_size = tk.IntVar(value=fs)
 
@@ -137,95 +144,97 @@ class OTAUpgradeModule:
 
         font_bar = ttk.Frame(inner)
         font_bar.pack(fill=tk.X, padx=8, pady=(2, 6))
-        ttk.Label(font_bar, text="日志字体:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(font_bar, text="日志字体:", style="OTA.TLabel").pack(side=tk.LEFT, padx=(0, 4))
         self._ota_font_spin = tk.Spinbox(
             font_bar,
             from_=8,
             to=20,
             width=4,
             textvariable=self.ota_log_font_size,
+            font=FONT_OTA,
         )
         self._ota_font_spin.pack(side=tk.LEFT, padx=4)
         ttk.Label(
             font_bar,
             text="拖动中间分隔条可调整控制区/日志区高度；上方区域可滚动。",
+            style="OTA.TLabel",
         ).pack(side=tk.LEFT, padx=10)
 
         self.ota_log_font_size.trace_add("write", lambda *a: self._apply_ota_log_font())
 
         # 2. 指令发送区
-        command_frame = ttk.LabelFrame(inner, text="指令控制")
+        command_frame = ttk.LabelFrame(inner, style="OTA.TLabelframe", text="指令控制")
         command_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # APP模式指令
-        app_frame = ttk.LabelFrame(command_frame, text="APP模式指令")
+        app_frame = ttk.LabelFrame(command_frame, style="OTA.TLabelframe", text="APP模式指令")
         app_frame.pack(fill=tk.X, padx=5, pady=5)
         
-        ttk.Button(app_frame, text="$V 查询版本", command=lambda: self.send_app_command("$V")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(app_frame, text="$REBOOT 进入Bootloader", command=lambda: self.send_app_command("$REBOOT")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(app_frame, style="OTA.TButton", text="$V 查询版本", command=lambda: self.send_app_command("$V")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(app_frame, style="OTA.TButton", text="$REBOOT 进入Bootloader", command=lambda: self.send_app_command("$REBOOT")).pack(side=tk.LEFT, padx=5, pady=5)
         
         # Bootloader模式指令
-        bootloader_frame = ttk.LabelFrame(command_frame, text="Bootloader模式指令")
+        bootloader_frame = ttk.LabelFrame(command_frame, style="OTA.TLabelframe", text="Bootloader模式指令")
         bootloader_frame.pack(fill=tk.X, padx=5, pady=5)
         
-        ttk.Button(bootloader_frame, text="0x01 主控升级", command=lambda: self.send_bootloader_command(0x01)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0x02 副控升级", command=lambda: self.send_bootloader_command(0x02)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0x03 主轴末端板升级", command=lambda: self.send_bootloader_command(0x03)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0x04 第4轴升级", command=lambda: self.send_bootloader_command(0x04)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0x05 RFID升级", command=lambda: self.send_bootloader_command(0x05)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0x06 刀库升级", command=lambda: self.send_bootloader_command(0x06)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0xFF 停止升级", command=lambda: self.send_bootloader_command(0xFF)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, text="0xEE 退出Bootloader", command=lambda: self.send_bootloader_command(0xEE)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x01 主控升级", command=lambda: self.send_bootloader_command(0x01)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x02 副控升级", command=lambda: self.send_bootloader_command(0x02)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x03 主轴末端板升级", command=lambda: self.send_bootloader_command(0x03)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x04 第4轴升级", command=lambda: self.send_bootloader_command(0x04)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x05 RFID升级", command=lambda: self.send_bootloader_command(0x05)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x06 刀库升级", command=lambda: self.send_bootloader_command(0x06)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0xFF 停止升级", command=lambda: self.send_bootloader_command(0xFF)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0xEE 退出Bootloader", command=lambda: self.send_bootloader_command(0xEE)).pack(side=tk.LEFT, padx=5, pady=5)
         
         # 开发板进入升级模式指令
-        dev_boot_frame = ttk.LabelFrame(command_frame, text="开发板进入升级模式指令")
+        dev_boot_frame = ttk.LabelFrame(command_frame, style="OTA.TLabelframe", text="开发板进入升级模式指令")
         dev_boot_frame.pack(fill=tk.X, padx=5, pady=5)
         
-        ttk.Button(dev_boot_frame, text="刀库进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, text="右龙门接口板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, text="主轴末端板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, text="第四轴进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, text="电动虎钳进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, text="副控制器进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="刀库进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="右龙门接口板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="主轴末端板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="第四轴进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="电动虎钳进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="副控制器进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
         
 
         
         # 3. Ymodem升级区
-        ymodem_frame = ttk.LabelFrame(inner, text="Ymodem升级")
+        ymodem_frame = ttk.LabelFrame(inner, style="OTA.TLabelframe", text="Ymodem升级")
         ymodem_frame.pack(fill=tk.X, padx=5, pady=5)
         ymodem_frame.columnconfigure(1, weight=1)
         ymodem_frame.columnconfigure(2, weight=1)
         
         # 选择bin文件
-        ttk.Label(ymodem_frame, text="固件文件A:", width=10).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(ymodem_frame, text="固件文件A:", width=10, style="OTA.TLabel").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.bin_path_var = tk.StringVar()
-        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var).grid(row=0, column=1, padx=5, pady=5, sticky=tk.EW)
-        ttk.Button(ymodem_frame, text="浏览", command=self.select_bin_file).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(ymodem_frame, style="OTA.TEntry", textvariable=self.bin_path_var).grid(row=0, column=1, padx=5, pady=5, sticky=tk.EW)
+        ttk.Button(ymodem_frame, style="OTA.TButton", text="浏览", command=self.select_bin_file).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 选择bin文件B
-        ttk.Label(ymodem_frame, text="固件文件B:", width=10).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(ymodem_frame, text="固件文件B:", width=10, style="OTA.TLabel").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
         self.bin_path_var_b = tk.StringVar()
-        ttk.Entry(ymodem_frame, textvariable=self.bin_path_var_b).grid(row=1, column=1, padx=5, pady=5, sticky=tk.EW)
-        ttk.Button(ymodem_frame, text="浏览", command=lambda: self.select_bin_file(bin_type="b")).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(ymodem_frame, style="OTA.TEntry", textvariable=self.bin_path_var_b).grid(row=1, column=1, padx=5, pady=5, sticky=tk.EW)
+        ttk.Button(ymodem_frame, style="OTA.TButton", text="浏览", command=lambda: self.select_bin_file(bin_type="b")).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 开始传输按钮
-        self.start_transfer_btn = ttk.Button(ymodem_frame, text="开始传输", command=self.start_ymodem_transfer)
+        self.start_transfer_btn = ttk.Button(ymodem_frame, style="OTA.TButton", text="开始传输", command=self.start_ymodem_transfer)
         self.start_transfer_btn.grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
         
         # 传输进度条
-        ttk.Label(ymodem_frame, text="传输进度:").grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(ymodem_frame, text="传输进度:", style="OTA.TLabel").grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
         self.progress_var = tk.DoubleVar()
-        self.progress_bar = ttk.Progressbar(ymodem_frame, variable=self.progress_var, maximum=100)
+        self.progress_bar = ttk.Progressbar(ymodem_frame, style="OTA.Horizontal.TProgressbar", variable=self.progress_var, maximum=100)
         self.progress_bar.grid(row=2, column=2, padx=5, pady=5, sticky=tk.EW)
         
         # 5. 自动化测试区（置于日志上方，避免被挤出可视区）
-        test_frame = ttk.LabelFrame(inner, text="自动化测试")
+        test_frame = ttk.LabelFrame(inner, style="OTA.TLabelframe", text="自动化测试")
         test_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # 测试项选择
-        ttk.Label(test_frame, text="测试项:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(test_frame, text="测试项:", style="OTA.TLabel").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.test_item_var = tk.StringVar()
-        self.test_item_combobox = ttk.Combobox(test_frame, textvariable=self.test_item_var, width=30)
+        self.test_item_combobox = ttk.Combobox(test_frame, style="OTA.TCombobox", textvariable=self.test_item_var, width=30)
         self.test_item_combobox['values'] = [
             "1. 指令返回值校验",
             "2. AB区反复升级",
@@ -235,40 +244,40 @@ class OTAUpgradeModule:
         self.test_item_combobox.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         
         # 执行测试按钮
-        ttk.Button(test_frame, text="执行测试", command=self.execute_test).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(test_frame, style="OTA.TButton", text="执行测试", command=self.execute_test).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
         
         # 停止测试按钮
-        self.stop_test_btn = ttk.Button(test_frame, text="停止测试", command=self.stop_test, state=tk.DISABLED)
+        self.stop_test_btn = ttk.Button(test_frame, style="OTA.TButton", text="停止测试", command=self.stop_test, state=tk.DISABLED)
         self.stop_test_btn.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
         
         # 循环测试
-        ttk.Label(test_frame, text="循环次数:").grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(test_frame, text="循环次数:", style="OTA.TLabel").grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
         self.loop_count_var = tk.StringVar(value="1")
-        ttk.Entry(test_frame, textvariable=self.loop_count_var, width=5).grid(row=0, column=5, padx=5, pady=5, sticky=tk.W)
+        ttk.Entry(test_frame, style="OTA.TEntry", textvariable=self.loop_count_var, width=5).grid(row=0, column=5, padx=5, pady=5, sticky=tk.W)
         
         # 历史记录和导出
-        ttk.Button(test_frame, text="历史记录", command=self.show_history).grid(row=0, column=6, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(test_frame, text="导出Excel", command=self.export_excel).grid(row=0, column=7, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(test_frame, style="OTA.TButton", text="历史记录", command=self.show_history).grid(row=0, column=6, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(test_frame, style="OTA.TButton", text="导出Excel", command=self.export_excel).grid(row=0, column=7, padx=5, pady=5, sticky=tk.W)
         
         # 模式显示
         self.mode_var = tk.StringVar(value="当前模式: APP")
-        ttk.Label(inner, textvariable=self.mode_var).pack(anchor=tk.W, padx=5, pady=5)
+        ttk.Label(inner, textvariable=self.mode_var, style="OTA.TLabel").pack(anchor=tk.W, padx=5, pady=5)
         
         # 统计信息显示
         self.stats_var = tk.StringVar(value="平均时间: --秒 | 成功次数: 0")
-        self.stats_label = ttk.Label(inner, textvariable=self.stats_var, font=FONT_HEADING)
+        self.stats_label = ttk.Label(inner, textvariable=self.stats_var, font=FONT_OTA_HEADING)
         self.stats_label.pack(anchor=tk.E, padx=5, pady=(0, 8))
 
         # 4. 日志显示区（下方面板，与上区分隔条可调）
-        log_frame = ttk.LabelFrame(self.ota_paned, text="日志显示")
+        log_frame = ttk.LabelFrame(self.ota_paned, style="OTA.TLabelframe", text="日志显示")
         self.log_text = tk.Text(log_frame, wrap=tk.WORD, font=(FONT_MONO[0], fs))
         self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
-        self.ota_paned.add(upper_wrap, weight=3)
-        self.ota_paned.add(log_frame, weight=2)
+        self.ota_paned.add(upper_wrap, weight=5)
+        self.ota_paned.add(log_frame, weight=1)
         try:
-            self.ota_paned.paneconfigure(upper_wrap, minsize=180)
-            self.ota_paned.paneconfigure(log_frame, minsize=100)
+            self.ota_paned.paneconfigure(upper_wrap, minsize=160)
+            self.ota_paned.paneconfigure(log_frame, minsize=72)
         except tk.TclError:
             pass
         self.ota_paned.bind("<ButtonRelease-1>", self._on_ota_paned_release)
@@ -475,10 +484,17 @@ class OTAUpgradeModule:
         # 启用停止测试按钮
         self.stop_test_btn.config(state=tk.NORMAL)
         
+        self.stats_var.set("平均时间: --秒 | 成功次数: 0")
         threading.Thread(target=self._execute_test, args=(test_item, loop_count)).start()
     
     def _execute_test(self, test_item, loop_count):
         """执行测试的线程函数"""
+        # AB区反复升级：循环次数仅表示单次任务内的 AB 切换次数，避免与外层循环重复相乘
+        if test_item == "2. AB区反复升级":
+            self._test_ab_area_repeated_upgrade(loop_count)
+            self.stop_test_btn.config(state=tk.DISABLED)
+            return
+
         for i in range(loop_count):
             # 检查是否需要停止测试
             if self.stop_test_flag:
@@ -490,8 +506,6 @@ class OTAUpgradeModule:
             # 执行测试
             if test_item == "1. 指令返回值校验":
                 self._test_command_validation()
-            elif test_item == "2. AB区反复升级":
-                self._test_ab_area_repeated_upgrade()
             elif test_item == "3. 外设全组件升级":
                 self._test_peripheral_upgrade()
             elif test_item == "一键全部自动化":
@@ -728,20 +742,21 @@ class OTAUpgradeModule:
             "断电升级回滚", "主控", "", "", "PASS", "测试完成"
         )
     
-    def _test_ab_area_repeated_upgrade(self):
-        """测试AB区反复升级"""
+    def _test_ab_area_repeated_upgrade(self, loop_count):
+        """测试AB区反复升级（loop_count：本次执行的 AB 切换次数）"""
         bin_path_a = self.bin_path_var.get()
         bin_path_b = self.bin_path_var_b.get()
         if not bin_path_a or not bin_path_b:
             self.log_callback("请选择固件文件A和B", "ERROR")
             return
         
-        # 获取循环次数
         try:
-            loop_count = int(self.loop_count_var.get())
-        except ValueError:
+            loop_count = int(loop_count)
+        except (TypeError, ValueError):
             loop_count = 1
-        
+        if loop_count < 1:
+            loop_count = 1
+
         # 用于存储每次升级的时间
         upgrade_times = []
         
@@ -986,7 +1001,11 @@ class OTAUpgradeModule:
             elif test_item == "12. 断电升级回滚":
                 self._test_power_off_rollback()
             elif test_item == "13. AB区反复升级":
-                self._test_ab_area_repeated_upgrade()
+                try:
+                    _lc = int(self.loop_count_var.get())
+                except ValueError:
+                    _lc = 1
+                self._test_ab_area_repeated_upgrade(_lc)
             elif test_item == "14. 升级后功能正常":
                 self._test_post_upgrade_function()
             elif test_item == "15. 掉电数据保存":
@@ -1009,7 +1028,12 @@ class OTAUpgradeModule:
         tree_frame.pack(fill=tk.BOTH, expand=True)
         
         # 创建表格
-        tree = ttk.Treeview(tree_frame, columns=('id', 'test_item', 'dev_type', 'version_before', 'version_after', 'result', 'upgrade_time', 'average_time', 'create_time'), show='headings')
+        tree = ttk.Treeview(
+            tree_frame,
+            style="OTA.Treeview",
+            columns=('id', 'test_item', 'dev_type', 'version_before', 'version_after', 'result', 'upgrade_time', 'average_time', 'create_time'),
+            show='headings',
+        )
         tree.heading('id', text='ID')
         tree.heading('test_item', text='测试项')
         tree.heading('dev_type', text='设备类型')
@@ -1079,28 +1103,11 @@ class OTAUpgradeModule:
                 self.log_callback(f"导出Excel失败: {message}", "ERROR")
     
     def load_config(self):
-        """加载配置"""
+        """加载配置（统计区仅反映最近一次执行结果，不用历史库汇总覆盖）"""
         config = self.db_manager.get_config()
         self.bin_path_var.set(config.get('bin_path', ''))
         self.bin_path_var_b.set(config.get('bin_path_b', ''))
-        
-        # 加载历史数据，更新统计信息
-        records = self.db_manager.get_test_records()
-        upgrade_times = []
-        success_count = 0
-        
-        for record in records:
-            if record['result'] == 'PASS' and record['upgrade_time']:
-                upgrade_times.append(record['upgrade_time'])
-                success_count += 1
-            elif record['result'] == 'PASS' and 'AB区反复升级' in record['test_item']:
-                success_count += 1
-        
-        if upgrade_times:
-            average_time = sum(upgrade_times) / len(upgrade_times)
-            self.stats_var.set(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count}")
-        else:
-            self.stats_var.set(f"平均时间: --秒 | 成功次数: {success_count}")
+        self.stats_var.set("平均时间: --秒 | 成功次数: 0")
     
     def save_config(self):
         """保存配置"""

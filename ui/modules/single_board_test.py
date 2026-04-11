@@ -8,7 +8,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import ttk, scrolledtext, messagebox
 
-from ui.ui_style import FONT_MONO, FONT_UI_SMALL
+from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE
 
 from core.single_board_protocol import (
     FRAME_HEADER,
@@ -62,14 +62,52 @@ class SingleBoardTestModule:
         tab = ttk.Frame(self.main.notebook)
         self.main.notebook.add(tab, text="单板测试")
 
+        # 上：可滚动（参数 + 发送）；下：收发结果。避免窗口较矮时底部结果被挤出可视区。
+        paned = ttk.PanedWindow(tab, orient=tk.VERTICAL)
+        paned.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
+
+        upper_wrap = ttk.Frame(paned)
+        canvas = tk.Canvas(upper_wrap, highlightthickness=0)
+        vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
+
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        def _sync_upper_width(event):
+            canvas.itemconfigure(canvas_win, width=max(event.width, 1))
+
+        canvas.bind("<Configure>", _sync_upper_width)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
+
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        ttk.Label(
+            inner,
+            text="上方区域可滚动；拖动中间分隔条可增大「收发结果」高度。",
+            font=FONT_UI_SMALL,
+        ).pack(fill=tk.X, padx=4, pady=(0, 6))
+
         quick = ttk.LabelFrame(
-            tab,
+            inner,
             text=(
                 f"轮询组帧（长度字节 0x{POLL_LENGTH_BYTE:02X}=含帧头共33B，"
                 f"CRC段 {POLL_CRC_SEGMENT_LEN}B）"
             ),
         )
-        quick.pack(fill=tk.BOTH, padx=10, pady=5)
+        quick.pack(fill=tk.X, pady=(0, 6))
 
         q_row = ttk.Frame(quick)
         q_row.pack(fill=tk.X, padx=8, pady=4)
@@ -96,11 +134,11 @@ class SingleBoardTestModule:
         params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
         self._build_poll_fields(params_wrap)
 
-        seg_f = ttk.LabelFrame(tab, text="发送帧")
-        seg_f.pack(fill=tk.X, padx=10, pady=5)
+        seg_f = ttk.LabelFrame(inner, text="发送帧")
+        seg_f.pack(fill=tk.X, pady=(0, 6))
         self.sb_segment_text = scrolledtext.ScrolledText(
             seg_f,
-            height=3,
+            height=4,
             font=FONT_MONO,
             wrap=tk.WORD,
             state=tk.NORMAL,
@@ -115,8 +153,8 @@ class SingleBoardTestModule:
             side=tk.LEFT, padx=4
         )
 
-        raw_f = ttk.LabelFrame(tab, text="备用发送")
-        raw_f.pack(fill=tk.X, padx=10, pady=5)
+        raw_f = ttk.LabelFrame(inner, text="备用发送")
+        raw_f.pack(fill=tk.X, pady=(0, 4))
         self.sb_raw_var = tk.StringVar()
         ttk.Entry(raw_f, textvariable=self.sb_raw_var, width=100).pack(
             padx=8, pady=4, fill=tk.X
@@ -132,12 +170,21 @@ class SingleBoardTestModule:
             command=self._parse_raw_protocol,
         ).pack(side=tk.LEFT, padx=4)
 
-        out_f = ttk.LabelFrame(tab, text="收发结果")
-        out_f.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+        tk.Frame(inner, height=6).pack()
+
+        out_f = ttk.LabelFrame(paned, text="收发结果")
         self.result_text = scrolledtext.ScrolledText(
-            out_f, height=12, font=FONT_MONO, wrap=tk.WORD
+            out_f, height=10, font=FONT_MONO, wrap=tk.WORD
         )
         self.result_text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+        paned.add(upper_wrap, weight=2)
+        paned.add(out_f, weight=1)
+        try:
+            paned.paneconfigure(upper_wrap, minsize=160)
+            paned.paneconfigure(out_f, minsize=180)
+        except tk.TclError:
+            pass
 
     def _spin_inline(
         self,

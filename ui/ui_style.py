@@ -30,6 +30,24 @@ FONT_MONO = ("Consolas", 10)
 FONT_MONO_SMALL = ("Consolas", 9)
 FONT_MONO_HEADING = ("Consolas", 9, "bold")
 
+# OTA 升级页：比全局正文再小一号，压缩按钮与分区标题占用高度
+FONT_OTA = (UI_FAMILY, 8)
+FONT_OTA_HEADING = (UI_FAMILY, 8, "bold")
+
+
+def configure_ota_tab_styles(style: ttk.Style) -> None:
+    """OTA 升级标签页专用 ttk 样式（在主窗口 configure_global_style 之后调用）。"""
+    style.configure("OTA.TLabel", font=FONT_OTA)
+    style.configure("OTA.TButton", font=FONT_OTA, padding=(5, 2))
+    style.configure("OTA.TLabelframe", font=FONT_OTA)
+    style.configure("OTA.TLabelframe.Label", font=FONT_OTA_HEADING)
+    style.configure("OTA.TEntry", font=FONT_MONO_SMALL)
+    style.configure("OTA.TCombobox", font=FONT_OTA)
+    style.configure("OTA.Horizontal.TProgressbar", thickness=8)
+    style.configure("OTA.Treeview", font=FONT_MONO_SMALL, rowheight=20)
+    style.configure("OTA.Treeview.Heading", font=FONT_MONO_HEADING)
+
+
 # 外边距 (padx, pady)：页面级 / 区块级 / 控件级
 PAD_PAGE = (12, 10)
 PAD_SECTION = (10, 8)
@@ -73,6 +91,14 @@ def configure_global_style(
         font=FONT_UI,
         padding=(12, 6),
     )
+    # 主窗口顶部工具条：与 Accent 同色，减小竖向内边距以压缩顶栏高度
+    style.configure(
+        "ToolbarAccent.TButton",
+        background=accent,
+        foreground="white",
+        font=FONT_UI,
+        padding=(8, 3),
+    )
     style.configure("TLabelframe", background=bg, foreground=fg)
     style.configure("TLabelframe.Label", background=bg, foreground=fg, font=FONT_HEADING)
     style.configure(
@@ -89,8 +115,8 @@ def configure_global_style(
         fieldbackground=text_bg,
         font=FONT_UI,
     )
-    style.configure("TNotebook", padding=(2, 4))
-    style.configure("TNotebook.Tab", padding=(14, 6), font=FONT_UI)
+    style.configure("TNotebook", padding=(2, 2))
+    style.configure("TNotebook.Tab", padding=(12, 4), font=FONT_UI)
     style.configure("Treeview", font=FONT_MONO_SMALL, rowheight=24)
     style.configure("Treeview.Heading", font=FONT_MONO_HEADING)
     style.configure(
