@@ -64,8 +64,6 @@ def _try_parse_raw_hex_protocol_frame(command) -> bytes | None:
 
 def _raw_frame_with_sequence_byte(frame: bytes, seq: int) -> bytes:
     """将 FE FE … FA 完整帧的第 4 字节（序号）改为 seq，并按协议重算 CRC（与主控组帧一致）。"""
-    from utils.crc_utils import calculate_crc
-
     if len(frame) < 9 or frame[0:2] != b"\xFE\xFE" or frame[-1] != 0xFA:
         return frame
     plen = frame[4]
@@ -1390,7 +1388,6 @@ class MainWindow:
                 frame += payload_bytes
                 
                 # 计算CRC
-                from utils.crc_utils import calculate_crc
                 crc = calculate_crc(frame)
                 frame += crc.to_bytes(2, byteorder='big')
                 frame += frame_tail
@@ -1475,7 +1472,6 @@ class MainWindow:
             frame += payload_bytes
             
             # 计算正确CRC
-            from utils.crc_utils import calculate_crc
             correct_crc = calculate_crc(frame)
             
             # 构建正确帧
@@ -1537,7 +1533,6 @@ class MainWindow:
             correct_frame += payload_bytes
             
             # 计算CRC
-            from utils.crc_utils import calculate_crc
             crc = calculate_crc(correct_frame)
             correct_frame += crc.to_bytes(2, byteorder='big')
             correct_frame += frame_tail
@@ -1593,7 +1588,6 @@ class MainWindow:
             frame += payload_bytes
             
             # 计算CRC
-            from utils.crc_utils import calculate_crc
             crc = calculate_crc(frame)
             frame += crc.to_bytes(2, byteorder='big')
             frame += frame_tail
@@ -1668,7 +1662,6 @@ class MainWindow:
                 frame += payload_bytes
                 
                 # 计算CRC
-                from utils.crc_utils import calculate_crc
                 crc = calculate_crc(frame)
                 frame += crc.to_bytes(2, byteorder='big')
                 frame += frame_tail
@@ -1910,7 +1903,6 @@ class MainWindow:
                     continue
                 
                 # 自动：不改写帧内序号字节，仅校验并必要时修正 CRC
-                from utils.crc_utils import calculate_crc
 
                 seq_in_frame = frame_data[3]
                 frame_to_crc = frame_data[0:-3]
@@ -2035,7 +2027,6 @@ class MainWindow:
             self.estop_status_var.set("")
             self.unlock_status_var.set("")
 
-            from utils.crc_utils import calculate_crc
 
             def build_estop_frame(seq_byte):
                 seq_byte &= 0xFF
@@ -2327,7 +2318,6 @@ class MainWindow:
             self.estop_status_var.set("")
             self.unlock_status_var.set("")
 
-            from utils.crc_utils import calculate_crc
 
             def build_unlock_frame(seq_byte):
                 seq_byte &= 0xFF
@@ -2512,7 +2502,6 @@ class MainWindow:
             crc_received = (frame_data[-3] << 8) | frame_data[-2]
             
             # 计算CRC
-            from utils.crc_utils import calculate_crc
             frame_to_crc = frame_data[0:-3]  # 不包括CRC和帧尾
             crc_calculated = calculate_crc(frame_to_crc)
             
@@ -2769,7 +2758,6 @@ class MainWindow:
                     frame_data = frame_data[:3] + current_seq.to_bytes(1, byteorder='big') + frame_data[4:]
                     
                     # 重新计算CRC
-                    from utils.crc_utils import calculate_crc
                     frame_to_crc = frame_data[0:-3]  # 不包括CRC和帧尾
                     crc_calculated = calculate_crc(frame_to_crc)
                     
@@ -3026,7 +3014,6 @@ class MainWindow:
                     # 验证帧尾
                     if frame_tail == 0xFA:
                         # 计算CRC
-                        from utils.crc_utils import calculate_crc
                         frame_to_crc = frame[0:5+payload_length]
                         crc_calculated = calculate_crc(frame_to_crc)
                         
@@ -3615,7 +3602,7 @@ class MainWindow:
         # 关闭按钮
         ttk.Button(control_frame, text="关闭", command=lambda: self.send_command("M05")).pack(padx=10, pady=10)
         
-        # GCODE子标签页
+        # Gcode 子标签页（内容区）
         gcode_sub_tab = ttk.Frame(sub_notebook)
         sub_notebook.add(gcode_sub_tab, text="Gcode")
         
@@ -4241,7 +4228,6 @@ class MainWindow:
             frame.extend(payload_bytes)
             
             # 计算CRC
-            from utils.crc_utils import calculate_crc
             crc = calculate_crc(frame)
             frame.extend(crc.to_bytes(2, byteorder='big'))
             frame.extend(frame_tail)
@@ -4670,7 +4656,7 @@ class MainWindow:
             self.log(f"换刀清理失败: {e}", level="ERROR")
 
     def generate_simple_gcode(self):
-        """使用 NumPy 随机数生成简单 G 代码（相对坐标 G91）；行数由「行数」输入框指定，每次随机轨迹不同。"""
+        """使用 NumPy/gscrib 生成简单 G 代码（G90 绝对坐标，XY 行程见 utils.random_gcode_gen）；行数由输入框指定。"""
         try:
             raw = (self.simple_gcode_lines_var.get() or "200").strip()
             try:
@@ -5055,7 +5041,6 @@ class MainWindow:
             frame.extend(payload_bytes)
 
             # 计算CRC（与主控测试模块一致）
-            from utils.crc_utils import calculate_crc
             crc = calculate_crc(frame)
             frame.extend(crc.to_bytes(2, byteorder='big'))
             frame.extend(frame_tail)
@@ -5234,10 +5219,6 @@ class MainWindow:
 
     def on_close(self):
         """窗口关闭处理"""
-        # 停止所有测试
-        
-        
-        
         # 断开串口连接
         if hasattr(self, 'serial_comm'):
             self.serial_comm.disconnect()
