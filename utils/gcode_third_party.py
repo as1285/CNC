@@ -322,9 +322,8 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
     buf = io.StringIO()
     g = GCodeBuilder(output=buf)
     g.set_length_units(LengthUnits.MILLIMETERS)
-    # 与 random_gcode_gen 一致：XY 行程与边距由其常量决定，绝对坐标避免相对位移累积
+    # 与 random_gcode_gen 一致：XY 以原点为中心、行程与边距由其常量决定，绝对坐标
     g.set_distance_mode("absolute")
-    g.flush()
 
     footer = ["G0 Z10", "M05", "M30"]
     footer_n = len(footer)
@@ -359,7 +358,6 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
                 z=float(rng.uniform(Z_MIN, Z_MAX)),
                 f=f,
             )
-        g.flush()
 
     main = _normalize_newlines(buf.getvalue()).strip()
     lines = main.splitlines() if main else []

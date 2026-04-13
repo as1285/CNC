@@ -2,7 +2,7 @@
 使用 NumPy 随机数生成器生成用于测试的简易 G 代码（Grbl/Marlin 风格）。
 每次调用可用不同 seed，得到不同随机轨迹；行数由调用方指定。
 
-默认假定 **XY 移动范围 15mm×15mm**，使用 **G90 绝对坐标**，
+默认假定 **XY 移动范围 15mm×15mm（以原点为中心，含正负坐标）**，使用 **G90 绝对坐标**，
 X/Y 限制在边距内；Z 与抬刀高度随小行程收紧。
 """
 from __future__ import annotations
@@ -11,21 +11,23 @@ import time
 
 import numpy as np
 
-# 简易生成工作区（mm）：15×15，四周留小边
+# 简易生成工作区（mm）：15×15，四周留小边；XY 以原点为中心，便于随机轨迹在正负方向都有位移
 WORK_XY_MM = 15.0
 XY_MARGIN_MM = 1.0
-XY_LO = XY_MARGIN_MM
-XY_HI = WORK_XY_MM - XY_MARGIN_MM
+_XY_USABLE = WORK_XY_MM - 2.0 * XY_MARGIN_MM
+_XY_HALF = _XY_USABLE / 2.0
+XY_LO = -_XY_HALF
+XY_HI = _XY_HALF
 Z_MIN = -1.5
 Z_MAX = 1.5
 Z_CLEARANCE = 3.0  # 结束抬刀（mm），勿大于常见小行程 Z
 
 HEADER = [
     "G21 ; mm",
-    "G90 ; 绝对坐标，行程限制在工作台范围内",
+    "G90 ; 绝对坐标，XY 以当前工件原点为中心",
     "M03 S1000",
     "M09",
-    f"G0 X{WORK_XY_MM / 2:.3f} Y{WORK_XY_MM / 2:.3f} Z1",
+    "G0 X0 Y0 Z1",
     "G1 Z-0.5 F100",
 ]
 FOOTER = [
@@ -36,7 +38,7 @@ FOOTER = [
 
 
 def _random_body_line(rng: np.random.Generator) -> str:
-    """单条随机进给运动（绝对坐标 G90，X/Y 在 [XY_LO, XY_HI]）。"""
+    """单条随机进给运动（绝对坐标 G90，X/Y 在 [XY_LO, XY_HI]，含正负）。"""
     mode = rng.integers(0, 12)
     f = int(rng.integers(200, 900))
 
