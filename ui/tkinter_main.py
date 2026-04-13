@@ -670,12 +670,12 @@ class MainWindow:
         # 导入本地文件按钮
         ttk.Button(case_frame, text="导入本地文件", command=self.import_local_file).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
         
-        # 用例详情区域
+        # 用例详情区域（固定约行数，不抢纵向空间；长内容可滚动）
         detail_frame = ttk.LabelFrame(scrollable_frame, text="用例详情")
-        detail_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        detail_frame.pack(padx=10, pady=10, fill=tk.X)
         
-        self.case_detail_text = scrolledtext.ScrolledText(detail_frame, height=20, font=FONT_MONO)
-        self.case_detail_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        self.case_detail_text = scrolledtext.ScrolledText(detail_frame, height=7, font=FONT_MONO, wrap=tk.WORD)
+        self.case_detail_text.pack(padx=10, pady=10, fill=tk.X)
         
         # 执行按钮
         button_frame = ttk.Frame(scrollable_frame)
@@ -2781,119 +2781,12 @@ class MainWindow:
                     
                     if response:
                         hex_response = ' '.join(f'{b:02X}' for b in response)
-                        self.test_case_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                        
-                        # 解析响应帧
-                        self._parse_frame(response, "响应数据")
-                        
-                        # 在测试用例结果框中显示解析后的内容
-                        self.test_case_result_text.insert(tk.END, "\n=== 响应解析 ===\n")
-                        
-                        # 收集所有载荷
-                        payloads = []
-                        index = 0
-                        while index < len(response):
-                            # 寻找FE FE帧头
-                            if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
-                                # 提取帧数据
-                                if index + 8 >= len(response):
-                                    index += 2
-                                    continue
-                                
-                                message_id = response[index + 2]
-                                sequence = response[index + 3]
-                                payload_length = response[index + 4]
-                                expected_length = 8 + payload_length
-                                
-                                if index + expected_length > len(response):
-                                    index += 2
-                                    continue
-                                
-                                frame = response[index:index+expected_length]
-                                payload = frame[5:5+payload_length]
-                                frame_tail = frame[5+payload_length+2]
-                                
-                                if frame_tail == 0xFA:
-                                    # 解析消息类型
-                                    message_type = "未知"
-                                    if message_id == 0x01:
-                                        message_type = "队列消息"
-                                    elif message_id == 0x02:
-                                        message_type = "队列消息成功响应"
-                                    elif message_id == 0x03:
-                                        message_type = "队列消息失败响应"
-                                    elif message_id == 0x04:
-                                        message_type = "实时消息"
-                                    elif message_id == 0x05:
-                                        message_type = "实时消息响应"
-                                    elif message_id == 0x06:
-                                        message_type = "状态上报"
-                                    
-                                    # 解析错误码（与 _parse_frame 一致：0x06 文本状态勿当队列错误码）
-                                    error_code = ""
-                                    if payload_length > 0:
-                                        if message_id in (0x02, 0x03):
-                                            ec = payload[0]
-                                        elif message_id == 0x06 and _payload_is_printable_ascii(payload):
-                                            ec = None
-                                        else:
-                                            ec = payload[0]
-                                        if ec is not None:
-                                            error_message = ""
-                                            if ec == 0x00:
-                                                error_message = "一切正常"
-                                            elif ec == 0x01:
-                                                error_message = "CRC校验失败"
-                                            elif ec == 0x02:
-                                                error_message = "队列缓冲区满"
-                                            elif ec == 0x03:
-                                                error_message = "消息序号错误"
-                                            elif ec == 0x04:
-                                                error_message = "载荷超出255字节"
-                                            elif ec == 0x05:
-                                                error_message = "帧尾丢失"
-                                            elif ec == 0x06:
-                                                error_message = "载荷长度错误"
-                                            elif ec == 0x07:
-                                                error_message = "消息类型错误"
-                                            error_code = (
-                                                f"0x{ec:02X} ({error_message})" if error_message else f"0x{ec:02X} ()"
-                                            )
-                                    
-                                    # 解析载荷内容
-                                    if payload_length > 0:
-                                        try:
-                                            payload_str = payload.decode('utf-8')
-                                            # 检查是否为可打印字符
-                                            if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
-                                                self.test_case_result_text.insert(tk.END, f"消息类型: {message_type}\n")
-                                                self.test_case_result_text.insert(tk.END, f"序列号: {sequence}\n")
-                                                if error_code:
-                                                    self.test_case_result_text.insert(tk.END, f"错误码: {error_code}\n")
-                                                self.test_case_result_text.insert(tk.END, f"载荷内容: {payload_str}\n")
-                                            else:
-                                                # 不可打印字符，显示为十六进制
-                                                hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                                self.test_case_result_text.insert(tk.END, f"消息类型: {message_type}\n")
-                                                self.test_case_result_text.insert(tk.END, f"序列号: {sequence}\n")
-                                                if error_code:
-                                                    self.test_case_result_text.insert(tk.END, f"错误码: {error_code}\n")
-                                                self.test_case_result_text.insert(tk.END, f"载荷内容 (十六进制): {hex_str}\n")
-                                        except:
-                                            # 解码失败，显示为十六进制
-                                            hex_str = ' '.join(f'{b:02X}' for b in payload)
-                                            self.test_case_result_text.insert(tk.END, f"消息类型: {message_type}\n")
-                                            self.test_case_result_text.insert(tk.END, f"序列号: {sequence}\n")
-                                            if error_code:
-                                                self.test_case_result_text.insert(tk.END, f"错误码: {error_code}\n")
-                                            self.test_case_result_text.insert(tk.END, f"载荷内容 (十六进制): {hex_str}\n")
-                                    
-                                    # 移动到下一个帧
-                                    index += expected_length
-                                else:
-                                    index += 2
-                            else:
-                                index += 1
+                        self.test_case_result_text.insert(tk.END, f"收到响应: {hex_response}\n\n")
+                        self._parse_frame(
+                            response,
+                            "导入用例响应",
+                            result_widget=self.test_case_result_text,
+                        )
                         
                         # 从响应中提取序列号并更新
                         if len(response) >= 8:
@@ -2946,7 +2839,9 @@ class MainWindow:
             pass
 
     def _parse_frame(self, frame_data, frame_type, result_widget=None):
-        """解析帧数据（支持多条指令）。result_widget 默认主控测试结果；外设测试可传入右侧结果框。"""
+        """主控 / 导入用例 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
+
+        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 ScrolledText（如导入用例、外设右侧栏、快速调试）。"""
         out = result_widget if result_widget is not None else self.main_control_result_text
         if not frame_data:
             self.log("协议解析: 数据为空")
@@ -4970,6 +4865,20 @@ class MainWindow:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _resolve_test_result_widget_for_send_command(self):
+        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设）。其它页返回 None，解析结果写入主控测试结果框。"""
+        try:
+            tab_text = self.notebook.tab(self.notebook.select(), "text")
+        except tk.TclError:
+            return None
+        if tab_text == "快速调试" and getattr(self, "quick_debug_result_text", None):
+            return self.quick_debug_result_text
+        if tab_text == "外设测试" and getattr(self, "peripheral_test_module", None):
+            rt = getattr(self.peripheral_test_module, "result_text", None)
+            if rt is not None:
+                return rt
+        return None
+
     def send_command(self, command, log_level="INFO", quick_debug_ui=True, _seq_retries_remaining=3):
         """发送外设指令（与主控测试模块协议同步）。
         quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
@@ -5068,12 +4977,12 @@ class MainWindow:
             self.log(f"直接读取到外设响应数据: {response.hex().upper()}")
         else:
             self.log(f"未接收到外设响应数据: {command}")
-            # 在快速调试标签页显示未收到响应
-            if quick_debug_ui and hasattr(self, "quick_debug_result_text"):
-                rt = self.quick_debug_result_text
-                rt.delete(1.0, tk.END)
-                rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
-                rt.insert(tk.END, "未收到响应\n")
+            if quick_debug_ui:
+                rt = self._resolve_test_result_widget_for_send_command()
+                if rt is not None:
+                    rt.delete(1.0, tk.END)
+                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
+                    rt.insert(tk.END, "未收到响应\n")
 
         if response:
             hex_response = " ".join(f"{b:02X}" for b in response)
@@ -5173,39 +5082,17 @@ class MainWindow:
                                 return None
                 index += 1
 
-            # 如果不是序列号错误，显示解析结果
+            # 与主控测试 / 导入用例共用 _parse_frame 解析与展示
             if quick_debug_ui:
-                if hasattr(self, "quick_debug_result_text"):
-                    rt = self.quick_debug_result_text
+                rt = self._resolve_test_result_widget_for_send_command()
+                if rt is not None:
                     rt.delete(1.0, tk.END)
                     rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
                     rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                    self._parse_frame(
-                        response,
-                        "快速调试指令响应",
-                        result_widget=rt,
-                    )
-                elif hasattr(self, "peripheral_test_module") and getattr(self.peripheral_test_module, "result_text", None):
-                    rt = self.peripheral_test_module.result_text
-                    rt.delete(1.0, tk.END)
-                    rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n")
-                    rt.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                    self._parse_frame(
-                        response,
-                        "外设指令响应",
-                        result_widget=rt,
-                    )
+                    self._parse_frame(response, "指令响应", result_widget=rt)
                 else:
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")
-        else:
-            self.log(f"未收到外设响应: {command}")
-            if quick_debug_ui and hasattr(self, "peripheral_test_module") and getattr(
-                self.peripheral_test_module, "result_text", None
-            ):
-                rt = self.peripheral_test_module.result_text
-                rt.delete(1.0, tk.END)
-                rt.insert(tk.END, f"已发送指令: {hex_frame}\n\n未收到响应\n")
 
         # 更新序列号，与主控测试一致
         sequence = (sequence + 1) % 256
