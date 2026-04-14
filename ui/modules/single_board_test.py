@@ -172,6 +172,41 @@ class SingleBoardTestModule:
 
         tk.Frame(inner, height=6).pack()
 
+        reserve_f = ttk.LabelFrame(inner, text="预留部件功能")
+        reserve_f.pack(fill=tk.X, pady=(0, 6))
+        
+        reserve_inner = ttk.Frame(reserve_f)
+        reserve_inner.pack(fill=tk.X, padx=8, pady=8)
+        
+        reserve_row1 = ttk.Frame(reserve_inner)
+        reserve_row1.pack(fill=tk.X, pady=4)
+        ttk.Label(reserve_row1, text="预留功能1:").pack(side=tk.LEFT, padx=(0, 8))
+        reserve1_btn = ttk.Button(reserve_row1, text="预留按钮1", state=tk.DISABLED)
+        reserve1_btn.pack(side=tk.LEFT, padx=4)
+        ttk.Label(reserve_row1, text="预留功能2:").pack(side=tk.LEFT, padx=(16, 8))
+        reserve2_btn = ttk.Button(reserve_row1, text="预留按钮2", state=tk.DISABLED)
+        reserve2_btn.pack(side=tk.LEFT, padx=4)
+        
+        reserve_row2 = ttk.Frame(reserve_inner)
+        reserve_row2.pack(fill=tk.X, pady=4)
+        ttk.Label(reserve_row2, text="预留功能3:").pack(side=tk.LEFT, padx=(0, 8))
+        reserve3_btn = ttk.Button(reserve_row2, text="预留按钮3", state=tk.DISABLED)
+        reserve3_btn.pack(side=tk.LEFT, padx=4)
+        ttk.Label(reserve_row2, text="预留功能4:").pack(side=tk.LEFT, padx=(16, 8))
+        reserve4_btn = ttk.Button(reserve_row2, text="预留按钮4", state=tk.DISABLED)
+        reserve4_btn.pack(side=tk.LEFT, padx=4)
+        
+        reserve_row3 = ttk.Frame(reserve_inner)
+        reserve_row3.pack(fill=tk.X, pady=4)
+        ttk.Label(reserve_row3, text="预留功能5:").pack(side=tk.LEFT, padx=(0, 8))
+        reserve5_btn = ttk.Button(reserve_row3, text="预留按钮5", state=tk.DISABLED)
+        reserve5_btn.pack(side=tk.LEFT, padx=4)
+        ttk.Label(reserve_row3, text="预留功能6:").pack(side=tk.LEFT, padx=(16, 8))
+        reserve6_btn = ttk.Button(reserve_row3, text="预留按钮6", state=tk.DISABLED)
+        reserve6_btn.pack(side=tk.LEFT, padx=4)
+
+        tk.Frame(inner, height=6).pack()
+
         out_f = ttk.LabelFrame(paned, text="收发结果")
         self.result_text = scrolledtext.ScrolledText(
             out_f, height=10, font=FONT_MONO, wrap=tk.WORD
