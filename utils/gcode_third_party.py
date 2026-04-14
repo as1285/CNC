@@ -316,16 +316,15 @@ def _normalize_newlines(s: str) -> str:
 
 
 def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
-    from utils.random_gcode_gen import XY_HI, XY_LO, Z_MAX, Z_MIN
+    from utils.random_gcode_gen import XY_HI, XY_LO, Z_CLEARANCE, Z_MAX, Z_MIN
 
     assert GCodeBuilder is not None and LengthUnits is not None
     buf = io.StringIO()
     g = GCodeBuilder(output=buf)
     g.set_length_units(LengthUnits.MILLIMETERS)
-    # 与 random_gcode_gen 一致：XY 以原点为中心、行程与边距由其常量决定，绝对坐标
-    g.set_distance_mode("absolute")
+    # 不显式 set_distance_mode，避免输出 G90；与 random_gcode_gen 一致不用 G0
 
-    footer = ["G0 Z10", "M05", "M30"]
+    footer = [f"G1 Z{Z_CLEARANCE} F300", "M05", "M30"]
     footer_n = len(footer)
     target_main = max(0, total_lines - footer_n)
 

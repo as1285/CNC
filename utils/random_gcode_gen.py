@@ -2,8 +2,8 @@
 使用 NumPy 随机数生成器生成用于测试的简易 G 代码（Grbl/Marlin 风格）。
 每次调用可用不同 seed，得到不同随机轨迹；行数由调用方指定。
 
-默认假定 **XY 移动范围 15mm×15mm（以原点为中心，含正负坐标）**，使用 **G90 绝对坐标**，
-X/Y 限制在边距内；Z 与抬刀高度随小行程收紧。
+默认假定 **XY 移动范围 15mm×15mm（以原点为中心，含正负坐标）**，**不显式输出 G90**（沿用控制器当前距离模式），
+**运动一律用 G1**（不含 G0 快速定位）；X/Y 限制在边距内；Z 与抬刀高度随小行程收紧。
 """
 from __future__ import annotations
 
@@ -24,21 +24,20 @@ Z_CLEARANCE = 3.0  # 结束抬刀（mm），勿大于常见小行程 Z
 
 HEADER = [
     "G21 ; mm",
-    "G90 ; 绝对坐标，XY 以当前工件原点为中心",
     "M03 S1000",
     "M09",
-    "G0 X0 Y0 Z1",
+    "G1 X0 Y0 Z1 F300",
     "G1 Z-0.5 F100",
 ]
 FOOTER = [
-    f"G0 Z{Z_CLEARANCE}",
+    f"G1 Z{Z_CLEARANCE} F300",
     "M05",
     "M30",
 ]
 
 
 def _random_body_line(rng: np.random.Generator) -> str:
-    """单条随机进给运动（绝对坐标 G90，X/Y 在 [XY_LO, XY_HI]，含正负）。"""
+    """单条随机进给运动（G1，X/Y 在 [XY_LO, XY_HI]，含正负）。"""
     mode = rng.integers(0, 12)
     f = int(rng.integers(200, 900))
 
@@ -60,9 +59,9 @@ def _random_body_line(rng: np.random.Generator) -> str:
         y = float(rng.uniform(XY_LO, XY_HI))
         z = float(rng.uniform(Z_MIN, Z_MAX))
         return f"G1 X{x:.3f} Y{y:.3f} Z{z:.3f} F{f}"
-    # 偶尔快速抬刀（略高于工件表面）
+    # 偶尔抬刀（略高于工件表面），仍用 G1
     z = float(rng.uniform(1.0, min(2.5, Z_CLEARANCE)))
-    return f"G0 Z{z:.3f}"
+    return f"G1 Z{z:.3f} F{f}"
 
 
 def generate_random_gcode_program(total_lines: int, seed: int | None = None) -> str:
