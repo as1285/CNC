@@ -1,13 +1,16 @@
 import os
+import sys
 import json
 import logging
+import shutil
+import tempfile
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 import urllib.request
 import urllib.error
 
-from config.config import APP_VERSION, UPDATE_MODE, UPDATE_SERVER_URL, GITLAB_PROJECT_ID, GITLAB_TOKEN
+from config.config import APP_VERSION, GITLAB_PROJECT_ID, GITLAB_TOKEN
 
 logger = logging.getLogger(__name__)
 
@@ -15,20 +18,16 @@ CURRENT_VERSION = APP_VERSION
 
 GITLAB_API_URL = "https://gitlab.com/api/v4"
 
-
 class AutoUpdater:
-    def __init__(self, project_id=None, token=None):
-        self.project_id = project_id or GITLAB_PROJECT_ID
-        self.token = token or GITLAB_TOKEN
+    def __init__(self, project_id, token=None):
+        self.project_id = project_id
+        self.token = token
         self.latest_version = None
         self.download_url = None
         self.release_info = None
 
-    def check_update_gitlab(self):
+    def check_update(self):
         """检查GitLab上的最新版本"""
-        if not self.project_id:
-            return False
-        
         try:
             url = f"{GITLAB_API_URL}/projects/{self.project_id}/releases"
             headers = {"Accept": "application/json"}
@@ -55,37 +54,8 @@ class AutoUpdater:
                 
                 return True
         except Exception as e:
-            logger.warning(f"检查GitLab更新失败: {e}")
+            logger.warning(f"检查更新失败: {e}")
         return False
-
-    def check_update_local_server(self, server_url):
-        """检查内网文件服务器上的最新版本"""
-        if not server_url:
-            return False
-        
-        try:
-            version_url = server_url.rstrip('/') + '/version.json'
-            req = urllib.request.Request(version_url)
-            with urllib.request.urlopen(req, timeout=10) as response:
-                version_info = json.loads(response.read().decode('utf-8'))
-            
-            self.latest_version = version_info.get("version", "")
-            self.release_info = version_info
-            
-            exe_filename = version_info.get("filename", "CNCTestTool.exe")
-            self.download_url = server_url.rstrip('/') + '/' + exe_filename
-            
-            return True
-        except Exception as e:
-            logger.warning(f"检查内网更新失败: {e}")
-        return False
-
-    def check_update(self):
-        """检查更新（根据配置选择模式）"""
-        if UPDATE_MODE == "local":
-            return self.check_update_local_server(UPDATE_SERVER_URL)
-        else:
-            return self.check_update_gitlab()
 
     def is_new_version_available(self):
         """检查是否有新版本"""
@@ -112,10 +82,11 @@ class AutoUpdater:
         
         try:
             headers = {"Accept": "application/octet-stream"}
-            if self.token and UPDATE_MODE == "gitlab":
+            if self.token:
                 headers["PRIVATE-TOKEN"] = self.token
             
-            import tempfile
+            req = urllib.request.Request(self.download_url, headers=headers)
+            
             temp_dir = tempfile.gettempdir()
             download_path = os.path.join(temp_dir, "CNCTestTool_new.exe")
             
@@ -125,8 +96,7 @@ class AutoUpdater:
                     progress = min(100, int(downloaded * 100 / total_size))
                     progress_callback(progress)
             
-            req = urllib.request.Request(self.download_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req, timeout=30) as response:
                 total_size = int(response.headers.get('Content-Length', 0))
                 urllib.request.urlretrieve(self.download_url, download_path, reporthook)
             
@@ -135,8 +105,66 @@ class AutoUpdater:
             logger.error(f"下载更新失败: {e}")
             return None
 
+    def show_update_dialog(self, parent):
+        """显示更新对话框"""
+        dialog = tk.Toplevel(parent)
+        dialog.title("检查更新")
+        dialog.geometry("500x350")
+        dialog.transient(parent)
+        dialog.grab_set()
 
-def check_and_prompt_update(parent, project_id=None, token=None):
+        main_frame = ttk.Frame(dialog, padding=20)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(main_frame, text="发现新版本！", font=("Arial", 14, "bold"), foreground="blue").pack(pady=10)
+
+        version_frame = ttk.Frame(main_frame)
+        version_frame.pack(pady=10)
+        ttk.Label(version_frame, text=f"当前版本: {CURRENT_VERSION}").pack()
+        ttk.Label(version_frame, text=f"最新版本: {self.latest_version}", foreground="red", font=("Arial", 10, "bold")).pack()
+
+        desc_frame = ttk.LabelFrame(main_frame, text="更新说明")
+        desc_frame.pack(fill=tk.BOTH, expand=True, pady=10)
+
+        desc_text = tk.Text(desc_frame, height=6, wrap=tk.WORD)
+        desc_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        description = self.release_info.get("description", "暂无说明") if self.release_info else "暂无说明"
+        desc_text.insert(1.0, description)
+        desc_text.config(state=tk.DISABLED)
+
+        progress_var = tk.DoubleVar(value=0)
+        progress_bar = ttk.Progressbar(main_frame, variable=progress_var, maximum=100)
+        progress_bar.pack(fill=tk.X, pady=10)
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(main_frame, textvariable=status_var).pack()
+
+        result = {"success": False, "download_path": None}
+
+        def start_download():
+            status_var.set("正在下载更新...")
+            download_path = self.download_update(dialog, lambda p: dialog.after(0, lambda: progress_var.set(p)))
+            if download_path:
+                status_var.set("下载完成！")
+                result["success"] = True
+                result["download_path"] = download_path
+                messagebox.showinfo("下载完成", f"更新文件已下载到:\n{download_path}\n\n请手动替换EXE文件后重新运行。")
+            else:
+                status_var.set("下载失败")
+                messagebox.showerror("下载失败", "请手动从GitLab下载更新")
+            dialog.destroy()
+
+        btn_frame = ttk.Frame(main_frame)
+        btn_frame.pack(pady=10)
+        ttk.Button(btn_frame, text="下载更新", command=start_download).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="取消", command=dialog.destroy).pack(side=tk.LEFT, padx=5)
+
+        dialog.wait_window()
+        return result
+
+
+def check_and_prompt_update(parent, project_id, token=None):
     """检查更新并在后台线程中运行"""
     def check_task():
         try:
@@ -164,7 +192,7 @@ def check_and_prompt_update(parent, project_id=None, token=None):
                 desc_text = tk.Text(desc_frame, height=6, wrap=tk.WORD)
                 desc_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
                 
-                description = updater.release_info.get("description", "暂无说明") if isinstance(updater.release_info, dict) else "暂无说明"
+                description = updater.release_info.get("description", "暂无说明") if updater.release_info else "暂无说明"
                 desc_text.insert(1.0, description)
                 desc_text.config(state=tk.DISABLED)
 
@@ -183,7 +211,7 @@ def check_and_prompt_update(parent, project_id=None, token=None):
                         messagebox.showinfo("下载完成", f"更新文件已下载到:\n{download_path}\n\n请手动替换EXE文件后重新运行。")
                     else:
                         status_var.set("下载失败")
-                        messagebox.showerror("下载失败", "请手动下载更新")
+                        messagebox.showerror("下载失败", "请手动从GitLab下载更新")
                     dialog.destroy()
 
                 btn_frame = ttk.Frame(main_frame)
@@ -202,26 +230,20 @@ def check_and_prompt_update(parent, project_id=None, token=None):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--project-id", help="GitLab项目ID")
+    parser.add_argument("--project-id", required=True, help="GitLab项目ID")
     parser.add_argument("--token", help="GitLab私有Token")
-    parser.add_argument("--server-url", help="内网文件服务器URL")
     args = parser.parse_args()
 
     print(f"当前版本: {CURRENT_VERSION}")
     print("检查更新...")
     
     updater = AutoUpdater(args.project_id, args.token)
-    
-    if args.server_url:
-        result = updater.check_update_local_server(args.server_url)
-    else:
-        result = updater.check_update()
-    
-    if result:
+    if updater.check_update():
         print(f"最新版本: {updater.latest_version}")
         if updater.is_new_version_available():
             print(f"发现新版本: {updater.latest_version}")
-            print(f"下载链接: {updater.download_url}")
+            if updater.download_url:
+                print(f"下载链接: {updater.download_url}")
         else:
             print("当前已是最新版本")
     else:

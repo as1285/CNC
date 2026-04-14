@@ -40,11 +40,6 @@ GITLAB_PROJECT_ID = None
 GITLAB_TOKEN = None
 APP_VERSION = "1.0.0"
 
-# 更新模式: "gitlab" 或 "local"
-UPDATE_MODE = "local"
-# 内网文件服务器地址，例如: "http://192.168.1.100:8080/update" 或 "http://192.168.1.100/share"
-UPDATE_SERVER_URL = "http://192.168.1.100:8080/update"
-
 # 常用指令
 COMMON_COMMANDS = {
     '急停': '18',
