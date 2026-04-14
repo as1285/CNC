@@ -35,6 +35,11 @@ LOG_DATEFMT = '%Y-%m-%d %H:%M:%S.%f'
 SEQUENCE_MIN = 0
 SEQUENCE_MAX = 255
 
+# GitLab更新配置
+GITLAB_PROJECT_ID = None
+GITLAB_TOKEN = None
+APP_VERSION = "1.0.0"
+
 # 常用指令
 COMMON_COMMANDS = {
     '急停': '18',
