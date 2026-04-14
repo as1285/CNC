@@ -26,21 +26,24 @@ class SingleBoardTestModule:
         tab = ttk.Frame(self.notebook)
         self.notebook.add(tab, text="单板测试")
 
-        # 创建左右布局
+        # 创建左右布局（测试结果区水平宽度约为原先均分时的二分之一 → 列权重 3:1）
         content_frame = ttk.Frame(tab)
         content_frame.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
+        content_frame.grid_columnconfigure(0, weight=3)
+        content_frame.grid_columnconfigure(1, weight=1)
+        content_frame.grid_rowconfigure(0, weight=1)
 
         # 左侧：测试配置
         left_frame = ttk.Frame(content_frame)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
+        left_frame.grid(row=0, column=0, sticky=tk.NSEW, padx=(5, 4))
 
         # 创建单板测试的笔记本
         self.sb_notebook = ttk.Notebook(left_frame)
         self.sb_notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        # 右侧：测试结果
-        right_frame = ttk.LabelFrame(content_frame, text="测试结果", width=133)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5)
+        # 右侧：测试结果（宽度约为原来的二分之一，相对原先均分时）
+        right_frame = ttk.LabelFrame(content_frame, text="测试结果")
+        right_frame.grid(row=0, column=1, sticky=tk.NSEW, padx=(4, 5))
 
         self.result_text = scrolledtext.ScrolledText(right_frame, height=30, font=FONT_MONO)
         self.result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
