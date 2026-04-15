@@ -148,7 +148,7 @@ QUICK_DEBUG_CONTROLS_COL2 = [
     ("RFID读写器", [("上翻", "M113"), ("下翻", "M114")]),
     ("刀库门", [("开", "M117"), ("关", "M118")]),
     ("读取刀库全部信息", [("移动读取", "M127")]),
-    ("探针", [("上移", "M121"), ("下移", "M122")]),
+    ("探针", [("下移", "M122"), ("上移", "M121")]),
     ("描边激光", [("开", "0xB4"), ("关", "0xB5")]),
     ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
     ("水箱电磁阀（左）", [("开", "M7"), ("关", "M9")]),
@@ -1018,7 +1018,7 @@ class MainWindow:
     def log(self, message, level="INFO"):
         """记录日志"""
         from datetime import datetime
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
         log_message = f"[{timestamp}] [{level}] {message}\n"
         
         # 添加到日志队列
