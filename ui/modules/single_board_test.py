@@ -4,6 +4,13 @@ import tkinter.scrolledtext as scrolledtext
 
 from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE
 
+from core.single_board_protocol import (
+    build_spindle_end_feedback_frame,
+    describe_spindle_end_feedback,
+    parse_hex_bytes,
+    verify_spindle_end_frame,
+)
+
 POLL_LENGTH_BYTE = 0x21
 POLL_CRC_SEGMENT_LEN = 18
 
@@ -20,6 +27,8 @@ class SingleBoardTestModule:
         self._poll_combos = {}
         self.sb_segment_text = None
         self.sb_raw_var = None
+        self.sb_se_segment_text = None
+        self.sb_se_raw_var = None
 
     def create_tab(self):
         """创建单板测试标签页"""
@@ -51,8 +60,8 @@ class SingleBoardTestModule:
         # 刀库测试（当前实现功能）
         self.create_tool_changer_tab()
 
-        # 预留功能1
-        self.create_reserve_tab1()
+        # 主轴末端（5A 5A 反馈协议）
+        self.create_spindle_end_tab()
 
         # 预留功能2
         self.create_reserve_tab2()
@@ -183,16 +192,109 @@ class SingleBoardTestModule:
 
         tk.Frame(inner, height=6).pack()
 
-    def create_reserve_tab1(self):
-        """创建预留功能1标签页"""
-        reserve_tab = ttk.Frame(self.sb_notebook)
-        self.sb_notebook.add(reserve_tab, text="预留功能1")
+    def create_spindle_end_tab(self):
+        """主轴末端反馈：5A 5A / 长度 0x14 / 设备 0x02 / 末字节校验（与刀库 FE FE 独立）。"""
+        spindle_tab = ttk.Frame(self.sb_notebook)
+        self.sb_notebook.add(spindle_tab, text="主轴末端")
 
-        info_frame = ttk.LabelFrame(reserve_tab, text="预留功能1")
-        info_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        upper_wrap = ttk.Frame(spindle_tab)
+        upper_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        ttk.Label(info_frame, text="该功能暂未实现").pack(padx=5, pady=20)
-        ttk.Button(info_frame, text="预留按钮1", state=tk.DISABLED).pack(padx=5, pady=5)
+        canvas = tk.Canvas(upper_wrap, highlightthickness=0)
+        vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
+
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        def _sync_upper_width(event):
+            canvas.itemconfigure(canvas_win, width=max(event.width, 1))
+
+        canvas.bind("<Configure>", _sync_upper_width)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
+
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        ttk.Label(
+            inner,
+            text="主轴末端反馈帧：5A 5A | 长度 0x14(20B) | 设备 0x02 | … | 校验和=前 19 字节累加低 8 位。",
+            font=FONT_UI_SMALL,
+        ).pack(fill=tk.X, padx=4, pady=(0, 6))
+
+        quick = ttk.LabelFrame(inner, text="快捷操作（与刀库页相同的右侧「测试结果」输出）")
+        quick.pack(fill=tk.X, pady=(0, 6))
+
+        quick_inner = ttk.Frame(quick)
+        quick_inner.pack(fill=tk.X, padx=8, pady=8)
+
+        ttk.Button(
+            quick_inner,
+            text="校验校验和",
+            command=self._spindle_end_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="解析至测试结果",
+            command=self._spindle_end_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="填入示例反馈帧",
+            command=self._spindle_end_fill_example,
+        ).pack(side=tk.LEFT, padx=4)
+
+        seg_f = ttk.LabelFrame(inner, text="帧数据（20 字节十六进制）")
+        seg_f.pack(fill=tk.X, pady=(0, 6))
+        self.sb_se_segment_text = scrolledtext.ScrolledText(
+            seg_f,
+            height=5,
+            font=FONT_MONO,
+            wrap=tk.WORD,
+            state=tk.NORMAL,
+        )
+        self.sb_se_segment_text.pack(fill=tk.X, padx=8, pady=8)
+
+        seg_btns = ttk.Frame(seg_f)
+        seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(seg_btns, text="校验校验和", command=self._spindle_end_verify_checksum).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Button(seg_btns, text="解析至测试结果", command=self._spindle_end_parse_to_result).pack(
+            side=tk.LEFT, padx=4
+        )
+
+        raw_f = ttk.LabelFrame(inner, text="备用发送")
+        raw_f.pack(fill=tk.X, pady=(0, 4))
+        self.sb_se_raw_var = tk.StringVar()
+        ttk.Entry(raw_f, textvariable=self.sb_se_raw_var, width=100).pack(
+            padx=8, pady=4, fill=tk.X
+        )
+        raw_btns = ttk.Frame(raw_f)
+        raw_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(raw_btns, text="发送原始十六进制", command=self._spindle_end_send_raw).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            raw_btns,
+            text="解析协议（主轴末端）",
+            command=self._spindle_end_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        tk.Frame(inner, height=6).pack()
 
     def create_reserve_tab2(self):
         """创建预留功能2标签页"""
@@ -524,6 +626,65 @@ class SingleBoardTestModule:
             0,
             label_w=8,
         )
+
+    def _read_spindle_end_hex(self) -> bytes:
+        """优先从「帧数据」文本框读十六进制，失败或为空则读「备用发送」。"""
+        if self.sb_se_segment_text is not None:
+            t = self.sb_se_segment_text.get(1.0, tk.END).strip()
+            if t:
+                return parse_hex_bytes(t)
+        if self.sb_se_raw_var is not None:
+            t = (self.sb_se_raw_var.get() or "").strip()
+            if t:
+                return parse_hex_bytes(t)
+        raise ValueError("请输入十六进制数据")
+
+    def _spindle_end_verify_checksum(self):
+        """校验 20 字节主轴末端帧的校验和。"""
+        try:
+            raw = self._read_spindle_end_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        ok, msg = verify_spindle_end_frame(raw)
+        line = "主轴末端帧：校验通过。" if ok else f"主轴末端帧：{msg}"
+        self.log(line)
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _spindle_end_parse_to_result(self):
+        """将当前输入解析为字段说明并写入右侧测试结果。"""
+        try:
+            raw = self._read_spindle_end_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        text = describe_spindle_end_feedback(raw)
+        self.log("已解析主轴末端反馈帧")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, text + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _spindle_end_fill_example(self):
+        """填入一条校验正确的示例反馈帧（设备 0x02，其余为 0）。"""
+        body = bytes([0x02, 0x01]) + bytes(14)
+        frame = build_spindle_end_feedback_frame(body)
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_se_segment_text is not None:
+            self.sb_se_segment_text.delete(1.0, tk.END)
+            self.sb_se_segment_text.insert(tk.END, hex_s + "\n")
+        self.log(f"已填入示例主轴末端帧: {hex_s}")
+
+    def _spindle_end_send_raw(self):
+        raw_data = (
+            (self.sb_se_raw_var.get() if self.sb_se_raw_var is not None else "") or ""
+        ).strip()
+        if raw_data:
+            self.log(f"发送原始十六进制(主轴末端页): {raw_data}")
+            self.send_command(raw_data)
+        else:
+            self.log("请输入要发送的十六进制数据")
 
     def _send_built_frame(self):
         """生成帧并发送"""

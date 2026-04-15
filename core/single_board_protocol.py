@@ -14,6 +14,8 @@
 部分文档示例帧头为 AA 55、帧尾为校验和与 CRLF；本工具组帧仍为 FE FE + MODBUS CRC + FA。
 
 **舵机监测响应**（整帧 37B）：FE FE + 指令段 32B（首字节 0x20）+ CRC2 + FA；字段见 `describe_servo_response_segment`。
+
+**主轴末端反馈**（整帧 20B）：``5A 5A`` | 长度 ``0x14`` | 设备 ``0x02`` | … | 单字节校验（前 19 字节累加和低 8 位）；见 ``describe_spindle_end_feedback``。
 """
 
 from __future__ import annotations
@@ -625,3 +627,113 @@ def default_poll_send_segment() -> bytes:
 def default_poll_send_frame() -> bytes:
     """完整轮询发送帧（含 FE FE、MODBUS CRC、FA）。"""
     return build_frame(default_poll_send_segment())
+
+
+# ---------------------------------------------------------------------------
+# 主轴末端反馈（与 FE FE 刀库帧独立）：5A 5A | 长度 | … | 单字节校验
+# 协议：总长 20 字节（0x14）；设备 ID 0x02；末字节为前 19 字节累加和低 8 位。
+# ---------------------------------------------------------------------------
+
+SPINDLE_END_HEADER = b"\x5A\x5A"
+SPINDLE_END_LENGTH_BYTE = 0x14
+SPINDLE_END_FRAME_SIZE = 20
+SPINDLE_END_DEVICE_ID = 0x02
+
+
+def spindle_end_checksum_byte(data_19: bytes) -> int:
+    """第 20 字节校验：前 19 字节无符号累加，取低 8 位。"""
+    if len(data_19) != 19:
+        raise ValueError("须恰好 19 字节")
+    return sum(data_19) & 0xFF
+
+
+def verify_spindle_end_frame(raw: bytes) -> tuple[bool, str]:
+    """校验主轴末端 20 字节反馈帧；通过时第二项为空串。"""
+    if len(raw) != SPINDLE_END_FRAME_SIZE:
+        return False, f"长度须为 {SPINDLE_END_FRAME_SIZE} 字节，当前 {len(raw)}"
+    if raw[0:2] != SPINDLE_END_HEADER:
+        return False, "帧头须为 5A 5A"
+    if raw[2] != SPINDLE_END_LENGTH_BYTE:
+        return (
+            False,
+            f"长度字节须为 0x{SPINDLE_END_LENGTH_BYTE:02X}（总帧长 20 字节），"
+            f"收到 0x{raw[2]:02X}",
+        )
+    calc = spindle_end_checksum_byte(raw[0:19])
+    if calc != raw[19]:
+        return (
+            False,
+            f"校验和不符：按前 19 字节累加低 8 位=0x{calc:02X}，末字节=0x{raw[19]:02X}",
+        )
+    return True, ""
+
+
+def build_spindle_end_feedback_frame(body_byte3_to_18: bytes) -> bytes:
+    """
+    组 20 字节反馈帧：``body_byte3_to_18`` 为协议 byte3～byte18，共 **16** 字节
+    （设备 ID、软件版本、传感器…至三字节预留）。自动加 5A5A、长度 0x14、末字节校验。
+    """
+    if len(body_byte3_to_18) != 16:
+        raise ValueError("body 须为 16 字节（协议 byte3～byte18）")
+    frame_19 = (
+        SPINDLE_END_HEADER + bytes([SPINDLE_END_LENGTH_BYTE]) + body_byte3_to_18
+    )
+    cs = spindle_end_checksum_byte(frame_19)
+    return frame_19 + bytes([cs])
+
+
+def describe_spindle_end_feedback(raw: bytes) -> str:
+    """
+    将 20 字节主轴末端反馈解析为可读文本（不强制校验通过，便于排错）。
+    若长度/帧头/长度字节不符，仍尽量按偏移说明。
+    """
+    if len(raw) != SPINDLE_END_FRAME_SIZE:
+        return f"【主轴末端】需要 {SPINDLE_END_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+
+    ok_cs, cs_msg = verify_spindle_end_frame(raw)
+    b = raw
+    dev = b[3]
+    sw = b[4]
+    tool_sensor = b[5]
+    cyl = b[6]
+    cool = b[7]
+    rsv8 = b[8]
+    rpm = (b[9] << 8) | b[10]
+    rsv11 = b[11]
+    power = b[12]
+    rsv13 = b[13]
+    hw = b[14]
+    err = b[15]
+    rsv16_18 = b[16:19]
+    chk = b[19]
+
+    tool_txt = "松开" if tool_sensor == 0 else ("夹紧" if tool_sensor == 1 else f"值{tool_sensor}")
+    cyl_txt = "缩回" if cyl == 0 else ("伸出" if cyl == 1 else f"值{cyl}")
+    cool_txt = "关" if cool == 0 else ("开" if cool == 1 else f"值{cool}")
+
+    lines = [
+        "【主轴末端反馈】5A 5A 协议（设备 0x02）",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  校验: {'通过' if ok_cs else '失败 — ' + cs_msg}",
+        f"  [3] 设备ID: 0x{dev:02X}"
+        + (
+            "（主轴末端）"
+            if dev == SPINDLE_END_DEVICE_ID
+            else "（与协议主轴末端 0x02 不一致）"
+        ),
+        f"  [4] 软件版本: 0x{sw:02X}",
+        f"  [5] 刀具传感器: {tool_sensor} — {tool_txt}",
+        f"  [6] 气缸传感器: {cyl} — {cyl_txt}",
+        f"  [7] 冷却: {cool} — {cool_txt}",
+        f"  [8] 预留: 0x{rsv8:02X}",
+        f"  [9-10] 主轴转速(RPM): {rpm} (高字节 0x{b[9]:02X} 低字节 0x{b[10]:02X})",
+        f"  [11] 预留: 0x{rsv11:02X}",
+        f"  [12] 功率值: {power}",
+        f"  [13] 预留: 0x{rsv13:02X}",
+        f"  [14] 硬件版本: 0x{hw:02X}",
+        f"  [15] 错误/状态码: 0x{err:02X} (二进制 {err:08b})",
+        f"  [16-18] 预留: {' '.join(f'{x:02X}' for x in rsv16_18)}",
+        f"  [19] 校验和: 0x{chk:02X}"
+        + ("" if ok_cs else f"（期望 0x{spindle_end_checksum_byte(raw[0:19]):02X}）"),
+    ]
+    return "\n".join(lines)
