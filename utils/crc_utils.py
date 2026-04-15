@@ -42,11 +42,6 @@ def calculate_crc(data):
         crc &= 0xFFFF
     return crc
 
-def verify_crc(data, crc):
-    """验证CRC值"""
-    calculated_crc = calculate_crc(data)
-    return calculated_crc == crc
-
 # 测试CRC计算
 def test_crc():
     """测试CRC计算是否正确"""

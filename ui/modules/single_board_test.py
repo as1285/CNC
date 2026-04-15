@@ -249,32 +249,6 @@ class SingleBoardTestModule:
         ttk.Label(info_frame, text="该功能暂未实现").pack(padx=5, pady=20)
         ttk.Button(info_frame, text="预留按钮6", state=tk.DISABLED).pack(padx=5, pady=5)
 
-    def _spin_inline(
-        self,
-        parent: ttk.Frame,
-        key: str,
-        label: str,
-        from_: int,
-        to: int,
-        default: int,
-        width: int = 4,
-    ):
-        f = ttk.Frame(parent)
-        f.pack(side=tk.LEFT, padx=(6, 0), pady=2)
-        ttk.Label(f, text=label).pack(side=tk.LEFT, padx=(0, 2))
-        sp = tk.Spinbox(
-            f,
-            from_=from_,
-            to=to,
-            width=width,
-            justify=tk.RIGHT,
-        )
-        sp.delete(0, tk.END)
-        sp.insert(0, str(default))
-        sp.pack(side=tk.LEFT)
-        self._poll_spinboxes[key] = sp
-        return sp
-
     def _spin_col(
         self,
         parent: ttk.Frame,

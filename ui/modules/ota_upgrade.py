@@ -382,32 +382,6 @@ class OTAUpgradeModule:
         except Exception as e:
             self.log(f"发送{dev_name}进入升级模式指令失败: {str(e)}", "ERROR")
     
-    def send_dev_boot_ready_command(self, command, dev_name):
-        """发送开发板BOOT-READY指令"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
-        
-        threading.Thread(target=self._send_dev_boot_ready_command, args=(command, dev_name)).start()
-    
-    def _send_dev_boot_ready_command(self, command, dev_name):
-        """发送开发板BOOT-READY指令的线程函数"""
-        try:
-            # 直接发送原始指令
-            self.log(f"发送{dev_name}BOOT-READY指令: {command.hex()}")
-            with self.serial_comm.port_lock:
-                self.serial_comm.serial_port.write(command)
-                self.serial_comm.serial_port.flush()
-                response = self.serial_comm._receive_response()
-            if response:
-                self.log(f"收到响应: {response.hex()}")
-            else:
-                self.log("未收到响应")
-            
-            self.log(f"{dev_name}BOOT-READY指令发送成功")
-        except Exception as e:
-            self.log(f"发送{dev_name}BOOT-READY指令失败: {str(e)}", "ERROR")
-    
     def start_ymodem_transfer(self):
         """开始Ymodem传输"""
         if not self.serial_comm.is_connected():

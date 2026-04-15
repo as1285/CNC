@@ -51,8 +51,6 @@ def configure_ota_tab_styles(style: ttk.Style) -> None:
 # 外边距 (padx, pady)：页面级 / 区块级 / 控件级
 PAD_PAGE = (12, 10)
 PAD_SECTION = (10, 8)
-PAD_WIDGET = (6, 4)
-
 
 def configure_global_style(
     style: ttk.Style,

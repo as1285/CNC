@@ -2,7 +2,6 @@ import os
 import sys
 import json
 import logging
-import shutil
 import tempfile
 import threading
 import tkinter as tk

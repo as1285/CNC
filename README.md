@@ -24,6 +24,7 @@ flowchart TB
         OTA[ota_upgrade Ymodem]
         DB[database ota_test.db]
         SBP[single_board_protocol]
+        AU[auto_update 可选]
     end
     subgraph support [配置与工具]
         CM[ConfigManager + config.json]
@@ -43,14 +44,15 @@ flowchart TB
 |------|------|
 | **main.py** | 创建根窗口，启动 `MainWindow`。 |
 | **ui/tkinter_main.py** | 主窗口、多数标签页（串口/日志/主控/导入用例/控制台/快速调试/效率/稳定性）、`send_command` 与 GCODE 执行等。 |
-| **ui/modules/** | 外设测试、单板测试、OTA 界面等独立模块。 |
+| **ui/modules/** | 外设测试、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
 | **ui/ui_style.py** | 布局与控件样式（主题、字体、间距等）。 |
 | **core/serial_communication.py** | 串口连接、队列/实时双序号、`send_command`、读响应缓冲与超时。 |
 | **core/ota_upgrade.py** | OTA 流程与 Ymodem 传输。 |
 | **core/database.py** | `ota_test.db`：OTA 测试记录与界面保存的串口/固件路径等。 |
 | **core/single_board_protocol.py** | 单板直连外设协议（帧布局与 **MODBUS CRC**，与主控侧 CRC 算法不同）。 |
+| **core/auto_update.py** | 可选：从 GitLab Releases 检查/下载更新（依赖 `config` 中版本与项目 ID 等常量）。 |
 | **config/** | `ConfigManager` 读写 `config.json`，与 `config.py` 默认值对齐。 |
-| **utils/** | CRC、GRBL 错误码、gcode 处理与随机生成等辅助逻辑。 |
+| **utils/** | CRC、GRBL 错误码、gcode 校验/生成/去换刀等辅助逻辑（见下表）。 |
 
 ---
 
@@ -131,7 +133,9 @@ python main.py
 
 ---
 
-## 项目结构（与仓库一致）
+## 项目结构（源码布局）
+
+以下为**版本库内 Python 源码与配置**的组织方式；本地若用 PyInstaller 打包，会产生 `build/`、`dist/`、`*.spec` 等，**已在 `.gitignore` 中忽略**，不必提交。
 
 ```
 cnc4_test_tool/
@@ -140,44 +144,63 @@ cnc4_test_tool/
 ├── requirements.txt
 ├── README.md
 ├── .gitignore
-├── config/
-│   ├── config.py                # 默认常量（帧、CRC、错误码等）
+│
+├── config/                      # 配置层
+│   ├── __init__.py
+│   ├── config.py                # 默认常量（帧、CRC、版本号、错误码等）
 │   └── config_manager.py        # 读写 config.json
-├── core/
+│
+├── core/                        # 业务与设备侧逻辑（无 GUI）
 │   ├── serial_communication.py  # 串口与主控协议收发
 │   ├── ota_upgrade.py           # OTA / Ymodem
-│   ├── database.py              # ota_test.db
-│   └── single_board_protocol.py # 单板协议解析与校验
-├── ui/
-│   ├── tkinter_main.py          # 主窗口与大部分标签页
+│   ├── database.py              # SQLite：ota_test.db 访问
+│   ├── single_board_protocol.py # 单板协议解析与校验（MODBUS CRC）
+│   └── auto_update.py           # 可选：GitLab Release 检查/更新
+│
+├── ui/                          # 界面层
+│   ├── __init__.py
+│   ├── tkinter_main.py          # 主窗口与大部分标签页逻辑
 │   ├── ui_style.py              # 样式与布局辅助
-│   └── modules/
-│       ├── peripheral_test.py   # 外设测试
+│   └── modules/                 # 大块功能拆出的子模块
+│       ├── peripheral_test.py   # 外设测试各子页
 │       ├── ota_upgrade.py       # OTA 界面
-│       └── single_board_test.py # 单板测试界面
-└── utils/
+│       └── single_board_test.py # 单板测试（如刀库轮询等）
+│
+└── utils/                       # 与界面弱耦合的工具函数
     ├── crc_utils.py             # 主控侧 CRC16
-    ├── grbl_errors.py
-    ├── gcode_strip.py
-    ├── gcode_third_party.py
-    └── random_gcode_gen.py
+    ├── grbl_errors.py           # GRBL 错误码与响应文本增强
+    ├── gcode_strip.py           # 从 G 代码中剔除换刀相关行
+    ├── gcode_third_party.py     # pygcode 校验 / gscrib 或回退生成简单 G 代码
+    └── random_gcode_gen.py      # 无 gscrib 时的简易随机测试 G 代码（NumPy）
 ```
 
-**数据与配置文件**
+### `utils/` 一览
 
-- **`主控固件的测试用例.xlsx`**：导入用例默认路径（可改用「导入本地文件」）。  
-- **`ota_test.db`**：OTA 测试记录及 OTA 页保存的串口、波特率、固件路径等（工作目录下自动生成）。  
-- **`config/ota_ui_prefs.json`**（若存在）：OTA 相关界面偏好，默认已列入 `.gitignore`。
+| 文件 | 作用 |
+|------|------|
+| `crc_utils.py` | 主控协议帧 CRC16 计算与校验。 |
+| `grbl_errors.py` | GRBL `error:` 编号解释、日志行增强。 |
+| `gcode_strip.py` | 去除 `T`/`M6` 等换刀指令，便于无刀库机床试跑。 |
+| `gcode_third_party.py` | G 代码校验（pygcode）；简单 G 代码生成（优先 gscrib，否则 `random_gcode_gen`）。 |
+| `random_gcode_gen.py` | 纯 NumPy 随机直线段测试程序，与 `gcode_third_party` 共用行程常量。 |
+
+### 数据与本地配置文件（运行时生成或可选）
+
+| 路径 | 说明 |
+|------|------|
+| **`主控固件的测试用例.xlsx`** | 导入用例默认路径（可改用「导入本地文件」）。 |
+| **`ota_test.db`** | OTA 测试记录及 OTA 页保存的串口、波特率、固件路径等（工作目录下自动生成）。 |
+| **`config/ota_ui_prefs.json`** | OTA 界面偏好（若存在；默认 **`.gitignore`**）。 |
 
 ---
 
 ## 代码规模（约数，Python）
 
-| 模块 | 说明 |
+| 区域 | 说明 |
 |------|------|
-| `ui/tkinter_main.py` | ~5200 行，主界面与业务编排 |
+| `ui/tkinter_main.py` | ~5000 行，主界面与业务编排 |
 | `ui/modules/*.py` | 外设 / OTA / 单板界面 |
-| `core/*.py` | 串口、OTA、数据库、单板协议 |
+| `core/*.py` | 串口、OTA、数据库、单板协议、自动更新 |
 | `config/`、`utils/` | 配置与工具函数 |
 | **合计** | 约 **1.0 万+** 行 |
 
@@ -198,12 +221,12 @@ cnc4_test_tool/
 2. Excel 用例格式须与加载逻辑一致；缺失文件时请「加载用例」或导入本地 xlsx。  
 3. 长时间压测请注意设备负载与散热。  
 4. 维护 `ui/tkinter_main.py` 时，请保持 **`MainWindow` 仅有一个 `__init__`**，避免重复定义导致标签页或逻辑被覆盖。  
-5. 主控协议与单板协议 CRC/帧规则不同，请勿混用两套解析函数。
+5. 主控协议与单板协议 CRC/帧规则不同，请勿混用两套解析函数。  
+6. 新增界面功能时优先放在 **`ui/modules/`**，避免 `tkinter_main.py` 无限膨胀。
 
 ---
 
-## 变更说明（文档同步）
+## 文档维护
 
-- README 与当前代码对齐：**标签页顺序**、**单板测试 / 控制台 / 快速调试**、**项目目录**（无独立 `docs/`、`scripts/` 目录）。  
-- **效率**页描述与实现一致：以进制与 ASCII 转换为主（不再表述未在代码中使用的 `execution_records.db`）。  
-- 架构小节补充 **mermaid 示意图**与分层说明，便于快速理解模块边界。
+- 本文档与当前仓库目录及标签页顺序对齐；**无**独立 `docs/`、`scripts/` 目录时以上表为准。  
+- 若增加新 `core` 或 `utils` 模块，请同步更新本文「项目结构」与 `utils/` 表。

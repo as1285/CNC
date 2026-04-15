@@ -1,7 +1,6 @@
 import time
 import threading
 import logging
-from ymodem import Socket
 from config.config import SERIAL_TIMEOUT
 from utils.grbl_errors import enrich_grbl_error_lines
 
