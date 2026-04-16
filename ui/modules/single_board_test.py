@@ -5,10 +5,14 @@ import tkinter.scrolledtext as scrolledtext
 from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE
 
 from core.single_board_protocol import (
-    build_spindle_end_feedback_frame,
+    build_spindle_end_example_feedback,
+    build_sub_controller_example_frame,
     describe_spindle_end_feedback,
+    describe_sub_controller_feedback,
+    describe_sub_controller_poll_send,
     parse_hex_bytes,
     verify_spindle_end_frame,
+    verify_sub_controller_frame,
 )
 
 POLL_LENGTH_BYTE = 0x21
@@ -29,16 +33,19 @@ class SingleBoardTestModule:
         self.sb_raw_var = None
         self.sb_se_segment_text = None
         self.sb_se_raw_var = None
+        self.sb_sc_segment_text = None
+        self.sb_sc_raw_var = None
+        self.sb_sc_parse_kind = None
 
     def create_tab(self):
         """创建单板测试标签页"""
         tab = ttk.Frame(self.notebook)
         self.notebook.add(tab, text="单板测试")
 
-        # 创建左右布局（测试结果区水平宽度约为原先均分时的二分之一 → 列权重 3:1）
+        # 创建左右布局（测试结果区宽度约为均分右栏的一半：列权重 15:1 + 文本列宽限制）
         content_frame = ttk.Frame(tab)
         content_frame.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
-        content_frame.grid_columnconfigure(0, weight=3)
+        content_frame.grid_columnconfigure(0, weight=15)
         content_frame.grid_columnconfigure(1, weight=1)
         content_frame.grid_rowconfigure(0, weight=1)
 
@@ -50,21 +57,26 @@ class SingleBoardTestModule:
         self.sb_notebook = ttk.Notebook(left_frame)
         self.sb_notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        # 右侧：测试结果（宽度约为原来的二分之一，相对原先均分时）
+        # 右侧：测试结果（窄栏；width 按字符列数限制，避免 Text 默认 ~80 列撑满半屏）
         right_frame = ttk.LabelFrame(content_frame, text="测试结果")
         right_frame.grid(row=0, column=1, sticky=tk.NSEW, padx=(4, 5))
 
-        self.result_text = scrolledtext.ScrolledText(right_frame, height=30, font=FONT_MONO)
+        self.result_text = scrolledtext.ScrolledText(
+            right_frame,
+            height=30,
+            width=40,
+            font=FONT_MONO,
+        )
         self.result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
 
         # 刀库测试（当前实现功能）
         self.create_tool_changer_tab()
 
-        # 主轴末端（5A 5A 反馈协议）
+        # 主轴末端（FE FE 轮询，与刀库同 CRC 规则）
         self.create_spindle_end_tab()
 
-        # 预留功能2
-        self.create_reserve_tab2()
+        # 副控制器板（轮询发送 / 反馈回传，21B FE FE）
+        self.create_sub_controller_tab()
 
         # 预留功能3
         self.create_reserve_tab3()
@@ -193,7 +205,7 @@ class SingleBoardTestModule:
         tk.Frame(inner, height=6).pack()
 
     def create_spindle_end_tab(self):
-        """主轴末端反馈：5A 5A / 长度 0x14 / 设备 0x02 / 末字节校验（与刀库 FE FE 独立）。"""
+        """主轴末端：FE FE 轮询帧，长度 0x10、设备 0x03、MODBUS CRC + FA（与刀库同族）。"""
         spindle_tab = ttk.Frame(self.sb_notebook)
         self.sb_notebook.add(spindle_tab, text="主轴末端")
 
@@ -229,7 +241,11 @@ class SingleBoardTestModule:
 
         ttk.Label(
             inner,
-            text="主轴末端反馈帧：5A 5A | 长度 0x14(20B) | 设备 0x02 | … | 校验和=前 19 字节累加低 8 位。",
+            text=(
+                "主轴末端·轮询数据发送（21B）：FE FE | 指令长度 0x10 | 设备 0x03 | CMD 0x01 | "
+                "探针/拉刀状态、灯光与测距、步数与速度(高字节在前)… | MODBUS CRC16 | FA。"
+                "（文档若写长度 0x12，请以设备实测为准；本页按 21B 整帧解析。）"
+            ),
             font=FONT_UI_SMALL,
         ).pack(fill=tk.X, padx=4, pady=(0, 6))
 
@@ -241,7 +257,7 @@ class SingleBoardTestModule:
 
         ttk.Button(
             quick_inner,
-            text="校验校验和",
+            text="CRC校验",
             command=self._spindle_end_verify_checksum,
         ).pack(side=tk.LEFT, padx=4)
 
@@ -253,11 +269,11 @@ class SingleBoardTestModule:
 
         ttk.Button(
             quick_inner,
-            text="填入示例反馈帧",
+            text="填入示例帧",
             command=self._spindle_end_fill_example,
         ).pack(side=tk.LEFT, padx=4)
 
-        seg_f = ttk.LabelFrame(inner, text="帧数据（20 字节十六进制）")
+        seg_f = ttk.LabelFrame(inner, text="帧数据（21 字节十六进制）")
         seg_f.pack(fill=tk.X, pady=(0, 6))
         self.sb_se_segment_text = scrolledtext.ScrolledText(
             seg_f,
@@ -270,7 +286,7 @@ class SingleBoardTestModule:
 
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
-        ttk.Button(seg_btns, text="校验校验和", command=self._spindle_end_verify_checksum).pack(
+        ttk.Button(seg_btns, text="CRC校验", command=self._spindle_end_verify_checksum).pack(
             side=tk.LEFT, padx=4
         )
         ttk.Button(seg_btns, text="解析至测试结果", command=self._spindle_end_parse_to_result).pack(
@@ -296,16 +312,124 @@ class SingleBoardTestModule:
 
         tk.Frame(inner, height=6).pack()
 
-    def create_reserve_tab2(self):
-        """创建预留功能2标签页"""
-        reserve_tab = ttk.Frame(self.sb_notebook)
-        self.sb_notebook.add(reserve_tab, text="预留功能2")
+    def create_sub_controller_tab(self):
+        """副控制器板：与主轴末端同 21B 帧型；解析时区分轮询发送 / 反馈回传。"""
+        sc_tab = ttk.Frame(self.sb_notebook)
+        self.sb_notebook.add(sc_tab, text="副控制器板")
 
-        info_frame = ttk.LabelFrame(reserve_tab, text="预留功能2")
-        info_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        upper_wrap = ttk.Frame(sc_tab)
+        upper_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        ttk.Label(info_frame, text="该功能暂未实现").pack(padx=5, pady=20)
-        ttk.Button(info_frame, text="预留按钮2", state=tk.DISABLED).pack(padx=5, pady=5)
+        canvas = tk.Canvas(upper_wrap, highlightthickness=0)
+        vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
+
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        def _sync_upper_width(event):
+            canvas.itemconfigure(canvas_win, width=max(event.width, 1))
+
+        canvas.bind("<Configure>", _sync_upper_width)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
+
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        ttk.Label(
+            inner,
+            text=(
+                "副控制器板（21B）：FE FE | 指令长度 0x10 | 设备 0x03 | CMD 0x01 | … | MODBUS CRC16 | FA。"
+                "轮询发送：探针/拉刀运动、灯光/测距、步数与速度(高字节在前)…；"
+                "反馈回传：状态、限位与输入位、激光测距、探针/拉刀位置、温湿度、预留。"
+                "解析前请选择下方「解析为」。"
+            ),
+            font=FONT_UI_SMALL,
+        ).pack(fill=tk.X, padx=4, pady=(0, 6))
+
+        quick = ttk.LabelFrame(inner, text="快捷操作（右侧「测试结果」输出）")
+        quick.pack(fill=tk.X, pady=(0, 6))
+
+        quick_inner = ttk.Frame(quick)
+        quick_inner.pack(fill=tk.X, padx=8, pady=8)
+
+        self.sb_sc_parse_kind = tk.StringVar(value="轮询发送")
+        ttk.Label(quick_inner, text="解析为").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Combobox(
+            quick_inner,
+            textvariable=self.sb_sc_parse_kind,
+            values=("轮询发送", "反馈回传"),
+            state="readonly",
+            width=10,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            quick_inner,
+            text="CRC校验",
+            command=self._sub_controller_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="解析至测试结果",
+            command=self._sub_controller_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="填入示例帧",
+            command=self._sub_controller_fill_example,
+        ).pack(side=tk.LEFT, padx=4)
+
+        seg_f = ttk.LabelFrame(inner, text="帧数据（21 字节十六进制）")
+        seg_f.pack(fill=tk.X, pady=(0, 6))
+        self.sb_sc_segment_text = scrolledtext.ScrolledText(
+            seg_f,
+            height=5,
+            font=FONT_MONO,
+            wrap=tk.WORD,
+            state=tk.NORMAL,
+        )
+        self.sb_sc_segment_text.pack(fill=tk.X, padx=8, pady=8)
+
+        seg_btns = ttk.Frame(seg_f)
+        seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(seg_btns, text="CRC校验", command=self._sub_controller_verify_checksum).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Button(
+            seg_btns, text="解析至测试结果", command=self._sub_controller_parse_to_result
+        ).pack(side=tk.LEFT, padx=4)
+
+        raw_f = ttk.LabelFrame(inner, text="备用发送")
+        raw_f.pack(fill=tk.X, pady=(0, 4))
+        self.sb_sc_raw_var = tk.StringVar()
+        ttk.Entry(raw_f, textvariable=self.sb_sc_raw_var, width=100).pack(
+            padx=8, pady=4, fill=tk.X
+        )
+        raw_btns = ttk.Frame(raw_f)
+        raw_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(raw_btns, text="发送原始十六进制", command=self._sub_controller_send_raw).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            raw_btns,
+            text="解析协议（副控制器板）",
+            command=self._sub_controller_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        tk.Frame(inner, height=6).pack()
 
     def create_reserve_tab3(self):
         """创建预留功能3标签页"""
@@ -640,14 +764,14 @@ class SingleBoardTestModule:
         raise ValueError("请输入十六进制数据")
 
     def _spindle_end_verify_checksum(self):
-        """校验 20 字节主轴末端帧的校验和。"""
+        """校验主轴末端轮询帧（MODBUS CRC16 与帧尾 FA）。"""
         try:
             raw = self._read_spindle_end_hex()
         except ValueError as e:
             self.log(str(e), level="ERROR")
             return
         ok, msg = verify_spindle_end_frame(raw)
-        line = "主轴末端帧：校验通过。" if ok else f"主轴末端帧：{msg}"
+        line = "主轴末端轮询帧：CRC 通过。" if ok else f"主轴末端轮询帧：{msg}"
         self.log(line)
         if self.result_text is not None:
             self.result_text.insert(tk.END, line + "\n\n")
@@ -661,20 +785,19 @@ class SingleBoardTestModule:
             self.log(str(e), level="ERROR")
             return
         text = describe_spindle_end_feedback(raw)
-        self.log("已解析主轴末端反馈帧")
+        self.log("已解析主轴末端轮询帧")
         if self.result_text is not None:
             self.result_text.insert(tk.END, text + "\n\n")
             self.result_text.see(tk.END)
 
     def _spindle_end_fill_example(self):
-        """填入一条校验正确的示例反馈帧（设备 0x02，其余为 0）。"""
-        body = bytes([0x02, 0x01]) + bytes(14)
-        frame = build_spindle_end_feedback_frame(body)
+        """填入一条 CRC 正确的示例轮询帧（设备 0x03，参数全 0）。"""
+        frame = build_spindle_end_example_feedback()
         hex_s = " ".join(f"{b:02X}" for b in frame)
         if self.sb_se_segment_text is not None:
             self.sb_se_segment_text.delete(1.0, tk.END)
             self.sb_se_segment_text.insert(tk.END, hex_s + "\n")
-        self.log(f"已填入示例主轴末端帧: {hex_s}")
+        self.log(f"已填入示例主轴末端轮询帧: {hex_s}")
 
     def _spindle_end_send_raw(self):
         raw_data = (
@@ -682,6 +805,73 @@ class SingleBoardTestModule:
         ).strip()
         if raw_data:
             self.log(f"发送原始十六进制(主轴末端页): {raw_data}")
+            self.send_command(raw_data)
+        else:
+            self.log("请输入要发送的十六进制数据")
+
+    def _read_sub_controller_hex(self) -> bytes:
+        """优先从「帧数据」文本框读十六进制，失败或为空则读「备用发送」。"""
+        if self.sb_sc_segment_text is not None:
+            t = self.sb_sc_segment_text.get(1.0, tk.END).strip()
+            if t:
+                return parse_hex_bytes(t)
+        if self.sb_sc_raw_var is not None:
+            t = (self.sb_sc_raw_var.get() or "").strip()
+            if t:
+                return parse_hex_bytes(t)
+        raise ValueError("请输入十六进制数据")
+
+    def _sub_controller_verify_checksum(self):
+        """校验副控制器板帧（MODBUS CRC16 与帧尾 FA）。"""
+        try:
+            raw = self._read_sub_controller_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        ok, msg = verify_sub_controller_frame(raw)
+        line = "副控制器板帧：CRC 通过。" if ok else f"副控制器板帧：{msg}"
+        self.log(line)
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _sub_controller_parse_to_result(self):
+        """按「解析为」将当前输入解析并写入右侧测试结果。"""
+        try:
+            raw = self._read_sub_controller_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        kind = (
+            self.sb_sc_parse_kind.get()
+            if self.sb_sc_parse_kind is not None
+            else "轮询发送"
+        )
+        if kind == "反馈回传":
+            text = describe_sub_controller_feedback(raw)
+            self.log("已解析副控制器板·反馈回传")
+        else:
+            text = describe_sub_controller_poll_send(raw)
+            self.log("已解析副控制器板·轮询发送")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, text + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _sub_controller_fill_example(self):
+        """填入 CRC 正确的示例帧（设备 0x03，数据区全 0）。"""
+        frame = build_sub_controller_example_frame()
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_sc_segment_text is not None:
+            self.sb_sc_segment_text.delete(1.0, tk.END)
+            self.sb_sc_segment_text.insert(tk.END, hex_s + "\n")
+        self.log(f"已填入示例副控制器板帧: {hex_s}")
+
+    def _sub_controller_send_raw(self):
+        raw_data = (
+            (self.sb_sc_raw_var.get() if self.sb_sc_raw_var is not None else "") or ""
+        ).strip()
+        if raw_data:
+            self.log(f"发送原始十六进制(副控制器板页): {raw_data}")
             self.send_command(raw_data)
         else:
             self.log("请输入要发送的十六进制数据")

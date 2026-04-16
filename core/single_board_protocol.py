@@ -15,7 +15,9 @@
 
 **舵机监测响应**（整帧 37B）：FE FE + 指令段 32B（首字节 0x20）+ CRC2 + FA；字段见 `describe_servo_response_segment`。
 
-**主轴末端反馈**（整帧 20B）：``5A 5A`` | 长度 ``0x14`` | 设备 ``0x02`` | … | 单字节校验（前 19 字节累加和低 8 位）；见 ``describe_spindle_end_feedback``。
+**主轴末端·轮询数据发送**（整帧 21B）：``FE FE`` | 指令长度 ``0x10``（指令段 16B；若文档写作 ``0x12`` 请以设备为准）| 设备 ``0x03`` | CMD ``0x01`` | 探针/拉刀状态、灯光与测距、步进参数… | **MODBUS CRC16** | 帧尾 ``0xFA``；见 ``verify_spindle_end_frame`` / ``describe_spindle_end_feedback``。
+
+**副控制器板**（整帧 21B，与上者同帧型/CRC）：**轮询数据发送** 字段同主轴末端轮询；**反馈回传** 见 ``describe_sub_controller_feedback``；校验 ``verify_sub_controller_frame``。
 """
 
 from __future__ import annotations
@@ -630,110 +632,256 @@ def default_poll_send_frame() -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# 主轴末端反馈（与 FE FE 刀库帧独立）：5A 5A | 长度 | … | 单字节校验
-# 协议：总长 20 字节（0x14）；设备 ID 0x02；末字节为前 19 字节累加和低 8 位。
+# 主轴末端·轮询数据发送（与刀库同属 FE FE + MODBUS CRC + FA）
+# 指令段 16B（长度字节=0x10）：设备 0x03、CMD 0x01、数据 13B。
+# 整帧：FE FE + 16B 指令段 + CRC 高/低 + FA = 21 字节（协议表 byte0～byte20）。
+# 步数/速度：高字节在前（大端 uint16）。
 # ---------------------------------------------------------------------------
 
-SPINDLE_END_HEADER = b"\x5A\x5A"
-SPINDLE_END_LENGTH_BYTE = 0x14
-SPINDLE_END_FRAME_SIZE = 20
-SPINDLE_END_DEVICE_ID = 0x02
+SPINDLE_END_FE_LENGTH_BYTE = 0x10
+SPINDLE_END_FE_SEGMENT_LEN = 16
+SPINDLE_END_FE_DEVICE_ID = 0x03
+SPINDLE_END_FE_CMD = 0x01
+SPINDLE_END_FE_FRAME_SIZE = 2 + SPINDLE_END_FE_SEGMENT_LEN + 2 + 1  # 21
+
+_SPINDLE_PROBE_STATE_TXT = (
+    "0:不运动",
+    "1:上升转到限位",
+    "2:下降转到限位",
+    "3:上升转指定步数",
+    "4:下降转指定步数",
+)
+_SPINDLE_PULL_STATE_TXT = (
+    "0:不运动",
+    "1:上升转到限位（紧刀）",
+    "2:下降转到限位(松刀)",
+    "3:上升转指定步数",
+    "4:下降转指定步数",
+)
 
 
-def spindle_end_checksum_byte(data_19: bytes) -> int:
-    """第 20 字节校验：前 19 字节无符号累加，取低 8 位。"""
-    if len(data_19) != 19:
-        raise ValueError("须恰好 19 字节")
-    return sum(data_19) & 0xFF
+def _spindle_fe_u16_be(seg: bytes, off: int) -> int:
+    """协议表「高字节」「低字节」→ 大端无符号 16 位。"""
+    return (seg[off] << 8) | seg[off + 1]
 
 
 def verify_spindle_end_frame(raw: bytes) -> tuple[bool, str]:
-    """校验主轴末端 20 字节反馈帧；通过时第二项为空串。"""
-    if len(raw) != SPINDLE_END_FRAME_SIZE:
-        return False, f"长度须为 {SPINDLE_END_FRAME_SIZE} 字节，当前 {len(raw)}"
-    if raw[0:2] != SPINDLE_END_HEADER:
-        return False, "帧头须为 5A 5A"
-    if raw[2] != SPINDLE_END_LENGTH_BYTE:
+    """校验主轴末端轮询帧（FE FE、长度 0x10、设备 0x03、MODBUS CRC、FA）。"""
+    if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
         return (
             False,
-            f"长度字节须为 0x{SPINDLE_END_LENGTH_BYTE:02X}（总帧长 20 字节），"
-            f"收到 0x{raw[2]:02X}",
+            f"长度须为 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)}",
         )
-    calc = spindle_end_checksum_byte(raw[0:19])
-    if calc != raw[19]:
+    if raw[0:2] != FRAME_HEADER:
+        return False, "帧头须为 FE FE"
+    if raw[-1] != FRAME_TAIL[0]:
+        return False, "帧尾须为 FA"
+    segment = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
+    if len(segment) != SPINDLE_END_FE_SEGMENT_LEN:
+        return False, "指令段长度异常"
+    if segment[0] != SPINDLE_END_FE_LENGTH_BYTE:
         return (
             False,
-            f"校验和不符：按前 19 字节累加低 8 位=0x{calc:02X}，末字节=0x{raw[19]:02X}",
+            f"指令长度须为 0x{SPINDLE_END_FE_LENGTH_BYTE:02X}，收到 0x{segment[0]:02X}",
+        )
+    if segment[1] != SPINDLE_END_FE_DEVICE_ID:
+        return (
+            False,
+            f"设备 ID 须为 0x{SPINDLE_END_FE_DEVICE_ID:02X}，收到 0x{segment[1]:02X}",
+        )
+    crc_recv = (raw[18] << 8) | raw[19]
+    crc_calc = crc16_modbus(segment)
+    if crc_recv != crc_calc:
+        return (
+            False,
+            f"CRC 不符：计算 0x{crc_calc:04X}，收到 0x{crc_recv:04X}",
         )
     return True, ""
 
 
-def build_spindle_end_feedback_frame(body_byte3_to_18: bytes) -> bytes:
-    """
-    组 20 字节反馈帧：``body_byte3_to_18`` 为协议 byte3～byte18，共 **16** 字节
-    （设备 ID、软件版本、传感器…至三字节预留）。自动加 5A5A、长度 0x14、末字节校验。
-    """
-    if len(body_byte3_to_18) != 16:
-        raise ValueError("body 须为 16 字节（协议 byte3～byte18）")
-    frame_19 = (
-        SPINDLE_END_HEADER + bytes([SPINDLE_END_LENGTH_BYTE]) + body_byte3_to_18
+def build_spindle_end_poll_segment(
+    probe_state: int,
+    pull_state: int,
+    lights_laser_byte: int,
+    probe_steps: int,
+    probe_speed: int,
+    pull_steps: int,
+    pull_speed: int,
+    fan_pwm: int,
+    laser_pwm: int,
+) -> bytes:
+    """组 16 字节指令段（首字节 0x10）。步数/速度按大端写入 16 位字段。"""
+    body = bytes(
+        [
+            probe_state & 0xFF,
+            pull_state & 0xFF,
+            lights_laser_byte & 0xFF,
+            (probe_steps >> 8) & 0xFF,
+            probe_steps & 0xFF,
+            (probe_speed >> 8) & 0xFF,
+            probe_speed & 0xFF,
+            (pull_steps >> 8) & 0xFF,
+            pull_steps & 0xFF,
+            (pull_speed >> 8) & 0xFF,
+            pull_speed & 0xFF,
+            fan_pwm & 0xFF,
+            laser_pwm & 0xFF,
+        ]
     )
-    cs = spindle_end_checksum_byte(frame_19)
-    return frame_19 + bytes([cs])
+    if len(body) != 13:
+        raise ValueError("内部错误：数据区长度")
+    segment = (
+        bytes([SPINDLE_END_FE_LENGTH_BYTE])
+        + bytes([SPINDLE_END_FE_DEVICE_ID, SPINDLE_END_FE_CMD])
+        + body
+    )
+    if len(segment) != SPINDLE_END_FE_SEGMENT_LEN:
+        raise ValueError("内部错误：指令段长度")
+    return segment
+
+
+def build_spindle_end_example_feedback() -> bytes:
+    """示例轮询帧：设备 0x03、CMD 0x01，参数与预留全 0，CRC 由 ``build_frame`` 计算。"""
+    seg = build_spindle_end_poll_segment(0, 0, 0, 0, 0, 0, 0, 0, 0)
+    return build_frame(seg)
+
+
+def _fmt_spindle_motion(v: int, table: tuple[str, ...]) -> str:
+    if 0 <= v < len(table):
+        return table[v]
+    return f"未定义值 {v}"
 
 
 def describe_spindle_end_feedback(raw: bytes) -> str:
-    """
-    将 20 字节主轴末端反馈解析为可读文本（不强制校验通过，便于排错）。
-    若长度/帧头/长度字节不符，仍尽量按偏移说明。
-    """
-    if len(raw) != SPINDLE_END_FRAME_SIZE:
-        return f"【主轴末端】需要 {SPINDLE_END_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+    """主轴末端「轮询数据发送」帧字段说明（不强制 CRC 通过，便于排错）。"""
+    if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
+        return (
+            f"【主轴末端·轮询】需要 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
 
-    ok_cs, cs_msg = verify_spindle_end_frame(raw)
-    b = raw
-    dev = b[3]
-    sw = b[4]
-    tool_sensor = b[5]
-    cyl = b[6]
-    cool = b[7]
-    rsv8 = b[8]
-    rpm = (b[9] << 8) | b[10]
-    rsv11 = b[11]
-    power = b[12]
-    rsv13 = b[13]
-    hw = b[14]
-    err = b[15]
-    rsv16_18 = b[16:19]
-    chk = b[19]
+    ok, msg = verify_spindle_end_frame(raw)
+    segment = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
+    s = segment
+    lights = s[5]
+    light_on = bool(lights & 0x02)
+    laser_sw = bool(lights & 0x01)
+    pr_steps = _spindle_fe_u16_be(s, 6)
+    pr_spd = _spindle_fe_u16_be(s, 8)
+    pl_steps = _spindle_fe_u16_be(s, 10)
+    pl_spd = _spindle_fe_u16_be(s, 12)
+    fan = s[14]
+    laser_out = s[15]
 
-    tool_txt = "松开" if tool_sensor == 0 else ("夹紧" if tool_sensor == 1 else f"值{tool_sensor}")
-    cyl_txt = "缩回" if cyl == 0 else ("伸出" if cyl == 1 else f"值{cyl}")
-    cool_txt = "关" if cool == 0 else ("开" if cool == 1 else f"值{cool}")
+    crc_recv = (raw[18] << 8) | raw[19]
+    crc_calc = crc16_modbus(segment)
 
     lines = [
-        "【主轴末端反馈】5A 5A 协议（设备 0x02）",
+        "【主轴末端·轮询数据发送】FE FE + MODBUS CRC + FA，整帧 21 字节",
         f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
-        f"  校验: {'通过' if ok_cs else '失败 — ' + cs_msg}",
-        f"  [3] 设备ID: 0x{dev:02X}"
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{s[0]:02X}（指令段 {SPINDLE_END_FE_SEGMENT_LEN} 字节）",
+        f"  [3] 设备 ID: 0x{s[1]:02X}"
         + (
             "（主轴末端）"
-            if dev == SPINDLE_END_DEVICE_ID
-            else "（与协议主轴末端 0x02 不一致）"
+            if s[1] == SPINDLE_END_FE_DEVICE_ID
+            else "（与协议 0x03 不一致）"
         ),
-        f"  [4] 软件版本: 0x{sw:02X}",
-        f"  [5] 刀具传感器: {tool_sensor} — {tool_txt}",
-        f"  [6] 气缸传感器: {cyl} — {cyl_txt}",
-        f"  [7] 冷却: {cool} — {cool_txt}",
-        f"  [8] 预留: 0x{rsv8:02X}",
-        f"  [9-10] 主轴转速(RPM): {rpm} (高字节 0x{b[9]:02X} 低字节 0x{b[10]:02X})",
-        f"  [11] 预留: 0x{rsv11:02X}",
-        f"  [12] 功率值: {power}",
-        f"  [13] 预留: 0x{rsv13:02X}",
-        f"  [14] 硬件版本: 0x{hw:02X}",
-        f"  [15] 错误/状态码: 0x{err:02X} (二进制 {err:08b})",
-        f"  [16-18] 预留: {' '.join(f'{x:02X}' for x in rsv16_18)}",
-        f"  [19] 校验和: 0x{chk:02X}"
-        + ("" if ok_cs else f"（期望 0x{spindle_end_checksum_byte(raw[0:19]):02X}）"),
+        f"  [4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [5] 探针步进运动状态: {s[3]} — {_fmt_spindle_motion(s[3], _SPINDLE_PROBE_STATE_TXT)}",
+        f"  [6] 拉刀步进运动状态: {s[4]} — {_fmt_spindle_motion(s[4], _SPINDLE_PULL_STATE_TXT)}",
+        f"  [7] 主轴灯光(bit1)/激光测距(bit0): 0x{lights:02X} — "
+        f"灯光{'开' if light_on else '关'}，测距{'开' if laser_sw else '关'}",
+        f"  [8-9] 探针步进运动步数(高在前): {pr_steps}",
+        f"  [10-11] 探针步进速度(高在前): {pr_spd}",
+        f"  [12-13] 拉刀步进运动步数(高在前): {pl_steps}",
+        f"  [14-15] 拉刀步进速度(高在前): {pl_spd}",
+        f"  [16] 风扇调速: {fan}（0~100）",
+        f"  [17] 激光器 PWM: {laser_out}（0~255）",
+        f"  [18-19] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [20] 帧尾: 0x{raw[20]:02X}",
     ]
     return "\n".join(lines)
+
+
+def describe_sub_controller_poll_send(raw: bytes) -> str:
+    """副控制器板「轮询数据发送」— 与主轴末端轮询字段相同，仅标题与设备说明区分。"""
+    t = describe_spindle_end_feedback(raw)
+    t = t.replace("【主轴末端·轮询数据发送】", "【副控制器板·轮询数据发送】", 1)
+    t = t.replace("（主轴末端）", "（副控制器）", 1)
+    return t
+
+
+_SUB_FB_SIGNAL_NAMES = (
+    "探针上限位",
+    "探针下限位",
+    "拉刀上限位",
+    "拉刀下限位",
+    "探针信号",
+    "主轴夹紧信号",
+    "主轴松开信号",
+)
+
+
+def _fmt_sub_controller_feedback_signals(byte_val: int) -> str:
+    parts = []
+    for i in range(min(7, len(_SUB_FB_SIGNAL_NAMES))):
+        st = "触发" if (byte_val >> i) & 1 else "未触发"
+        parts.append(f"{_SUB_FB_SIGNAL_NAMES[i]}:{st}")
+    return "；".join(parts)
+
+
+def describe_sub_controller_feedback(raw: bytes) -> str:
+    """副控制器板「反馈回传」帧字段说明（与轮询同 21B 帧型）。"""
+    if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
+        return (
+            f"【副控制器板·反馈】需要 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
+
+    ok, msg = verify_spindle_end_frame(raw)
+    s = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
+    laser_r = _spindle_fe_u16_be(s, 5)
+    pr_pos = _spindle_fe_u16_be(s, 7)
+    dr_pos = _spindle_fe_u16_be(s, 9)
+    temp_b = s[11]
+    hum_b = s[12]
+    rsv = s[13:16]
+
+    crc_recv = (raw[18] << 8) | raw[19]
+    crc_calc = crc16_modbus(s)
+
+    lines = [
+        "【副控制器板·反馈回传】FE FE + MODBUS CRC + FA，整帧 21 字节",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{s[0]:02X}（指令段 {SPINDLE_END_FE_SEGMENT_LEN} 字节）",
+        f"  [3] 设备 ID: 0x{s[1]:02X}"
+        + (
+            "（副控制器）"
+            if s[1] == SPINDLE_END_FE_DEVICE_ID
+            else "（与协议 0x03 不一致）"
+        ),
+        f"  [4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [5] 状态: 0x{s[3]:02X}",
+        f"  [6] 限位与输入信号: 0x{s[4]:02X} — {_fmt_sub_controller_feedback_signals(s[4])}",
+        f"  [7-8] 激光测距值(高在前): {laser_r}",
+        f"  [9-10] 探针步进位置(高在前): {pr_pos}",
+        f"  [11-12] 拉刀步进位置(高在前): {dr_pos}",
+        f"  [13] 温度: {temp_b}",
+        f"  [14] 湿度: {hum_b}",
+        f"  [15-17] 预留: 0x{rsv[0]:02X} 0x{rsv[1]:02X} 0x{rsv[2]:02X}",
+        f"  [18-19] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [20] 帧尾: 0x{raw[20]:02X}",
+    ]
+    return "\n".join(lines)
+
+
+def verify_sub_controller_frame(raw: bytes) -> tuple[bool, str]:
+    """副控制器板帧校验（与主轴末端轮询同一帧型）。"""
+    return verify_spindle_end_frame(raw)
+
+
+def build_sub_controller_example_frame() -> bytes:
+    """示例 21B 帧（设备 0x03，数据区全 0）；轮询/反馈占位结构均适用。"""
+    return build_spindle_end_example_feedback()
