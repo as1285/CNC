@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, scrolledtext, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog
 import threading
 import time
 import sys
@@ -31,6 +31,7 @@ from ui.ui_style import (
     PAD_SECTION,
     configure_global_style,
     configure_main_window_layout,
+    text_frame_vertical_scrollbar,
 )
 
 def _payload_is_printable_ascii(payload: bytes) -> bool:
@@ -421,8 +422,10 @@ class MainWindow:
         ttk.Radiobutton(message_type_frame, text="实时消息", variable=self.main_control_message_type_var, value="实时消息").pack(side=tk.LEFT)
         
         ttk.Label(config_frame, text="载荷数据:").grid(row=1, column=0, padx=(0, 8), pady=4, sticky=tk.NW)
-        payload_text = tk.Text(config_frame, height=3, width=48, wrap=tk.WORD, font=FONT_MONO)
-        payload_text.grid(row=1, column=1, columnspan=3, padx=0, pady=4, sticky="nsew")
+        payload_wrap, payload_text = text_frame_vertical_scrollbar(
+            config_frame, height=3, width=48, wrap=tk.WORD, font=FONT_MONO
+        )
+        payload_wrap.grid(row=1, column=1, columnspan=3, padx=0, pady=4, sticky="nsew")
         payload_text.insert(tk.END, "$X")
         self.main_control_payload_text = payload_text
         
@@ -477,10 +480,10 @@ class MainWindow:
         result_frame.rowconfigure(0, weight=1)
         result_frame.columnconfigure(0, weight=1)
         
-        self.main_control_result_text = scrolledtext.ScrolledText(
+        _mr, self.main_control_result_text = text_frame_vertical_scrollbar(
             result_frame, height=12, font=FONT_MONO, wrap=tk.WORD
         )
-        self.main_control_result_text.grid(row=0, column=0, sticky="nsew")
+        _mr.grid(row=0, column=0, sticky="nsew")
         
         # --- 右侧协议表 ---
         tree_wrap = ttk.Frame(right_pane)
@@ -686,8 +689,10 @@ class MainWindow:
         detail_frame = ttk.LabelFrame(scrollable_frame, text="用例详情")
         detail_frame.pack(padx=10, pady=10, fill=tk.X)
         
-        self.case_detail_text = scrolledtext.ScrolledText(detail_frame, height=7, font=FONT_MONO, wrap=tk.WORD)
-        self.case_detail_text.pack(padx=10, pady=10, fill=tk.X)
+        _cd, self.case_detail_text = text_frame_vertical_scrollbar(
+            detail_frame, height=7, font=FONT_MONO, wrap=tk.WORD
+        )
+        _cd.pack(padx=10, pady=10, fill=tk.X)
         
         # 执行按钮
         button_frame = ttk.Frame(scrollable_frame)
@@ -699,8 +704,10 @@ class MainWindow:
         result_frame = ttk.LabelFrame(scrollable_frame, text="测试结果")
         result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
-        self.test_case_result_text = scrolledtext.ScrolledText(result_frame, height=20, font=FONT_MONO)
-        self.test_case_result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        _tr, self.test_case_result_text = text_frame_vertical_scrollbar(
+            result_frame, height=20, font=FONT_MONO
+        )
+        _tr.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
     
     def create_serial_tab(self):
         """创建串口配置标签页"""
@@ -872,8 +879,10 @@ class MainWindow:
         log_frame = ttk.LabelFrame(scrollable_frame, text="日志内容")
         log_frame.pack(padx=10, pady=10, fill=tk.X)
         
-        self.log_text = scrolledtext.ScrolledText(log_frame, font=FONT_MONO_SMALL, height=20)
-        self.log_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        _lg, self.log_text = text_frame_vertical_scrollbar(
+            log_frame, font=FONT_MONO_SMALL, height=20
+        )
+        _lg.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         self.log_text.config(state=tk.DISABLED)
         
         # 配置日志文本框的标签（用于颜色区分）
@@ -2532,7 +2541,7 @@ class MainWindow:
             messagebox.showerror("错误", f"执行测试用例失败: {str(e)}")
 
     def _trim_result_text_widget(self, text_widget, max_lines=1000):
-        """限制 ScrolledText 行数，避免无限增长"""
+        """限制多行 Text 行数，避免无限增长"""
         try:
             if not text_widget or not text_widget.winfo_exists():
                 return
@@ -2803,7 +2812,7 @@ class MainWindow:
     ):
         """主控 / 导入用例 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
 
-        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 ScrolledText（如导入用例、外设右侧栏、快速调试）。
+        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如导入用例、外设右侧栏、快速调试）。
         外设发送时可传 `prepend_frame_data` 为已发送完整帧字节，并配合 `outer_preamble` / `between_prepend_and_response`
         在响应解析前展示「=== 已发送指令 ===」载荷分解。"""
         out = result_widget if result_widget is not None else self.main_control_result_text
@@ -3302,8 +3311,10 @@ class MainWindow:
         left_gcode_frame.pack_propagate(False)
         left_gcode_frame.config(width=300)
         
-        self.gcode_text = scrolledtext.ScrolledText(left_gcode_frame, height=20, font=FONT_MONO, wrap=tk.WORD)
-        self.gcode_text.pack(fill=tk.BOTH, expand=True)
+        _gt, self.gcode_text = text_frame_vertical_scrollbar(
+            left_gcode_frame, height=20, font=FONT_MONO, wrap=tk.WORD
+        )
+        _gt.pack(fill=tk.BOTH, expand=True)
         
         # 右侧：GCODE解释
         right_explanation_frame = ttk.Frame(gcode_split_frame)
@@ -3313,8 +3324,10 @@ class MainWindow:
         
         ttk.Label(right_explanation_frame, text="GCODE解释", font=FONT_HEADING).pack(anchor=tk.W, padx=5, pady=5)
         
-        self.gcode_explanation_text = scrolledtext.ScrolledText(right_explanation_frame, height=18, font=FONT_UI, wrap=tk.WORD)
-        self.gcode_explanation_text.pack(fill=tk.BOTH, expand=True)
+        _ge, self.gcode_explanation_text = text_frame_vertical_scrollbar(
+            right_explanation_frame, height=18, font=FONT_UI, wrap=tk.WORD
+        )
+        _ge.pack(fill=tk.BOTH, expand=True)
         
         # 绑定GCODE文本框的事件，当内容变化时更新解释
         self.gcode_text.bind('<<Modified>>', self.update_gcode_explanation)
@@ -3361,8 +3374,10 @@ class MainWindow:
         ).pack(anchor=tk.W, padx=10, pady=(0, 4))
 
         # 当前执行的GCODE
-        self.gcode_execution_text = scrolledtext.ScrolledText(progress_frame, height=10, font=FONT_MONO, wrap=tk.WORD)
-        self.gcode_execution_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        _gx, self.gcode_execution_text = text_frame_vertical_scrollbar(
+            progress_frame, height=10, font=FONT_MONO, wrap=tk.WORD
+        )
+        _gx.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 运行 / GCODE 控制（分两行，避免过宽时「停止」被挤出可视区）
         run_row1 = ttk.Frame(right_frame)
@@ -3441,10 +3456,10 @@ class MainWindow:
         right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # 日志结果文本框
-        self.quick_debug_result_text = scrolledtext.ScrolledText(
+        _qd, self.quick_debug_result_text = text_frame_vertical_scrollbar(
             right_frame, height=20, font=FONT_MONO, wrap=tk.WORD
         )
-        self.quick_debug_result_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        _qd.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
     def _quick_debug_place_control_buttons(self, grid, row_idx, col_label, label, buttons):
         """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
@@ -3597,8 +3612,10 @@ class MainWindow:
         cmd_frame.pack(padx=10, pady=5, fill=tk.X)
         ttk.Label(cmd_frame, text="测试命令:").pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Label(cmd_frame, text="（每行一个命令）").pack(side=tk.LEFT, padx=5, pady=5)
-        self.stability_test_cmd_text = tk.Text(cmd_frame, height=3, width=30, wrap=tk.WORD, font=FONT_MONO)
-        self.stability_test_cmd_text.pack(side=tk.LEFT, padx=5, pady=5)
+        _stc, self.stability_test_cmd_text = text_frame_vertical_scrollbar(
+            cmd_frame, height=3, width=30, wrap=tk.WORD, font=FONT_MONO
+        )
+        _stc.pack(side=tk.LEFT, padx=5, pady=5)
         self.stability_test_cmd_text.insert(tk.END, "$X")
         
         # 发送间隔设置
@@ -3614,8 +3631,10 @@ class MainWindow:
         result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 测试结果文本框
-        self.stability_test_text = tk.Text(result_frame, height=10, wrap=tk.WORD, font=FONT_MONO)
-        self.stability_test_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        _str, self.stability_test_text = text_frame_vertical_scrollbar(
+            result_frame, height=10, wrap=tk.WORD, font=FONT_MONO
+        )
+        _str.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 统计数据显示区域
         stats_frame = ttk.LabelFrame(stability_tab, text="统计数据")

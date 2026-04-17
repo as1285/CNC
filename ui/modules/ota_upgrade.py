@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading
 import time
+from datetime import datetime
 from core.ota_upgrade import OTAUpgrade
 from core.database import DatabaseManager
 from ui.ui_style import (
@@ -12,6 +13,7 @@ from ui.ui_style import (
     FONT_OTA_HEADING,
     PAD_PAGE,
     configure_ota_tab_styles,
+    text_frame_vertical_scrollbar,
 )
 
 class OTAUpgradeModule:
@@ -45,7 +47,7 @@ class OTAUpgradeModule:
             self.log_callback(message, level)
         
         if hasattr(self, 'log_text'):
-            timestamp = time.strftime('%Y-%m-%d %H:%M:%S')
+            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
             log_message = f"[{timestamp}] [{level}] {message}\n"
             root = getattr(self.parent, 'root', None)
             if root is not None:
@@ -268,10 +270,12 @@ class OTAUpgradeModule:
         self.stats_label = ttk.Label(inner, textvariable=self.stats_var, font=FONT_OTA_HEADING)
         self.stats_label.pack(anchor=tk.E, padx=5, pady=(0, 8))
 
-        # 4. 日志显示区（下方面板，与上区分隔条可调）
+        # 4. 日志显示区（下方面板，与上区分隔条可调；右侧竖条滚动）
         log_frame = ttk.LabelFrame(self.ota_paned, style="OTA.TLabelframe", text="日志显示")
-        self.log_text = tk.Text(log_frame, wrap=tk.WORD, font=(FONT_MONO[0], fs))
-        self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        log_outer, self.log_text = text_frame_vertical_scrollbar(
+            log_frame, wrap=tk.WORD, font=(FONT_MONO[0], fs)
+        )
+        log_outer.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
         self.ota_paned.add(upper_wrap, weight=5)
         self.ota_paned.add(log_frame, weight=1)

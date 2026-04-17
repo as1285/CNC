@@ -125,9 +125,14 @@ class AutoUpdater:
         desc_frame = ttk.LabelFrame(main_frame, text="更新说明")
         desc_frame.pack(fill=tk.BOTH, expand=True, pady=10)
 
-        desc_text = tk.Text(desc_frame, height=6, wrap=tk.WORD)
-        desc_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-        
+        desc_inner = ttk.Frame(desc_frame)
+        desc_inner.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        desc_text = tk.Text(desc_inner, height=6, wrap=tk.WORD)
+        desc_vsb = ttk.Scrollbar(desc_inner, orient=tk.VERTICAL, command=desc_text.yview)
+        desc_text.configure(yscrollcommand=desc_vsb.set)
+        desc_vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        desc_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
         description = self.release_info.get("description", "暂无说明") if self.release_info else "暂无说明"
         desc_text.insert(1.0, description)
         desc_text.config(state=tk.DISABLED)
@@ -188,9 +193,14 @@ def check_and_prompt_update(parent, project_id, token=None):
                 desc_frame = ttk.LabelFrame(main_frame, text="更新说明")
                 desc_frame.pack(fill=tk.BOTH, expand=True, pady=10)
 
-                desc_text = tk.Text(desc_frame, height=6, wrap=tk.WORD)
-                desc_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-                
+                desc_inner = ttk.Frame(desc_frame)
+                desc_inner.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+                desc_text = tk.Text(desc_inner, height=6, wrap=tk.WORD)
+                desc_vsb = ttk.Scrollbar(desc_inner, orient=tk.VERTICAL, command=desc_text.yview)
+                desc_text.configure(yscrollcommand=desc_vsb.set)
+                desc_vsb.pack(side=tk.RIGHT, fill=tk.Y)
+                desc_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
                 description = updater.release_info.get("description", "暂无说明") if updater.release_info else "暂无说明"
                 desc_text.insert(1.0, description)
                 desc_text.config(state=tk.DISABLED)

@@ -1,3 +1,4 @@
+import os
 import time
 import threading
 import logging
@@ -9,6 +10,18 @@ logger = logging.getLogger(__name__)
 
 def _hex_spaced(raw: bytes) -> str:
     return " ".join(f"{b:02X}" for b in raw)
+
+
+def _ymodem_serial_hex_preview(data: bytes, max_bytes: int = 48) -> str:
+    """串口 Ymodem 调试：长度 + 前若干字节的十六进制。"""
+    if not data:
+        return "0字节"
+    n = len(data)
+    chunk = data[:max_bytes]
+    hx = _hex_spaced(chunk)
+    if n > max_bytes:
+        return f"{n}字节, 前{max_bytes}字节: {hx} …"
+    return f"{n}字节: {hx}"
 
 
 def parse_fe_fe_payload_strings(raw: bytes) -> str:
@@ -283,55 +296,106 @@ class OTAUpgrade:
         # 去除模式校验，直接开始传输
         self.transfer_in_progress = True
         self.transfer_progress = 0
-        
+        ymodem_log_handler = None
+
         try:
-            # 配置ymodem库的日志，重定向到我们的日志系统
-            import logging
+            # 配置 ymodem 库（ModemSocket）的 logging，重定向到 OTA 日志
             class YmodemLogHandler(logging.Handler):
-                def emit(self, record):
-                    log_message = record.getMessage()
-                    if record.levelno >= logging.ERROR:
-                        self.ota_instance._log(log_message, "ERROR")
-                    elif record.levelno >= logging.WARNING:
-                        self.ota_instance._log(log_message, "WARNING")
-                    else:
-                        self.ota_instance._log(log_message)
-                def _log(self, message, level="INFO"):
-                    if hasattr(self, 'ota_instance'):
-                        self.ota_instance._log(f"[Ymodem] {message}", level)
-            
-            # 获取ymodem日志器
-            ymodem_logger = logging.getLogger('ModemSocket')
+                """将库内 ModemSocket logger 的 DEBUG/INFO 等转发到 _log，并带上级别与源码位置。"""
+
+                def emit(self, record: logging.LogRecord) -> None:
+                    try:
+                        ota = self.ota_instance
+                        if ota is None:
+                            return
+                        lvl = record.levelno
+                        name = logging.getLevelName(lvl)
+                        if isinstance(name, str) and name.startswith("Level "):
+                            name = str(lvl)
+                        loc = ""
+                        if getattr(record, "pathname", None) and getattr(
+                            record, "lineno", None
+                        ):
+                            loc = f" {os.path.basename(record.pathname)}:{record.lineno}"
+                        msg = record.getMessage()
+                        line = f"[Ymodem][{name}]{loc} {msg}"
+                        if lvl >= logging.ERROR:
+                            ota._log(line, "ERROR")
+                        elif lvl >= logging.WARNING:
+                            ota._log(line, "WARNING")
+                        elif lvl >= logging.INFO:
+                            ota._log(line, "INFO")
+                        else:
+                            ota._log(line, "DEBUG")
+                    except Exception:
+                        self.handleError(record)
+
+            ymodem_logger = logging.getLogger("ModemSocket")
             ymodem_logger.setLevel(logging.DEBUG)
-            
-            # 清空现有的处理器
-            for handler in ymodem_logger.handlers:
-                ymodem_logger.removeHandler(handler)
-            
-            # 添加自定义处理器
-            handler = YmodemLogHandler()
-            handler.ota_instance = self  # 传递当前实例
-            ymodem_logger.addHandler(handler)
-            
+            ymodem_logger.propagate = False
+            for h in list(ymodem_logger.handlers):
+                ymodem_logger.removeHandler(h)
+
+            ymodem_log_handler = YmodemLogHandler()
+            ymodem_log_handler.ota_instance = self
+            ymodem_logger.addHandler(ymodem_log_handler)
+
+            _rx_calls = [0]
+            _tx_calls = [0]
+            _rx_bytes = [0]
+            _tx_bytes = [0]
+
             # 打开文件
-            with open(file_path, 'rb') as f:
-                # 初始化Ymodem
+            with open(file_path, "rb") as f:
+
                 def getc(size, timeout=10):
                     if not self.serial_comm.serial_port:
-                        return b''
+                        return b""
                     with self.serial_comm.port_lock:
-                        return self.serial_comm.serial_port.read(size)
+                        chunk = self.serial_comm.serial_port.read(size)
+                    _rx_calls[0] += 1
+                    _rx_bytes[0] += len(chunk)
+                    if chunk:
+                        self._log(
+                            "[Ymodem][串口RX] "
+                            f"第{_rx_calls[0]}次 read(size={size}) "
+                            f"累计收{_rx_bytes[0]}B → {_ymodem_serial_hex_preview(chunk)}",
+                            "DEBUG",
+                        )
+                    return chunk
 
                 def putc(data, timeout=10):
                     if not self.serial_comm.serial_port:
                         return 0
+                    n = len(data)
+                    _tx_calls[0] += 1
+                    _tx_bytes[0] += n
+                    self._log(
+                        "[Ymodem][串口TX] "
+                        f"第{_tx_calls[0]}次 write 本次{n}B 累计{_tx_bytes[0]}B → "
+                        f"{_ymodem_serial_hex_preview(data)}",
+                        "DEBUG",
+                    )
                     with self.serial_comm.port_lock:
                         return self.serial_comm.serial_port.write(data)
-                
-                from ymodem.Socket import ModemSocket, ProtocolType
-                
-                # 初始化ModemSocket
-                modem = ModemSocket(getc, putc, protocol_type=ProtocolType.YMODEM)
+
+                from ymodem.Socket import ProtocolType
+
+                from core.ymodem_128_filename_socket import ModemSocket128FilenameHeader
+
+                modem = ModemSocket128FilenameHeader(
+                    getc, putc, protocol_type=ProtocolType.YMODEM
+                )
+                try:
+                    pkt = getattr(modem, "_packet_size", "?")
+                    st = getattr(modem, "protocol_subtype", "?")
+                except Exception:
+                    pkt, st = "?", "?"
+                self._log(
+                    f"[Ymodem] ModemSocket 已创建: ProtocolType.YMODEM, "
+                    f"packet_size={pkt}, protocol_subtype={st}",
+                    "DEBUG",
+                )
                 
                 # 等待设备发送C
                 self._log("等待设备发送C...")
@@ -387,34 +451,38 @@ class OTAUpgrade:
                 def progress_callback(task_index, filename, bytes_total, bytes_sent):
                     nonlocal transfer_completed
                     
-                    self._log(
-                        f"进度回调: 文件序号={task_index}, name={filename}, "
-                        f"bytes_sent={bytes_sent}, bytes_total={bytes_total}"
+                    pct_f = (
+                        (bytes_sent / bytes_total) * 100.0
+                        if bytes_total > 0
+                        else 0.0
                     )
-                    
+                    self._log(
+                        f"进度回调: task_index={task_index}, name={filename}, "
+                        f"bytes_sent={bytes_sent}, bytes_total={bytes_total}, "
+                        f"比例={pct_f:.2f}%"
+                    )
+
                     # 如果已经完成传输，不再更新进度
                     if transfer_completed:
                         return
-                    
-                    # 进度 = bytes_sent / bytes_total * 100%
+
                     if bytes_total > 0:
-                        percent = int((bytes_sent / bytes_total) * 100)
-                        percent = min(100, max(0, percent))
+                        percent = int(min(100, max(0, pct_f)))
                     else:
                         percent = 0
-                    
+
                     # 更新进度
                     self.transfer_progress = percent
                     if self.transfer_callback:
                         self.transfer_callback(percent)
-                    self._log(f"传输进度: {percent}%")
+                    self._log(
+                        f"传输进度: {percent}%（精确 {pct_f:.2f}%，{bytes_sent}/{bytes_total} 字节）"
+                    )
                     
                     # 当进度达到100%时，标记传输完成
                     if percent >= 100:
                         transfer_completed = True
                 
-                # 添加超时处理
-                import threading
                 transfer_result = [False]
                 
                 def transfer_thread():
@@ -444,6 +512,11 @@ class OTAUpgrade:
                     return False, "Ymodem传输失败"
                 
                 self._log("文件传输成功")
+                self._log(
+                    f"[Ymodem] 串口统计: RX {_rx_calls[0]}次/{_rx_bytes[0]}B, "
+                    f"TX {_tx_calls[0]}次/{_tx_bytes[0]}B",
+                    "DEBUG",
+                )
                 # 传输结束后不再自动发送任何指令（如 $V）；退出 Bootloader 等请使用界面按钮手动操作
                 return True, "文件传输成功"
         except Exception as e:
@@ -451,6 +524,14 @@ class OTAUpgrade:
             return False, f"Ymodem传输失败: {str(e)}"
         finally:
             self.transfer_in_progress = False
+            if ymodem_log_handler is not None:
+                try:
+                    lg = logging.getLogger("ModemSocket")
+                    if ymodem_log_handler in lg.handlers:
+                        lg.removeHandler(ymodem_log_handler)
+                    lg.propagate = True
+                except Exception:
+                    pass
     
     def stop_upgrade(self):
         """停止升级"""
@@ -492,5 +573,3 @@ class OTAUpgrade:
             return False, "无法检测模式"
         except Exception as e:
             return False, f"检测模式失败: {str(e)}"
-
-import os

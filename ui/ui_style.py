@@ -126,3 +126,17 @@ def configure_global_style(
 def configure_main_window_layout(root: tk.Tk) -> None:
     """主窗口默认最小尺寸（略增大以适配统一字号）。"""
     root.minsize(880, 620)
+
+
+def text_frame_vertical_scrollbar(parent: tk.Misc, **text_kw):
+    """
+    在 ``parent`` 内创建 ``tk.Text`` + 右侧 ``ttk.Scrollbar``（竖向）。
+    返回 ``(outer_frame, text_widget)``；请将 ``outer_frame`` 用 pack/grid 放入布局。
+    """
+    outer = ttk.Frame(parent)
+    txt = tk.Text(outer, **text_kw)
+    vsb = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=txt.yview)
+    txt.configure(yscrollcommand=vsb.set)
+    vsb.pack(side=tk.RIGHT, fill=tk.Y)
+    txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    return outer, txt

@@ -1,16 +1,38 @@
 import tkinter as tk
 from tkinter import ttk
-import tkinter.scrolledtext as scrolledtext
 
-from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE
+from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, text_frame_vertical_scrollbar
 
 from core.single_board_protocol import (
+    ELECTRIC_VISE_FRAME_SIZE,
+    ELECTRIC_VISE_SEGMENT_LEN,
+    FOURTH_AXIS_SEND_FRAME_SIZE,
+    SPINDLE_END_FE_FRAME_SIZE,
+    SPINDLE_END_FE_SEGMENT_LEN,
+    SUB_CTRL_LAMP_SUM,
+    SUB_CTRL_SOLENOID_BIT_NAMES,
+    build_electric_vise_example_recv,
+    build_electric_vise_example_send,
+    build_electric_vise_send_frame,
+    build_fourth_axis_example_recv,
+    build_fourth_axis_example_send,
+    build_fourth_axis_send_frame,
+    build_frame,
     build_spindle_end_example_feedback,
+    build_spindle_end_poll_segment,
     build_sub_controller_example_frame,
+    build_sub_controller_poll_send_segment,
+    describe_electric_vise_recv,
+    describe_electric_vise_send,
+    describe_fourth_axis_recv,
+    describe_fourth_axis_send,
     describe_spindle_end_feedback,
     describe_sub_controller_feedback,
     describe_sub_controller_poll_send,
     parse_hex_bytes,
+    verify_electric_vise_frame,
+    verify_fourth_axis_recv_frame,
+    verify_fourth_axis_send_frame,
     verify_spindle_end_frame,
     verify_sub_controller_frame,
 )
@@ -29,6 +51,8 @@ class SingleBoardTestModule:
         self.result_text = None
         self._poll_spinboxes = {}
         self._poll_combos = {}
+        self._se_spinboxes = {}
+        self._se_combos = {}
         self.sb_segment_text = None
         self.sb_raw_var = None
         self.sb_se_segment_text = None
@@ -36,6 +60,18 @@ class SingleBoardTestModule:
         self.sb_sc_segment_text = None
         self.sb_sc_raw_var = None
         self.sb_sc_parse_kind = None
+        self._sc_spinboxes = {}
+        self._sc_combos = {}
+        self._sc_sol_vars = {}
+        self.sb_fa_segment_text = None
+        self.sb_fa_raw_var = None
+        self.sb_fa_parse_kind = None
+        self._fa_combos = {}
+        self.sb_ev_segment_text = None
+        self.sb_ev_raw_var = None
+        self.sb_ev_parse_kind = None
+        self._ev_spinboxes = {}
+        self._ev_combos = {}
 
     def create_tab(self):
         """创建单板测试标签页"""
@@ -61,13 +97,13 @@ class SingleBoardTestModule:
         right_frame = ttk.LabelFrame(content_frame, text="测试结果")
         right_frame.grid(row=0, column=1, sticky=tk.NSEW, padx=(4, 5))
 
-        self.result_text = scrolledtext.ScrolledText(
+        rt_outer, self.result_text = text_frame_vertical_scrollbar(
             right_frame,
             height=30,
             width=40,
             font=FONT_MONO,
         )
-        self.result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        rt_outer.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
 
         # 刀库测试（当前实现功能）
         self.create_tool_changer_tab()
@@ -78,11 +114,11 @@ class SingleBoardTestModule:
         # 副控制器板（轮询发送 / 反馈回传，21B FE FE）
         self.create_sub_controller_tab()
 
-        # 预留功能3
-        self.create_reserve_tab3()
+        # 第四轴（9B 发送 / 14B 接收）
+        self.create_fourth_axis_tab()
 
-        # 预留功能4
-        self.create_reserve_tab4()
+        # 电动虎钳（14B 发送/接收）
+        self.create_electric_vise_tab()
 
         # 预留功能5
         self.create_reserve_tab5()
@@ -168,14 +204,14 @@ class SingleBoardTestModule:
 
         seg_f = ttk.LabelFrame(inner, text="发送帧")
         seg_f.pack(fill=tk.X, pady=(0, 6))
-        self.sb_segment_text = scrolledtext.ScrolledText(
+        _w, self.sb_segment_text = text_frame_vertical_scrollbar(
             seg_f,
             height=4,
             font=FONT_MONO,
             wrap=tk.WORD,
             state=tk.NORMAL,
         )
-        self.sb_segment_text.pack(fill=tk.X, padx=8, pady=8)
+        _w.pack(fill=tk.X, padx=8, pady=8)
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(seg_btns, text="生成帧并发送", command=self._send_built_frame).pack(
@@ -249,7 +285,10 @@ class SingleBoardTestModule:
             font=FONT_UI_SMALL,
         ).pack(fill=tk.X, padx=4, pady=(0, 6))
 
-        quick = ttk.LabelFrame(inner, text="快捷操作（与刀库页相同的右侧「测试结果」输出）")
+        quick = ttk.LabelFrame(
+            inner,
+            text="轮询组帧（长度字节 0x10=指令段16B，整帧 21B，与刀库相同 MODBUS CRC）",
+        )
         quick.pack(fill=tk.X, pady=(0, 6))
 
         quick_inner = ttk.Frame(quick)
@@ -257,38 +296,65 @@ class SingleBoardTestModule:
 
         ttk.Button(
             quick_inner,
-            text="CRC校验",
-            command=self._spindle_end_verify_checksum,
+            text="生成帧并发送",
+            command=self._spindle_end_generate_and_send,
         ).pack(side=tk.LEFT, padx=4)
 
         ttk.Button(
             quick_inner,
+            text="CRC校验",
+            command=self._spindle_end_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="从下方读回参数",
+            command=self._spindle_end_load_params_from_hex,
+        ).pack(side=tk.LEFT, padx=4)
+
+        params_wrap = ttk.Frame(quick)
+        params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
+        self._build_spindle_end_poll_fields(params_wrap)
+
+        quick2 = ttk.LabelFrame(inner, text="快捷操作（右侧「测试结果」）")
+        quick2.pack(fill=tk.X, pady=(0, 6))
+
+        q2 = ttk.Frame(quick2)
+        q2.pack(fill=tk.X, padx=8, pady=8)
+
+        ttk.Button(
+            q2,
             text="解析至测试结果",
             command=self._spindle_end_parse_to_result,
         ).pack(side=tk.LEFT, padx=4)
 
         ttk.Button(
-            quick_inner,
+            q2,
             text="填入示例帧",
             command=self._spindle_end_fill_example,
         ).pack(side=tk.LEFT, padx=4)
 
-        seg_f = ttk.LabelFrame(inner, text="帧数据（21 字节十六进制）")
+        seg_f = ttk.LabelFrame(inner, text="发送帧")
         seg_f.pack(fill=tk.X, pady=(0, 6))
-        self.sb_se_segment_text = scrolledtext.ScrolledText(
+        _w, self.sb_se_segment_text = text_frame_vertical_scrollbar(
             seg_f,
             height=5,
             font=FONT_MONO,
             wrap=tk.WORD,
             state=tk.NORMAL,
         )
-        self.sb_se_segment_text.pack(fill=tk.X, padx=8, pady=8)
+        _w.pack(fill=tk.X, padx=8, pady=8)
 
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
-        ttk.Button(seg_btns, text="CRC校验", command=self._spindle_end_verify_checksum).pack(
-            side=tk.LEFT, padx=4
-        )
+        ttk.Button(
+            seg_btns,
+            text="生成帧并发送",
+            command=self._spindle_end_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns, text="CRC校验", command=self._spindle_end_crc_check_built
+        ).pack(side=tk.LEFT, padx=4)
         ttk.Button(seg_btns, text="解析至测试结果", command=self._spindle_end_parse_to_result).pack(
             side=tk.LEFT, padx=4
         )
@@ -351,14 +417,45 @@ class SingleBoardTestModule:
             inner,
             text=(
                 "副控制器板（21B）：FE FE | 指令长度 0x10 | 设备 0x03 | CMD 0x01 | … | MODBUS CRC16 | FA。"
-                "轮询发送：探针/拉刀运动、灯光/测距、步数与速度(高字节在前)…；"
-                "反馈回传：状态、限位与输入位、激光测距、探针/拉刀位置、温湿度、预留。"
-                "解析前请选择下方「解析为」。"
+                "轮询发送：灯数量/颜色/亮度、电磁阀位(12 路)、螺杆停转、转速；"
+                "反馈回传：状态、限位与输入、激光测距、步进位置、温湿度。"
+                "解析「轮询发送」时请选择下方「解析为」。"
             ),
             font=FONT_UI_SMALL,
         ).pack(fill=tk.X, padx=4, pady=(0, 6))
 
-        quick = ttk.LabelFrame(inner, text="快捷操作（右侧「测试结果」输出）")
+        quick_poll = ttk.LabelFrame(
+            inner,
+            text="轮询组帧（长度 0x10，整帧 21B，与刀库相同 MODBUS CRC）",
+        )
+        quick_poll.pack(fill=tk.X, pady=(0, 6))
+
+        qpi = ttk.Frame(quick_poll)
+        qpi.pack(fill=tk.X, padx=8, pady=8)
+
+        ttk.Button(
+            qpi,
+            text="生成帧并发送",
+            command=self._sub_controller_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            qpi,
+            text="CRC校验",
+            command=self._sub_controller_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            qpi,
+            text="从下方读回参数",
+            command=self._sub_controller_load_params_from_hex,
+        ).pack(side=tk.LEFT, padx=4)
+
+        params_wrap = ttk.Frame(quick_poll)
+        params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
+        self._build_sub_controller_poll_fields(params_wrap)
+
+        quick = ttk.LabelFrame(inner, text="解析与示例（右侧「测试结果」）")
         quick.pack(fill=tk.X, pady=(0, 6))
 
         quick_inner = ttk.Frame(quick)
@@ -376,7 +473,7 @@ class SingleBoardTestModule:
 
         ttk.Button(
             quick_inner,
-            text="CRC校验",
+            text="CRC校验(文本框)",
             command=self._sub_controller_verify_checksum,
         ).pack(side=tk.LEFT, padx=4)
 
@@ -392,22 +489,34 @@ class SingleBoardTestModule:
             command=self._sub_controller_fill_example,
         ).pack(side=tk.LEFT, padx=4)
 
-        seg_f = ttk.LabelFrame(inner, text="帧数据（21 字节十六进制）")
+        seg_f = ttk.LabelFrame(inner, text="发送帧")
         seg_f.pack(fill=tk.X, pady=(0, 6))
-        self.sb_sc_segment_text = scrolledtext.ScrolledText(
+        _w, self.sb_sc_segment_text = text_frame_vertical_scrollbar(
             seg_f,
             height=5,
             font=FONT_MONO,
             wrap=tk.WORD,
             state=tk.NORMAL,
         )
-        self.sb_sc_segment_text.pack(fill=tk.X, padx=8, pady=8)
+        _w.pack(fill=tk.X, padx=8, pady=8)
 
         seg_btns = ttk.Frame(seg_f)
         seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
-        ttk.Button(seg_btns, text="CRC校验", command=self._sub_controller_verify_checksum).pack(
-            side=tk.LEFT, padx=4
-        )
+        ttk.Button(
+            seg_btns,
+            text="生成帧并发送",
+            command=self._sub_controller_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns,
+            text="CRC校验",
+            command=self._sub_controller_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns,
+            text="CRC校验(文本框)",
+            command=self._sub_controller_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
         ttk.Button(
             seg_btns, text="解析至测试结果", command=self._sub_controller_parse_to_result
         ).pack(side=tk.LEFT, padx=4)
@@ -431,27 +540,329 @@ class SingleBoardTestModule:
 
         tk.Frame(inner, height=6).pack()
 
-    def create_reserve_tab3(self):
-        """创建预留功能3标签页"""
-        reserve_tab = ttk.Frame(self.sb_notebook)
-        self.sb_notebook.add(reserve_tab, text="预留功能3")
+    def create_fourth_axis_tab(self):
+        """第四轴：轮询发送 9B、轮询接收 14B（设备 0x04，MODBUS CRC）。"""
+        fa_tab = ttk.Frame(self.sb_notebook)
+        self.sb_notebook.add(fa_tab, text="第四轴")
 
-        info_frame = ttk.LabelFrame(reserve_tab, text="预留功能3")
-        info_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        upper_wrap = ttk.Frame(fa_tab)
+        upper_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        ttk.Label(info_frame, text="该功能暂未实现").pack(padx=5, pady=20)
-        ttk.Button(info_frame, text="预留按钮3", state=tk.DISABLED).pack(padx=5, pady=5)
+        canvas = tk.Canvas(upper_wrap, highlightthickness=0)
+        vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
 
-    def create_reserve_tab4(self):
-        """创建预留功能4标签页"""
-        reserve_tab = ttk.Frame(self.sb_notebook)
-        self.sb_notebook.add(reserve_tab, text="预留功能4")
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
 
-        info_frame = ttk.LabelFrame(reserve_tab, text="预留功能4")
-        info_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        def _sync_upper_width(event):
+            canvas.itemconfigure(canvas_win, width=max(event.width, 1))
 
-        ttk.Label(info_frame, text="该功能暂未实现").pack(padx=5, pady=20)
-        ttk.Button(info_frame, text="预留按钮4", state=tk.DISABLED).pack(padx=5, pady=5)
+        canvas.bind("<Configure>", _sync_upper_width)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
+
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        ttk.Label(
+            inner,
+            text=(
+                "第四轴：轮询发送 9B（FE FE | Len 0x06 | 设备 0x04 | CMD 0x01 | "
+                "协议表 byte5 步进使能控制 0:失能/1:使能 | CRC | FA）；"
+                "轮询接收 14B（Len 0x09 | … | 报警 | 版本号 3B | 预留 2B | CRC | FA）。"
+                "解析前请选择「解析为」。CRC 校验按帧长自动区分 9/14 字节。"
+            ),
+            font=FONT_UI_SMALL,
+        ).pack(fill=tk.X, padx=4, pady=(0, 6))
+
+        quick_poll = ttk.LabelFrame(
+            inner,
+            text="轮询组帧（仅轮询发送 9B：byte5 步进使能控制）",
+        )
+        quick_poll.pack(fill=tk.X, pady=(0, 6))
+
+        qpi = ttk.Frame(quick_poll)
+        qpi.pack(fill=tk.X, padx=8, pady=8)
+
+        ttk.Button(
+            qpi,
+            text="生成帧并发送",
+            command=self._fourth_axis_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            qpi,
+            text="CRC校验",
+            command=self._fourth_axis_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            qpi,
+            text="从下方读回参数",
+            command=self._fourth_axis_load_params_from_hex,
+        ).pack(side=tk.LEFT, padx=4)
+
+        params_wrap = ttk.Frame(quick_poll)
+        params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
+        self._build_fourth_axis_poll_fields(params_wrap)
+
+        quick = ttk.LabelFrame(inner, text="快捷操作（右侧「测试结果」输出）")
+        quick.pack(fill=tk.X, pady=(0, 6))
+
+        quick_inner = ttk.Frame(quick)
+        quick_inner.pack(fill=tk.X, padx=8, pady=8)
+
+        self.sb_fa_parse_kind = tk.StringVar(value="轮询发送")
+        ttk.Label(quick_inner, text="解析为").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Combobox(
+            quick_inner,
+            textvariable=self.sb_fa_parse_kind,
+            values=("轮询发送", "轮询接收"),
+            state="readonly",
+            width=10,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            quick_inner,
+            text="CRC校验(文本框)",
+            command=self._fourth_axis_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="解析至测试结果",
+            command=self._fourth_axis_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="填入示例帧",
+            command=self._fourth_axis_fill_example,
+        ).pack(side=tk.LEFT, padx=4)
+
+        seg_f = ttk.LabelFrame(inner, text="帧数据（发送 9B / 接收 14B 十六进制）")
+        seg_f.pack(fill=tk.X, pady=(0, 6))
+        _w, self.sb_fa_segment_text = text_frame_vertical_scrollbar(
+            seg_f,
+            height=5,
+            font=FONT_MONO,
+            wrap=tk.WORD,
+            state=tk.NORMAL,
+        )
+        _w.pack(fill=tk.X, padx=8, pady=8)
+
+        seg_btns = ttk.Frame(seg_f)
+        seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(
+            seg_btns,
+            text="生成帧并发送",
+            command=self._fourth_axis_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns,
+            text="CRC校验",
+            command=self._fourth_axis_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns,
+            text="CRC校验(文本框)",
+            command=self._fourth_axis_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns, text="解析至测试结果", command=self._fourth_axis_parse_to_result
+        ).pack(side=tk.LEFT, padx=4)
+
+        raw_f = ttk.LabelFrame(inner, text="备用发送")
+        raw_f.pack(fill=tk.X, pady=(0, 4))
+        self.sb_fa_raw_var = tk.StringVar()
+        ttk.Entry(raw_f, textvariable=self.sb_fa_raw_var, width=100).pack(
+            padx=8, pady=4, fill=tk.X
+        )
+        raw_btns = ttk.Frame(raw_f)
+        raw_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(raw_btns, text="发送原始十六进制", command=self._fourth_axis_send_raw).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            raw_btns,
+            text="解析协议（第四轴）",
+            command=self._fourth_axis_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        tk.Frame(inner, height=6).pack()
+
+    def create_electric_vise_tab(self):
+        """电动虎钳：轮询发送 / 轮询接收均为 14B（设备 0x05，MODBUS CRC）。"""
+        ev_tab = ttk.Frame(self.sb_notebook)
+        self.sb_notebook.add(ev_tab, text="电动虎钳")
+
+        upper_wrap = ttk.Frame(ev_tab)
+        upper_wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        canvas = tk.Canvas(upper_wrap, highlightthickness=0)
+        vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas)
+
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas_win = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        def _sync_upper_width(event):
+            canvas.itemconfigure(canvas_win, width=max(event.width, 1))
+
+        canvas.bind("<Configure>", _sync_upper_width)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", lambda e: canvas.yview_scroll(-3, "units"))
+        canvas.bind("<Button-5>", lambda e: canvas.yview_scroll(3, "units"))
+
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        ttk.Label(
+            inner,
+            text=(
+                "电动虎钳：发送/接收整帧均为 14B（FE FE | Len 0x09 | 设备 0x05 | CMD 0x01 | … | CRC | FA）。"
+                "轮询发送数据：协议表 byte5 步进运动状态，byte6～7 步数(高在前)，byte8～9 速度(高在前)，byte10 编码器变化值；"
+                "接收：是否运动、虎钳夹紧/松开、报警、版本号 3 字节。"
+                "协议表发送 Len 常写 0x0A，本工具按 14B 整帧与 Len 0x09 解析。"
+            ),
+            font=FONT_UI_SMALL,
+        ).pack(fill=tk.X, padx=4, pady=(0, 6))
+
+        quick_poll = ttk.LabelFrame(
+            inner,
+            text="轮询组帧（协议表 byte5～byte10，整帧 14B，MODBUS CRC）",
+        )
+        quick_poll.pack(fill=tk.X, pady=(0, 6))
+
+        qpi = ttk.Frame(quick_poll)
+        qpi.pack(fill=tk.X, padx=8, pady=8)
+
+        ttk.Button(
+            qpi,
+            text="生成帧并发送",
+            command=self._electric_vise_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            qpi,
+            text="CRC校验",
+            command=self._electric_vise_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            qpi,
+            text="从下方读回参数",
+            command=self._electric_vise_load_params_from_hex,
+        ).pack(side=tk.LEFT, padx=4)
+
+        params_wrap = ttk.Frame(quick_poll)
+        params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
+        self._build_electric_vise_poll_fields(params_wrap)
+
+        quick = ttk.LabelFrame(inner, text="快捷操作（右侧「测试结果」输出）")
+        quick.pack(fill=tk.X, pady=(0, 6))
+
+        quick_inner = ttk.Frame(quick)
+        quick_inner.pack(fill=tk.X, padx=8, pady=8)
+
+        self.sb_ev_parse_kind = tk.StringVar(value="轮询发送")
+        ttk.Label(quick_inner, text="解析为").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Combobox(
+            quick_inner,
+            textvariable=self.sb_ev_parse_kind,
+            values=("轮询发送", "轮询接收"),
+            state="readonly",
+            width=10,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(
+            quick_inner,
+            text="CRC校验(文本框)",
+            command=self._electric_vise_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="解析至测试结果",
+            command=self._electric_vise_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        ttk.Button(
+            quick_inner,
+            text="填入示例帧",
+            command=self._electric_vise_fill_example,
+        ).pack(side=tk.LEFT, padx=4)
+
+        seg_f = ttk.LabelFrame(inner, text="帧数据（发送 / 接收均为 14 字节十六进制）")
+        seg_f.pack(fill=tk.X, pady=(0, 6))
+        _w, self.sb_ev_segment_text = text_frame_vertical_scrollbar(
+            seg_f,
+            height=5,
+            font=FONT_MONO,
+            wrap=tk.WORD,
+            state=tk.NORMAL,
+        )
+        _w.pack(fill=tk.X, padx=8, pady=8)
+
+        seg_btns = ttk.Frame(seg_f)
+        seg_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(
+            seg_btns,
+            text="生成帧并发送",
+            command=self._electric_vise_generate_and_send,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns,
+            text="CRC校验",
+            command=self._electric_vise_crc_check_built,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns,
+            text="CRC校验(文本框)",
+            command=self._electric_vise_verify_checksum,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            seg_btns, text="解析至测试结果", command=self._electric_vise_parse_to_result
+        ).pack(side=tk.LEFT, padx=4)
+
+        raw_f = ttk.LabelFrame(inner, text="备用发送")
+        raw_f.pack(fill=tk.X, pady=(0, 4))
+        self.sb_ev_raw_var = tk.StringVar()
+        ttk.Entry(raw_f, textvariable=self.sb_ev_raw_var, width=100).pack(
+            padx=8, pady=4, fill=tk.X
+        )
+        raw_btns = ttk.Frame(raw_f)
+        raw_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Button(raw_btns, text="发送原始十六进制", command=self._electric_vise_send_raw).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            raw_btns,
+            text="解析协议（电动虎钳）",
+            command=self._electric_vise_parse_to_result,
+        ).pack(side=tk.LEFT, padx=4)
+
+        tk.Frame(inner, height=6).pack()
 
     def create_reserve_tab5(self):
         """创建预留功能5标签页"""
@@ -524,6 +935,354 @@ class SingleBoardTestModule:
         cb.pack(side=tk.LEFT, padx=(4, 0), fill=tk.X, expand=True)
         self._poll_combos[key] = cb
         return cb
+
+    def _se_spin_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        from_: int,
+        to: int,
+        default: int,
+        label_w: int = 12,
+        spin_w: int = 6,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        sp = tk.Spinbox(
+            f,
+            from_=from_,
+            to=to,
+            width=spin_w,
+            justify=tk.RIGHT,
+        )
+        sp.delete(0, tk.END)
+        sp.insert(0, str(default))
+        sp.pack(side=tk.LEFT, padx=(4, 0))
+        self._se_spinboxes[key] = sp
+        return sp
+
+    def _se_combo_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        pairs: list[tuple[str, int]],
+        default_val: int,
+        label_w: int = 12,
+        combo_w: int = 22,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        labels = [f"{v} {t}" for t, v in pairs]
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = ttk.Combobox(
+            f, values=labels, state="readonly", width=combo_w
+        )
+        cb.set(val_to_label.get(default_val, labels[0]))
+        cb.pack(side=tk.LEFT, padx=(4, 0), fill=tk.X, expand=True)
+        self._se_combos[key] = cb
+        return cb
+
+    def _build_spindle_end_poll_fields(self, parent: ttk.Frame):
+        """主轴末端协议数据区：探针/拉刀状态、灯光与测距、步数与速度、风扇与激光。"""
+        self._se_probe_pairs = [
+            ("不运动", 0),
+            ("上升转到限位", 1),
+            ("下降转到限位", 2),
+            ("上升转指定步数", 3),
+            ("下降转指定步数", 4),
+        ]
+        self._se_pull_pairs = [
+            ("不运动", 0),
+            ("上升转到限位（紧刀）", 1),
+            ("下降转到限位(松刀)", 2),
+            ("上升转指定步数", 3),
+            ("下降转指定步数", 4),
+        ]
+        self._se_onoff_pairs = [("关", 0), ("开", 1)]
+
+        outer = ttk.Frame(parent)
+        outer.pack(fill=tk.X, pady=(0, 4))
+        row1 = ttk.Frame(outer)
+        row1.pack(fill=tk.X, pady=(0, 4))
+        row2 = ttk.Frame(outer)
+        row2.pack(fill=tk.X)
+
+        g1 = ttk.LabelFrame(row1, text="探针 / 拉刀")
+        g1.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner1 = ttk.Frame(g1)
+        inner1.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._se_combo_col(
+            inner1,
+            "se_probe",
+            "探针步进运动",
+            self._se_probe_pairs,
+            0,
+            label_w=14,
+        )
+        self._se_combo_col(
+            inner1,
+            "se_pull",
+            "拉刀步进运动",
+            self._se_pull_pairs,
+            0,
+            label_w=14,
+        )
+
+        g2 = ttk.LabelFrame(row1, text="灯光 / 测距")
+        g2.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner2 = ttk.Frame(g2)
+        inner2.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._se_combo_col(
+            inner2,
+            "se_light",
+            "主轴灯光",
+            self._se_onoff_pairs,
+            0,
+            label_w=10,
+        )
+        self._se_combo_col(
+            inner2,
+            "se_laser_sw",
+            "激光测距开关",
+            self._se_onoff_pairs,
+            0,
+            label_w=12,
+        )
+
+        g3 = ttk.LabelFrame(row2, text="步数与速度（大端）")
+        g3.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner3 = ttk.Frame(g3)
+        inner3.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._se_spin_col(
+            inner3, "se_probe_steps", "探针步进步数", 0, 65535, 0, label_w=14
+        )
+        self._se_spin_col(
+            inner3, "se_probe_spd", "探针步进速度", 0, 65535, 0, label_w=14
+        )
+        self._se_spin_col(
+            inner3, "se_pull_steps", "拉刀步进步数", 0, 65535, 0, label_w=14
+        )
+        self._se_spin_col(
+            inner3, "se_pull_spd", "拉刀步进速度", 0, 65535, 0, label_w=14
+        )
+
+        g4 = ttk.LabelFrame(row2, text="风扇 / 激光")
+        g4.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner4 = ttk.Frame(g4)
+        inner4.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._se_spin_col(inner4, "se_fan", "风扇调速", 0, 100, 0, label_w=10)
+        self._se_spin_col(
+            inner4, "se_laser_pwm", "激光器 PWM", 0, 255, 0, label_w=10
+        )
+
+    def _se_get_combo_int(self, key: str) -> int:
+        cb = self._se_combos[key]
+        s = cb.get().strip()
+        return int(s.split()[0])
+
+    def _se_get_spin_int(self, key: str) -> int:
+        return int(str(self._se_spinboxes[key].get()).strip())
+
+    def _se_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = self._se_combos[key]
+        if value in val_to_label:
+            cb.set(val_to_label[value])
+        else:
+            t0, v0 = pairs[0]
+            cb.set(f"{v0} {t0}")
+
+    def _se_set_spin(self, key: str, value: int) -> None:
+        sp = self._se_spinboxes[key]
+        sp.delete(0, tk.END)
+        sp.insert(0, str(value))
+
+    def _spindle_end_frame_from_ui(self) -> bytes:
+        """由界面参数组完整 FE FE 轮询帧（21B）。"""
+        light = self._se_get_combo_int("se_light") & 1
+        laser = self._se_get_combo_int("se_laser_sw") & 1
+        lights_byte = (light << 1) | laser
+        seg = build_spindle_end_poll_segment(
+            self._se_get_combo_int("se_probe"),
+            self._se_get_combo_int("se_pull"),
+            lights_byte,
+            self._se_get_spin_int("se_probe_steps"),
+            self._se_get_spin_int("se_probe_spd"),
+            self._se_get_spin_int("se_pull_steps"),
+            self._se_get_spin_int("se_pull_spd"),
+            self._se_get_spin_int("se_fan"),
+            self._se_get_spin_int("se_laser_pwm"),
+        )
+        return build_frame(seg)
+
+    def _sc_spin_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        from_: int,
+        to: int,
+        default: int,
+        label_w: int = 12,
+        spin_w: int = 6,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        sp = tk.Spinbox(
+            f,
+            from_=from_,
+            to=to,
+            width=spin_w,
+            justify=tk.RIGHT,
+        )
+        sp.delete(0, tk.END)
+        sp.insert(0, str(default))
+        sp.pack(side=tk.LEFT, padx=(4, 0))
+        self._sc_spinboxes[key] = sp
+        return sp
+
+    def _sc_combo_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        pairs: list[tuple[str, int]],
+        default_val: int,
+        label_w: int = 12,
+        combo_w: int = 14,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        labels = [f"{v} {t}" for t, v in pairs]
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = ttk.Combobox(
+            f, values=labels, state="readonly", width=combo_w
+        )
+        cb.set(val_to_label.get(default_val, labels[0]))
+        cb.pack(side=tk.LEFT, padx=(4, 0), fill=tk.X, expand=True)
+        self._sc_combos[key] = cb
+        return cb
+
+    def _build_sub_controller_poll_fields(self, parent: ttk.Frame):
+        """副控制器轮询发送数据区：灯、亮度、电磁阀位、螺杆与转速。"""
+        self._sc_color_pairs = [
+            ("不亮", 0),
+            ("绿色", 1),
+            ("红色", 2),
+            ("蓝色", 3),
+            ("白色", 4),
+        ]
+        self._sc_screw_pairs = [("停", 0), ("正转", 1), ("反转", 2)]
+
+        outer = ttk.Frame(parent)
+        outer.pack(fill=tk.X, pady=(0, 4))
+        row1 = ttk.Frame(outer)
+        row1.pack(fill=tk.X, pady=(0, 4))
+        row2 = ttk.Frame(outer)
+        row2.pack(fill=tk.X, pady=(0, 4))
+        row3 = ttk.Frame(outer)
+        row3.pack(fill=tk.X)
+
+        g1 = ttk.LabelFrame(row1, text="照明（灯1+灯2 数量之和须为 160）")
+        g1.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner1 = ttk.Frame(g1)
+        inner1.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._sc_spin_col(inner1, "sc_l1n", "第一种灯数量", 0, 160, 80, label_w=14)
+        self._sc_combo_col(
+            inner1, "sc_l1c", "第一种灯颜色", self._sc_color_pairs, 0, label_w=14
+        )
+        self._sc_spin_col(inner1, "sc_l2n", "第二种灯数量", 0, 160, 80, label_w=14)
+        self._sc_combo_col(
+            inner1, "sc_l2c", "第二种灯颜色", self._sc_color_pairs, 0, label_w=14
+        )
+        self._sc_spin_col(inner1, "sc_bright", "亮度", 0, 255, 0, label_w=8)
+
+        g2 = ttk.LabelFrame(row2, text="电磁阀与风扇（位图 bit0～bit11）")
+        g2.pack(fill=tk.X, padx=(0, 0), pady=2)
+        inner2 = ttk.Frame(g2)
+        inner2.pack(fill=tk.BOTH, padx=6, pady=4)
+        sol_grid = ttk.Frame(inner2)
+        sol_grid.pack(fill=tk.X)
+        for i, name in enumerate(SUB_CTRL_SOLENOID_BIT_NAMES):
+            self._sc_sol_vars[name] = tk.BooleanVar(value=False)
+            r, c = divmod(i, 3)
+            ttk.Checkbutton(
+                sol_grid,
+                text=name,
+                variable=self._sc_sol_vars[name],
+            ).grid(row=r, column=c, sticky=tk.W, padx=4, pady=2)
+
+        g3 = ttk.LabelFrame(row3, text="螺杆 / 转速")
+        g3.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6), pady=2, anchor=tk.N)
+        inner3 = ttk.Frame(g3)
+        inner3.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._sc_combo_col(
+            inner3, "sc_sf", "前螺杆", self._sc_screw_pairs, 0, label_w=10
+        )
+        self._sc_combo_col(
+            inner3, "sc_sl", "左螺杆", self._sc_screw_pairs, 0, label_w=10
+        )
+        self._sc_combo_col(
+            inner3, "sc_sr", "右螺杆", self._sc_screw_pairs, 0, label_w=10
+        )
+        self._sc_spin_col(inner3, "sc_rpm_f", "前螺杆转速", 0, 100, 0, label_w=12)
+        self._sc_spin_col(inner3, "sc_rpm_l", "左螺杆转速", 0, 100, 0, label_w=12)
+        self._sc_spin_col(inner3, "sc_rpm_r", "右螺杆转速", 0, 100, 0, label_w=12)
+
+    def _sc_get_combo_int(self, key: str) -> int:
+        cb = self._sc_combos[key]
+        s = cb.get().strip()
+        return int(s.split()[0])
+
+    def _sc_get_spin_int(self, key: str) -> int:
+        return int(str(self._sc_spinboxes[key].get()).strip())
+
+    def _sc_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = self._sc_combos[key]
+        if value in val_to_label:
+            cb.set(val_to_label[value])
+        else:
+            t0, v0 = pairs[0]
+            cb.set(f"{v0} {t0}")
+
+    def _sc_set_spin(self, key: str, value: int) -> None:
+        sp = self._sc_spinboxes[key]
+        sp.delete(0, tk.END)
+        sp.insert(0, str(value))
+
+    def _sub_controller_frame_from_ui(self) -> bytes:
+        n1 = self._sc_get_spin_int("sc_l1n")
+        n2 = self._sc_get_spin_int("sc_l2n")
+        if n1 + n2 != SUB_CTRL_LAMP_SUM:
+            raise ValueError(
+                f"灯1+灯2 数量须为 {SUB_CTRL_LAMP_SUM}，当前为 {n1 + n2}"
+            )
+        bits = 0
+        for i, name in enumerate(SUB_CTRL_SOLENOID_BIT_NAMES):
+            if self._sc_sol_vars[name].get():
+                bits |= 1 << i
+        seg = build_sub_controller_poll_send_segment(
+            n1,
+            self._sc_get_combo_int("sc_l1c"),
+            n2,
+            self._sc_get_combo_int("sc_l2c"),
+            self._sc_get_spin_int("sc_bright"),
+            bits,
+            self._sc_get_combo_int("sc_sf"),
+            self._sc_get_combo_int("sc_sl"),
+            self._sc_get_combo_int("sc_sr"),
+            self._sc_get_spin_int("sc_rpm_f"),
+            self._sc_get_spin_int("sc_rpm_l"),
+            self._sc_get_spin_int("sc_rpm_r"),
+        )
+        return build_frame(seg)
 
     def _build_poll_fields(self, parent: ttk.Frame):
         """数据区 28B：前缀14B → 直径4 → 螺距4 → 使用时间2 → 刃数·刃长·柄径·总长 各1B；长度字节0x21=含帧头33B。"""
@@ -763,6 +1522,76 @@ class SingleBoardTestModule:
                 return parse_hex_bytes(t)
         raise ValueError("请输入十六进制数据")
 
+    def _spindle_end_generate_and_send(self):
+        """按上方参数组帧并写入「发送帧」后下发。"""
+        try:
+            frame = self._spindle_end_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"主轴末端组帧失败: {e}", level="ERROR")
+            return
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_se_segment_text is not None:
+            self.sb_se_segment_text.delete(1.0, tk.END)
+            self.sb_se_segment_text.insert(tk.END, hex_s + "\n")
+        self.send_command(hex_s)
+        self.log(f"已生成并发送主轴末端帧: {hex_s}")
+
+    def _spindle_end_crc_check_built(self):
+        """按当前界面参数计算 CRC 并写入测试结果。"""
+        try:
+            frame = self._spindle_end_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"主轴末端组帧失败: {e}", level="ERROR")
+            return
+        ok, msg = verify_spindle_end_frame(frame)
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        line = (
+            f"主轴末端（界面参数）CRC：通过。\n{hex_s}"
+            if ok
+            else f"主轴末端 CRC：{msg}\n{hex_s}"
+        )
+        self.log("主轴末端界面参数 CRC 校验完成")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _spindle_end_load_params_from_hex(self):
+        """从「发送帧」文本框读入 21B 帧并回填上方参数。"""
+        if self.sb_se_segment_text is None:
+            self.log("发送帧文本框未初始化", level="ERROR")
+            return
+        t = self.sb_se_segment_text.get(1.0, tk.END).strip()
+        if not t:
+            self.log("请先在「发送帧」中粘贴十六进制", level="ERROR")
+            return
+        try:
+            raw = parse_hex_bytes(t)
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
+            self.log(
+                f"须为 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)}",
+                level="ERROR",
+            )
+            return
+        ok, msg = verify_spindle_end_frame(raw)
+        if not ok:
+            self.log(f"帧未通过校验，仍尝试回填: {msg}", level="ERROR")
+        s = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
+        self._se_set_combo("se_probe", s[3], self._se_probe_pairs)
+        self._se_set_combo("se_pull", s[4], self._se_pull_pairs)
+        lb = s[5]
+        self._se_set_combo("se_light", (lb >> 1) & 1, self._se_onoff_pairs)
+        self._se_set_combo("se_laser_sw", lb & 1, self._se_onoff_pairs)
+        self._se_set_spin("se_probe_steps", (s[6] << 8) | s[7])
+        self._se_set_spin("se_probe_spd", (s[8] << 8) | s[9])
+        self._se_set_spin("se_pull_steps", (s[10] << 8) | s[11])
+        self._se_set_spin("se_pull_spd", (s[12] << 8) | s[13])
+        self._se_set_spin("se_fan", min(100, max(0, s[14])))
+        self._se_set_spin("se_laser_pwm", min(255, max(0, s[15])))
+        self.log("已从下方发送帧读回主轴末端参数")
+
     def _spindle_end_verify_checksum(self):
         """校验主轴末端轮询帧（MODBUS CRC16 与帧尾 FA）。"""
         try:
@@ -808,6 +1637,82 @@ class SingleBoardTestModule:
             self.send_command(raw_data)
         else:
             self.log("请输入要发送的十六进制数据")
+
+    def _sub_controller_generate_and_send(self):
+        """按上方参数组帧并写入「发送帧」后下发。"""
+        try:
+            frame = self._sub_controller_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"副控制器组帧失败: {e}", level="ERROR")
+            return
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_sc_segment_text is not None:
+            self.sb_sc_segment_text.delete(1.0, tk.END)
+            self.sb_sc_segment_text.insert(tk.END, hex_s + "\n")
+        self.send_command(hex_s)
+        self.log(f"已生成并发送副控制器帧: {hex_s}")
+
+    def _sub_controller_crc_check_built(self):
+        """按当前界面参数计算 CRC 并写入测试结果。"""
+        try:
+            frame = self._sub_controller_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"副控制器组帧失败: {e}", level="ERROR")
+            return
+        ok, msg = verify_sub_controller_frame(frame)
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        line = (
+            f"副控制器（界面参数）CRC：通过。\n{hex_s}"
+            if ok
+            else f"副控制器 CRC：{msg}\n{hex_s}"
+        )
+        self.log("副控制器界面参数 CRC 校验完成")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _sub_controller_load_params_from_hex(self):
+        """从「发送帧」文本框读入 21B 帧并回填上方参数。"""
+        if self.sb_sc_segment_text is None:
+            self.log("发送帧文本框未初始化", level="ERROR")
+            return
+        t = self.sb_sc_segment_text.get(1.0, tk.END).strip()
+        if not t:
+            self.log("请先在「发送帧」中粘贴十六进制", level="ERROR")
+            return
+        try:
+            raw = parse_hex_bytes(t)
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
+            self.log(
+                f"须为 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)}",
+                level="ERROR",
+            )
+            return
+        ok, msg = verify_sub_controller_frame(raw)
+        if not ok:
+            self.log(f"帧未通过校验，仍尝试回填: {msg}", level="ERROR")
+        s = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
+        self._sc_set_spin("sc_l1n", s[3])
+        self._sc_set_combo("sc_l1c", s[4], self._sc_color_pairs)
+        self._sc_set_spin("sc_l2n", s[5])
+        self._sc_set_combo("sc_l2c", s[6], self._sc_color_pairs)
+        self._sc_set_spin("sc_bright", min(255, max(0, s[7])))
+        sol_w = (s[8] << 8) | s[9]
+        for i, name in enumerate(SUB_CTRL_SOLENOID_BIT_NAMES):
+            self._sc_sol_vars[name].set(bool((sol_w >> i) & 1))
+        for key, idx in (
+            ("sc_sf", 10),
+            ("sc_sl", 11),
+            ("sc_sr", 12),
+        ):
+            self._sc_set_combo(key, min(2, max(0, s[idx])), self._sc_screw_pairs)
+        self._sc_set_spin("sc_rpm_f", min(100, max(0, s[13])))
+        self._sc_set_spin("sc_rpm_l", min(100, max(0, s[14])))
+        self._sc_set_spin("sc_rpm_r", min(100, max(0, s[15])))
+        self.log("已从下方发送帧读回副控制器参数")
 
     def _read_sub_controller_hex(self) -> bytes:
         """优先从「帧数据」文本框读十六进制，失败或为空则读「备用发送」。"""
@@ -872,6 +1777,454 @@ class SingleBoardTestModule:
         ).strip()
         if raw_data:
             self.log(f"发送原始十六进制(副控制器板页): {raw_data}")
+            self.send_command(raw_data)
+        else:
+            self.log("请输入要发送的十六进制数据")
+
+    def _fa_combo_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        pairs: list[tuple[str, int]],
+        default_val: int,
+        label_w: int = 14,
+        combo_w: int = 12,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        labels = [f"{v} {t}" for t, v in pairs]
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = ttk.Combobox(
+            f, values=labels, state="readonly", width=combo_w
+        )
+        cb.set(val_to_label.get(default_val, labels[0]))
+        cb.pack(side=tk.LEFT, padx=(4, 0), fill=tk.X, expand=True)
+        self._fa_combos[key] = cb
+        return cb
+
+    def _build_fourth_axis_poll_fields(self, parent: ttk.Frame):
+        """协议表 byte5：步进使能控制（0:失能 / 1:使能）。"""
+        self._fa_enable_pairs = [("失能", 0), ("使能", 1)]
+        outer = ttk.Frame(parent)
+        outer.pack(fill=tk.X, pady=(0, 4))
+        g = ttk.LabelFrame(outer, text="轮询发送（协议表 byte5）")
+        g.pack(fill=tk.X, pady=2)
+        inner = ttk.Frame(g)
+        inner.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._fa_combo_col(
+            inner, "fa_enable", "步进使能控制", self._fa_enable_pairs, 0, label_w=14
+        )
+
+    def _fa_get_combo_int(self, key: str) -> int:
+        cb = self._fa_combos[key]
+        s = cb.get().strip()
+        return int(s.split()[0])
+
+    def _fa_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = self._fa_combos[key]
+        if value in val_to_label:
+            cb.set(val_to_label[value])
+        else:
+            t0, v0 = pairs[0]
+            cb.set(f"{v0} {t0}")
+
+    def _fourth_axis_frame_from_ui(self) -> bytes:
+        return build_fourth_axis_send_frame(self._fa_get_combo_int("fa_enable"))
+
+    def _fourth_axis_generate_and_send(self):
+        try:
+            frame = self._fourth_axis_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"第四轴组帧失败: {e}", level="ERROR")
+            return
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_fa_segment_text is not None:
+            self.sb_fa_segment_text.delete(1.0, tk.END)
+            self.sb_fa_segment_text.insert(tk.END, hex_s + "\n")
+        self.send_command(hex_s)
+        self.log(f"已生成并发送第四轴轮询发送帧: {hex_s}")
+
+    def _fourth_axis_crc_check_built(self):
+        try:
+            frame = self._fourth_axis_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"第四轴组帧失败: {e}", level="ERROR")
+            return
+        ok, msg = verify_fourth_axis_send_frame(frame)
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        line = (
+            f"第四轴（界面参数）CRC：通过。\n{hex_s}"
+            if ok
+            else f"第四轴 CRC：{msg}\n{hex_s}"
+        )
+        self.log("第四轴界面参数 CRC 校验完成")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _fourth_axis_load_params_from_hex(self):
+        """从「帧数据」读 9B 轮询发送帧并回填步进使能控制。"""
+        if self.sb_fa_segment_text is None:
+            self.log("帧数据文本框未初始化", level="ERROR")
+            return
+        t = self.sb_fa_segment_text.get(1.0, tk.END).strip()
+        if not t:
+            self.log("请先在「帧数据」中粘贴十六进制", level="ERROR")
+            return
+        try:
+            raw = parse_hex_bytes(t)
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != FOURTH_AXIS_SEND_FRAME_SIZE:
+            self.log(
+                f"读回参数须为轮询发送 {FOURTH_AXIS_SEND_FRAME_SIZE} 字节，当前 {len(raw)}",
+                level="ERROR",
+            )
+            return
+        ok, msg = verify_fourth_axis_send_frame(raw)
+        if not ok:
+            self.log(f"帧未通过校验，仍尝试回填: {msg}", level="ERROR")
+        en = raw[5] & 0x01
+        self._fa_set_combo("fa_enable", en, self._fa_enable_pairs)
+        self.log("已从下方帧数据读回第四轴步进使能控制")
+
+    def _read_fourth_axis_hex(self) -> bytes:
+        """优先从「帧数据」文本框读十六进制，失败或为空则读「备用发送」。"""
+        if self.sb_fa_segment_text is not None:
+            t = self.sb_fa_segment_text.get(1.0, tk.END).strip()
+            if t:
+                return parse_hex_bytes(t)
+        if self.sb_fa_raw_var is not None:
+            t = (self.sb_fa_raw_var.get() or "").strip()
+            if t:
+                return parse_hex_bytes(t)
+        raise ValueError("请输入十六进制数据")
+
+    def _fourth_axis_verify_checksum(self):
+        """CRC 校验：9 字节按发送帧，14 字节按接收帧。"""
+        try:
+            raw = self._read_fourth_axis_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) == 9:
+            ok, msg = verify_fourth_axis_send_frame(raw)
+            kind = "发送"
+        elif len(raw) == 14:
+            ok, msg = verify_fourth_axis_recv_frame(raw)
+            kind = "接收"
+        else:
+            self.log(
+                "第四轴帧：长度须为 9（发送）或 14（接收）字节。",
+                level="ERROR",
+            )
+            return
+        line = f"第四轴{kind}帧：CRC 通过。" if ok else f"第四轴{kind}帧：{msg}"
+        self.log(line)
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _fourth_axis_parse_to_result(self):
+        try:
+            raw = self._read_fourth_axis_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        kind = (
+            self.sb_fa_parse_kind.get()
+            if self.sb_fa_parse_kind is not None
+            else "轮询发送"
+        )
+        if kind == "轮询接收":
+            text = describe_fourth_axis_recv(raw)
+            self.log("已解析第四轴·轮询接收")
+        else:
+            text = describe_fourth_axis_send(raw)
+            self.log("已解析第四轴·轮询发送")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, text + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _fourth_axis_fill_example(self):
+        kind = (
+            self.sb_fa_parse_kind.get()
+            if self.sb_fa_parse_kind is not None
+            else "轮询发送"
+        )
+        if kind == "轮询接收":
+            frame = build_fourth_axis_example_recv()
+            label = "接收"
+        else:
+            frame = build_fourth_axis_example_send()
+            label = "发送"
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_fa_segment_text is not None:
+            self.sb_fa_segment_text.delete(1.0, tk.END)
+            self.sb_fa_segment_text.insert(tk.END, hex_s + "\n")
+        self.log(f"已填入第四轴示例（{label}）: {hex_s}")
+
+    def _fourth_axis_send_raw(self):
+        raw_data = (
+            (self.sb_fa_raw_var.get() if self.sb_fa_raw_var is not None else "") or ""
+        ).strip()
+        if raw_data:
+            self.log(f"发送原始十六进制(第四轴页): {raw_data}")
+            self.send_command(raw_data)
+        else:
+            self.log("请输入要发送的十六进制数据")
+
+    def _ev_spin_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        from_: int,
+        to: int,
+        default: int,
+        label_w: int = 14,
+        spin_w: int = 6,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        sp = tk.Spinbox(
+            f,
+            from_=from_,
+            to=to,
+            width=spin_w,
+            justify=tk.RIGHT,
+        )
+        sp.delete(0, tk.END)
+        sp.insert(0, str(default))
+        sp.pack(side=tk.LEFT, padx=(4, 0))
+        self._ev_spinboxes[key] = sp
+        return sp
+
+    def _ev_combo_col(
+        self,
+        parent: ttk.Frame,
+        key: str,
+        label: str,
+        pairs: list[tuple[str, int]],
+        default_val: int,
+        label_w: int = 14,
+        combo_w: int = 18,
+    ):
+        f = ttk.Frame(parent)
+        f.pack(fill=tk.X, pady=1)
+        ttk.Label(f, text=label, width=label_w, anchor=tk.W).pack(side=tk.LEFT)
+        labels = [f"{v} {t}" for t, v in pairs]
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = ttk.Combobox(
+            f, values=labels, state="readonly", width=combo_w
+        )
+        cb.set(val_to_label.get(default_val, labels[0]))
+        cb.pack(side=tk.LEFT, padx=(4, 0), fill=tk.X, expand=True)
+        self._ev_combos[key] = cb
+        return cb
+
+    def _build_electric_vise_poll_fields(self, parent: ttk.Frame):
+        """协议表 byte5～byte10：状态、步数、速度、编码器。"""
+        self._ev_motion_pairs = [
+            ("不运动", 0),
+            ("松开到堵转", 1),
+            ("紧锁到堵转", 2),
+            ("松到指定步数", 3),
+            ("紧到指定步数", 4),
+        ]
+        outer = ttk.Frame(parent)
+        outer.pack(fill=tk.X, pady=(0, 4))
+        g = ttk.LabelFrame(outer, text="轮询发送（byte5～byte10）")
+        g.pack(fill=tk.X, pady=2)
+        inner = ttk.Frame(g)
+        inner.pack(fill=tk.BOTH, padx=6, pady=4)
+        self._ev_combo_col(
+            inner, "ev_motion", "步进运动状态", self._ev_motion_pairs, 0, label_w=14
+        )
+        self._ev_spin_col(inner, "ev_steps", "步进运动步数(uint16)", 0, 65535, 0)
+        self._ev_spin_col(inner, "ev_speed", "步进速度(uint16)", 0, 65535, 0)
+        self._ev_spin_col(inner, "ev_enc", "编码器变化值", 0, 255, 0)
+
+    def _ev_get_combo_int(self, key: str) -> int:
+        cb = self._ev_combos[key]
+        s = cb.get().strip()
+        return int(s.split()[0])
+
+    def _ev_get_spin_int(self, key: str) -> int:
+        return int(str(self._ev_spinboxes[key].get()).strip())
+
+    def _ev_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = self._ev_combos[key]
+        if value in val_to_label:
+            cb.set(val_to_label[value])
+        else:
+            t0, v0 = pairs[0]
+            cb.set(f"{v0} {t0}")
+
+    def _ev_set_spin(self, key: str, value: int) -> None:
+        sp = self._ev_spinboxes[key]
+        sp.delete(0, tk.END)
+        sp.insert(0, str(value))
+
+    def _electric_vise_frame_from_ui(self) -> bytes:
+        return build_electric_vise_send_frame(
+            self._ev_get_combo_int("ev_motion"),
+            self._ev_get_spin_int("ev_steps"),
+            self._ev_get_spin_int("ev_speed"),
+            self._ev_get_spin_int("ev_enc"),
+        )
+
+    def _electric_vise_generate_and_send(self):
+        try:
+            frame = self._electric_vise_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"电动虎钳组帧失败: {e}", level="ERROR")
+            return
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_ev_segment_text is not None:
+            self.sb_ev_segment_text.delete(1.0, tk.END)
+            self.sb_ev_segment_text.insert(tk.END, hex_s + "\n")
+        self.send_command(hex_s)
+        self.log(f"已生成并发送电动虎钳帧: {hex_s}")
+
+    def _electric_vise_crc_check_built(self):
+        try:
+            frame = self._electric_vise_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"电动虎钳组帧失败: {e}", level="ERROR")
+            return
+        ok, msg = verify_electric_vise_frame(frame)
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        line = (
+            f"电动虎钳（界面参数）CRC：通过。\n{hex_s}"
+            if ok
+            else f"电动虎钳 CRC：{msg}\n{hex_s}"
+        )
+        self.log("电动虎钳界面参数 CRC 校验完成")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _electric_vise_load_params_from_hex(self):
+        """从「帧数据」读 14B 轮询发送帧并回填（按轮询发送段布局）。"""
+        if self.sb_ev_segment_text is None:
+            self.log("帧数据文本框未初始化", level="ERROR")
+            return
+        t = self.sb_ev_segment_text.get(1.0, tk.END).strip()
+        if not t:
+            self.log("请先在「帧数据」中粘贴十六进制", level="ERROR")
+            return
+        try:
+            raw = parse_hex_bytes(t)
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != ELECTRIC_VISE_FRAME_SIZE:
+            self.log(
+                f"须为 {ELECTRIC_VISE_FRAME_SIZE} 字节，当前 {len(raw)}",
+                level="ERROR",
+            )
+            return
+        ok, msg = verify_electric_vise_frame(raw)
+        if not ok:
+            self.log(f"帧未通过校验，仍尝试回填: {msg}", level="ERROR")
+        s = raw[2 : 2 + ELECTRIC_VISE_SEGMENT_LEN]
+        self._ev_set_combo("ev_motion", min(4, max(0, s[3])), self._ev_motion_pairs)
+        steps = (s[4] << 8) | s[5]
+        spd = (s[6] << 8) | s[7]
+        self._ev_set_spin("ev_steps", min(65535, max(0, steps)))
+        self._ev_set_spin("ev_speed", min(65535, max(0, spd)))
+        self._ev_set_spin("ev_enc", min(255, max(0, s[8])))
+        self.log("已从下方帧数据读回电动虎钳轮询发送参数")
+
+    def _read_electric_vise_hex(self) -> bytes:
+        """优先从「帧数据」文本框读十六进制，失败或为空则读「备用发送」。"""
+        if self.sb_ev_segment_text is not None:
+            t = self.sb_ev_segment_text.get(1.0, tk.END).strip()
+            if t:
+                return parse_hex_bytes(t)
+        if self.sb_ev_raw_var is not None:
+            t = (self.sb_ev_raw_var.get() or "").strip()
+            if t:
+                return parse_hex_bytes(t)
+        raise ValueError("请输入十六进制数据")
+
+    def _electric_vise_verify_checksum(self):
+        try:
+            raw = self._read_electric_vise_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != ELECTRIC_VISE_FRAME_SIZE:
+            self.log(
+                f"电动虎钳帧：长度须为 {ELECTRIC_VISE_FRAME_SIZE} 字节。",
+                level="ERROR",
+            )
+            return
+        ok, msg = verify_electric_vise_frame(raw)
+        line = "电动虎钳帧：CRC 通过。" if ok else f"电动虎钳帧：{msg}"
+        self.log(line)
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _electric_vise_parse_to_result(self):
+        try:
+            raw = self._read_electric_vise_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != ELECTRIC_VISE_FRAME_SIZE:
+            self.log(
+                f"电动虎钳：解析需要 {ELECTRIC_VISE_FRAME_SIZE} 字节帧。",
+                level="ERROR",
+            )
+            return
+        kind = (
+            self.sb_ev_parse_kind.get()
+            if self.sb_ev_parse_kind is not None
+            else "轮询发送"
+        )
+        if kind == "轮询接收":
+            text = describe_electric_vise_recv(raw)
+            self.log("已解析电动虎钳·轮询接收")
+        else:
+            text = describe_electric_vise_send(raw)
+            self.log("已解析电动虎钳·轮询发送")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, text + "\n\n")
+            self.result_text.see(tk.END)
+
+    def _electric_vise_fill_example(self):
+        kind = (
+            self.sb_ev_parse_kind.get()
+            if self.sb_ev_parse_kind is not None
+            else "轮询发送"
+        )
+        if kind == "轮询接收":
+            frame = build_electric_vise_example_recv()
+            label = "接收"
+        else:
+            frame = build_electric_vise_example_send()
+            label = "发送"
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_ev_segment_text is not None:
+            self.sb_ev_segment_text.delete(1.0, tk.END)
+            self.sb_ev_segment_text.insert(tk.END, hex_s + "\n")
+        self.log(f"已填入电动虎钳示例（{label}）: {hex_s}")
+
+    def _electric_vise_send_raw(self):
+        raw_data = (
+            (self.sb_ev_raw_var.get() if self.sb_ev_raw_var is not None else "") or ""
+        ).strip()
+        if raw_data:
+            self.log(f"发送原始十六进制(电动虎钳页): {raw_data}")
             self.send_command(raw_data)
         else:
             self.log("请输入要发送的十六进制数据")

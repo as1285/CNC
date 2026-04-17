@@ -1,8 +1,7 @@
 import tkinter as tk
 from tkinter import ttk
-import tkinter.scrolledtext as scrolledtext
 
-from ui.ui_style import FONT_MONO, PAD_PAGE
+from ui.ui_style import FONT_MONO, PAD_PAGE, text_frame_vertical_scrollbar
 
 class PeripheralTestModule:
     def __init__(self, parent, notebook, send_command, log):
@@ -34,8 +33,10 @@ class PeripheralTestModule:
         right_frame = ttk.LabelFrame(content_frame, text="测试结果", width=400)
         right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5)
         
-        self.result_text = scrolledtext.ScrolledText(right_frame, height=30, font=FONT_MONO)
-        self.result_text.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        rt_outer, self.result_text = text_frame_vertical_scrollbar(
+            right_frame, height=30, font=FONT_MONO
+        )
+        rt_outer.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 刀库测试
         self.create_tool_changer_tab()

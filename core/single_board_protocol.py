@@ -18,6 +18,10 @@
 **主轴末端·轮询数据发送**（整帧 21B）：``FE FE`` | 指令长度 ``0x10``（指令段 16B；若文档写作 ``0x12`` 请以设备为准）| 设备 ``0x03`` | CMD ``0x01`` | 探针/拉刀状态、灯光与测距、步进参数… | **MODBUS CRC16** | 帧尾 ``0xFA``；见 ``verify_spindle_end_frame`` / ``describe_spindle_end_feedback``。
 
 **副控制器板**（整帧 21B，与上者同帧型/CRC）：**轮询数据发送** 字段同主轴末端轮询；**反馈回传** 见 ``describe_sub_controller_feedback``；校验 ``verify_sub_controller_frame``。
+
+**第四轴**：**轮询发送** 整帧 9B（Len ``0x06``，CRC 段 4B）；协议表 **byte5 步进使能控制**（0:失能，1:使能）。**轮询接收** 整帧 14B（Len ``0x09``，指令段 9B）；设备 ``0x04``、CMD ``0x01``；见 ``build_fourth_axis_send_frame`` / ``describe_fourth_axis_recv``。
+
+**电动虎钳**：**轮询发送 / 轮询接收** 整帧均为 14B（指令段 9B，Len ``0x09``；协议表发送 Len 常写作 ``0x0A`` 时以 14B 整帧为准）；设备 ``0x05``、CMD ``0x01``；见 ``describe_electric_vise_send`` / ``describe_electric_vise_recv``。
 """
 
 from __future__ import annotations
@@ -804,12 +808,127 @@ def describe_spindle_end_feedback(raw: bytes) -> str:
     return "\n".join(lines)
 
 
+# 副控制器·轮询发送 数据区（协议表）：灯与亮度 5B + 电磁阀位 2B(大端) + 螺杆×3 + 转速×3 = 13B
+SUB_CTRL_LAMP_SUM = 160
+SUB_CTRL_SOLENOID_BIT_NAMES = (
+    "主轴喷气电磁阀",
+    "右水箱电磁阀",
+    "左水箱电磁阀",
+    "空气净化风扇",
+    "真空吸盘电磁阀",
+    "喷雾电磁阀",
+    "照明灯",
+    "摄像头吹渣电磁阀",
+    "右中吹渣电磁阀",
+    "左中吹渣电磁阀",
+    "右后吹渣电磁阀",
+    "左后吹渣电磁阀",
+)
+
+
+def build_sub_controller_poll_send_segment(
+    lamp1_count: int,
+    lamp1_color: int,
+    lamp2_count: int,
+    lamp2_color: int,
+    brightness: int,
+    solenoid_bits: int,
+    screw_front: int,
+    screw_left: int,
+    screw_right: int,
+    rpm_front: int,
+    rpm_left: int,
+    rpm_right: int,
+) -> bytes:
+    """
+    组副控制器轮询发送的 16 字节指令段（0x10 | 0x03 | 0x01 | 数据 13B）。
+    灯1+灯2 数量之和须为 160；颜色 0~4；电磁阀位为 12 路有效（低 12 bit，高 4 bit 预留）。
+    螺杆 0 停 / 1 正转 / 2 反转；转速 0~100。
+    """
+    if (lamp1_count & 0xFF) + (lamp2_count & 0xFF) != SUB_CTRL_LAMP_SUM:
+        raise ValueError(f"灯1+灯2 数量须为 {SUB_CTRL_LAMP_SUM}，当前为 {(lamp1_count & 0xFF) + (lamp2_count & 0xFF)}")
+    solenoid_bits &= 0xFFFF
+    body = bytes(
+        [
+            lamp1_count & 0xFF,
+            lamp1_color & 0xFF,
+            lamp2_count & 0xFF,
+            lamp2_color & 0xFF,
+            brightness & 0xFF,
+            (solenoid_bits >> 8) & 0xFF,
+            solenoid_bits & 0xFF,
+            screw_front & 0xFF,
+            screw_left & 0xFF,
+            screw_right & 0xFF,
+            rpm_front & 0xFF,
+            rpm_left & 0xFF,
+            rpm_right & 0xFF,
+        ]
+    )
+    if len(body) != 13:
+        raise ValueError("副控制器数据区须 13 字节")
+    return (
+        bytes([SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_DEVICE_ID, SPINDLE_END_FE_CMD])
+        + body
+    )
+
+
+def _fmt_lamp_color(v: int) -> str:
+    m = {0: "不亮", 1: "绿色", 2: "红色", 3: "蓝色", 4: "白色"}
+    return m.get(v, f"值{v}")
+
+
+def _fmt_screw_mode(v: int) -> str:
+    m = {0: "停", 1: "正转", 2: "反转"}
+    return m.get(v, f"值{v}")
+
+
 def describe_sub_controller_poll_send(raw: bytes) -> str:
-    """副控制器板「轮询数据发送」— 与主轴末端轮询字段相同，仅标题与设备说明区分。"""
-    t = describe_spindle_end_feedback(raw)
-    t = t.replace("【主轴末端·轮询数据发送】", "【副控制器板·轮询数据发送】", 1)
-    t = t.replace("（主轴末端）", "（副控制器）", 1)
-    return t
+    """副控制器板「轮询数据发送」— 灯/电磁阀/螺杆协议布局。"""
+    if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
+        return (
+            f"【副控制器板·轮询发送】需要 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
+    ok, msg = verify_spindle_end_frame(raw)
+    s = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
+    l1c, l1col, l2c, l2col = s[3], s[4], s[5], s[6]
+    bright = s[7]
+    sol_w = (s[8] << 8) | s[9]
+    sf, sl, sr = s[10], s[11], s[12]
+    rf, rl, rr = s[13], s[14], s[15]
+    crc_recv = (raw[18] << 8) | raw[19]
+    crc_calc = crc16_modbus(s)
+
+    sol_lines = []
+    for i, name in enumerate(SUB_CTRL_SOLENOID_BIT_NAMES):
+        on = bool((sol_w >> i) & 1)
+        sol_lines.append(f"    bit{i} {name}: {'开' if on else '关'}")
+
+    lines = [
+        "【副控制器板·轮询数据发送】FE FE + MODBUS CRC + FA，整帧 21 字节",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{s[0]:02X}（指令段 {SPINDLE_END_FE_SEGMENT_LEN} 字节）",
+        f"  [3] 设备 ID: 0x{s[1]:02X}（副控制器）",
+        f"  [4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [5] 第一种灯数量: {l1c}（灯1+灯2={l1c + l2c}，须为 {SUB_CTRL_LAMP_SUM}）",
+        f"  [6] 第一种灯颜色: {l1col} — {_fmt_lamp_color(l1col)}",
+        f"  [7] 第二种灯数量: {l2c}",
+        f"  [8] 第二种灯颜色: {l2col} — {_fmt_lamp_color(l2col)}",
+        f"  [9] 亮度: {bright}（0~255）",
+        f"  [10-11] 电磁阀与风扇位(大端 uint16): 0x{sol_w:04X}",
+        *sol_lines,
+        f"  [12] 前螺杆控制: {sf} — {_fmt_screw_mode(sf)}",
+        f"  [13] 左螺杆控制: {sl} — {_fmt_screw_mode(sl)}",
+        f"  [14] 右螺杆控制: {sr} — {_fmt_screw_mode(sr)}",
+        f"  [15] 前螺杆转速: {rf}（0~100）",
+        f"  [16] 左螺杆转速: {rl}（0~100）",
+        f"  [17] 右螺杆转速: {rr}（0~100）",
+        f"  [18-19] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [20] 帧尾: 0x{raw[20]:02X}",
+    ]
+    return "\n".join(lines)
 
 
 _SUB_FB_SIGNAL_NAMES = (
@@ -883,5 +1002,386 @@ def verify_sub_controller_frame(raw: bytes) -> tuple[bool, str]:
 
 
 def build_sub_controller_example_frame() -> bytes:
-    """示例 21B 帧（设备 0x03，数据区全 0）；轮询/反馈占位结构均适用。"""
-    return build_spindle_end_example_feedback()
+    """示例轮询发送帧：灯1/灯2 各 80、颜色 0、亮度 0，其余全 0。"""
+    seg = build_sub_controller_poll_send_segment(80, 0, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    return build_frame(seg)
+
+
+# ---------------------------------------------------------------------------
+# 第四轴：轮询发送 9B；轮询接收 14B（指令段 9B，Len=0x09）
+# CRC：与其它 FE FE 帧相同，自指令长度字节起至数据末字节（参与段内全部字节）。
+# 发送：Len=0x06，段参与 CRC 的为 4 字节 [06,04,01,使能]（整帧 9B）。
+# 接收：Len=0x09，指令段 9 字节 + CRC + FA。
+# ---------------------------------------------------------------------------
+
+FOURTH_AXIS_DEVICE_ID = 0x04
+FOURTH_AXIS_CMD = 0x01
+FOURTH_AXIS_SEND_LEN_BYTE = 0x06
+FOURTH_AXIS_RECV_LEN_BYTE = 0x09
+FOURTH_AXIS_SEND_FRAME_SIZE = 9
+FOURTH_AXIS_RECV_SEGMENT_LEN = 9
+FOURTH_AXIS_RECV_FRAME_SIZE = 2 + FOURTH_AXIS_RECV_SEGMENT_LEN + 2 + 1  # 14
+
+
+def _fourth_axis_crc_segment_send() -> slice:
+    """发送帧参与 CRC 的连续区间（索引 2～5，共 4 字节）。"""
+    return slice(2, 6)
+
+
+def build_fourth_axis_send_frame(stepper_enable: int) -> bytes:
+    """组第四轴轮询发送帧（9 字节）。协议表 byte5：步进使能控制 — 0:失能，1:使能。"""
+    seg = bytes(
+        [
+            FOURTH_AXIS_SEND_LEN_BYTE,
+            FOURTH_AXIS_DEVICE_ID,
+            FOURTH_AXIS_CMD,
+            stepper_enable & 0x01,
+        ]
+    )
+    crc = crc16_modbus(seg)
+    return (
+        FRAME_HEADER
+        + seg
+        + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
+        + FRAME_TAIL
+    )
+
+
+def verify_fourth_axis_send_frame(raw: bytes) -> tuple[bool, str]:
+    """校验第四轴轮询发送帧。"""
+    if len(raw) != FOURTH_AXIS_SEND_FRAME_SIZE:
+        return (
+            False,
+            f"发送帧须为 {FOURTH_AXIS_SEND_FRAME_SIZE} 字节，当前 {len(raw)}",
+        )
+    if raw[0:2] != FRAME_HEADER:
+        return False, "帧头须为 FE FE"
+    if raw[8] != FRAME_TAIL[0]:
+        return False, "帧尾须为 FA"
+    seg = raw[_fourth_axis_crc_segment_send()]
+    if len(seg) != 4:
+        return False, "CRC 段异常"
+    if seg[0] != FOURTH_AXIS_SEND_LEN_BYTE:
+        return (
+            False,
+            f"指令长度须为 0x{FOURTH_AXIS_SEND_LEN_BYTE:02X}，收到 0x{seg[0]:02X}",
+        )
+    if seg[1] != FOURTH_AXIS_DEVICE_ID:
+        return (
+            False,
+            f"设备 ID 须为 0x{FOURTH_AXIS_DEVICE_ID:02X}，收到 0x{seg[1]:02X}",
+        )
+    if seg[2] != FOURTH_AXIS_CMD:
+        return False, f"CMD 须为 0x{FOURTH_AXIS_CMD:02X}，收到 0x{seg[2]:02X}"
+    crc_recv = (raw[6] << 8) | raw[7]
+    crc_calc = crc16_modbus(seg)
+    if crc_recv != crc_calc:
+        return (
+            False,
+            f"CRC 不符：计算 0x{crc_calc:04X}，收到 0x{crc_recv:04X}",
+        )
+    return True, ""
+
+
+def verify_fourth_axis_recv_frame(raw: bytes) -> tuple[bool, str]:
+    """校验第四轴轮询接收帧。"""
+    if len(raw) != FOURTH_AXIS_RECV_FRAME_SIZE:
+        return (
+            False,
+            f"接收帧须为 {FOURTH_AXIS_RECV_FRAME_SIZE} 字节，当前 {len(raw)}",
+        )
+    if raw[0:2] != FRAME_HEADER:
+        return False, "帧头须为 FE FE"
+    if raw[13] != FRAME_TAIL[0]:
+        return False, "帧尾须为 FA"
+    segment = raw[2 : 2 + FOURTH_AXIS_RECV_SEGMENT_LEN]
+    if len(segment) != FOURTH_AXIS_RECV_SEGMENT_LEN:
+        return False, "指令段长度异常"
+    if segment[0] != FOURTH_AXIS_RECV_LEN_BYTE:
+        return (
+            False,
+            f"指令长度须为 0x{FOURTH_AXIS_RECV_LEN_BYTE:02X}，收到 0x{segment[0]:02X}",
+        )
+    if segment[1] != FOURTH_AXIS_DEVICE_ID:
+        return (
+            False,
+            f"设备 ID 须为 0x{FOURTH_AXIS_DEVICE_ID:02X}，收到 0x{segment[1]:02X}",
+        )
+    if segment[2] != FOURTH_AXIS_CMD:
+        return False, f"CMD 须为 0x{FOURTH_AXIS_CMD:02X}，收到 0x{segment[2]:02X}"
+    crc_recv = (raw[11] << 8) | raw[12]
+    crc_calc = crc16_modbus(segment)
+    if crc_recv != crc_calc:
+        return (
+            False,
+            f"CRC 不符：计算 0x{crc_calc:04X}，收到 0x{crc_recv:04X}",
+        )
+    return True, ""
+
+
+def describe_fourth_axis_send(raw: bytes) -> str:
+    """第四轴轮询发送字段说明。"""
+    if len(raw) != FOURTH_AXIS_SEND_FRAME_SIZE:
+        return (
+            f"【第四轴·轮询发送】需要 {FOURTH_AXIS_SEND_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
+    ok, msg = verify_fourth_axis_send_frame(raw)
+    seg = raw[2:6]
+    en = seg[3]
+    crc_recv = (raw[6] << 8) | raw[7]
+    crc_calc = crc16_modbus(seg)
+    en_txt = "1:使能" if en == 1 else ("0:失能" if en == 0 else f"未定义值 {en}")
+    lines = [
+        "【第四轴·轮询数据发送】FE FE + MODBUS CRC + FA，整帧 9 字节",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{seg[0]:02X}",
+        f"  [3] 设备 ID: 0x{seg[1]:02X}（第四轴）",
+        f"  [4] 指令 CMD: 0x{seg[2]:02X}",
+        f"  [5] 协议表 byte5 步进使能控制: {en} — {en_txt}",
+        f"  [6-7] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [8] 帧尾: 0x{raw[8]:02X}",
+    ]
+    return "\n".join(lines)
+
+
+def describe_fourth_axis_recv(raw: bytes) -> str:
+    """第四轴轮询接收字段说明。"""
+    if len(raw) != FOURTH_AXIS_RECV_FRAME_SIZE:
+        return (
+            f"【第四轴·轮询接收】需要 {FOURTH_AXIS_RECV_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
+    ok, msg = verify_fourth_axis_recv_frame(raw)
+    s = raw[2 : 2 + FOURTH_AXIS_RECV_SEGMENT_LEN]
+    alarm = s[3]
+    v1, v2, v3 = s[4], s[5], s[6]
+    rsv = s[7:9]
+    crc_recv = (raw[11] << 8) | raw[12]
+    crc_calc = crc16_modbus(s)
+    alarm_txt = "报警" if alarm == 1 else ("正常" if alarm == 0 else f"值 {alarm}")
+    ver_txt = f"v{v1}.{v2}.{v3}"
+    lines = [
+        "【第四轴·轮询接收】FE FE + MODBUS CRC + FA，整帧 14 字节",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{s[0]:02X}（指令段 {FOURTH_AXIS_RECV_SEGMENT_LEN} 字节）",
+        f"  [3] 设备 ID: 0x{s[1]:02X}（第四轴）",
+        f"  [4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [5] 电机是否报警: {alarm} — {alarm_txt}",
+        f"  [6-8] 版本号(示例 v1.0.0 → 01 00 00): {v1} {v2} {v3} → {ver_txt}",
+        f"  [9-10] 预留: 0x{rsv[0]:02X} 0x{rsv[1]:02X}",
+        f"  [11-12] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [13] 帧尾: 0x{raw[13]:02X}",
+    ]
+    return "\n".join(lines)
+
+
+def build_fourth_axis_example_send() -> bytes:
+    """示例发送帧：步进失能。"""
+    return build_fourth_axis_send_frame(0)
+
+
+def build_fourth_axis_example_recv() -> bytes:
+    """示例接收帧：无报警，版本 v1.0.0，预留 0。"""
+    body = bytes([0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
+    segment = (
+        bytes([FOURTH_AXIS_RECV_LEN_BYTE, FOURTH_AXIS_DEVICE_ID, FOURTH_AXIS_CMD])
+        + body
+    )
+    if len(segment) != FOURTH_AXIS_RECV_SEGMENT_LEN:
+        raise ValueError("第四轴接收指令段长度")
+    crc = crc16_modbus(segment)
+    return (
+        FRAME_HEADER
+        + segment
+        + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
+        + FRAME_TAIL
+    )
+
+
+# ---------------------------------------------------------------------------
+# 电动虎钳：轮询发送 / 轮询接收 整帧均为 14B（指令段 9B，Len=0x09）
+# 协议表「发送」长度常写作 0x0A；按列计数 byte0～byte13 为 14 字节时，指令段为 9 字节，长度字节为 0x09。
+# 步数、速度：高字节在前（大端 uint16）；CRC 为指令段 MODBUS。
+# ---------------------------------------------------------------------------
+
+ELECTRIC_VISE_DEVICE_ID = 0x05
+ELECTRIC_VISE_CMD = 0x01
+ELECTRIC_VISE_LEN_BYTE = 0x09
+ELECTRIC_VISE_SEGMENT_LEN = 9
+ELECTRIC_VISE_FRAME_SIZE = 2 + ELECTRIC_VISE_SEGMENT_LEN + 2 + 1  # 14
+
+_VISE_MOTION_SEND_TXT = (
+    "0:不运动",
+    "1:松开到堵转",
+    "2:紧锁到堵转",
+    "3:松到指定步数",
+    "4:紧到指定步数",
+)
+
+
+def build_electric_vise_send_frame(
+    motion_state: int,
+    step_count: int,
+    speed: int,
+    encoder_delta: int,
+) -> bytes:
+    """组电动虎钳轮询发送帧（14 字节）。"""
+    segment = bytes(
+        [
+            ELECTRIC_VISE_LEN_BYTE,
+            ELECTRIC_VISE_DEVICE_ID,
+            ELECTRIC_VISE_CMD,
+            motion_state & 0xFF,
+            (step_count >> 8) & 0xFF,
+            step_count & 0xFF,
+            (speed >> 8) & 0xFF,
+            speed & 0xFF,
+            encoder_delta & 0xFF,
+        ]
+    )
+    if len(segment) != ELECTRIC_VISE_SEGMENT_LEN:
+        raise ValueError("电动虎钳指令段长度")
+    crc = crc16_modbus(segment)
+    return (
+        FRAME_HEADER
+        + segment
+        + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
+        + FRAME_TAIL
+    )
+
+
+def verify_electric_vise_frame(raw: bytes) -> tuple[bool, str]:
+    """校验电动虎钳 14 字节帧（发送与接收同总长、同 CRC 规则）。"""
+    if len(raw) != ELECTRIC_VISE_FRAME_SIZE:
+        return (
+            False,
+            f"帧须为 {ELECTRIC_VISE_FRAME_SIZE} 字节，当前 {len(raw)}",
+        )
+    if raw[0:2] != FRAME_HEADER:
+        return False, "帧头须为 FE FE"
+    if raw[13] != FRAME_TAIL[0]:
+        return False, "帧尾须为 FA"
+    segment = raw[2 : 2 + ELECTRIC_VISE_SEGMENT_LEN]
+    if len(segment) != ELECTRIC_VISE_SEGMENT_LEN:
+        return False, "指令段长度异常"
+    if segment[0] != ELECTRIC_VISE_LEN_BYTE:
+        return (
+            False,
+            f"指令长度须为 0x{ELECTRIC_VISE_LEN_BYTE:02X}，收到 0x{segment[0]:02X}",
+        )
+    if segment[1] != ELECTRIC_VISE_DEVICE_ID:
+        return (
+            False,
+            f"设备 ID 须为 0x{ELECTRIC_VISE_DEVICE_ID:02X}，收到 0x{segment[1]:02X}",
+        )
+    if segment[2] != ELECTRIC_VISE_CMD:
+        return False, f"CMD 须为 0x{ELECTRIC_VISE_CMD:02X}，收到 0x{segment[2]:02X}"
+    crc_recv = (raw[11] << 8) | raw[12]
+    crc_calc = crc16_modbus(segment)
+    if crc_recv != crc_calc:
+        return (
+            False,
+            f"CRC 不符：计算 0x{crc_calc:04X}，收到 0x{crc_recv:04X}",
+        )
+    return True, ""
+
+
+def describe_electric_vise_send(raw: bytes) -> str:
+    """电动虎钳轮询发送字段说明。"""
+    if len(raw) != ELECTRIC_VISE_FRAME_SIZE:
+        return (
+            f"【电动虎钳·轮询发送】需要 {ELECTRIC_VISE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
+    ok, msg = verify_electric_vise_frame(raw)
+    s = raw[2 : 2 + ELECTRIC_VISE_SEGMENT_LEN]
+    st = s[3]
+    steps = _spindle_fe_u16_be(s, 4)
+    spd = _spindle_fe_u16_be(s, 6)
+    enc = s[8]
+    crc_recv = (raw[11] << 8) | raw[12]
+    crc_calc = crc16_modbus(s)
+    st_txt = _fmt_spindle_motion(st, _VISE_MOTION_SEND_TXT)
+    lines = [
+        "【电动虎钳·轮询数据发送】FE FE + MODBUS CRC + FA，整帧 14 字节",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{s[0]:02X}（协议表发送常写 0x0A 时以 14B 整帧为准）",
+        f"  [3] 设备 ID: 0x{s[1]:02X}（电动虎钳）",
+        f"  [4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [5] 协议表 byte5 步进运动状态: {st} — {st_txt}",
+        f"  [6-7] 协议表 byte6～7 步进运动步数(高在前): {steps}",
+        f"  [8-9] 协议表 byte8～9 步进速度(高在前): {spd}",
+        f"  [10] 协议表 byte10 编码器变化值: {enc}",
+        f"  [11-12] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [13] 帧尾: 0x{raw[13]:02X}",
+    ]
+    return "\n".join(lines)
+
+
+def describe_electric_vise_recv(raw: bytes) -> str:
+    """电动虎钳轮询接收字段说明。"""
+    if len(raw) != ELECTRIC_VISE_FRAME_SIZE:
+        return (
+            f"【电动虎钳·轮询接收】需要 {ELECTRIC_VISE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+        )
+    ok, msg = verify_electric_vise_frame(raw)
+    s = raw[2 : 2 + ELECTRIC_VISE_SEGMENT_LEN]
+    moving = s[3]
+    vise = s[4]
+    alarm = s[5]
+    v1, v2, v3 = s[6], s[7], s[8]
+    crc_recv = (raw[11] << 8) | raw[12]
+    crc_calc = crc16_modbus(s)
+    mov_txt = "运动" if moving == 1 else ("没运动" if moving == 0 else f"值{moving}")
+    vise_txt = "夹紧" if vise == 1 else ("松开" if vise == 0 else f"值{vise}")
+    alarm_txt = "报警" if alarm == 1 else ("不报警" if alarm == 0 else f"值{alarm}")
+    ver_txt = f"v{v1}.{v2}.{v3}"
+    lines = [
+        "【电动虎钳·轮询接收】FE FE + MODBUS CRC + FA，整帧 14 字节",
+        f"  HEX: {' '.join(f'{x:02X}' for x in raw)}",
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [2] 指令长度: 0x{s[0]:02X}（指令段 {ELECTRIC_VISE_SEGMENT_LEN} 字节）",
+        f"  [3] 设备 ID: 0x{s[1]:02X}（电动虎钳）",
+        f"  [4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [5] 电机是否在运动: {moving} — {mov_txt}",
+        f"  [6] 虎钳状态: {vise} — {vise_txt}",
+        f"  [7] 电机是否报警: {alarm} — {alarm_txt}",
+        f"  [8-10] 版本号(示例 v1.0.0 → 01 00 00): {v1} {v2} {v3} → {ver_txt}",
+        f"  [11-12] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [13] 帧尾: 0x{raw[13]:02X}",
+    ]
+    return "\n".join(lines)
+
+
+def build_electric_vise_example_send() -> bytes:
+    """示例发送帧：不运动，步数/速度/编码器变化为 0。"""
+    return build_electric_vise_send_frame(0, 0, 0, 0)
+
+
+def build_electric_vise_example_recv() -> bytes:
+    """示例接收帧：未运动、松开、无报警，版本 v1.0.0。"""
+    segment = bytes(
+        [
+            ELECTRIC_VISE_LEN_BYTE,
+            ELECTRIC_VISE_DEVICE_ID,
+            ELECTRIC_VISE_CMD,
+            0x00,
+            0x00,
+            0x00,
+            0x01,
+            0x00,
+            0x00,
+        ]
+    )
+    crc = crc16_modbus(segment)
+    return (
+        FRAME_HEADER
+        + segment
+        + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
+        + FRAME_TAIL
+    )
