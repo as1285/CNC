@@ -447,7 +447,8 @@ class MainWindow:
         ttk.Button(send_crc_inner, text="发送指令", command=self.send_main_control_input_command).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(send_crc_inner, text="CRC校验", command=self.check_input_crc).pack(side=tk.LEFT)
 
-        self.main_control_send_raw_var = tk.BooleanVar(value=False)
+        # 默认原样发送：不重算/修正 CRC；需要协议自动修正时手动取消勾选
+        self.main_control_send_raw_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             config_frame,
             text="原样发送（不自动改序号/CRC，发送后不自增序号）",

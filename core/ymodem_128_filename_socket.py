@@ -261,9 +261,9 @@ class ModemSocket128FilenameHeader(ModemSocket):
                                             task_index, task.name, task.total, task.sent
                                         )
 
-                                    c = self._read_and_wait([CRC])
-                                    if c:
-                                        self.logger.debug("[Sender]: <- c")
+                                    # c = self._read_and_wait([CRC])
+                                    # if c:
+                                    #     self.logger.debug("[Sender]: <- c")
                                     break
                                 else:
                                     self.logger.warning(
