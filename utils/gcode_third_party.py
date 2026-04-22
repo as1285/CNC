@@ -3,11 +3,12 @@ G-code 第三方库封装：
 
 - **校验**：`pygcode.Line` 按行解析，语法错误收集为列表。
 - **检测/分析**：统计行数、可解析行、指令类型分布、粗略行程范围（从解析成功的 G1/G0 中取 XYZ）。
-- **生成**：`gscrib.GCodeBuilder` + NumPy 随机参数；若未安装 gscrib 则回退到 `random_gcode_gen`。
+- **生成**：`gscrib.GCodeBuilder` + NumPy 随机参数；若未安装 gscrib 则回退到 `random_gcode_gen`；输出行首直线 `G1` 会统一替换为 `G91` 以与简单生成约定一致。
 """
 from __future__ import annotations
 
 import io
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -315,6 +316,11 @@ def _normalize_newlines(s: str) -> str:
     return s.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _simple_linear_g1_to_g91(s: str) -> str:
+    """简单 G 代码生成：将行首直线运动字 G1 替换为 G91（与 random_gcode_gen 一致）。"""
+    return re.sub(r"^G1(\s)", r"G91\1", _normalize_newlines(s), flags=re.MULTILINE)
+
+
 def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
     from utils.random_gcode_gen import XY_HI, XY_LO, Z_CLEARANCE, Z_MAX, Z_MIN
 
@@ -363,7 +369,7 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
     lines.extend(footer)
     if len(lines) > total_lines:
         lines = lines[:total_lines]
-    return "\n".join(lines) + "\n"
+    return _simple_linear_g1_to_g91("\n".join(lines) + "\n")
 
 
 def generate_gcode_program(total_lines: int, seed: int | None = None) -> str:

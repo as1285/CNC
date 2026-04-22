@@ -34,6 +34,26 @@ FONT_MONO_HEADING = ("Consolas", 9, "bold")
 FONT_OTA = (UI_FAMILY, 8)
 FONT_OTA_HEADING = (UI_FAMILY, 8, "bold")
 
+# 稳定性测试页：与 OTA 类似，压缩纵向占用，避免底部按钮被挤出可视区域
+FONT_STABILITY = (UI_FAMILY, 8)
+FONT_STABILITY_HEADING = (UI_FAMILY, 8, "bold")
+
+
+def configure_stability_tab_styles(style: ttk.Style, *, accent: str = "#0066cc") -> None:
+    """稳定性测试专用 ttk 样式（在主窗口 configure_global_style 之后调用）。"""
+    style.configure("Stability.TLabel", font=FONT_STABILITY)
+    style.configure("Stability.TButton", font=FONT_STABILITY, padding=(5, 2))
+    style.configure("Stability.TLabelframe", font=FONT_STABILITY)
+    style.configure("Stability.TLabelframe.Label", font=FONT_STABILITY_HEADING)
+    style.configure("Stability.TEntry", font=FONT_MONO_SMALL)
+    style.configure(
+        "Stability.Accent.TButton",
+        background=accent,
+        foreground="white",
+        font=FONT_STABILITY,
+        padding=(7, 3),
+    )
+
 
 def configure_ota_tab_styles(style: ttk.Style) -> None:
     """OTA 升级标签页专用 ttk 样式（在主窗口 configure_global_style 之后调用）。"""

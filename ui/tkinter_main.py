@@ -8,8 +8,8 @@ import csv
 import re
 from utils.crc_utils import calculate_crc
 from utils.grbl_errors import (
-    GRBL_ERROR_CODE_EXPLANATIONS,
     enrich_grbl_error_lines,
+    get_grbl_error_explanation,
     response_hex_contains_grbl_error,
 )
 
@@ -31,6 +31,7 @@ from ui.ui_style import (
     PAD_SECTION,
     configure_global_style,
     configure_main_window_layout,
+    configure_stability_tab_styles,
     text_frame_vertical_scrollbar,
 )
 
@@ -146,7 +147,6 @@ QUICK_DEBUG_CONTROLS_COL1 = [
 
 QUICK_DEBUG_CONTROLS_COL2 = [
     ("RFID电磁铁", [("开", "M125"), ("关", "M126")]),
-    ("RFID读写器", [("上翻", "M113"), ("下翻", "M114")]),
     ("刀库门", [("开", "M117"), ("关", "M118")]),
     ("读取刀库全部信息", [("移动读取", "M127")]),
     ("探针", [("下移", "M122"), ("上移", "M121")]),
@@ -160,8 +160,8 @@ QUICK_DEBUG_CONTROLS_COL2 = [
 def _build_quick_debug_selftest_steps():
     """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。
 
-    执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上翻、上移、移动读取 等），
-    再执行全部「关」侧（含 下翻、下移）。"""
+    执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上移、移动读取 等），
+    再执行全部「关」侧（含 下移）。"""
     raw = []
     for label, buttons in QUICK_DEBUG_CONTROLS_COL1:
         for btn_text, cmd in buttons:
@@ -175,14 +175,14 @@ def _build_quick_debug_selftest_steps():
     def _is_open_phase(btn: str) -> bool:
         if btn == "开" or btn.startswith("开"):
             return True
-        if btn in ("上翻", "上移", "移动读取"):
+        if btn in ("上移", "移动读取"):
             return True
         return False
 
     def _is_close_phase(btn: str) -> bool:
         if btn == "关":
             return True
-        if btn in ("下翻", "下移"):
+        if btn == "下移":
             return True
         return False
 
@@ -550,8 +550,6 @@ class MainWindow:
             ("（案例，210对应获取刀库信息的数值）$210=新坐标", "更新刀具坐标", ""),
             ("G38.2 G91 Z-50 F100", "探针使用", "[探针:x值,y值,z值,A值:是否探测成功,对刀高度]"),
             ("$200=1", "更改刀号", ""),
-            ("G10 L20 P1 A0", "A0清零", ""),
-            ("$HA", "A轴回零", ""),
             ("M102(0xA2)", "空气净化风扇开启", ""),
             ("M103(0xA3)", "空气净化风扇关闭", ""),
             ("M138(0xA4)", "照明灯开启", ""),
@@ -565,11 +563,12 @@ class MainWindow:
             ("$BE", "gcode结束", ""),
             ("$LE", "激光扫描结束", ""),
             ("$A", "读取全部刀信息", "格式：{toolData:[[刀类型,角度,直径,螺距,刀刃数，刃长，刀柄直径，刀具总长，刀具使用时间(单位min)]，[刀类型,角度,直径,螺距,刀刃数，刃长，刀柄直径，刀具总长，刀具使用时间(单位min)]，......]}"),
-            ("M127", "移动读取", "{tool1:[刀类型,角度,直径,螺距,刀刃数，刃长，刀柄直径，刀具总长，刀具使用时间(单位min)]}"),
             ("$V", "获取版本号", "[version:1.0.1]"),
             ("M108(0xA8)", "主轴左风扇开启", ""),
             ("M109(0xAA)", "主轴右风扇开启", ""),
             ("M110(0xA9)", "主轴风扇关闭", ""),
+            ("M200–M215", "进给倍率0%–150%步进10%", "协议载荷字节约0xC0–0xCF"),
+            ("M225–M232", "主轴转速倍率50%–120%步进10%", "协议载荷字节约0xD0–0xD7"),
             ("M104(0xB0)", "前吹渣开", ""),
             ("M105(0xB1)", "中吹渣开", ""),
             ("M106(0xB2)", "后吹渣开", ""),
@@ -580,14 +579,11 @@ class MainWindow:
             ("0xB5", "描边激光关", ""),
             ("0xB6", "开始手轮", ""),
             ("0xB7", "关闭手轮", ""),
-            ("M119", "RFID摆臂内摆", ""),
-            ("M120", "RFID摆臂外摆", ""),
             ("M121", "探针上移", ""),
             ("M122", "探针下移", ""),
             ("$#", "获取工件坐标系和刀具偏移参数、探针参数", ""),
             ("$W", "重置对刀零点", ""),
             ("$RST=*", "系统参数重置", ""),
-            ("$SA", "读RFID功率", ""),
             ("M123", "重置刀库舵机零位", ""),
             ("$$", "机器参数", ""),
         ]
@@ -2502,6 +2498,7 @@ class MainWindow:
                             response,
                             "导入用例响应",
                             result_widget=self.test_case_result_text,
+                            prepend_frame_data=bytes(frame_data),
                         )
                         
                         # 从响应中提取序列号并更新
@@ -2552,10 +2549,61 @@ class MainWindow:
         except tk.TclError:
             pass
 
+    def _sent_sequence_for_response(self, p_frames: list | None, response_message_id: int):
+        """根据响应消息类型，在已发送帧中查找与本次响应配对的序号（队列 0x02/0x03→已发 0x01，实时 0x05→已发 0x04）。"""
+        if not p_frames:
+            return None
+        if response_message_id in (0x02, 0x03):
+            want = 0x01
+        elif response_message_id == 0x05:
+            want = 0x04
+        else:
+            return None
+        for pf in reversed(p_frames):
+            if pf.get("message_id") == want:
+                return pf.get("sequence")
+        return None
+
+    def _compose_sequence_error_notice(self, r_frames: list, p_frames: list | None) -> str | None:
+        """接收帧含「消息序号错误」(载荷首字节 0x03) 时，生成测试结果说明：本次发送序号与设备期望序号。"""
+        if not r_frames:
+            return None
+        blocks: list[str] = []
+        pf = p_frames or []
+        for fi in r_frames:
+            mid = fi.get("message_id")
+            plen = fi.get("payload_length", 0)
+            payload = fi.get("payload") or b""
+            if plen <= 0 or len(payload) < 1 or payload[0] != 0x03:
+                continue
+            if mid not in (0x02, 0x03, 0x05):
+                continue
+            correct = fi.get("sequence", 0) & 0xFF
+            wrong = self._sent_sequence_for_response(pf, mid)
+            if wrong is not None:
+                wrong &= 0xFF
+                self.log(
+                    f"协议解析: 消息序号错误 — 本次发送序号 0x{wrong:02X}，设备期望序号 0x{correct:02X}"
+                )
+                blocks.append(
+                    f"\n【序列号】消息序号错误：本次发送序号 0x{wrong:02X}，设备期望序号 0x{correct:02X}。"
+                    f"已将对应「队列消息序号」或「实时消息序号」同步为设备期望值。"
+                    f"若下一条仍失败，请确认固件期望的是「下一包序号」还是「本包重试同一序号」。\n"
+                )
+            else:
+                self.log(
+                    f"协议解析: 消息序号错误 — 设备期望序号 0x{correct:02X}（解析结果中无已发送帧对照）"
+                )
+                blocks.append(
+                    f"\n【序列号】消息序号错误：设备期望序号 0x{correct:02X}。"
+                    f"（当前解析批次未包含「已发送指令」，无法对照本次发送序号；若界面有单独展示已发帧，请与之核对。）"
+                    f"若下一条仍失败，请确认固件期望的是「下一包序号」还是「本包重试同一序号」。\n"
+                )
+        return "".join(blocks) if blocks else None
+
     def _scan_fe_fe_buffer(self, data: bytes):
-        """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, sequence_error_notice, frame_count)。"""
+        """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, frame_count)。"""
         frames_info = []
-        sequence_error_notice = None
         index = 0
         frame_count = 0
         while index < len(data):
@@ -2698,22 +2746,23 @@ class MainWindow:
                     if error_code and "一切正常" not in error_code:
                         self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
                     
-                    # 处理序列号错误：当收到消息序号错误（0x03）时，使用响应中的序列号作为正确的序列号
-                    if message_id == 0x03 and payload_length > 0:
-                        error_code_value = payload[0]
-                        if error_code_value == 0x03:  # 消息序号错误
-                            # 响应中的序列号字段包含正确的序列号
-                            correct_sequence = sequence
-                            self.log(f"协议解析: 检测到序列号错误，响应中包含的正确序列号: 0x{correct_sequence:02X}")
-                            # 在主线程中更新序列号输入框（使用十六进制格式）
-                            def update_sequence():
-                                self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                            self.root.after(0, update_sequence)
-                            sequence_error_notice = (
-                                f"\n【序列号】设备返回队列失败(载荷首字节=消息序号错误)。"
-                                f"已将主控序号输入框同步为响应帧内序号: 0x{correct_sequence:02X}。"
-                                f"若下一条仍失败，请确认固件期望的是「下一包序号」还是「本包重试同一序号」。\n"
-                            )
+                    # 消息序号错误（载荷首字节 0x03）：响应帧序号字节为设备期望序号；同步对应输入框（队列 0x02/0x03，实时 0x05）
+                    if (
+                        payload_length > 0
+                        and payload[0] == 0x03
+                        and message_id in (0x02, 0x03, 0x05)
+                    ):
+                        correct_sequence = sequence & 0xFF
+
+                        def update_sequence(seq=correct_sequence, mid=message_id):
+                            if mid == 0x05:
+                                self.real_time_sequence_var.set(f"{seq:X}")
+                                self.serial_comm.realtime_sequence = seq
+                            else:
+                                self.main_control_sequence_var.set(f"{seq:X}")
+                                self.serial_comm.queue_sequence = seq
+
+                        self.root.after(0, update_sequence)
                     
                     # 移动到下一个帧
                     index += expected_length
@@ -2722,11 +2771,52 @@ class MainWindow:
                     index += 2  # 跳过当前FE FE
             else:
                 index += 1  # 移动到下一个字节
-        return frames_info, sequence_error_notice, frame_count
+        return frames_info, frame_count
 
-    def _append_frame_infos_to_ui(self, ui_updates, frames_info, sequence_error_notice, section_title):
-        """将解析后的帧列表格式化为「测试结果」文本并追加到 ui_updates。"""
+    def _build_payload_summary_ui_block(self, *sections: tuple[str, list]) -> str | None:
+        """从多段帧列表抽取可展示载荷，生成顶部「载荷汇总」文本；无载荷时返回 None。
+
+        sections: (区域标签, frames_info)，如 (\"已发送\", p_frames), (\"接收\", r_frames)。
+        """
+        lines: list[str] = []
+        for label, frames_info in sections:
+            if not frames_info:
+                continue
+            for i, frame_info in enumerate(frames_info):
+                if frame_info.get("payload_length", 0) <= 0:
+                    continue
+                payload_info = frame_info.get("payload_info") or {}
+                typ = payload_info.get("type")
+                if typ == "text":
+                    raw = payload_info.get("content", "")
+                    pl_disp = enrich_grbl_error_lines(raw).rstrip("\n")
+                    lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                elif typ == "hex":
+                    lines.append(
+                        f"【{label}·帧{i + 1}】 [十六进制] {payload_info.get('content', '')}"
+                    )
+        if not lines:
+            return None
+        return "=== 载荷汇总 ===\n" + "\n".join(lines) + "\n\n"
+
+    def _append_frame_infos_to_ui(
+        self,
+        ui_updates,
+        frames_info,
+        sequence_error_notice,
+        section_title,
+        *,
+        omit_payload_inline: bool = False,
+    ):
+        """将解析后的帧列表格式化为「测试结果」文本并追加到 ui_updates。
+
+        omit_payload_inline: 为 True 时表示已有顶部「载荷汇总」，不再输出本节逐帧明细
+        （含「帧 N …」「CRC验证」「载荷/错误码」等），仅在有需要时追加序列号异常说明。"""
         if not frames_info:
+            return
+        if omit_payload_inline:
+            if sequence_error_notice:
+                ui_updates.append(sequence_error_notice)
             return
         # 显示帧的详细信息
         ui_updates.append(section_title)
@@ -2737,11 +2827,16 @@ class MainWindow:
             # 显示载荷内容
             if frame_info['payload_length'] > 0:
                 payload_info = frame_info['payload_info']
-                if payload_info['type'] == 'text':
+                ptype = payload_info.get('type')
+                if ptype == 'text':
                     payload_str = payload_info['content']
                     pl_disp = enrich_grbl_error_lines(payload_str).rstrip('\n')
                     ui_updates.append(f"  载荷: {pl_disp}\n")
-                    # 显示报警解释、状态解释等...
+                else:
+                    ui_updates.append(f"  载荷: {payload_info['content']}\n")
+                # 文本载荷：报警 / Grbl error / 状态行（载荷正文在汇总时仍可在此显示解释）
+                if ptype == 'text' and payload_info.get('content'):
+                    payload_str = payload_info['content']
                     if payload_str.startswith('Alarm:'):
                         alarm_code_map = {
                             '0': '手动急停或硬急停松开后',
@@ -2774,7 +2869,7 @@ class MainWindow:
                         m_err = re.search(r"(?i)error:\s*(\d+)", payload_str)
                         if m_err:
                             error_num = m_err.group(1)
-                            error_explanation = GRBL_ERROR_CODE_EXPLANATIONS.get(error_num)
+                            error_explanation = get_grbl_error_explanation(error_num)
                             if error_explanation:
                                 ui_updates.append(f"  错误解释: {error_explanation}\n")
                                 self.log(f"协议解析: 帧 {i+1} - 错误解释: {error_explanation}")
@@ -2782,8 +2877,6 @@ class MainWindow:
                         # 解析状态信息
                         status_info = payload_str.strip('<>')
                         ui_updates.append(f"  状态信息: {status_info}\n")
-                else:
-                    ui_updates.append(f"  载荷: {payload_info['content']}\n")
             else:
                 ui_updates.append(f"  无载荷\n")
             
@@ -2841,26 +2934,50 @@ class MainWindow:
             raw_data_hex = " | ".join(parts) if parts else ""
             self.log(f"协议解析: 开始解析{frame_type}，原始数据: {raw_data_hex}")
 
+            p_frames: list = []
+            p_fc = 0
+            r_frames: list = []
+            r_fc = 0
+            if prep:
+                p_frames, p_fc = self._scan_fe_fe_buffer(prep)
+            if fd:
+                r_frames, r_fc = self._scan_fe_fe_buffer(fd)
+
+            r_seq = self._compose_sequence_error_notice(r_frames, p_frames)
+
+            payload_summary = self._build_payload_summary_ui_block(
+                ("已发送", p_frames),
+                ("接收", r_frames),
+            )
+            omit_inline = payload_summary is not None
+
             ui_updates = []
+            if payload_summary:
+                ui_updates.append(payload_summary)
+
             if outer_preamble:
                 ui_updates.append(outer_preamble)
 
-            total_fc = 0
+            total_fc = p_fc + r_fc
             if prep:
-                p_frames, p_seq, p_fc = self._scan_fe_fe_buffer(prep)
-                total_fc += p_fc
                 self._append_frame_infos_to_ui(
-                    ui_updates, p_frames, p_seq, "=== 已发送指令 ===\n"
+                    ui_updates,
+                    p_frames,
+                    None,
+                    "=== 已发送指令 ===\n",
+                    omit_payload_inline=omit_inline,
                 )
 
             if between_prepend_and_response:
                 ui_updates.append(between_prepend_and_response)
 
             if fd:
-                r_frames, r_seq, r_fc = self._scan_fe_fe_buffer(fd)
-                total_fc += r_fc
                 self._append_frame_infos_to_ui(
-                    ui_updates, r_frames, r_seq, "=== 所有帧 ===\n"
+                    ui_updates,
+                    r_frames,
+                    r_seq,
+                    "=== 所有帧 ===\n",
+                    omit_payload_inline=omit_inline,
                 )
 
             if tail_after_response:
@@ -3233,7 +3350,12 @@ class MainWindow:
         
         # 第二行
         ttk.Button(btn_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.feed_rate_var.get()}Y0Z0F{self.speed_var.get()}")).grid(row=1, column=0, padx=5, pady=5)
-        ttk.Button(btn_frame, text="||", command=lambda: self.send_command("!"), style="Accent.TButton").grid(row=1, column=1, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="||",
+            command=self.on_gcode_pause_during_machining,
+            style="Accent.TButton",
+        ).grid(row=1, column=1, padx=5, pady=5)
         ttk.Button(btn_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.feed_rate_var.get()}Y0Z0F{self.speed_var.get()}")).grid(row=1, column=2, padx=5, pady=5)
         
         # 第三行
@@ -3582,113 +3704,117 @@ class MainWindow:
 
     def create_stability_test_tab(self):
         """创建稳定性测试标签页"""
+        accent = self.theme_config.get("accent", "#0066cc")
+        configure_stability_tab_styles(self.style, accent=accent)
+
         stability_tab = ttk.Frame(self.notebook)
         self.notebook.add(stability_tab, text="稳定性测试")
         
         # 测试配置区域
-        config_frame = ttk.LabelFrame(stability_tab, text="测试配置")
-        config_frame.pack(padx=PAD_SECTION[0], pady=PAD_SECTION[1], fill=tk.X)
+        config_frame = ttk.LabelFrame(stability_tab, text="测试配置", style="Stability.TLabelframe")
         
         # 测试时间设置
         time_frame = ttk.Frame(config_frame)
-        time_frame.pack(padx=10, pady=5, fill=tk.X)
-        ttk.Label(time_frame, text="测试时间:").pack(side=tk.LEFT, padx=5, pady=5)
+        time_frame.pack(padx=8, pady=3, fill=tk.X)
+        ttk.Label(time_frame, text="测试时间:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_test_hours_var = tk.StringVar(value="0")
-        ttk.Entry(time_frame, textvariable=self.stability_test_hours_var, width=5).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(time_frame, text="小时").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Entry(time_frame, textvariable=self.stability_test_hours_var, width=5, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(time_frame, text="小时", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_test_minutes_var = tk.StringVar(value="1")
-        ttk.Entry(time_frame, textvariable=self.stability_test_minutes_var, width=5).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(time_frame, text="分钟").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Entry(time_frame, textvariable=self.stability_test_minutes_var, width=5, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(time_frame, text="分钟", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         
         # 测试次数设置
         count_frame = ttk.Frame(config_frame)
-        count_frame.pack(padx=10, pady=5, fill=tk.X)
-        ttk.Label(count_frame, text="测试次数:").pack(side=tk.LEFT, padx=5, pady=5)
+        count_frame.pack(padx=8, pady=3, fill=tk.X)
+        ttk.Label(count_frame, text="测试次数:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_test_max_count_var = tk.StringVar(value="0")
-        ttk.Entry(count_frame, textvariable=self.stability_test_max_count_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(count_frame, text="（0表示无限次）").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Entry(count_frame, textvariable=self.stability_test_max_count_var, width=10, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(count_frame, text="（0表示无限次）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         
         # 测试命令设置
         cmd_frame = ttk.Frame(config_frame)
-        cmd_frame.pack(padx=10, pady=5, fill=tk.X)
-        ttk.Label(cmd_frame, text="测试命令:").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(cmd_frame, text="（每行一个命令）").pack(side=tk.LEFT, padx=5, pady=5)
+        cmd_frame.pack(padx=8, pady=3, fill=tk.X)
+        ttk.Label(cmd_frame, text="测试命令:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(cmd_frame, text="（每行一个命令）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         _stc, self.stability_test_cmd_text = text_frame_vertical_scrollbar(
-            cmd_frame, height=3, width=30, wrap=tk.WORD, font=FONT_MONO
+            cmd_frame, height=2, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
-        _stc.pack(side=tk.LEFT, padx=5, pady=5)
+        _stc.pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_test_cmd_text.insert(tk.END, "$X")
         
         # 发送间隔设置
         interval_frame = ttk.Frame(config_frame)
-        interval_frame.pack(padx=10, pady=5, fill=tk.X)
-        ttk.Label(interval_frame, text="发送间隔（秒）:").pack(side=tk.LEFT, padx=5, pady=5)
+        interval_frame.pack(padx=8, pady=3, fill=tk.X)
+        ttk.Label(interval_frame, text="发送间隔（秒）:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_test_interval_var = tk.StringVar(value="1")
-        ttk.Entry(interval_frame, textvariable=self.stability_test_interval_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(interval_frame, text="秒").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Entry(interval_frame, textvariable=self.stability_test_interval_var, width=10, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(interval_frame, text="秒", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         
-        # 测试结果显示区域
-        result_frame = ttk.LabelFrame(stability_tab, text="测试结果")
-        result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        # 测试结果：固定行数高度，不占满剩余纵向空间，便于统计区与底部按钮上移
+        result_frame = ttk.LabelFrame(stability_tab, text="测试结果", style="Stability.TLabelframe")
         
-        # 测试结果文本框
         _str, self.stability_test_text = text_frame_vertical_scrollbar(
-            result_frame, height=10, wrap=tk.WORD, font=FONT_MONO
+            result_frame, height=4, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
-        _str.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        _str.pack(padx=6, pady=3, fill=tk.X, expand=False)
         
         # 统计数据显示区域
-        stats_frame = ttk.LabelFrame(stability_tab, text="统计数据")
-        stats_frame.pack(padx=10, pady=10, fill=tk.X)
+        stats_frame = ttk.LabelFrame(stability_tab, text="统计数据", style="Stability.TLabelframe")
         
         # 统计数据网格
         stats_grid = ttk.Frame(stats_frame)
-        stats_grid.pack(padx=10, pady=5, fill=tk.X)
+        stats_grid.pack(padx=6, pady=2, fill=tk.X)
         
+        sp = dict(padx=6, pady=2)
         # 测试次数
-        ttk.Label(stats_grid, text="测试次数:").grid(row=0, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="测试次数:", style="Stability.TLabel").grid(row=0, column=0, sticky=tk.W, **sp)
         self.stability_test_count_var = tk.StringVar(value="0")
-        ttk.Label(stats_grid, textvariable=self.stability_test_count_var).grid(row=0, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_count_var, style="Stability.TLabel").grid(row=0, column=1, sticky=tk.W, **sp)
         
         # 成功次数
-        ttk.Label(stats_grid, text="成功次数:").grid(row=0, column=2, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="成功次数:", style="Stability.TLabel").grid(row=0, column=2, sticky=tk.W, **sp)
         self.stability_test_success_var = tk.StringVar(value="0")
-        ttk.Label(stats_grid, textvariable=self.stability_test_success_var).grid(row=0, column=3, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_success_var, style="Stability.TLabel").grid(row=0, column=3, sticky=tk.W, **sp)
         
         # 成功率
-        ttk.Label(stats_grid, text="成功率:").grid(row=1, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="成功率:", style="Stability.TLabel").grid(row=1, column=0, sticky=tk.W, **sp)
         self.stability_test_success_rate_var = tk.StringVar(value="0%")
-        ttk.Label(stats_grid, textvariable=self.stability_test_success_rate_var).grid(row=1, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_success_rate_var, style="Stability.TLabel").grid(row=1, column=1, sticky=tk.W, **sp)
         
         # 平均响应时间
-        ttk.Label(stats_grid, text="平均响应时间:").grid(row=1, column=2, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="平均响应时间:", style="Stability.TLabel").grid(row=1, column=2, sticky=tk.W, **sp)
         self.stability_test_avg_time_var = tk.StringVar(value="0ms")
-        ttk.Label(stats_grid, textvariable=self.stability_test_avg_time_var).grid(row=1, column=3, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_avg_time_var, style="Stability.TLabel").grid(row=1, column=3, sticky=tk.W, **sp)
         
         # 响应数据正确率
-        ttk.Label(stats_grid, text="响应数据正确率:").grid(row=2, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="响应数据正确率:", style="Stability.TLabel").grid(row=2, column=0, sticky=tk.W, **sp)
         self.stability_test_accuracy_var = tk.StringVar(value="0%")
-        ttk.Label(stats_grid, textvariable=self.stability_test_accuracy_var).grid(row=2, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_accuracy_var, style="Stability.TLabel").grid(row=2, column=1, sticky=tk.W, **sp)
         
         # 最长响应时间指令
-        ttk.Label(stats_grid, text="最长响应时间指令:").grid(row=3, column=0, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="最长响应时间指令:", style="Stability.TLabel").grid(row=3, column=0, sticky=tk.W, **sp)
         self.stability_test_max_time_cmd_var = tk.StringVar(value="无")
-        ttk.Label(stats_grid, textvariable=self.stability_test_max_time_cmd_var).grid(row=3, column=1, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_max_time_cmd_var, style="Stability.TLabel").grid(row=3, column=1, sticky=tk.W, **sp)
         
         # 最长响应时间
-        ttk.Label(stats_grid, text="最长响应时间:").grid(row=3, column=2, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, text="最长响应时间:", style="Stability.TLabel").grid(row=3, column=2, sticky=tk.W, **sp)
         self.stability_test_max_time_value_var = tk.StringVar(value="0ms")
-        ttk.Label(stats_grid, textvariable=self.stability_test_max_time_value_var).grid(row=3, column=3, padx=10, pady=5, sticky=tk.W)
+        ttk.Label(stats_grid, textvariable=self.stability_test_max_time_value_var, style="Stability.TLabel").grid(row=3, column=3, sticky=tk.W, **sp)
         
-        # 操作按钮
+        # 操作按钮（先 pack 底部区域，再 pack 中间 expand，避免窗口高度不足时按钮被挤出可视区）
         button_frame = ttk.Frame(stability_tab)
-        button_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="获取机器信息", command=self.get_machine_info, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Accent.TButton").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(button_frame, text="获取机器信息", command=self.get_machine_info, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+
+        # 先固定底部按钮与统计区占位，再顶部配置与中间结果区，避免总高度不足时按钮被挤出可视区域
+        button_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 6))
+        stats_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 2))
+        config_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(4, 2))
+        result_frame.pack(fill=tk.X, expand=False, padx=8, pady=(2, 2))
         
         # 测试状态
         self.stability_test_running = False
@@ -4311,7 +4437,7 @@ class MainWindow:
             self.log(f"换刀清理失败: {e}", level="ERROR")
 
     def generate_simple_gcode(self):
-        """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G1 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。"""
+        """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。"""
         try:
             raw = (self.simple_gcode_lines_var.get() or "200").strip()
             try:
@@ -4399,7 +4525,7 @@ class MainWindow:
         self.log("已请求停止 GCODE 执行", level="GCODE")
 
     def on_gcode_pause_during_machining(self):
-        """加工中暂停：先停止继续下发 GCODE，再发设备暂停帧。"""
+        """加工中暂停：先停止继续下发 GCODE，再发设备暂停帧（与控制台方向区「||」同一逻辑）。"""
         self.stop_gcode_execution()
         self._send_command_async("FE FE 04 00 01 21 22 72 FA")
 
@@ -4563,6 +4689,7 @@ class MainWindow:
                 'M09': '冷却液关闭',
                 'G0': '快速移动',
                 'G1': '线性进给',
+                'G91': '增量/简单生成中替代直线的运动字',
                 'F100': '进给速度设置为100mm/min',
                 'F400': '进给速度设置为400mm/min',
                 'M05': '主轴停止',
