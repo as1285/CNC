@@ -275,6 +275,8 @@ class MainWindow:
         self._send_command_lock = threading.RLock()
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
+        # 主控「急停」成功后，下一次「解锁」须用队列消息序号 0x00（与设备约定一致）
+        self._unlock_after_estop_queue_seq_zero = False
 
         # 顶部工具条（单行：状态 + 急停/解锁，压缩竖向留白）
         top_frame = ttk.Frame(root)
@@ -1899,6 +1901,7 @@ class MainWindow:
                 next_seq = (seq + 1) % 256
                 self.real_time_sequence_var.set(f"{next_seq:X}")
                 self.serial_comm.realtime_sequence = next_seq
+                self._unlock_after_estop_queue_seq_zero = True
                 self.estop_status_var.set("急停成功")
                 break
             else:
@@ -2029,7 +2032,7 @@ class MainWindow:
             messagebox.showerror("错误", f"获取机器信息失败: {str(e)}")
 
     def unlock_machine(self):
-        """发送解锁指令（队列消息 $X）；按当前「队列消息序号」组帧，序号错误时按设备提示改正并重发。"""
+        """发送解锁指令（队列消息 $X）；按当前「队列消息序号」组帧；急停成功后的首次解锁固定序号 0x00。序号错误时按设备提示改正并重发。"""
         try:
             if not self.serial_comm.is_connected():
                 messagebox.showerror("错误", "串口未连接")
@@ -2051,10 +2054,19 @@ class MainWindow:
                 seq = int(self.main_control_sequence_var.get(), 16) & 0xFF
             except ValueError:
                 seq = 0
+            post_estop_unlock = self._unlock_after_estop_queue_seq_zero
+            if post_estop_unlock:
+                seq = 0
+                self.main_control_sequence_var.set("0")
             self.serial_comm.queue_sequence = seq
             self.main_control_result_text.insert(
                 tk.END,
-                f"解锁：队列消息载荷 $X；当前队列序号 0x{seq:02X}\n\n",
+                (
+                    "急停后的解锁：队列消息序号使用 0x00（与设备约定）。\n\n"
+                    if post_estop_unlock
+                    else ""
+                )
+                + f"解锁：队列消息载荷 $X；当前队列序号 0x{seq:02X}\n\n",
             )
 
             max_attempts = 5
@@ -2102,6 +2114,7 @@ class MainWindow:
                 next_seq = (seq + 1) % 256
                 self.main_control_sequence_var.set(f"{next_seq:X}")
                 self.serial_comm.queue_sequence = next_seq
+                self._unlock_after_estop_queue_seq_zero = False
                 self.unlock_status_var.set("解锁成功")
                 self.log("发送解锁指令成功")
                 break

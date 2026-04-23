@@ -6,7 +6,7 @@ Set-Location $PSScriptRoot
 python -m pip install -r requirements.txt -q
 python -m pip install "pyinstaller>=6.0" -q
 
-pyinstaller --noconfirm --clean CNC4TestTool.spec
+python -m PyInstaller --noconfirm --clean CNC4TestTool.spec
 
 $outDir = Join-Path "dist" "CNC4TestTool"
 if (Test-Path "config.json") {
