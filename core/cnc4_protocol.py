@@ -1,0 +1,197 @@
+# -*- coding: utf-8 -*-
+"""
+CNC4.0 主控串口通信帧协议（V1.1.0 测试文档 节3.x）。
+
+与 `core/single_board_protocol`（刀库轮询 0x21 等外设固件）完全独立。
+
+队列消息(0x01) / 实时消息(0x04) 发送；响应：队列 0x02/0x03、实时 0x05、状态上报 0x06 等；CRC 为 MODBUS/工具侧实现。
+"""
+from __future__ import annotations
+
+# 节 3.4 错误码 — 成功/失败响应载荷首字节（队列 0x02/0x03 与 实时 0x05 均按此表）
+MAIN_CTRL_ERROR_CODE: dict[int, str] = {
+    0x00: "一切正常",
+    # 0x01 为应答**载荷**内状态，与「本响应帧整帧的 CRC(收到/重算)是否通过」无必然矛盾
+    0x01: "设备回告 CRC/判读类(节3.4, 多指对前序报文或设备内部判读, 非本行整帧传输错误)",
+    0x02: "队列缓冲区满",
+    0x03: "消息序号错误",
+    0x04: "载荷超出255字节",
+    0x05: "帧尾丢失",
+    0x06: "载荷长度错误",
+    0x07: "消息类型错误",
+}
+
+# 节 3.2~3.3 消息ID 含义
+MAIN_CTRL_MSG_ID: dict[int, str] = {
+    0x01: "队列消息(发送, 3.2)",
+    0x02: "队列成功响应(3.3) — 载荷首字节为3.4错误码",
+    0x03: "队列失败响应(3.3) — 载荷首字节为3.4错误码",
+    0x04: "实时消息(发送, 3.2)",
+    0x05: "实时消息响应(3.3) — 成功/失败均为此ID，以载荷首字节3.4错码区分",
+    0x06: "状态/扩展上报(如指令备注「状态上报」时的内容帧)",
+}
+
+
+def main_ctrl_error_line(first_byte: int) -> str:
+    b = int(first_byte) & 0xFF
+    name = MAIN_CTRL_ERROR_CODE.get(b)
+    if name:
+        return f"0x{b:02X} — {name}"
+    return f"0x{b:02X} — 协议表外(节3.4 定义 0x00~0x07)"
+
+
+def main_ctrl_message_id_brief(message_id: int) -> str:
+    return MAIN_CTRL_MSG_ID.get(int(message_id) & 0xFF, f"0x{int(message_id) & 0xFF:02X} 未在文档3.2~3.3列表")
+
+
+def main_ctrl_frame_error_string_for_test_result(
+    message_id: int, payload: bytes, payload_is_printable_text: bool
+) -> str:
+    """
+    主控相关「测试结果」中「载荷/错误说明」用。
+
+    按文档：0x02、0x03、0x05 的响应载荷首字节为节3.4 错码；0x06 多为状态文本(如<>状态行)不按首字节错码解释。
+    """
+    if not payload:
+        return ""
+    mid = int(message_id) & 0xFF
+    if mid in (0x02, 0x03, 0x05):
+        return main_ctrl_error_line(payload[0])
+    if mid == 0x06 and payload_is_printable_text:
+        return ""  # 非节3.4 单字节错码语义
+    if mid == 0x06:
+        return main_ctrl_error_line(payload[0])
+    return ""
+
+
+def serial_error_code_dict() -> dict[int, str]:
+    """供 core.serial_communication 等复用，与 3.4 一致。"""
+    return dict(MAIN_CTRL_ERROR_CODE)
+
+
+# 状态行 <> 内 `键:值` 段 — 与 CNC4.0/Grbl 风格报告一致（用户协议表扩展）
+CNC4_STATUS_FIELD_LABELS: dict[str, str] = {
+    "Ready": "设备状态(Ready/Idle/Hold 等)",
+    "MPos": "机械坐标 MPos (X,Y,Z,第4轴 mm)",
+    "WPos": "工作坐标 WPos (X,Y,Z,第4轴 mm)",
+    "LS": "限位/行程开关 LS",
+    "LD": "负载/负载显示 LD",
+    "T": "刀号 T",
+    "F": "进给速度 F (当前/设定)",
+    "ST": "主轴负载或传感器 ST(依固件)",
+    "LW": "左部状态 LW(依固件)",
+    "RW": "右部状态 RW(依固件)",
+    "R": "R(依固件)",
+    "TD": "刀库/刀具 TD(依固件)",
+    "D": "D(依固件)",
+    "HW": "手轮/硬件 HW(依固件)",
+    "C": "C(依固件)",
+    "L": "L(依固件)",
+    "AF": "进给/轴相关 AF(依固件)",
+    "H": "H(依固件)",
+    "SF": "进给修调 SF(依固件)",
+    "FB": "前馈等 FB(依固件)",
+    "S": "主轴转速 S",
+    "M": "当前 M 字模态",
+    "G": "当前 G 字模态组",
+    "Bf": "缓冲 Bf(规划块可用, 串口余量字符) — 逗号两值",
+    "Ln": "当前/解析行号 Ln",
+    "FS": "实际进给与转速 FS(两值逗号)",
+    "MS": "机台状态位 MS(二进制位串, 依固件定义)",
+}
+
+
+def format_cnc4_status_bracket_body(body: str) -> str:
+    """
+    将尖括号内正文（无首尾 <>）按 `|` 拆段，对 `键:值` 做逐行说明（供「测试结果」追加）。
+
+    无法识别键时仍原样输出值说明。
+    """
+    body = (body or "").strip()
+    if not body:
+        return ""
+    parts = body.split("|")
+    out_lines: list[str] = []
+    out_lines.append("  —— 状态行字段分解(协议/Grbl 风格) ——")
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        if ":" in p:
+            k, _sep, v = p.partition(":")
+            k = k.strip()
+            v = v.strip()
+            label = CNC4_STATUS_FIELD_LABELS.get(k, f"字段 {k!r}")
+            out_lines.append(f"  · {label}\n    [{k}] = {v}")
+        else:
+            label = CNC4_STATUS_FIELD_LABELS.get(p, "无冒号段(常为状态名)")
+            out_lines.append(f"  · {label}\n    {p}")
+    return "\n".join(out_lines) + "\n"
+
+
+def format_cnc4_status_full(text: str) -> str:
+    """
+    若 `text` 为 `<...>` 整段状态，返回原文 + 分解；否则返回空串。
+    """
+    t = (text or "").strip()
+    if len(t) < 2 or not (t[0] == "<" and t[-1] == ">"):
+        return ""
+    inner = t[1:-1]
+    return format_cnc4_status_bracket_body(inner)
+
+
+def main_ctrl_0x05_section34_footnote(crc_line_valid: bool) -> str:
+    """
+    避免用户将「本行整帧 CRC=通过」与「应答载荷 0x01(节3.4)」对立理解。
+
+    整帧 CRC 校验的是当前 FE~FA 的线路/拼帧；节3.4 是**设备在应答数据区**回告的协议状态。
+    """
+    if crc_line_valid:
+        return (
+            "  说明: 上行「本帧 CRC 验证: 通过」= 本响应在工具侧**整帧**算式正确、帧尾齐；"
+            "节3.4 为**应答载荷首字节**在表中的含义，是设备在数据里**主动回告**的状态/判读，"
+            "可针对**上一报文/内部处理**，与「本行整帧已正确收到」不矛盾，亦**不是**工具在否定您刚发送的「获取机器信息」帧的线路 CRC。\n"
+        )
+    return (
+        "  说明: 本行整帧 CRC 已失败，应以截断/杂散字节排查串口；"
+        "若仍解出载荷，3.4 仅作参考。\n"
+    )
+
+
+def format_hex_payload_as_section34(message_id: int, payload: bytes) -> str | None:
+    """单字节且为 0x02/0x03/0x05 时返回节3.4 文义，否则 None。"""
+    if len(payload) != 1:
+        return None
+    if int(message_id) & 0xFF not in (0x02, 0x03, 0x05):
+        return None
+    return main_ctrl_error_line(payload[0])
+
+
+def _payload_is_printable_ascii_bytes(payload: bytes) -> bool:
+    try:
+        s = payload.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return False
+    return all(32 <= ord(c) <= 126 or c in "\r\n\t" for c in s)
+
+
+def serial_parse_payload_error(
+    message_id: int, payload: bytes, payload_len: int
+) -> tuple[int | None, str | None]:
+    """
+    串口侧解析一帧的「3.4 错码/说明」: 仅对 0x02/0x03/0x05 取首字节表；
+    0x06 为可打印文本时不作为错码；其它发送类 ID 不填错码。
+    """
+    if payload_len <= 0 or not payload:
+        return None, None
+    mid = int(message_id) & 0xFF
+    table = MAIN_CTRL_ERROR_CODE
+    if mid in (0x02, 0x03, 0x05):
+        b = payload[0] & 0xFF
+        return b, table.get(b) or f"0x{b:02X} 表外(节3.4)"
+    if mid == 0x06 and _payload_is_printable_ascii_bytes(payload):
+        return None, "状态/文本载荷(不按节3.4单字节错码解)"
+    if mid == 0x06:
+        b = payload[0] & 0xFF
+        return b, table.get(b) or f"0x{b:02X} 表外(节3.4)"
+    return None, None

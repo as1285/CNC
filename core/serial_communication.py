@@ -7,6 +7,10 @@ from config.config import (
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
 )
 from utils.crc_utils import calculate_crc
+from core.cnc4_protocol import (
+    MAIN_CTRL_ERROR_CODE,
+    serial_parse_payload_error,
+)
 
 # 配置日志
 class MillisecondFormatter(logging.Formatter):
@@ -357,20 +361,7 @@ class SerialCommunication:
             else:
                 i += 1
         
-        # 解析每个帧
-        # 预定义错误消息字典，避免每次解析都创建
-        error_messages = {
-            0x00: "一切正常",
-            0x01: "CRC校验失败",
-            0x02: "队列缓冲区满",
-            0x03: "消息序号错误",
-            0x04: "载荷超出255字节",
-            0x05: "帧尾丢失",
-            0x06: "载荷长度错误",
-            0x07: "消息类型错误"
-        }
-        
-        # 预分配帧信息列表
+        # 预分配帧信息列表（主控 节3.4 错码，非单板外设协议）
         frame_info = []
         for frame in frames:
             if len(frame) < 9:  # 至少需要帧头(2) + 消息ID(1) + 消息索引(1) + 载荷长度(1) + 载荷(至少1) + CRC(2) + 帧尾(1)
@@ -399,11 +390,21 @@ class SerialCommunication:
                 "crc_valid": crc_valid
             }
             
-            # 解析错误码
             if payload_length > 0:
-                error_code = payload[0]
-                frame_data["error_code"] = error_code
-                frame_data["error_message"] = error_messages.get(error_code, f"未知错误: {error_code}")
+                err_code, err_msg = serial_parse_payload_error(
+                    message_id, payload, payload_length
+                )
+                if err_code is not None:
+                    frame_data["error_code"] = err_code
+                    frame_data["error_message"] = MAIN_CTRL_ERROR_CODE.get(
+                        int(err_code) & 0xFF, f"0x{int(err_code) & 0xFF:02X} 表外(节3.4)"
+                    )
+                elif err_msg:
+                    frame_data["error_code"] = None
+                    frame_data["error_message"] = err_msg
+                else:
+                    frame_data["error_code"] = None
+                    frame_data["error_message"] = ""
             
             # 验证消息类型和序号
             if expected_message_type == MESSAGE_TYPE_QUEUE:
@@ -436,12 +437,13 @@ class SerialCommunication:
             if not matched_frame:
                 matched_frame = frame_info[0]
             
-            if "error_code" in matched_frame:
+            if matched_frame.get("error_code") is not None:
                 response_info["error_code"] = matched_frame["error_code"]
-                response_info["error_message"] = matched_frame.get("error_message", "未知错误")
+                response_info["error_message"] = matched_frame.get("error_message", "未知")
             else:
                 response_info["error_code"] = None
-                response_info["error_message"] = "无错误码"
+                em = matched_frame.get("error_message") or ""
+                response_info["error_message"] = em or "无节3.4错码(非0x02/0x03/0x05或0x06为文本时)"
             
             # 添加序列号信息
             response_info["sequence"] = matched_frame.get("sequence", 0)

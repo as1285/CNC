@@ -17,6 +17,13 @@ from utils.grbl_errors import (
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from core.serial_communication import SerialCommunication
+from core.cnc4_protocol import (
+    main_ctrl_message_id_brief,
+    main_ctrl_frame_error_string_for_test_result,
+    format_cnc4_status_full,
+    format_hex_payload_as_section34,
+    main_ctrl_0x05_section34_footnote,
+)
 from config.config import DEFAULT_BAUDRATE
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
@@ -1932,8 +1939,8 @@ class MainWindow:
             frame += bytes([payload_length])
             frame += payload
             
-            # 计算CRC
-            crc = calculate_crc(frame[2:])
+            # CRC 与串口/解析/节3.5 一致：自双字节 0xFE 0xFE 起至载荷末（含帧头，勿用 frame[2:]）
+            crc = calculate_crc(frame[0 : 5 + payload_length])
             frame += crc.to_bytes(2, byteorder='big')
             frame += b'\xFA'
             
@@ -1951,6 +1958,8 @@ class MainWindow:
                 # 显示原始响应数据
                 hex_response = ' '.join(f'{b:02X}' for b in response)
                 self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                # 与急停/解锁等一致：解析 FE/FE…FA 帧并写入本页「测试结果」
+                self._parse_frame(response, "获取机器信息响应")
                 
                 # 解析响应帧，寻找正确的序列号
                 index = 0
@@ -1992,9 +2001,7 @@ class MainWindow:
                             frame += bytes([correct_sequence])
                             frame += bytes([1])
                             frame += b'\x3F'
-                            
-                            # 计算CRC
-                            crc = calculate_crc(frame[2:])
+                            crc = calculate_crc(frame[0:6])
                             frame += crc.to_bytes(2, byteorder='big')
                             frame += b'\xFA'
                             
@@ -2009,6 +2016,7 @@ class MainWindow:
                             if response:
                                 hex_response = ' '.join(f'{b:02X}' for b in response)
                                 self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                                self._parse_frame(response, "获取机器信息响应(重发后)")
                         
                         index += expected_length
                     else:
@@ -2647,52 +2655,16 @@ class MainWindow:
                     # 验证CRC
                     crc_valid = (crc_received == crc_calculated)
                     
-                    # 解析消息类型
-                    message_type = "未知"
-                    if message_id == 0x01:
-                        message_type = "队列消息"
-                    elif message_id == 0x02:
-                        message_type = "队列消息成功响应"
-                    elif message_id == 0x03:
-                        message_type = "队列消息失败响应"
-                    elif message_id == 0x04:
-                        message_type = "实时消息"
-                    elif message_id == 0x05:
-                        message_type = "实时消息响应"
-                    elif message_id == 0x06:
-                        message_type = "状态上报"
-                    
-                    # 解析错误码：仅队列成功/失败响应(0x02/0x03)首字节为协议错误码；
-                    # 状态上报 0x06 若为 Grbl 文本(ok、4R、[BF:x] 等)勿把首字节当错误码。
+                    # 消息ID 与 节3.4 错码：与《CNC4.0 主控协议》3.2~3.4 一致（非单板外设协议）
+                    message_type = main_ctrl_message_id_brief(message_id)
                     error_code = ""
-                    error_message = ""
                     if payload_length > 0:
-                        if message_id in (0x02, 0x03):
-                            error_code_value = payload[0]
-                        elif message_id == 0x06 and _payload_is_printable_ascii(payload):
-                            error_code_value = None
-                        else:
-                            error_code_value = payload[0]
-                        if error_code_value is not None:
-                            if error_code_value == 0x00:
-                                error_message = "一切正常"
-                            elif error_code_value == 0x01:
-                                error_message = "CRC校验失败"
-                            elif error_code_value == 0x02:
-                                error_message = "队列缓冲区满"
-                            elif error_code_value == 0x03:
-                                error_message = "消息序号错误"
-                            elif error_code_value == 0x04:
-                                error_message = "载荷超出255字节"
-                            elif error_code_value == 0x05:
-                                error_message = "帧尾丢失"
-                            elif error_code_value == 0x06:
-                                error_message = "载荷长度错误"
-                            elif error_code_value == 0x07:
-                                error_message = "消息类型错误"
-                            else:
-                                error_message = ""
-                            error_code = f"0x{error_code_value:02X} ({error_message})" if error_message else f"0x{error_code_value:02X} ()"
+                        pl_is_print = _payload_is_printable_ascii(payload)
+                        el = main_ctrl_frame_error_string_for_test_result(
+                            message_id, payload, pl_is_print
+                        )
+                        if el:
+                            error_code = el
                     
                     # 解析载荷内容
                     payload_info = {}
@@ -2725,6 +2697,7 @@ class MainWindow:
                     # 存储帧信息
                     frames_info.append({
                         'frame_count': frame_count,
+                        'raw_frame': frame,
                         'message_id': message_id,
                         'message_type': message_type,
                         'sequence': sequence,
@@ -2785,16 +2758,41 @@ class MainWindow:
             for i, frame_info in enumerate(frames_info):
                 if frame_info.get("payload_length", 0) <= 0:
                     continue
+                mid = int(frame_info.get("message_id", 0)) & 0xFF
+                pl_raw = frame_info.get("payload") or b""
                 payload_info = frame_info.get("payload_info") or {}
                 typ = payload_info.get("type")
                 if typ == "text":
                     raw = payload_info.get("content", "")
                     pl_disp = enrich_grbl_error_lines(raw).rstrip("\n")
-                    lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                    if raw.strip().startswith("<") and raw.strip().endswith(">"):
+                        # 0x06 等状态行：协议表扩展字段
+                        decomp = format_cnc4_status_full(raw)
+                        if decomp:
+                            lines.append(
+                                f"【{label}·帧{i + 1}】 消息ID 0x{mid:02X} 状态上报(尖括号行)\n{decomp.rstrip()}"
+                            )
+                        else:
+                            lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                    else:
+                        lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
                 elif typ == "hex":
-                    lines.append(
-                        f"【{label}·帧{i + 1}】 [十六进制] {payload_info.get('content', '')}"
+                    s34 = (
+                        format_hex_payload_as_section34(mid, pl_raw)
+                        if pl_raw
+                        else None
                     )
+                    if s34:
+                        _tip = "应答载荷首字节(与整帧CRC行不同层)"
+                        if mid == 0x05:
+                            _tip = "0x05 应答·载荷3.4(与整帧CRC=通过不矛盾，见逐帧说明)"
+                        lines.append(
+                            f"【{label}·帧{i + 1}】 {_tip}: {s34}  (原HEX: {payload_info.get('content', '')})"
+                        )
+                    else:
+                        lines.append(
+                            f"【{label}·帧{i + 1}】 [十六进制] {payload_info.get('content', '')}"
+                        )
         if not lines:
             return None
         return "=== 载荷汇总 ===\n" + "\n".join(lines) + "\n\n"
@@ -2821,8 +2819,27 @@ class MainWindow:
         # 显示帧的详细信息
         ui_updates.append(section_title)
         for i, frame_info in enumerate(frames_info):
-            # 显示帧信息
-            ui_updates.append(f"帧 {i+1} (消息类型: {frame_info['message_type']}, 序列号: 0x{frame_info['sequence']:02X})\n")
+            mid = frame_info.get("message_id", 0) & 0xFF
+            plen = frame_info.get("payload_length", 0)
+            seq = frame_info.get("sequence", 0) & 0xFF
+            raw = frame_info.get("raw_frame")
+            if raw is not None:
+                _hex = " ".join(f"{b:02X}" for b in raw)
+                ui_updates.append(
+                    f"帧 {i + 1}  消息ID: 0x{mid:02X}  说明: {frame_info['message_type']}"
+                    f"  序号: 0x{seq:02X}  载荷长: {plen}  帧尾: 0x{frame_info.get('frame_tail', 0):02X}\n"
+                )
+                ui_updates.append(f"  完整帧(HEX): {_hex}\n")
+            else:
+                ui_updates.append(
+                    f"帧 {i + 1} (消息类型: {frame_info['message_type']}, 序列号: 0x{seq:02X})\n"
+                )
+            cr = int(frame_info.get("crc_received", 0)) & 0xFFFF
+            cc = int(frame_info.get("crc_calculated", 0)) & 0xFFFF
+            ui_updates.append(
+                f"  CRC(收到): 0x{cr:04X}  CRC(本工具计算): 0x{cc:04X}  "
+                f"验证: {'通过' if frame_info.get('crc_valid') else '失败'}\n"
+            )
             
             # 显示载荷内容
             if frame_info['payload_length'] > 0:
@@ -2874,18 +2891,23 @@ class MainWindow:
                                 ui_updates.append(f"  错误解释: {error_explanation}\n")
                                 self.log(f"协议解析: 帧 {i+1} - 错误解释: {error_explanation}")
                     elif payload_str.startswith('<') and payload_str.endswith('>'):
-                        # 解析状态信息
-                        status_info = payload_str.strip('<>')
-                        ui_updates.append(f"  状态信息: {status_info}\n")
+                        status_decomp = format_cnc4_status_full(payload_str)
+                        if status_decomp:
+                            ui_updates.append("  载荷(0x06 等): 设备状态/心跳报告(尖括号格式)\n")
+                            ui_updates.append(status_decomp)
+                        else:
+                            status_info = payload_str.strip("<>")
+                            ui_updates.append(f"  状态信息: {status_info}\n")
             else:
                 ui_updates.append(f"  无载荷\n")
             
-            # 显示错误码
-            if frame_info['error_code']:
-                ui_updates.append(f"  错误码: {frame_info['error_code']}\n")
-            
-            # 显示CRC验证结果
-            ui_updates.append(f"  CRC验证: {'通过' if frame_info['crc_valid'] else '失败'}\n")
+            # 节3.4：队列 0x02/0x03、实时 0x05 的载荷首字节为错码；0x06 可打印状态行不按此解释
+            if frame_info.get("error_code"):
+                ui_updates.append(f"  节3.4(应答载荷第1字节, 与「整帧CRC行」是两层): {frame_info['error_code']}\n")
+                if mid == 0x05:
+                    ui_updates.append(
+                        main_ctrl_0x05_section34_footnote(bool(frame_info.get("crc_valid")))
+                    )
             
             # 空行
             ui_updates.append("\n")
@@ -2905,6 +2927,8 @@ class MainWindow:
         tail_after_response=None,
     ):
         """主控 / 导入用例 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
+
+        帧含义与节3.4 错码见 `core.cnc4_protocol`（CNC4.0 主控协议测试文档 3.2~3.4，与单板外设 `single_board_protocol` 独立）。
 
         `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如导入用例、外设右侧栏、快速调试）。
         外设发送时可传 `prepend_frame_data` 为已发送完整帧字节，并配合 `outer_preamble` / `between_prepend_and_response`
@@ -2949,7 +2973,9 @@ class MainWindow:
                 ("已发送", p_frames),
                 ("接收", r_frames),
             )
-            omit_inline = payload_summary is not None
+            # 须保留「=== 所有帧 ===」逐帧字段（含 CRC、完整 HEX 等）；
+            # 勿因有「载荷汇总」就省略，否则仅见简短一行易误以为未解析
+            omit_inline = False
 
             ui_updates = []
             if payload_summary:
@@ -3738,7 +3764,7 @@ class MainWindow:
         ttk.Label(cmd_frame, text="测试命令:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Label(cmd_frame, text="（每行一个命令）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         _stc, self.stability_test_cmd_text = text_frame_vertical_scrollbar(
-            cmd_frame, height=2, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
+            cmd_frame, height=4, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
         _stc.pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_test_cmd_text.insert(tk.END, "$X")
@@ -3802,7 +3828,7 @@ class MainWindow:
         self.stability_test_max_time_value_var = tk.StringVar(value="0ms")
         ttk.Label(stats_grid, textvariable=self.stability_test_max_time_value_var, style="Stability.TLabel").grid(row=3, column=3, sticky=tk.W, **sp)
         
-        # 操作按钮（先 pack 底部区域，再 pack 中间 expand，避免窗口高度不足时按钮被挤出可视区）
+        # 操作按钮（与上方区域统一自上而下 pack，避免 BOTTOM+TOP 混用在中部留下大段空白）
         button_frame = ttk.Frame(stability_tab)
         ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
@@ -3810,11 +3836,10 @@ class MainWindow:
         ttk.Button(button_frame, text="获取机器信息", command=self.get_machine_info, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
 
-        # 先固定底部按钮与统计区占位，再顶部配置与中间结果区，避免总高度不足时按钮被挤出可视区域
-        button_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 6))
-        stats_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 2))
         config_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(4, 2))
-        result_frame.pack(fill=tk.X, expand=False, padx=8, pady=(2, 2))
+        result_frame.pack(side=tk.TOP, fill=tk.X, expand=False, padx=8, pady=(2, 2))
+        stats_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 2))
+        button_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 6))
         
         # 测试状态
         self.stability_test_running = False
