@@ -635,6 +635,40 @@ def default_poll_send_frame() -> bytes:
     return build_frame(default_poll_send_segment())
 
 
+# 整帧 36B = FE FE + 31B 指令段 + CRC(2) + FA
+POLL_SEND_FRAME_SIZE = 2 + POLL_CRC_SEGMENT_LEN + 2 + 1
+
+
+def verify_poll_send_frame(raw: bytes) -> tuple[bool, str]:
+    """校验刀库（轮询 0x21）整帧：帧头/长度/CRC/帧尾。设备默认 0x01、CMD 0x01 与 `build_poll_send_segment` 一致。"""
+    if len(raw) != POLL_SEND_FRAME_SIZE:
+        return (
+            False,
+            f"刀库轮询整帧须为 {POLL_SEND_FRAME_SIZE} 字节，当前 {len(raw)}",
+        )
+    if raw[0:2] != FRAME_HEADER:
+        return False, "帧头须为 FE FE"
+    if raw[-1] != FRAME_TAIL[0]:
+        return False, f"帧尾须为 0x{FRAME_TAIL[0]:02X}"
+    segment = raw[2 : 2 + POLL_CRC_SEGMENT_LEN]
+    if len(segment) != POLL_CRC_SEGMENT_LEN:
+        return False, "指令段长度异常"
+    if segment[0] != POLL_LENGTH_BYTE:
+        return (
+            False,
+            f"轮询段首字节须为 0x{POLL_LENGTH_BYTE:02X}（0x{segment[0]:02X}）",
+        )
+    off = 2 + POLL_CRC_SEGMENT_LEN
+    crc_recv = (raw[off] << 8) | raw[off + 1]
+    crc_calc = crc16_modbus(segment)
+    if crc_recv != crc_calc:
+        return (
+            False,
+            f"MODBUS CRC 不符：收到 0x{crc_recv:04X}，计算 0x{crc_calc:04X}",
+        )
+    return True, ""
+
+
 # ---------------------------------------------------------------------------
 # 主轴末端·轮询数据发送（与刀库同属 FE FE + MODBUS CRC + FA）
 # 指令段 16B（长度字节=0x10）：设备 0x03、CMD 0x01、数据 13B。

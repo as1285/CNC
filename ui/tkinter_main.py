@@ -24,7 +24,8 @@ from core.cnc4_protocol import (
     format_hex_payload_as_section34,
     main_ctrl_0x05_section34_footnote,
 )
-from config.config import DEFAULT_BAUDRATE
+from core.cnc4_alarm_status import explain_cnc4_alarm_status_payload
+from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
 from ui.ui_style import (
@@ -41,6 +42,11 @@ from ui.ui_style import (
     configure_stability_tab_styles,
     text_frame_vertical_scrollbar,
 )
+
+
+def _unlock_frame_bytes() -> bytes:
+    return bytes(int(b, 16) for b in COMMON_COMMANDS["解锁"].split())
+
 
 def _payload_is_printable_ascii(payload: bytes) -> bool:
     """状态上报等文本流载荷：可打印 ASCII 时不应按队列协议解释首字节为错误码。"""
@@ -275,9 +281,6 @@ class MainWindow:
         self._send_command_lock = threading.RLock()
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
-        # 主控「急停」成功后，下一次「解锁」须用队列消息序号 0x00（与设备约定一致）
-        self._unlock_after_estop_queue_seq_zero = False
-
         # 顶部工具条（单行：状态 + 急停/解锁，压缩竖向留白）
         top_frame = ttk.Frame(root)
         top_frame.pack(side=tk.TOP, fill=tk.X, padx=PAD_PAGE[0], pady=(4, 2))
@@ -1303,12 +1306,6 @@ class MainWindow:
     def batch_send_payloads(self):
         """批量发送载荷数据"""
         try:
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                self.main_control_result_text.delete(1.0, tk.END)
-                self.main_control_result_text.insert(tk.END, f"串口未连接，无法发送\n")
-                return
-            
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
 
@@ -1397,29 +1394,25 @@ class MainWindow:
             self.main_control_result_text.insert(tk.END, f"组合帧 (十六进制):\n{hex_combined}\n\n")
             
             # 发送帧
-            if self.serial_comm.is_connected():
-                # 使用serial_comm的send_command方法发送命令和接收响应
-                success, response_info = self.serial_comm.send_command(combined_frame)
-                response = response_info.get('raw', b'') if success else b''
-                
-                # 记录接收到的响应数据
-                if response:
-                    self.log(f"从send_command读取到批量发送响应数据: {response.hex().upper()}")
-                else:
-                    self.log("未接收到批量发送响应数据")
-
-                # 显示响应信息
-                if response:
-                    # 显示原始响应数据
-                    hex_response = ' '.join(f'{b:02X}' for b in response)
-                    self.main_control_result_text.insert(tk.END, f"\n接收数据 (十六进制):\n{hex_response}\n\n")
-                    
-                    # 解析响应帧
-                    self._parse_frame(response, "批量发送响应")
-                else:
-                    self.main_control_result_text.insert(tk.END, f"\n未收到响应\n")
+            success, response_info = self.serial_comm.send_command(combined_frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            # 记录接收到的响应数据
+            if response:
+                self.log(f"从send_command读取到批量发送响应数据: {response.hex().upper()}")
             else:
-                self.main_control_result_text.insert(tk.END, f"\n串口未连接，无法发送\n")
+                self.log("未接收到批量发送响应数据")
+
+            # 显示响应信息
+            if response:
+                # 显示原始响应数据
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                self.main_control_result_text.insert(tk.END, f"\n接收数据 (十六进制):\n{hex_response}\n\n")
+                
+                # 解析响应帧
+                self._parse_frame(response, "批量发送响应")
+            else:
+                self.main_control_result_text.insert(tk.END, f"\n未收到响应\n")
             
             # 更新序列号输入框为最后使用的序列号
             self.main_control_sequence_var.set(f"{sequence}")
@@ -1612,12 +1605,6 @@ class MainWindow:
     def send_main_control_input_command(self):
         """发送输入指令"""
         try:
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                self.main_control_result_text.delete(1.0, tk.END)
-                self.main_control_result_text.insert(tk.END, "发送失败: 串口未连接\n")
-                return
-            
             # 清空结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
 
@@ -1699,19 +1686,16 @@ class MainWindow:
                         )
                     hex_frame = " ".join(f"{b:02X}" for b in frame_data)
                     self.main_control_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
-                    if hasattr(self.serial_comm, "serial_port") and self.serial_comm.serial_port:
-                        success, response_info = self.serial_comm.send_command(frame_data)
-                        response = response_info.get("raw", b"") if success else b""
-                        if response:
-                            hex_response = " ".join(f"{b:02X}" for b in response)
-                            self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                            self._parse_frame(response, f"第 {i+1} 条指令的响应")
-                            responses.append(response)
-                        else:
-                            self.main_control_result_text.insert(tk.END, "未收到响应\n")
-                        processed_frames.append(frame_data)
+                    success, response_info = self.serial_comm.send_command(frame_data)
+                    response = response_info.get("raw", b"") if success else b""
+                    if response:
+                        hex_response = " ".join(f"{b:02X}" for b in response)
+                        self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                        self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                        responses.append(response)
                     else:
-                        self.main_control_result_text.insert(tk.END, "串口未连接，跳过发送\n")
+                        self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                    processed_frames.append(frame_data)
                     continue
                 
                 # 自动：不改写帧内序号字节，仅校验并必要时修正 CRC
@@ -1736,26 +1720,23 @@ class MainWindow:
                     self.main_control_result_text.insert(tk.END, f"CRC与载荷一致: 0x{crc_calculated:04X}\n")
 
                 # 发送指令
-                if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                    hex_frame = " ".join(f"{b:02X}" for b in frame_data)
-                    self.main_control_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
+                hex_frame = " ".join(f"{b:02X}" for b in frame_data)
+                self.main_control_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
 
-                    if len(frame_data) >= 9:
-                        success, response_info = self.serial_comm.send_command(frame_data)
-                        response = response_info.get("raw", b"") if success else b""
+                if len(frame_data) >= 9:
+                    success, response_info = self.serial_comm.send_command(frame_data)
+                    response = response_info.get("raw", b"") if success else b""
 
-                        if response:
-                            hex_response = " ".join(f"{b:02X}" for b in response)
-                            self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                            self._parse_frame(response, f"第 {i+1} 条指令的响应")
-                            responses.append(response)
-                        else:
-                            self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                    if response:
+                        hex_response = " ".join(f"{b:02X}" for b in response)
+                        self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                        self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                        responses.append(response)
+                    else:
+                        self.main_control_result_text.insert(tk.END, "未收到响应\n")
 
-                    processed_frames.append(frame_data)
-                    last_next_seq = (frame_data[3] + 1) % 256
-                else:
-                    self.main_control_result_text.insert(tk.END, "串口未连接，跳过发送\n")
+                processed_frames.append(frame_data)
+                last_next_seq = (frame_data[3] + 1) % 256
 
             # 非原样发送且成功发出至少一帧时，将界面队列序号更新为「最后一帧序号+1」
             if not raw_send and processed_frames and last_next_seq is not None:
@@ -1831,10 +1812,6 @@ class MainWindow:
     def send_main_control_emergency_stop(self):
         """急停：实时消息 0x04，载荷 0x18；序号与「实时消息序号」一致，CRC 按帧重算。若响应含序号错误(0x05/载荷0x03)则按帧内序号改正并重发。"""
         try:
-            if not self.serial_comm.is_connected():
-                messagebox.showerror("错误", "串口未连接")
-                return
-
             # 清空状态标签
             self.estop_status_var.set("")
             self.unlock_status_var.set("")
@@ -1901,7 +1878,6 @@ class MainWindow:
                 next_seq = (seq + 1) % 256
                 self.real_time_sequence_var.set(f"{next_seq:X}")
                 self.serial_comm.realtime_sequence = next_seq
-                self._unlock_after_estop_queue_seq_zero = True
                 self.estop_status_var.set("急停成功")
                 break
             else:
@@ -1915,11 +1891,6 @@ class MainWindow:
     def get_machine_info(self):
         """获取机器信息"""
         try:
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                messagebox.showerror("错误", "串口未连接")
-                return
-            
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
@@ -2032,98 +2003,50 @@ class MainWindow:
             messagebox.showerror("错误", f"获取机器信息失败: {str(e)}")
 
     def unlock_machine(self):
-        """发送解锁指令（队列消息 $X）；按当前「队列消息序号」组帧；急停成功后的首次解锁固定序号 0x00。序号错误时按设备提示改正并重发。"""
+        """发送固定解锁帧（与 config 中 COMMON_COMMANDS['解锁'] 一致，默认 FE FE 01 00 02 24 58 28 2F FA）。"""
         try:
-            if not self.serial_comm.is_connected():
-                messagebox.showerror("错误", "串口未连接")
-                return
-
             self.estop_status_var.set("")
             self.unlock_status_var.set("")
 
-
-            def build_unlock_frame(seq_byte):
-                seq_byte &= 0xFF
-                head = bytes([0xFE, 0xFE, 0x01, seq_byte, 0x02, 0x24, 0x58])
-                crc = calculate_crc(head)
-                return head + bytes([(crc >> 8) & 0xFF, crc & 0xFF, 0xFA])
+            frame = _unlock_frame_bytes()
+            fixed_command = " ".join(f"{b:02X}" for b in frame)
 
             self.main_control_result_text.delete(1.0, tk.END)
-            unlock_cmd = "$X"
-            try:
-                seq = int(self.main_control_sequence_var.get(), 16) & 0xFF
-            except ValueError:
-                seq = 0
-            post_estop_unlock = self._unlock_after_estop_queue_seq_zero
-            if post_estop_unlock:
-                seq = 0
-                self.main_control_sequence_var.set("0")
-            self.serial_comm.queue_sequence = seq
+            # 与固定帧中队列序号 0x00 对齐，成功后递增至 0x01
+            self.main_control_sequence_var.set("0")
+            self.serial_comm.queue_sequence = 0
             self.main_control_result_text.insert(
                 tk.END,
-                (
-                    "急停后的解锁：队列消息序号使用 0x00（与设备约定）。\n\n"
-                    if post_estop_unlock
-                    else ""
-                )
-                + f"解锁：队列消息载荷 $X；当前队列序号 0x{seq:02X}\n\n",
+                f"解锁：固定帧\n发送: {fixed_command}\n\n",
             )
 
-            max_attempts = 5
-            for attempt in range(1, max_attempts + 1):
-                frame = build_unlock_frame(seq)
-                fixed_command = " ".join(f"{b:02X}" for b in frame)
-                self.main_control_result_text.insert(tk.END, f"第 {attempt} 次发送解锁: {unlock_cmd}\n")
-                self.main_control_result_text.insert(tk.END, f"帧数据: {fixed_command}\n")
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get("raw", b"") if success else b""
+            err = (
+                response_info.get("error_code")
+                if success and isinstance(response_info, dict)
+                else None
+            )
 
-                success, response_info = self.serial_comm.send_command(frame)
-                response = response_info.get("raw", b"") if success else b""
-                err = (
-                    response_info.get("error_code")
-                    if success and isinstance(response_info, dict)
-                    else None
-                )
+            if not response:
+                self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                self.unlock_status_var.set("解锁失败（无响应）")
+                self.log("发送解锁指令失败，未收到响应")
+                return
 
-                if not response:
-                    self.main_control_result_text.insert(tk.END, "未收到响应\n")
-                    self.unlock_status_var.set("解锁失败（无响应）")
-                    self.log("发送解锁指令失败，未收到响应")
-                    break
+            hex_response = " ".join(f"{b:02X}" for b in response)
+            self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+            if err == 0x03:
+                self.main_control_result_text.insert(tk.END, "设备报告消息序号错误\n")
+                self.unlock_status_var.set("解锁失败（序号错误）")
+                self.log("解锁失败：序号错误")
+                return
 
-                hex_response = " ".join(f"{b:02X}" for b in response)
-                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-
-                expected_seq = self._extract_sequence_error_expected_seq(response)
-                if expected_seq is not None:
-                    self.main_control_result_text.insert(
-                        tk.END,
-                        f"消息序号错误，已按设备提示将序号改为 0x{expected_seq:02X} 并重发\n\n",
-                    )
-                    self.main_control_sequence_var.set(f"{expected_seq:X}")
-                    self.serial_comm.queue_sequence = expected_seq
-                    seq = expected_seq
-                    continue
-
-                if err == 0x03:
-                    self.main_control_result_text.insert(tk.END, "设备仍报告消息序号错误，无法解析期望序号\n")
-                    self.unlock_status_var.set("解锁失败（序号错误）")
-                    self.log("解锁失败：序号错误")
-                    break
-
-                self._parse_frame(response, "解锁响应")
-                next_seq = (seq + 1) % 256
-                self.main_control_sequence_var.set(f"{next_seq:X}")
-                self.serial_comm.queue_sequence = next_seq
-                self._unlock_after_estop_queue_seq_zero = False
-                self.unlock_status_var.set("解锁成功")
-                self.log("发送解锁指令成功")
-                break
-            else:
-                self.main_control_result_text.insert(
-                    tk.END,
-                    f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n",
-                )
-                self.unlock_status_var.set("解锁失败（重试超限）")
+            self._parse_frame(response, "解锁响应")
+            self.main_control_sequence_var.set("1")
+            self.serial_comm.queue_sequence = 1
+            self.unlock_status_var.set("解锁成功")
+            self.log("发送解锁指令成功")
 
         except Exception as e:
             self.log(f"发送解锁指令失败: {str(e)}")
@@ -2132,11 +2055,6 @@ class MainWindow:
     def home_machine(self):
         """发送回零指令"""
         try:
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                messagebox.showerror("错误", "串口未连接")
-                return
-            
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
@@ -2435,11 +2353,6 @@ class MainWindow:
                 messagebox.showerror("错误", "请先选择测试用例")
                 return
             
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                messagebox.showerror("错误", "串口未连接")
-                return
-            
             # 读取Excel文件
             df = pd.read_excel(self.current_test_file)
             
@@ -2727,6 +2640,17 @@ class MainWindow:
                     # 记录详细的解析结果到日志
                     if payload_content:
                         self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
+                    if (
+                        payload_info.get("type") == "text"
+                        and payload_info.get("content")
+                    ):
+                        _aex = explain_cnc4_alarm_status_payload(
+                            payload_info["content"]
+                        )
+                        if _aex:
+                            self.log(
+                                f"协议解析: 帧 {frame_count} - 报警/状态: {_aex}"
+                            )
                     if not crc_valid:
                         self.log(f"协议解析: 帧 {frame_count} - CRC验证: 失败")
                     if error_code and "一切正常" not in error_code:
@@ -2788,7 +2712,13 @@ class MainWindow:
                         else:
                             lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
                     else:
-                        lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                        _aex = explain_cnc4_alarm_status_payload(raw)
+                        if _aex:
+                            lines.append(
+                                f"【{label}·帧{i + 1}】 {pl_disp}\n  说明: {_aex}"
+                            )
+                        else:
+                            lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
                 elif typ == "hex":
                     s34 = (
                         format_hex_payload_as_section34(mid, pl_raw)
@@ -2867,33 +2797,9 @@ class MainWindow:
                 # 文本载荷：报警 / Grbl error / 状态行（载荷正文在汇总时仍可在此显示解释）
                 if ptype == 'text' and payload_info.get('content'):
                     payload_str = payload_info['content']
-                    if payload_str.startswith('Alarm:'):
-                        alarm_code_map = {
-                            '0': '手动急停或硬急停松开后',
-                            '1': '硬限位已触发。机器位置可能因突然停机而丢失。强烈建议重新归零。',
-                            '2': '软限位报警。G代码运动目标超出机器行程。机器位置保留。报警可以安全解锁。',
-                            '3': '循环中止，运动中复位。机器位置可能因突然停止而丢失。强烈建议重新归位。',
-                            '4': '探针在探测开始时就已经被触发',
-                            '5': '超过探测距离后还没探测到',
-                            '6': '回零过程中被重置',
-                            '7': '回零过程中门被打开(当前系统没有)',
-                            '8': '回零时已经在限位上',
-                            '9': '超过回零距离后还没找到限位',
-                            '10': '硬急停按下',
-                            '11': '电机报警',
-                            '12': '主轴通信异常',
-                            '13': '刀库通信异常',
-                            '14': '冷却系统异常',
-                            '15': '润滑系统异常',
-                            '16': '气压异常',
-                            '17': '温度异常',
-                            '18': '电压异常',
-                            '19': '软件异常',
-                            '20': '未知报警'
-                        }
-                        alarm_num = payload_str.split(':')[1].strip()
-                        if alarm_num in alarm_code_map:
-                            ui_updates.append(f"  报警解释: {alarm_code_map[alarm_num]}\n")
+                    aex = explain_cnc4_alarm_status_payload(payload_str)
+                    if aex:
+                        ui_updates.append(f"  报警/状态说明: {aex}\n")
                     elif re.search(r"(?i)error:\s*\d+", payload_str):
                         # Grbl 文本 error:N，勿与队列协议首字节错误码(0x00–0x07)混用
                         m_err = re.search(r"(?i)error:\s*(\d+)", payload_str)
@@ -3671,9 +3577,6 @@ class MainWindow:
         """快速调试：顺序发送核心指令并校验响应，全部通过亮绿灯，否则红灯。"""
         if getattr(self, "_quick_debug_selftest_busy", False):
             return
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
         self._quick_debug_selftest_busy = True
         self._set_quick_debug_selftest_light("idle")
         if getattr(self, "_quick_debug_light_by_key", None):
@@ -3863,24 +3766,10 @@ class MainWindow:
     def stability_test_unlock(self):
         """在稳定性测试页面发送解锁指令"""
         try:
-            # 检查串口是否连接
-            if not self.serial_comm.is_connected():
-                messagebox.showerror("错误", "串口未连接")
-                return
-            
-            # 固定的解锁指令
-            unlock_cmd = "$X"
-            fixed_command = "FE FE 01 00 02 24 58 28 2F FA"
-            
-            # 解析十六进制指令
-            hex_bytes = fixed_command.split()
-            frame = bytes([int(b, 16) for b in hex_bytes])
-            
-            # 记录DEBUG日志
-            self.log(f"[DEBUG] 解锁指令准备: 命令={unlock_cmd}, 十六进制={fixed_command}", "DEBUG")
-            
-            # 记录日志
-            self.log(f"发送解锁指令: {unlock_cmd} -> {fixed_command}")
+            frame = _unlock_frame_bytes()
+            fixed_command = " ".join(f"{b:02X}" for b in frame)
+            self.log(f"[DEBUG] 解锁指令: 十六进制={fixed_command}", "DEBUG")
+            self.log(f"发送解锁指令: {fixed_command}")
             
             # 显示解锁操作
             self.stability_test_text.insert(tk.END, f"正在发送解锁指令...\n")
@@ -4051,94 +3940,54 @@ class MainWindow:
             frame.extend(crc.to_bytes(2, byteorder='big'))
             frame.extend(frame_tail)
             
-            # 发送命令
-            if hasattr(self, 'serial_comm') and self.serial_comm and self.serial_comm.is_connected:
-                # 将bytearray转换为bytes类型，避免被send_command方法重新构建帧
-                frame_bytes = bytes(frame)
-                success_flag, response_data = self.serial_comm.send_command(frame_bytes)
-                end_time = time.time()
-                response_time = (end_time - start_time) * 1000  # 转换为毫秒
-                
-                # 校验响应
-                # 只要有响应数据就是成功
-                success = success_flag and response_data is not None
-                accuracy = 100 if success else 0
-                
-                # 格式化发送和响应数据
-                send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
-                if isinstance(response_data, bytes):
-                    response_hex = ' '.join(f'{b:02X}' for b in response_data)
-                else:
-                    response_hex = str(response_data)
-                
-                # 记录测试结果
-                self.stability_test_results.append({
-                    'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
-                    'command': test_cmd,
-                    'success': success,
-                    'response_time': response_time,
-                    'accuracy': accuracy,
-                    'response': response_data,
-                    'send_data': send_data,
-                    'response_data': response_hex,
-                    'error': None if success_flag else response_data
-                })
-                
-                # 更新统计数据
-                self.update_stability_test_stats()
-                
-                # 显示测试结果
-                if success:
-                    result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | 响应时间: {response_time:.2f}ms\n"
-                    result_str += f"发送数据: {send_data}\n"
-                    result_str += f"响应数据: {response_hex}\n"
-                else:
-                    result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
-                    result_str += f"发送数据: {send_data}\n"
-                    result_str += f"响应数据: {response_hex}\n"
-                    result_str += f"失败原因: {response_data if not success_flag else '无响应'}\n"
-                self.stability_test_text.insert(tk.END, result_str)
-                self.stability_test_text.see(tk.END)
-                
-                # 序列号自增，0-FF循环
-                self.stability_test_sequence = (self.stability_test_sequence + 1) % 256
+            # 发送命令（不预先判断串口；未打开时 send_command 按无响应处理）
+            frame_bytes = bytes(frame)
+            success_flag, response_info = self.serial_comm.send_command(frame_bytes)
+            end_time = time.time()
+            response_time = (end_time - start_time) * 1000  # 转换为毫秒
+
+            raw = b""
+            if success_flag and isinstance(response_info, dict):
+                r = response_info.get("raw")
+                if isinstance(r, (bytes, bytearray)):
+                    raw = bytes(r)
+            # 有返回载荷即视为成功
+            success = bool(success_flag and len(raw) > 0)
+            accuracy = 100 if success else 0
+
+            send_data = " ".join(f"{b:02X}" for b in frame_bytes)
+            response_hex = " ".join(f"{b:02X}" for b in raw) if raw else "无"
+            err_detail = None if success else (
+                "无响应" if success_flag else str(response_info)
+            )
+
+            self.stability_test_results.append({
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "command": test_cmd,
+                "success": success,
+                "response_time": response_time,
+                "accuracy": accuracy,
+                "response": response_info,
+                "send_data": send_data,
+                "response_data": response_hex,
+                "error": err_detail,
+            })
+
+            self.update_stability_test_stats()
+
+            if success:
+                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | 响应时间: {response_time:.2f}ms\n"
+                result_str += f"发送数据: {send_data}\n"
+                result_str += f"响应数据: {response_hex}\n"
             else:
-                # 串口未连接
-                end_time = time.time()
-                response_time = (end_time - start_time) * 1000
-                
-                # 格式化发送数据
-                frame_bytes = bytes(frame)
-                send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
-                response_data = "无"
-                error = "串口未连接"
-                
-                # 记录测试结果
-                self.stability_test_results.append({
-                    'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
-                    'command': test_cmd,
-                    'success': False,
-                    'response_time': response_time,
-                    'accuracy': 0,
-                    'response': "串口未连接",
-                    'send_data': send_data,
-                    'response_data': response_data,
-                    'error': error
-                })
-                
-                # 更新统计数据
-                self.update_stability_test_stats()
-                
-                # 显示测试结果
                 result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
                 result_str += f"发送数据: {send_data}\n"
-                result_str += f"响应数据: {response_data}\n"
-                result_str += f"失败原因: {error}\n"
-                self.stability_test_text.insert(tk.END, result_str)
-                self.stability_test_text.see(tk.END)
-                
-                # 串口未连接时自动停止测试
-                self.stop_stability_test()
+                result_str += f"响应数据: {response_hex}\n"
+                result_str += f"失败原因: {err_detail}\n"
+            self.stability_test_text.insert(tk.END, result_str)
+            self.stability_test_text.see(tk.END)
+
+            self.stability_test_sequence = (self.stability_test_sequence + 1) % 256
         except Exception as e:
             end_time = time.time()
             response_time = (end_time - start_time) * 1000
@@ -4609,11 +4458,6 @@ class MainWindow:
                     break
                 # 发送GCODE指令
                 ret = self.send_command(line, log_level="GCODE")
-                if not self.serial_comm.is_connected():
-                    self._gcode_stop_event.set()
-                    gcode_stop_reason_detail = "串口断开"
-                    self.log("串口未连接，已中止 GCODE 执行", level="ERROR")
-                    break
                 fail = getattr(self, "_last_send_command_failure", None)
                 if fail:
                     self._gcode_stop_event.set()
@@ -4808,8 +4652,8 @@ class MainWindow:
         """发送外设指令（与主控测试模块协议同步）。
         quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
 
-        发送失败（异常或串口未连接）时设置 ``self._last_send_command_failure``；
-        成功则保持为 ``None``。GCODE 等可根据此字段立即中止，避免在写端口失败后继续下发。"""
+        发送失败（异常等）时设置 ``self._last_send_command_failure``；
+        成功则保持为 ``None``。GCODE 等可根据此字段立即中止。"""
         self._last_send_command_failure = None
         try:
             with self._send_command_lock:
@@ -4880,12 +4724,6 @@ class MainWindow:
             frame.extend(frame_tail)
 
         sent_mid = frame[2]
-
-        # 检查串口是否连接
-        if not self.serial_comm.is_connected():
-            self._last_send_command_failure = "串口未连接"
-            self.log(f"发送指令失败: 串口未连接 - {command}", level="ERROR")
-            return None
 
         # 记录日志（完整十六进制帧直发，不再二次封装）
         hex_frame = " ".join(f"{b:02X}" for b in frame)

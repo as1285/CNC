@@ -7,6 +7,8 @@ from core.single_board_protocol import (
     ELECTRIC_VISE_FRAME_SIZE,
     ELECTRIC_VISE_SEGMENT_LEN,
     FOURTH_AXIS_SEND_FRAME_SIZE,
+    POLL_SEND_FRAME_SIZE,
+    PollSendPayload,
     SPINDLE_END_FE_FRAME_SIZE,
     SPINDLE_END_FE_SEGMENT_LEN,
     SUB_CTRL_LAMP_SUM,
@@ -18,6 +20,7 @@ from core.single_board_protocol import (
     build_fourth_axis_example_send,
     build_fourth_axis_send_frame,
     build_frame,
+    build_poll_send_segment,
     build_spindle_end_example_feedback,
     build_spindle_end_poll_segment,
     build_sub_controller_example_frame,
@@ -29,10 +32,13 @@ from core.single_board_protocol import (
     describe_spindle_end_feedback,
     describe_sub_controller_feedback,
     describe_sub_controller_poll_send,
+    format_single_board_protocol_detail,
+    iter_frames,
     parse_hex_bytes,
     verify_electric_vise_frame,
     verify_fourth_axis_recv_frame,
     verify_fourth_axis_send_frame,
+    verify_poll_send_frame,
     verify_spindle_end_frame,
     verify_sub_controller_frame,
 )
@@ -1509,6 +1515,88 @@ class SingleBoardTestModule:
             0,
             label_w=8,
         )
+        # 与上列 Combo 选项一致，供「从下方读回」回填
+        self._tc_reset_pairs = [("不校准", 0), ("校准", 1)]
+        self._tc_door_pairs = [("关", 0), ("开", 1), ("不控制", 2)]
+        self._tc_light_pairs = [
+            ("不亮", 0),
+            ("1-绿", 1),
+            ("2-红", 2),
+            ("3-蓝", 3),
+            ("4-白", 4),
+        ]
+
+    def _poll_get_combo_int(self, key: str) -> int:
+        cb = self._poll_combos[key]
+        s = cb.get().strip()
+        return int(s.split()[0])
+
+    def _poll_get_spin_int(self, key: str) -> int:
+        return int(str(self._poll_spinboxes[key].get()).strip())
+
+    def _poll_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        val_to_label = {v: f"{v} {t}" for t, v in pairs}
+        cb = self._poll_combos[key]
+        if value in val_to_label:
+            cb.set(val_to_label[value])
+        else:
+            t0, v0 = pairs[0]
+            cb.set(f"{v0} {t0}")
+
+    def _poll_set_spin(self, key: str, value: int) -> None:
+        sp = self._poll_spinboxes[key]
+        sp.delete(0, tk.END)
+        sp.insert(0, str(value))
+
+    def _tool_changer_frame_from_ui(self) -> bytes:
+        """由刀库轮询区参数组完整 36B FE FE 帧（设备 0x01、CMD 0x01，MODBUS CRC + FA）。"""
+        sp = self._poll_get_spin_int("sp_speed") & 0xFF
+        li = self._poll_get_combo_int("light")
+        v_rfid = self._poll_get_spin_int("rfid_power")
+        br = min(255, max(0, v_rfid))
+        rfp = min(20, max(0, v_rfid))
+        wn = min(5, max(0, self._poll_get_spin_int("tool_slot")))
+        p = PollSendPayload(
+            reset_servo_zero=self._poll_get_combo_int("reset"),
+            door_switch=self._poll_get_combo_int("door"),
+            servo_speed_hi=0,
+            servo_speed_lo=sp,
+            light1=li,
+            light2=li,
+            light3=li,
+            light4=li,
+            light5=li,
+            brightness=br,
+            rfid_power=rfp,
+            write_tool_no=wn,
+            tool_class=self._poll_get_spin_int("tool_type") & 0xFF,
+            angle=self._poll_get_spin_int("rfid_pose") & 0xFF,
+            tool_diameter=tuple(
+                self._poll_get_spin_int(f"diameter{j}") & 0xFF for j in range(4)
+            ),
+            tool_pitch=tuple(
+                self._poll_get_spin_int(f"pitch{j}") & 0xFF for j in range(4)
+            ),
+            usage_time=self._poll_get_spin_int("time_used") & 0xFFFF,
+            blade_count=self._poll_get_spin_int("blade_count") & 0xFF,
+            edge_length=self._poll_get_spin_int("blade_length") & 0xFF,
+            shank_diameter=self._poll_get_spin_int("handle_diameter") & 0xFF,
+            total_length=self._poll_get_spin_int("total_length") & 0xFF,
+        )
+        seg = build_poll_send_segment(0x01, 0x01, p)
+        return build_frame(seg)
+
+    def _read_tool_changer_hex(self) -> bytes:
+        """优先从「发送帧」读十六进制，失败或为空则读「备用发送」。"""
+        if self.sb_segment_text is not None:
+            t = self.sb_segment_text.get(1.0, tk.END).strip()
+            if t:
+                return parse_hex_bytes(t)
+        if self.sb_raw_var is not None:
+            t = (self.sb_raw_var.get() or "").strip()
+            if t:
+                return parse_hex_bytes(t)
+        raise ValueError("请输入十六进制数据")
 
     def _read_spindle_end_hex(self) -> bytes:
         """优先从「帧数据」文本框读十六进制，失败或为空则读「备用发送」。"""
@@ -2230,16 +2318,83 @@ class SingleBoardTestModule:
             self.log("请输入要发送的十六进制数据")
 
     def _send_built_frame(self):
-        """生成帧并发送"""
-        self.log("生成帧并发送功能暂未实现")
+        """按刀库轮询区参数组帧、写入「发送帧」并下发（与主轴/副控子页行为一致）。"""
+        try:
+            frame = self._tool_changer_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"刀库组帧失败: {e}", level="ERROR")
+            return
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        if self.sb_segment_text is not None:
+            self.sb_segment_text.delete(1.0, tk.END)
+            self.sb_segment_text.insert(tk.END, hex_s + "\n")
+        self.send_command(hex_s)
+        self.log(f"已生成并发送刀库轮询帧: {hex_s}")
 
     def _crc_check_send_frame(self):
-        """CRC校验"""
-        self.log("CRC校验功能暂未实现")
+        """按当前刀库界面参数计算整帧 MODBUS CRC 并写入「测试结果」。"""
+        try:
+            frame = self._tool_changer_frame_from_ui()
+        except (ValueError, KeyError) as e:
+            self.log(f"刀库组帧失败: {e}", level="ERROR")
+            return
+        ok, msg = verify_poll_send_frame(frame)
+        hex_s = " ".join(f"{b:02X}" for b in frame)
+        line = (
+            f"刀库（界面参数）CRC：通过。\n{hex_s}"
+            if ok
+            else f"刀库 CRC：{msg}\n{hex_s}"
+        )
+        self.log("刀库界面参数 CRC 校验完成")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, line + "\n\n")
+            self.result_text.see(tk.END)
 
     def _load_poll_params_from_hex(self):
-        """从下方读回参数"""
-        self.log("从下方读回参数功能暂未实现")
+        """从「发送帧」读入 36B 轮询帧并回填刀库区参数（长度字节 0x21）。"""
+        if self.sb_segment_text is None:
+            self.log("发送帧文本框未初始化", level="ERROR")
+            return
+        t = self.sb_segment_text.get(1.0, tk.END).strip()
+        if not t:
+            self.log("请先在「发送帧」中粘贴十六进制", level="ERROR")
+            return
+        try:
+            raw = parse_hex_bytes(t)
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        if len(raw) != POLL_SEND_FRAME_SIZE:
+            self.log(
+                f"须为 {POLL_SEND_FRAME_SIZE} 字节，当前 {len(raw)}",
+                level="ERROR",
+            )
+            return
+        ok, msg = verify_poll_send_frame(raw)
+        if not ok:
+            self.log(f"帧未通过 CRC 等校验，仍尝试回填: {msg}", level="ERROR")
+        data_28 = raw[5:33]  # segment[3:31] → 28 字节数据区
+        p = PollSendPayload.from_bytes(data_28)
+        self._poll_set_combo("reset", p.reset_servo_zero, self._tc_reset_pairs)
+        self._poll_set_combo("door", p.door_switch, self._tc_door_pairs)
+        sp_c = ((p.servo_speed_hi & 0xFF) << 8) | (p.servo_speed_lo & 0xFF)
+        self._poll_set_spin("sp_speed", min(255, sp_c))
+        self._poll_set_combo("light", p.light1, self._tc_light_pairs)
+        # 界面单格「亮度RFID功率」组帧时映射到 brightness；读回时填亮度
+        self._poll_set_spin("rfid_power", p.brightness)
+        self._poll_set_spin("tool_slot", p.write_tool_no)
+        self._poll_set_spin("rfid_pose", p.angle)
+        self._poll_set_spin("tool_type", p.tool_class)
+        for j, v in enumerate(p.tool_diameter):
+            self._poll_set_spin(f"diameter{j}", v)
+        for j, v in enumerate(p.tool_pitch):
+            self._poll_set_spin(f"pitch{j}", v)
+        self._poll_set_spin("time_used", p.usage_time)
+        self._poll_set_spin("blade_count", p.blade_count)
+        self._poll_set_spin("blade_length", p.edge_length)
+        self._poll_set_spin("handle_diameter", p.shank_diameter)
+        self._poll_set_spin("total_length", p.total_length)
+        self.log("已从下方发送帧读回刀库轮询参数")
 
     def _send_raw_hex(self):
         """发送原始十六进制"""
@@ -2251,5 +2406,22 @@ class SingleBoardTestModule:
             self.log("请输入要发送的十六进制数据")
 
     def _parse_raw_protocol(self):
-        """解析协议"""
-        self.log("解析协议功能暂未实现")
+        """根据协议文档解析「发送帧」或「备用发送」中的十六进制（可能多帧 FE FE…FA）。"""
+        try:
+            raw = self._read_tool_changer_hex()
+        except ValueError as e:
+            self.log(str(e), level="ERROR")
+            return
+        parts: list[str] = []
+        n = 0
+        for fr in iter_frames(raw):
+            n += 1
+            parts.append(format_single_board_protocol_detail(fr, n))
+        if not parts:
+            self.log("未解析到有效 FE FE…FA 帧（请检查长度与 CRC）", level="ERROR")
+            return
+        block = "\n\n".join(parts)
+        self.log("已按单板协议解析数据")
+        if self.result_text is not None:
+            self.result_text.insert(tk.END, block + "\n\n")
+            self.result_text.see(tk.END)

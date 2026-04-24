@@ -312,10 +312,6 @@ class OTAUpgradeModule:
     
     def send_app_command(self, command):
         """发送APP模式指令"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
-        
         threading.Thread(target=self._send_app_command, args=(command,)).start()
     
     def _send_app_command(self, command):
@@ -331,10 +327,6 @@ class OTAUpgradeModule:
     
     def send_bootloader_command(self, command):
         """发送Bootloader模式指令"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
-        
         threading.Thread(target=self._send_bootloader_command, args=(command,)).start()
     
     def _send_bootloader_command(self, command):
@@ -350,10 +342,6 @@ class OTAUpgradeModule:
     
     def send_dev_boot_command(self, command, dev_name):
         """发送开发板进入升级模式指令"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
-        
         threading.Thread(target=self._send_dev_boot_command, args=(command, dev_name)).start()
     
     def _send_dev_boot_command(self, command, dev_name):
@@ -388,10 +376,6 @@ class OTAUpgradeModule:
     
     def start_ymodem_transfer(self):
         """开始Ymodem传输"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
-        
         bin_path = self.bin_path_var.get()
         if not bin_path:
             messagebox.showerror("错误", "请选择固件文件")
@@ -440,10 +424,6 @@ class OTAUpgradeModule:
     
     def execute_test(self):
         """执行测试"""
-        if not self.serial_comm.is_connected():
-            messagebox.showerror("错误", "串口未连接")
-            return
-        
         test_item = self.test_item_var.get()
         if not test_item:
             messagebox.showerror("错误", "请选择测试项")
