@@ -6,7 +6,7 @@
 
 - **CRC-16/MODBUS**（多项式 0xA001，初值 0xFFFF），与主控侧 `utils.crc_utils.calculate_crc` 不同。
 - **CRC 计算范围**：不含帧头 FE FE；对「从指令长度字节起至数据末字节」整段做 MODBUS CRC。
-- **指令长度字节 0x21**：表示 **含 FE FE 两字节帧头在内共 33（0x21）字节**；故 FE FE 之后、参与 CRC 的指令段长度为 **31 字节**（≠ 0x21）。其它指令仍满足「长度字节 == 该指令段字节数」。
+- **指令长度字节 0x21**：表示 **含 FE FE 两字节帧头在内共 33（0x21）字节**；故 FE FE 之后、参与 CRC 的指令段长度为 **31 字节**（≠ 0x21）。**主轴末端/副控轮询发送** 长度字节协议固定 **0x12**，指令段仍为 **16 字节**。其它指令一般满足「长度字节 == 该指令段字节数」。
 
 **数据区（segment[3:]）28 字节**::
     14B 控制前缀 → 刀具直径 4B → 刀具螺距 4B → 使用时间 uint16 小端 → 刃数·刃长·柄径·总长 各 1B。
@@ -15,7 +15,9 @@
 
 **舵机监测响应**（整帧 37B）：FE FE + 指令段 32B（首字节 0x20）+ CRC2 + FA；字段见 `describe_servo_response_segment`。
 
-**主轴末端·轮询数据发送**（整帧 21B）：``FE FE`` | 指令长度 ``0x10``（指令段 16B；若文档写作 ``0x12`` 请以设备为准）| 设备 ``0x03`` | CMD ``0x01`` | 探针/拉刀状态、灯光与测距、步进参数… | **MODBUS CRC16** | 帧尾 ``0xFA``；见 ``verify_spindle_end_frame`` / ``describe_spindle_end_feedback``。
+**主轴末端·轮询数据发送**（整帧 21B）：``FE FE`` | 指令长度字节 **固定 ``0x12``**（指令段仍为 16B，该字节与段长数值不一致时以设备为准）| 设备 ``0x03`` | CMD ``0x01`` | 探针/拉刀、灯光与测距、步进参数… | **MODBUS CRC16** | 帧尾 ``0xFA``；见 ``verify_spindle_end_frame`` / ``describe_spindle_end_feedback``（21B 分支）。
+
+**主轴末端·轮询数据返回**（整帧 22B）：``FE FE`` | 指令长度（参与 CRC 的段首字节，**段长 17B 时须为 0x11**；文档亦见写作 ``0x13``，解析时以 17 字节段做 CRC）| 设备 ``0x03`` | CMD ``0x01`` | 探针/拉刀电机状态 | byte7 bit0 毛刷脱落 | 主轴温度 float32（大端）| 激光测距 float32（大端）| 版本号 3B | CRC16 | ``0xFA``；见 ``verify_spindle_end_poll_response_frame``。
 
 **副控制器板**（整帧 21B，与上者同帧型/CRC）：**轮询数据发送** 字段同主轴末端轮询；**反馈回传** 见 ``describe_sub_controller_feedback``；校验 ``verify_sub_controller_frame``。
 
@@ -42,17 +44,36 @@ POLL_DATA_LEN = POLL_CRC_SEGMENT_LEN - 3  # 28（长度+设备+CMD 后）
 SERVO_RESPONSE_LENGTH_BYTE = 0x20
 SERVO_RESPONSE_SEGMENT_LEN = 32
 
+# 主轴末端 / 副控轮询发送：协议固定长度字节 0x12，参与 CRC 的指令段 16B（≠ 0x12）
+SPINDLE_END_FE_LENGTH_BYTE = 0x12
+SPINDLE_END_FE_LENGTH_BYTE_LEGACY = 0x10
+SPINDLE_END_FE_SEGMENT_LEN = 16
+
+# 主轴末端·轮询返回：指令段 17B；长度字节 0x11 或文档 0x13（均按 17B 段算 CRC）
+SPINDLE_END_RESP_SEGMENT_LEN = 17
+SPINDLE_END_RESP_LENGTH_BYTE = 0x11
+SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT = 0x13
+SPINDLE_END_RESP_FRAME_SIZE = 2 + SPINDLE_END_RESP_SEGMENT_LEN + 2 + 1  # 22
+
 
 def crc_segment_len_from_length_byte(lb: int) -> int:
     """由长度字段得到 FE FE 之后、CRC 之前的指令段字节数。"""
     if lb == POLL_LENGTH_BYTE:
         return POLL_CRC_SEGMENT_LEN
+    if lb in (SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_LENGTH_BYTE_LEGACY):
+        return SPINDLE_END_FE_SEGMENT_LEN
+    if lb in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT):
+        return SPINDLE_END_RESP_SEGMENT_LEN
     return lb
 
 
 def _length_field_matches_segment(lb: int, seg_len: int) -> bool:
     if lb == POLL_LENGTH_BYTE:
         return seg_len == POLL_CRC_SEGMENT_LEN
+    if lb in (SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_LENGTH_BYTE_LEGACY):
+        return seg_len == SPINDLE_END_FE_SEGMENT_LEN
+    if lb in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT):
+        return seg_len == SPINDLE_END_RESP_SEGMENT_LEN
     return lb == seg_len
 
 
@@ -73,10 +94,10 @@ def crc16_modbus(data: bytes) -> int:
 class SingleBoardFrame:
     """解析得到的一帧（长度字段起至数据末为 segment）。"""
 
-    segment: bytes  # 含首字节「指令长度」；轮询发送 0x21 时 len(segment)==31，容错解析时可能不一致
+    segment: bytes  # 含首字节「指令长度」；轮询 0x21→31B；主轴/副控 0x12→16B；容错解析时可能不一致
     crc_received: int
     crc_valid: bool
-    # True：长度字段与段长一致（轮询 0x21 对应 31 字节段）；False：CRC 通过但长度语义不符
+    # True：长度字段与段长一致（含 0x21/31、0x12/16 等特例）；False：CRC 通过但长度语义不符
     length_byte_matches_segment: bool = True
 
     @property
@@ -99,7 +120,8 @@ class SingleBoardFrame:
 def build_frame(segment: bytes) -> bytes:
     """
     组完整帧。segment 为 FE FE 之后、CRC 之前的指令段（首字节为「指令长度」）。
-    一般约定 segment[0] == len(segment)；轮询发送时首字节固定 0x21 且 len(segment)==31（0x21 表示含帧头共 33 字节）。
+    一般约定 segment[0] == len(segment)；轮询发送时首字节固定 0x21 且 len(segment)==31（0x21 表示含帧头共 33 字节）；
+    主轴末端/副控轮询发送首字节固定 0x12 且 len(segment)==16。
     """
     if not segment:
         raise ValueError("指令段为空")
@@ -107,7 +129,8 @@ def build_frame(segment: bytes) -> bytes:
     if not _length_field_matches_segment(lb, len(segment)):
         raise ValueError(
             f"指令长度字节为 0x{lb:02X}，与本段长度 {len(segment)} 字节不符；"
-            "轮询发送时应为 31 字节且首字节 0x21，其它指令时首字节须等于段总长。"
+            "轮询发送时应为 31 字节且首字节 0x21；主轴/副控轮询为 16 字节且首字节 0x12；"
+            "其它指令时首字节须等于段总长。"
         )
     crc = crc16_modbus(segment)
     hi = (crc >> 8) & 0xFF
@@ -435,12 +458,104 @@ def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1)
         blocks.append(describe_poll_response_payload(data))
     elif seg and seg[0] == 0x1E and len(data) >= 5:
         blocks.append(describe_poll_response_payload(data))
+    elif (
+        seg
+        and len(seg) == SPINDLE_END_RESP_SEGMENT_LEN
+        and seg[0]
+        in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT)
+        and seg[1] == SPINDLE_END_FE_DEVICE_ID
+        and seg[2] == SPINDLE_END_FE_CMD
+    ):
+        cr = frame.crc_received
+        raw22 = (
+            FRAME_HEADER
+            + seg
+            + bytes([(cr >> 8) & 0xFF, cr & 0xFF, FRAME_TAIL[0]])
+        )
+        blocks.append(describe_spindle_end_poll_response(raw22))
+    elif (
+        seg
+        and len(seg) == SPINDLE_END_FE_SEGMENT_LEN
+        and seg[0]
+        in (SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_LENGTH_BYTE_LEGACY)
+        and seg[1] == SPINDLE_END_FE_DEVICE_ID
+        and seg[2] == SPINDLE_END_FE_CMD
+    ):
+        cr = frame.crc_received
+        raw21 = (
+            FRAME_HEADER
+            + seg
+            + bytes([(cr >> 8) & 0xFF, cr & 0xFF, FRAME_TAIL[0]])
+        )
+        blocks.append(_describe_spindle_end_poll_send_frame(raw21))
     else:
         blocks.append(
             f"  (段长 0x{seg[0]:02X}，参数区 {len(data)} 字节；"
             f"非 0x{POLL_LENGTH_BYTE:02X} 轮询发送或未实现的返回布局时仅显示 HEX，见上行。)"
         )
     return "\n".join(blocks)
+
+
+def format_single_board_peripheral_exchange(
+    sent: bytes,
+    recv: bytes,
+    *,
+    sent_hex_line: str = "",
+    recv_hex_line: str = "",
+    no_recv: bool = False,
+) -> str:
+    """单板 MODBUS（FE FE … FA）：一次外设收发写入「测试结果」的正文（与主控 ``_parse_frame`` 独立）。"""
+
+    def _format_side(buf: bytes) -> str:
+        if not buf:
+            return "（空）\n"
+        frames = parse_all(buf)
+        if frames:
+            return (
+                "\n".join(
+                    format_single_board_protocol_detail(fr, index=i + 1)
+                    for i, fr in enumerate(frames)
+                )
+                + "\n"
+            )
+        if buf.startswith(FRAME_HEADER):
+            fb = describe_spindle_end_feedback(buf)
+            if not fb.startswith("【主轴末端】帧头非"):
+                return fb + "\n"
+        hx = " ".join(f"{b:02X}" for b in buf)
+        return (
+            "未按单板 MODBUS 切出完整 FE FE…FA 帧（长度/CRC/帧尾请核对）。\n"
+            f"HEX: {hx}\n"
+        )
+
+    lines: list[str] = ["=== 单板协议 · 解析结果 ===\n\n"]
+    if sent_hex_line:
+        lines.append(f"已发送: {sent_hex_line}\n")
+    if no_recv:
+        lines.append("收到响应: （无）\n")
+    elif recv_hex_line:
+        lines.append(f"收到响应: {recv_hex_line}\n")
+    lines.append("\n【已发送】\n")
+    lines.append(_format_side(sent) if sent else "（无）\n")
+    lines.append("\n【接收】\n")
+    if no_recv or not recv:
+        lines.append("未收到响应。\n" if no_recv else "（空）\n")
+    else:
+        # 主轴末端轮询返回 22B：单独输出「响应数据解析」，避免淹没在通用帧摘要中
+        if (
+            len(recv) >= SPINDLE_END_RESP_FRAME_SIZE
+            and recv.startswith(FRAME_HEADER)
+            and recv[2]
+            in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT)
+            and recv[3] == SPINDLE_END_FE_DEVICE_ID
+            and recv[4] == SPINDLE_END_FE_CMD
+        ):
+            lines.append("【响应数据解析】主轴末端·轮询返回\n\n")
+            lines.append(describe_spindle_end_poll_response(recv))
+            lines.append("\n")
+        else:
+            lines.append(_format_side(recv))
+    return "".join(lines)
 
 
 def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
@@ -671,16 +786,16 @@ def verify_poll_send_frame(raw: bytes) -> tuple[bool, str]:
 
 # ---------------------------------------------------------------------------
 # 主轴末端·轮询数据发送（与刀库同属 FE FE + MODBUS CRC + FA）
-# 指令段 16B（长度字节=0x10）：设备 0x03、CMD 0x01、数据 13B。
+# 指令段 16B：首字节长度字段协议固定 0x12（见文件顶部 SPINDLE_END_FE_*）；设备 0x03、CMD 0x01、数据 13B。
 # 整帧：FE FE + 16B 指令段 + CRC 高/低 + FA = 21 字节（协议表 byte0～byte20）。
 # 步数/速度：高字节在前（大端 uint16）。
 # ---------------------------------------------------------------------------
 
-SPINDLE_END_FE_LENGTH_BYTE = 0x10
-SPINDLE_END_FE_SEGMENT_LEN = 16
 SPINDLE_END_FE_DEVICE_ID = 0x03
 SPINDLE_END_FE_CMD = 0x01
 SPINDLE_END_FE_FRAME_SIZE = 2 + SPINDLE_END_FE_SEGMENT_LEN + 2 + 1  # 21
+
+# 轮询数据返回帧长、长度字节见文件顶部 SPINDLE_END_RESP_*
 
 _SPINDLE_PROBE_STATE_TXT = (
     "0:不运动",
@@ -703,8 +818,52 @@ def _spindle_fe_u16_be(seg: bytes, off: int) -> int:
     return (seg[off] << 8) | seg[off + 1]
 
 
+def verify_spindle_end_poll_response_frame(raw: bytes) -> tuple[bool, str]:
+    """校验主轴末端「轮询数据返回」帧（22B：FE FE、17B 指令段、MODBUS CRC、FA）。"""
+    if len(raw) < SPINDLE_END_RESP_FRAME_SIZE:
+        return (
+            False,
+            f"轮询返回帧须至少 {SPINDLE_END_RESP_FRAME_SIZE} 字节，当前 {len(raw)}",
+        )
+    raw = raw[:SPINDLE_END_RESP_FRAME_SIZE]
+    if raw[0:2] != FRAME_HEADER:
+        return False, "帧头须为 FE FE"
+    if raw[-1] != FRAME_TAIL[0]:
+        return False, "帧尾须为 FA"
+    segment = raw[2 : 2 + SPINDLE_END_RESP_SEGMENT_LEN]
+    if len(segment) != SPINDLE_END_RESP_SEGMENT_LEN:
+        return False, "指令段长度异常"
+    lb = segment[0]
+    if lb not in (
+        SPINDLE_END_RESP_LENGTH_BYTE,
+        SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT,
+    ):
+        return (
+            False,
+            f"指令长度须为 0x{SPINDLE_END_RESP_LENGTH_BYTE:02X}（或文档 0x{SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT:02X}），收到 0x{lb:02X}",
+        )
+    if segment[1] != SPINDLE_END_FE_DEVICE_ID:
+        return (
+            False,
+            f"设备 ID 须为 0x{SPINDLE_END_FE_DEVICE_ID:02X}，收到 0x{segment[1]:02X}",
+        )
+    if segment[2] != SPINDLE_END_FE_CMD:
+        return (
+            False,
+            f"CMD 须为 0x{SPINDLE_END_FE_CMD:02X}，收到 0x{segment[2]:02X}",
+        )
+    crc_recv = (raw[19] << 8) | raw[20]
+    crc_calc = crc16_modbus(segment)
+    if crc_recv != crc_calc:
+        return (
+            False,
+            f"CRC 不符：计算 0x{crc_calc:04X}，收到 0x{crc_recv:04X}",
+        )
+    return True, ""
+
+
 def verify_spindle_end_frame(raw: bytes) -> tuple[bool, str]:
-    """校验主轴末端轮询帧（FE FE、长度 0x10、设备 0x03、MODBUS CRC、FA）。"""
+    """校验主轴末端轮询「数据发送」帧（FE FE、长度字节 0x12、设备 0x03、MODBUS CRC、FA）。"""
     if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
         return (
             False,
@@ -717,10 +876,13 @@ def verify_spindle_end_frame(raw: bytes) -> tuple[bool, str]:
     segment = raw[2 : 2 + SPINDLE_END_FE_SEGMENT_LEN]
     if len(segment) != SPINDLE_END_FE_SEGMENT_LEN:
         return False, "指令段长度异常"
-    if segment[0] != SPINDLE_END_FE_LENGTH_BYTE:
+    if segment[0] not in (
+        SPINDLE_END_FE_LENGTH_BYTE,
+        SPINDLE_END_FE_LENGTH_BYTE_LEGACY,
+    ):
         return (
             False,
-            f"指令长度须为 0x{SPINDLE_END_FE_LENGTH_BYTE:02X}，收到 0x{segment[0]:02X}",
+            f"指令长度须为 0x{SPINDLE_END_FE_LENGTH_BYTE:02X}（或旧版 0x{SPINDLE_END_FE_LENGTH_BYTE_LEGACY:02X}），收到 0x{segment[0]:02X}",
         )
     if segment[1] != SPINDLE_END_FE_DEVICE_ID:
         return (
@@ -748,7 +910,7 @@ def build_spindle_end_poll_segment(
     fan_pwm: int,
     laser_pwm: int,
 ) -> bytes:
-    """组 16 字节指令段（首字节 0x10）。步数/速度按大端写入 16 位字段。"""
+    """组 16 字节指令段（首字节固定 0x12）。步数/速度按大端写入 16 位字段。"""
     body = bytes(
         [
             probe_state & 0xFF,
@@ -790,11 +952,95 @@ def _fmt_spindle_motion(v: int, table: tuple[str, ...]) -> str:
     return f"未定义值 {v}"
 
 
-def describe_spindle_end_feedback(raw: bytes) -> str:
-    """主轴末端「轮询数据发送」帧字段说明（不强制 CRC 通过，便于排错）。"""
+def _fmt_spindle_resp_probe(v: int) -> str:
+    """轮询返回：1/0/2/3 → 降/升/中间/在运动（协议表 byte5）。"""
+    m = {0: "升", 1: "降", 2: "中间", 3: "在运动"}
+    return m.get(v, f"未定义值 {v}")
+
+
+def _fmt_spindle_resp_pull(v: int) -> str:
+    """轮询返回：1/0/2/3 → 紧/松/中间/在运动（协议表 byte6）。"""
+    m = {0: "松", 1: "紧", 2: "中间", 3: "在运动"}
+    return m.get(v, f"未定义值 {v}")
+
+
+def describe_spindle_end_poll_response(raw: bytes) -> str:
+    """主轴末端「轮询数据返回」22B 帧字段说明（协议表 byte0～byte21）。"""
+    total = len(raw)
+    if total < SPINDLE_END_RESP_FRAME_SIZE:
+        return (
+            f"【主轴末端·轮询数据返回】需要至少 {SPINDLE_END_RESP_FRAME_SIZE} 字节，当前 {total} 字节。"
+        )
+    chunk = raw[:SPINDLE_END_RESP_FRAME_SIZE]
+    ok, msg = verify_spindle_end_poll_response_frame(chunk)
+    segment = chunk[2 : 2 + SPINDLE_END_RESP_SEGMENT_LEN]
+    s = segment
+    probe = s[3]
+    pull = s[4]
+    brush = bool(s[5] & 1)
+    temp_f = struct.unpack(">f", bytes(s[6:10]))[0]
+    laser_f = struct.unpack(">f", bytes(s[10:14]))[0]
+    v1, v2, v3 = s[14], s[15], s[16]
+    crc_recv = (chunk[19] << 8) | chunk[20]
+    crc_calc = crc16_modbus(segment)
+
+    lb_note = ""
+    if s[0] == SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT:
+        lb_note = "（与段长 17 不一致；CRC 已按 17 字节指令段校验）"
+
+    lines = [
+        "【主轴末端·轮询数据返回】FE FE | 指令段 17B | MODBUS CRC16 | FA，整帧 22 字节（byte0～byte21）",
+        f"  HEX（前 {SPINDLE_END_RESP_FRAME_SIZE} 字节）: "
+        + " ".join(f"{x:02X}" for x in chunk),
+        f"  CRC/帧尾: {'通过' if ok else '失败 — ' + msg}",
+        f"  [byte2] 指令长度: 0x{s[0]:02X}{lb_note}",
+        f"  [byte3] 设备 ID: 0x{s[1]:02X}",
+        f"  [byte4] 指令 CMD: 0x{s[2]:02X}",
+        f"  [byte5] 探针电机状态: {probe} — {_fmt_spindle_resp_probe(probe)}",
+        f"  [byte6] 拉刀电机状态: {pull} — {_fmt_spindle_resp_pull(pull)}",
+        f"  [byte7] 毛刷脱落检测(bit0): {1 if brush else 0} — {'有' if brush else '无'}（其余 bit 保留 0x{s[5] & 0xFE:02X}）",
+        f"  [byte8～11] 主轴温度(float32 大端): {temp_f:.4f} ℃",
+        f"  [byte12～15] 激光测距(float32 大端): {laser_f:.4f}",
+        f"  [byte16～18] 版本号: {v1}.{v2}.{v3}（三字节依次为 主.次.修订）",
+        f"  [byte19～20] CRC16: 0x{crc_recv:04X}"
+        + ("" if ok else f"（期望 0x{crc_calc:04X}）"),
+        f"  [byte21] 帧尾: 0x{chunk[21]:02X}",
+    ]
+    if total > SPINDLE_END_RESP_FRAME_SIZE:
+        rest = raw[SPINDLE_END_RESP_FRAME_SIZE :]
+        lines.append(
+            f"\n【提示】输入共 {total} 字节，已按前 {SPINDLE_END_RESP_FRAME_SIZE} 字节解析；"
+            f"后续 {len(rest)} 字节: {' '.join(f'{b:02X}' for b in rest[:32])}"
+            + (" …" if len(rest) > 32 else "")
+        )
+    return "\n".join(lines)
+
+
+def summarize_spindle_end_poll_response_for_log(raw: bytes) -> str:
+    """主轴末端 22B 轮询返回的一行摘要（供日志）；无法识别或校验失败时返回空串。"""
+    if len(raw) < SPINDLE_END_RESP_FRAME_SIZE or raw[0:2] != FRAME_HEADER:
+        return ""
+    chunk = raw[:SPINDLE_END_RESP_FRAME_SIZE]
+    ok, msg = verify_spindle_end_poll_response_frame(chunk)
+    if not ok:
+        return f"响应帧未通过校验: {msg}"
+    s = chunk[2 : 2 + SPINDLE_END_RESP_SEGMENT_LEN]
+    probe, pull = s[3], s[4]
+    brush = bool(s[5] & 1)
+    temp_f = struct.unpack(">f", bytes(s[6:10]))[0]
+    laser_f = struct.unpack(">f", bytes(s[10:14]))[0]
+    ver = f"{s[14]}.{s[15]}.{s[16]}"
+    return (
+        f"主轴末端响应 探针={probe} 拉刀={pull} 毛刷={'有' if brush else '无'} "
+        f"温度={temp_f:.2f}℃ 测距={laser_f:.4f} 版本={ver}"
+    )
+
+
+def _describe_spindle_end_poll_send_frame(raw: bytes) -> str:
+    """主轴末端「轮询数据发送」21B 帧字段说明（不强制 CRC 通过，便于排错）。"""
     if len(raw) != SPINDLE_END_FE_FRAME_SIZE:
         return (
-            f"【主轴末端·轮询】需要 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
+            f"【主轴末端·轮询数据发送】需要 {SPINDLE_END_FE_FRAME_SIZE} 字节，当前 {len(raw)} 字节。"
         )
 
     ok, msg = verify_spindle_end_frame(raw)
@@ -842,6 +1088,60 @@ def describe_spindle_end_feedback(raw: bytes) -> str:
     return "\n".join(lines)
 
 
+def describe_spindle_end_feedback(raw: bytes) -> str:
+    """主轴末端：区分 22B 轮询返回、21B 轮询发送、或多帧 21B 粘连。"""
+    if not raw:
+        return "【主轴末端】无数据。"
+    if raw[0:2] != FRAME_HEADER:
+        return f"【主轴末端】帧头非 FE FE（当前: {raw[:2].hex().upper() if len(raw) >= 2 else raw.hex()}）。"
+
+    # 轮询数据返回：首字节为 0x11 或文档 0x13，且总长 ≥22
+    if len(raw) >= SPINDLE_END_RESP_FRAME_SIZE:
+        lb = raw[2]
+        if lb in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT):
+            return describe_spindle_end_poll_response(raw)
+
+    # 多帧轮询发送（如 42B = 2×21B）
+    if (
+        len(raw) % SPINDLE_END_FE_FRAME_SIZE == 0
+        and len(raw) >= SPINDLE_END_FE_FRAME_SIZE
+        and raw[2]
+        in (SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_LENGTH_BYTE_LEGACY)
+    ):
+        parts: list[str] = []
+        for i in range(0, len(raw), SPINDLE_END_FE_FRAME_SIZE):
+            chunk = raw[i : i + SPINDLE_END_FE_FRAME_SIZE]
+            if len(chunk) != SPINDLE_END_FE_FRAME_SIZE:
+                break
+            parts.append(_describe_spindle_end_poll_send_frame(chunk))
+        if len(parts) > 1:
+            return "\n\n---\n\n".join(parts)
+        if len(parts) == 1:
+            return parts[0]
+
+    if len(raw) == SPINDLE_END_FE_FRAME_SIZE:
+        return _describe_spindle_end_poll_send_frame(raw)
+
+    if len(raw) > SPINDLE_END_FE_FRAME_SIZE and raw[2] in (
+        SPINDLE_END_FE_LENGTH_BYTE,
+        SPINDLE_END_FE_LENGTH_BYTE_LEGACY,
+    ):
+        return (
+            _describe_spindle_end_poll_send_frame(raw[:SPINDLE_END_FE_FRAME_SIZE])
+            + f"\n\n【提示】共 {len(raw)} 字节，首段按 21B 轮询发送解析；其余字节未解析。"
+        )
+
+    if len(raw) < SPINDLE_END_FE_FRAME_SIZE:
+        return (
+            f"【主轴末端】数据过短：{len(raw)} 字节（轮询发送须 21B，轮询返回须 ≥22B）。"
+        )
+
+    return (
+        _describe_spindle_end_poll_send_frame(raw[:SPINDLE_END_FE_FRAME_SIZE])
+        + "\n\n【提示】首字节与长度组合未识别；上为按首 21B 轮询发送帧的解析尝试。"
+    )
+
+
 # 副控制器·轮询发送 数据区（协议表）：灯与亮度 5B + 电磁阀位 2B(大端) + 螺杆×3 + 转速×3 = 13B
 SUB_CTRL_LAMP_SUM = 160
 SUB_CTRL_SOLENOID_BIT_NAMES = (
@@ -875,7 +1175,7 @@ def build_sub_controller_poll_send_segment(
     rpm_right: int,
 ) -> bytes:
     """
-    组副控制器轮询发送的 16 字节指令段（0x10 | 0x03 | 0x01 | 数据 13B）。
+    组副控制器轮询发送的 16 字节指令段（长度字节固定 0x12 | 0x03 | 0x01 | 数据 13B）。
     灯1+灯2 数量之和须为 160；颜色 0~4；电磁阀位为 12 路有效（低 12 bit，高 4 bit 预留）。
     螺杆 0 停 / 1 正转 / 2 反转；转速 0~100。
     """

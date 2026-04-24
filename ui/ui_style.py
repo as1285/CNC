@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 import tkinter as tk
 from tkinter import ttk
 
@@ -146,6 +147,11 @@ def configure_global_style(
 def configure_main_window_layout(root: tk.Tk) -> None:
     """主窗口默认最小尺寸（略增大以适配统一字号）。"""
     root.minsize(880, 620)
+
+
+def test_result_timestamp_line() -> str:
+    """「测试结果」等多行控件每追加一块正文时使用的块首时间行（精确到毫秒）。"""
+    return datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3] + "]\n"
 
 
 def text_frame_vertical_scrollbar(parent: tk.Misc, **text_kw):

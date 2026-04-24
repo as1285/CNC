@@ -40,6 +40,7 @@ from ui.ui_style import (
     configure_global_style,
     configure_main_window_layout,
     configure_stability_tab_styles,
+    test_result_timestamp_line,
     text_frame_vertical_scrollbar,
 )
 
@@ -2483,6 +2484,17 @@ class MainWindow:
         except tk.TclError:
             pass
 
+    def insert_test_result_block(self, text_widget, body: str) -> None:
+        """向「测试结果」类 ``tk.Text`` 追加一块正文，块首自动加毫秒时间戳。"""
+        if not body:
+            return
+        try:
+            if not text_widget or not text_widget.winfo_exists():
+                return
+            text_widget.insert(tk.END, test_result_timestamp_line() + body)
+        except tk.TclError:
+            pass
+
     def _sent_sequence_for_response(self, p_frames: list | None, response_message_id: int):
         """根据响应消息类型，在已发送帧中查找与本次响应配对的序号（队列 0x02/0x03→已发 0x01，实时 0x05→已发 0x04）。"""
         if not p_frames:
@@ -2861,7 +2873,7 @@ class MainWindow:
             def _empty_msg():
                 try:
                     if out and out.winfo_exists():
-                        out.insert(tk.END, "解析失败: 数据为空\n")
+                        self.insert_test_result_block(out, "解析失败: 数据为空\n")
                 except tk.TclError:
                     pass
 
@@ -2933,8 +2945,7 @@ class MainWindow:
                     try:
                         if not out or not out.winfo_exists():
                             return
-                        for update in ui_updates:
-                            out.insert(tk.END, update)
+                        self.insert_test_result_block(out, "".join(ui_updates))
                         self._trim_result_text_widget(out, 1000)
                         out.see(tk.END)
                     except tk.TclError:
@@ -3585,9 +3596,9 @@ class MainWindow:
         self._quick_debug_selftest_results = []
         rt = self.quick_debug_result_text
         rt.delete(1.0, tk.END)
-        rt.insert(tk.END, "=== 一键自检开始 ===\n")
-        rt.insert(
-            tk.END,
+        self.insert_test_result_block(
+            rt,
+            "=== 一键自检开始 ===\n"
             f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，再全部「关」类）\n\n",
         )
         self._quick_debug_selftest_run_next()
@@ -3602,9 +3613,6 @@ class MainWindow:
             return
         key, name, cmd = steps[idx]
         rt = self.quick_debug_result_text
-        rt.insert(tk.END, f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... ")
-        rt.see(tk.END)
-        self.root.update_idletasks()
 
         ret = self.send_command(cmd, quick_debug_ui=False)
         ok = False
@@ -3620,7 +3628,10 @@ class MainWindow:
                 ok, reason = validate_quick_debug_response(resp)
 
         line_tail = "通过\n" if ok else f"失败 — {reason}\n"
-        rt.insert(tk.END, line_tail)
+        self.insert_test_result_block(
+            rt,
+            f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... " + line_tail,
+        )
         rt.see(tk.END)
         self._quick_debug_selftest_results.append((name, cmd, ok, reason))
         if getattr(self, "_quick_debug_light_by_key", None):
@@ -3634,13 +3645,15 @@ class MainWindow:
         all_ok = bool(results) and all(r[2] for r in results)
         self._set_quick_debug_selftest_light("ok" if all_ok else "fail")
         rt = self.quick_debug_result_text
-        rt.insert(tk.END, "\n=== 自检结束 ===\n")
         n_ok = sum(1 for r in results if r[2])
-        rt.insert(
-            tk.END,
-            f"通过 {n_ok}/{len(results)} 项，通信校验正常。\n"
-            if all_ok
-            else f"通过 {n_ok}/{len(results)} 项，存在失败项（红灯已标于对应按钮）。\n",
+        self.insert_test_result_block(
+            rt,
+            "\n=== 自检结束 ===\n"
+            + (
+                f"通过 {n_ok}/{len(results)} 项，通信校验正常。\n"
+                if all_ok
+                else f"通过 {n_ok}/{len(results)} 项，存在失败项（红灯已标于对应按钮）。\n"
+            ),
         )
         rt.see(tk.END)
 
@@ -4635,7 +4648,7 @@ class MainWindow:
         threading.Thread(target=run, daemon=True).start()
 
     def _resolve_test_result_widget_for_send_command(self):
-        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设）。其它页返回 None，解析结果写入主控测试结果框。"""
+        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设 / 单板测试）。"""
         try:
             tab_text = self.notebook.tab(self.notebook.select(), "text")
         except tk.TclError:
@@ -4646,7 +4659,99 @@ class MainWindow:
             rt = getattr(self.peripheral_test_module, "result_text", None)
             if rt is not None:
                 return rt
+        if tab_text == "单板测试" and getattr(self, "single_board_module", None):
+            rt = getattr(self.single_board_module, "result_text", None)
+            if rt is not None:
+                return rt
         return None
+
+    def _active_tab_is_single_board_test(self) -> bool:
+        try:
+            return self.notebook.tab(self.notebook.select(), "text") == "单板测试"
+        except tk.TclError:
+            return False
+
+    def _append_single_board_exchange_to_result(
+        self,
+        out,
+        sent: bytes,
+        recv: bytes,
+        *,
+        sent_hex_pretty: str,
+        recv_hex_pretty: str,
+        no_recv: bool = False,
+        outer_preamble: str | None = None,
+        between_prepend_and_response: str | None = None,
+        tail_after_response: str | None = None,
+        log_level: str = "INFO",
+    ) -> None:
+        """单板页：用 ``single_board_protocol`` 解析收发，不写主控「协议解析」日志。"""
+
+        def task() -> None:
+            from core.single_board_protocol import (
+                format_single_board_peripheral_exchange,
+                summarize_spindle_end_poll_response_for_log,
+            )
+
+            body = format_single_board_peripheral_exchange(
+                sent,
+                recv,
+                sent_hex_line=sent_hex_pretty,
+                recv_hex_line=recv_hex_pretty,
+                no_recv=no_recv,
+            )
+            if recv and not no_recv:
+                sum_line = summarize_spindle_end_poll_response_for_log(recv)
+                if sum_line:
+                    self.log(f"单板协议·{sum_line}", level=log_level)
+            chunks: list[str] = []
+            if outer_preamble:
+                chunks.append(outer_preamble)
+            if between_prepend_and_response:
+                chunks.append(between_prepend_and_response)
+            chunks.append(body)
+            if tail_after_response:
+                chunks.append(tail_after_response)
+            text = "".join(chunks)
+
+            def apply_ui() -> None:
+                try:
+                    if out is not None and out.winfo_exists():
+                        self.insert_test_result_block(out, text)
+                        self._trim_result_text_widget(out, 1000)
+                        out.see(tk.END)
+                except tk.TclError:
+                    pass
+
+            self.root.after(0, apply_ui)
+
+        self.log("单板协议: 已按 MODBUS/CRC 解析并写入「测试结果」", level=log_level)
+        threading.Thread(target=task, daemon=True).start()
+
+    def _append_peripheral_send_failure_to_test_result(
+        self, quick_debug_ui: bool, command, exc: BaseException
+    ) -> None:
+        """WriteFile/串口异常时，把与日志一致的发送说明与失败原因写入「测试结果」（外设/快速调试/单板测试页）。"""
+        if not quick_debug_ui:
+            return
+        rt = self._resolve_test_result_widget_for_send_command()
+        if rt is None:
+            return
+        ctx = getattr(self, "_last_peripheral_send_attempt", None)
+        rt.delete(1.0, tk.END)
+        parts: list[str] = []
+        if isinstance(ctx, dict):
+            hx = ctx.get("hex", "")
+            cmd = ctx.get("cmd", command)
+            parts.append(f"发送外设指令: {cmd} -> {hx}\n")
+        parts.append(f"发送外设指令失败: {type(exc).__name__}: {exc}\n")
+        if isinstance(ctx, dict):
+            parts.append(
+                "\n请检查串口是否已连接、是否被其他程序占用，或重新在「串口配置」中连接。\n"
+            )
+        else:
+            parts.append(f"\n指令: {command!r}\n")
+        self.insert_test_result_block(rt, "".join(parts))
 
     def send_command(self, command, log_level="INFO", quick_debug_ui=True, _seq_retries_remaining=3):
         """发送外设指令（与主控测试模块协议同步）。
@@ -4671,10 +4776,14 @@ class MainWindow:
                 f"发送外设指令失败: 串口写入被拒绝（可能被其他线程占用或端口异常），请重连串口或关闭其他占用该端口的程序。{e} — {command}",
                 level="ERROR",
             )
+            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e)
+            self._last_peripheral_send_attempt = None
             return None
         except Exception as e:
             self._last_send_command_failure = f"{type(e).__name__}: {e}"
             self.log(f"发送外设指令失败: {str(e)} - {command}")
+            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e)
+            self._last_peripheral_send_attempt = None
             return None
 
     def _send_command_impl(self, command, log_level="INFO", quick_debug_ui=True, _seq_retries_remaining=3):
@@ -4733,7 +4842,13 @@ class MainWindow:
             self.log(f"发送外设指令: {command} -> {hex_frame}", level=log_level)
 
         # 与 SerialCommunication.send_command 共用同一端口锁，避免多线程 WriteFile 冲突 (PermissionError)
-        response = self.serial_comm.write_frame_and_read_raw(bytes(frame))
+        self._last_peripheral_send_attempt = {"hex": hex_frame, "cmd": command}
+        try:
+            response = self.serial_comm.write_frame_and_read_raw(bytes(frame))
+        except BaseException:
+            raise
+        else:
+            self._last_peripheral_send_attempt = None
 
         # 记录接收到的响应数据
         if response:
@@ -4744,14 +4859,27 @@ class MainWindow:
                 rt = self._resolve_test_result_widget_for_send_command()
                 if rt is not None:
                     rt.delete(1.0, tk.END)
-                    self._parse_frame(
-                        b"",
-                        "指令响应",
-                        result_widget=rt,
-                        prepend_frame_data=bytes(frame),
-                        outer_preamble=f"已发送指令: {hex_frame}\n\n",
-                        tail_after_response="未收到响应\n",
-                    )
+                    if self._active_tab_is_single_board_test():
+                        self._append_single_board_exchange_to_result(
+                            rt,
+                            bytes(frame),
+                            b"",
+                            sent_hex_pretty=hex_frame,
+                            recv_hex_pretty="",
+                            no_recv=True,
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            tail_after_response="未收到响应\n",
+                            log_level=log_level,
+                        )
+                    else:
+                        self._parse_frame(
+                            b"",
+                            "指令响应",
+                            result_widget=rt,
+                            prepend_frame_data=bytes(frame),
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            tail_after_response="未收到响应\n",
+                        )
 
         if response:
             hex_response = " ".join(f"{b:02X}" for b in response)
@@ -4851,20 +4979,33 @@ class MainWindow:
                                 return None
                 index += 1
 
-            # 与主控测试 / 导入用例共用 _parse_frame 解析与展示
+            # 单板测试页：仅用 single_board_protocol；其它页用主控 _parse_frame
             if quick_debug_ui:
                 rt = self._resolve_test_result_widget_for_send_command()
                 if rt is not None:
                     rt.delete(1.0, tk.END)
-                    self._parse_frame(
-                        response,
-                        "指令响应",
-                        result_widget=rt,
-                        prepend_frame_data=bytes(frame),
-                        outer_preamble=f"已发送指令: {hex_frame}\n\n",
-                        between_prepend_and_response=f"收到响应: {hex_response}\n\n",
-                    )
-                else:
+                    if self._active_tab_is_single_board_test():
+                        self._append_single_board_exchange_to_result(
+                            rt,
+                            bytes(frame),
+                            response,
+                            sent_hex_pretty=hex_frame,
+                            recv_hex_pretty=hex_response,
+                            no_recv=False,
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            between_prepend_and_response=f"收到响应: {hex_response}\n\n",
+                            log_level=log_level,
+                        )
+                    else:
+                        self._parse_frame(
+                            response,
+                            "指令响应",
+                            result_widget=rt,
+                            prepend_frame_data=bytes(frame),
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            between_prepend_and_response=f"收到响应: {hex_response}\n\n",
+                        )
+                elif not self._active_tab_is_single_board_test():
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")
 
