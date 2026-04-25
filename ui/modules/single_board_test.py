@@ -45,6 +45,16 @@ from core.single_board_protocol import (
 POLL_LENGTH_BYTE = 0x21
 POLL_CRC_SEGMENT_LEN = 18
 
+# 刀库·5 灯自动测试：每步一行，一轮内依次执行
+_TC_AUTO_LIGHT_PATTERNS: tuple[tuple[int, int, int, int, int], ...] = (
+    (0, 0, 0, 0, 0),
+    (1, 1, 1, 1, 1),
+    (2, 2, 2, 2, 2),
+    (3, 3, 3, 3, 3),
+    (4, 4, 4, 4, 4),
+    (1, 2, 3, 4, 0),
+)
+
 
 class SingleBoardTestModule:
     def __init__(self, parent, notebook, send_command, log):
@@ -77,6 +87,10 @@ class SingleBoardTestModule:
         self.sb_ev_parse_kind = None
         self._ev_spinboxes = {}
         self._ev_combos = {}
+        # 刀库页：自动测试（非阻塞分步，after 调度）
+        self._tc_auto_after_id: str | None = None
+        self._tc_door_st: dict | None = None
+        self._tc_light_st: dict | None = None
 
     def create_tab(self):
         """创建单板测试标签页"""
@@ -200,6 +214,77 @@ class SingleBoardTestModule:
         params_wrap = ttk.Frame(quick)
         params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
         self._build_poll_fields(params_wrap)
+
+        auto_f = ttk.LabelFrame(
+            inner,
+            text="自动测试（将按下方参数组帧，并重复「生成并发送」）",
+        )
+        auto_f.pack(fill=tk.X, pady=(0, 6))
+        auto_f.columnconfigure(1, weight=1)
+        ar0 = ttk.Frame(auto_f)
+        ar0.pack(fill=tk.X, padx=8, pady=(6, 2))
+        ttk.Label(ar0, text="步进间隔(ms)").pack(side=tk.LEFT, padx=(0, 4))
+        self._tc_var_interval_ms = tk.StringVar(value="500")
+        tk.Spinbox(
+            ar0,
+            from_=100,
+            to=60000,
+            increment=50,
+            textvariable=self._tc_var_interval_ms,
+            width=7,
+            justify=tk.RIGHT,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Label(ar0, text="门测试：完整开→关次数", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(12, 4)
+        )
+        self._tc_var_door_pairs = tk.StringVar(value="20")
+        tk.Spinbox(
+            ar0,
+            from_=1,
+            to=10000,
+            textvariable=self._tc_var_door_pairs,
+            width=6,
+            justify=tk.RIGHT,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Label(ar0, text="5灯：完整轮次", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(12, 4)
+        )
+        ttk.Label(ar0, text="(每轮含灭/绿/红/蓝/白/混色)", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=0
+        )
+        self._tc_var_light_rounds = tk.StringVar(value="5")
+        tk.Spinbox(
+            ar0,
+            from_=1,
+            to=1000,
+            textvariable=self._tc_var_light_rounds,
+            width=5,
+            justify=tk.RIGHT,
+        ).pack(side=tk.LEFT, padx=4)
+        ar1 = ttk.Frame(auto_f)
+        ar1.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ttk.Label(
+            ar1,
+            text="不改动其它区参数（舵机速度、灯/Rfid 等沿用当前值）；与手动一致走同一发帧。",
+            font=FONT_UI_SMALL,
+        ).pack(anchor=tk.W)
+        ab = ttk.Frame(auto_f)
+        ab.pack(fill=tk.X, padx=8, pady=(0, 6))
+        self._tc_btn_door = ttk.Button(
+            ab,
+            text="开始：自动开关门",
+            command=self._tc_start_door_auto,
+        )
+        self._tc_btn_door.pack(side=tk.LEFT, padx=(0, 4))
+        self._tc_btn_light = ttk.Button(
+            ab,
+            text="开始：5个灯自动变色",
+            command=self._tc_start_light_auto,
+        )
+        self._tc_btn_light.pack(side=tk.LEFT, padx=4)
+        ttk.Button(ab, text="停止自动测试", command=self._tc_user_stop).pack(
+            side=tk.LEFT, padx=4
+        )
 
         seg_f = ttk.LabelFrame(inner, text="发送帧")
         seg_f.pack(fill=tk.X, pady=(0, 6))
@@ -2074,19 +2159,20 @@ class SingleBoardTestModule:
         else:
             self.log("请输入要发送的十六进制数据")
 
-    def _send_built_frame(self):
+    def _send_built_frame(self) -> bool:
         """按刀库轮询区参数组帧、写入「发送帧」并下发（与主轴/副控子页行为一致）。"""
         try:
             frame = self._tool_changer_frame_from_ui()
         except (ValueError, KeyError) as e:
             self.log(f"刀库组帧失败: {e}", level="ERROR")
-            return
+            return False
         hex_s = " ".join(f"{b:02X}" for b in frame)
         if self.sb_segment_text is not None:
             self.sb_segment_text.delete(1.0, tk.END)
             self.sb_segment_text.insert(tk.END, hex_s + "\n")
         self.send_command(hex_s)
         self.log(f"已生成并发送刀库轮询帧: {hex_s}")
+        return True
 
     def _load_poll_params_from_hex(self):
         """从「发送帧」读入 36B 轮询帧并回填刀库区参数（长度字节 0x21）。"""
@@ -2138,6 +2224,169 @@ class SingleBoardTestModule:
         self._poll_set_spin("handle_diameter", p.shank_diameter)
         self._poll_set_spin("total_length", p.total_length)
         self.log("已从下方发送帧读回刀库轮询参数")
+
+    def _tc_root(self):
+        return getattr(self.parent, "root", self.parent)
+
+    def _tc_set_auto_ui(self, running: bool) -> None:
+        st = tk.DISABLED if running else tk.NORMAL
+        if getattr(self, "_tc_btn_door", None) is not None:
+            self._tc_btn_door.config(state=st)
+        if getattr(self, "_tc_btn_light", None) is not None:
+            self._tc_btn_light.config(state=st)
+
+    def _tc_user_stop(self) -> None:
+        if self._tc_auto_after_id is not None:
+            try:
+                self._tc_root().after_cancel(self._tc_auto_after_id)
+            except (tk.TclError, ValueError, TypeError):
+                pass
+        self._tc_auto_after_id = None
+        self._tc_door_st = None
+        self._tc_light_st = None
+        self._tc_set_auto_ui(False)
+        self.log("刀库自动: 已停止。")
+
+    def _tc_finish_auto(self, msg: str) -> None:
+        if self._tc_auto_after_id is not None:
+            try:
+                self._tc_root().after_cancel(self._tc_auto_after_id)
+            except (tk.TclError, ValueError, TypeError):
+                pass
+        self._tc_auto_after_id = None
+        self._tc_door_st = None
+        self._tc_light_st = None
+        self._tc_set_auto_ui(False)
+        if msg:
+            self.log(msg)
+
+    def _tc_start_door_auto(self) -> None:
+        if (
+            self._tc_door_st is not None
+            or self._tc_light_st is not None
+            or self._tc_auto_after_id is not None
+        ):
+            self.log("刀库自动: 已有任务在运行，请先停止。", level="ERROR")
+            return
+        try:
+            interval_ms = int((self._tc_var_interval_ms.get() or "500").strip())
+            n_pairs = int((self._tc_var_door_pairs.get() or "1").strip())
+        except ValueError:
+            self.log("刀库自动: 步进间隔、门次数 须为整数。", level="ERROR")
+            return
+        if not (50 <= interval_ms <= 120000):
+            self.log("刀库自动: 步进间隔须在 50~120000 ms。", level="ERROR")
+            return
+        if not (1 <= n_pairs <= 10000):
+            self.log("刀库自动: 完整开→关次数须在 1~10000。", level="ERROR")
+            return
+        self._tc_door_st = {
+            "phase": 0,
+            "cycle": 0,
+            "target": n_pairs,
+            "interval_ms": interval_ms,
+        }
+        self._tc_set_auto_ui(True)
+        self.log(
+            f"刀库自动[开关门]: 开始，共 {n_pairs} 次开→关，间隔 {interval_ms} ms。"
+        )
+        self._tc_door_auto_step()
+
+    def _tc_door_auto_step(self) -> None:
+        if self._tc_door_st is None:
+            return
+        s = self._tc_door_st
+        if s["phase"] == 0:
+            self._poll_set_combo("door", 1, self._tc_door_pairs)
+            if not self._send_built_frame():
+                self._tc_finish_auto("刀库自动[开关门]: 组帧失败，已中止。")
+                return
+            self.log(
+                f"刀库自动[开关门]: 开门 第 {s['cycle'] + 1}/{s['target']} 次"
+            )
+            s["phase"] = 1
+        else:
+            self._poll_set_combo("door", 0, self._tc_door_pairs)
+            if not self._send_built_frame():
+                self._tc_finish_auto("刀库自动[开关门]: 组帧失败，已中止。")
+                return
+            s["cycle"] += 1
+            s["phase"] = 0
+            self.log(
+                f"刀库自动[开关门]: 关门 已结束第 {s['cycle']}/{s['target']} 次"
+            )
+            if s["cycle"] >= s["target"]:
+                self._tc_finish_auto("刀库自动[开关门]: 已完成。")
+                return
+        self._tc_auto_after_id = self._tc_root().after(
+            s["interval_ms"], self._tc_door_auto_step
+        )
+
+    def _tc_start_light_auto(self) -> None:
+        if (
+            self._tc_door_st is not None
+            or self._tc_light_st is not None
+            or self._tc_auto_after_id is not None
+        ):
+            self.log("刀库自动: 已有任务在运行，请先停止。", level="ERROR")
+            return
+        try:
+            interval_ms = int((self._tc_var_interval_ms.get() or "500").strip())
+            n_rounds = int((self._tc_var_light_rounds.get() or "1").strip())
+        except ValueError:
+            self.log("刀库自动: 步进间隔、灯轮次 须为整数。", level="ERROR")
+            return
+        if not (50 <= interval_ms <= 120000):
+            self.log("刀库自动: 步进间隔须在 50~120000 ms。", level="ERROR")
+            return
+        if not (1 <= n_rounds <= 1000):
+            self.log("刀库自动: 5灯轮次须在 1~1000。", level="ERROR")
+            return
+        patterns = _TC_AUTO_LIGHT_PATTERNS
+        max_steps = n_rounds * len(patterns)
+        self._tc_light_st = {
+            "step": 0,
+            "max_steps": max_steps,
+            "patterns": patterns,
+            "interval_ms": interval_ms,
+        }
+        self._tc_set_auto_ui(True)
+        per_round = len(patterns)
+        self.log(
+            f"刀库自动[5灯]: 开始，共 {n_rounds} 轮（{per_round} 步/轮 = {max_steps} 次发送），"
+            f"间隔 {interval_ms} ms；每步固定「亮度/RFID功率」= 20（否则灯可能不亮）。"
+        )
+        self._tc_light_auto_step()
+
+    def _tc_light_auto_step(self) -> None:
+        if self._tc_light_st is None:
+            return
+        s = self._tc_light_st
+        if s["step"] >= s["max_steps"]:
+            self._tc_finish_auto("刀库自动[5灯]: 已完成。")
+            return
+        pats = s["patterns"]
+        n_pat = len(pats)
+        pat = pats[s["step"] % n_pat]
+        rnd = s["step"] // n_pat + 1
+        sub = s["step"] % n_pat + 1
+        # 组帧时 RFID 功率须为 20 灯才亮（与界面「亮度/RFID功率」单格一致）
+        self._poll_set_spin("rfid_power", 20)
+        for i, v in enumerate(pat, start=1):
+            self._poll_set_combo(f"light{i}", v, self._tc_light_pairs)
+        if not self._send_built_frame():
+            self._tc_finish_auto("刀库自动[5灯]: 组帧失败，已中止。")
+            return
+        self.log(
+            f"刀库自动[5灯]: 第 {rnd} 轮 第 {sub}/{n_pat} 步 颜色(灯1~5)={pat}"
+        )
+        s["step"] += 1
+        if s["step"] >= s["max_steps"]:
+            self._tc_finish_auto("刀库自动[5灯]: 已完成。")
+            return
+        self._tc_auto_after_id = self._tc_root().after(
+            s["interval_ms"], self._tc_light_auto_step
+        )
 
     def _send_raw_hex(self):
         """发送原始十六进制"""
