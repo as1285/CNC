@@ -217,72 +217,70 @@ class SingleBoardTestModule:
 
         auto_f = ttk.LabelFrame(
             inner,
-            text="自动测试（将按下方参数组帧，并重复「生成并发送」）",
+            text="自动测试（按页面参数组帧，重复「生成并发送」；门/灯以外沿用当前值）",
         )
         auto_f.pack(fill=tk.X, pady=(0, 6))
-        auto_f.columnconfigure(1, weight=1)
-        ar0 = ttk.Frame(auto_f)
-        ar0.pack(fill=tk.X, padx=8, pady=(6, 2))
-        ttk.Label(ar0, text="步进间隔(ms)").pack(side=tk.LEFT, padx=(0, 4))
+
+        # 第 1 行：步进间隔、门测试次数
+        tc_r1 = ttk.Frame(auto_f)
+        tc_r1.pack(fill=tk.X, padx=8, pady=(6, 4))
+        ttk.Label(tc_r1, text="步进间隔(ms)").pack(side=tk.LEFT, padx=(0, 4))
         self._tc_var_interval_ms = tk.StringVar(value="500")
         tk.Spinbox(
-            ar0,
+            tc_r1,
             from_=100,
             to=60000,
             increment=50,
             textvariable=self._tc_var_interval_ms,
             width=7,
             justify=tk.RIGHT,
-        ).pack(side=tk.LEFT, padx=4)
-        ttk.Label(ar0, text="门测试：完整开→关次数", font=FONT_UI_SMALL).pack(
-            side=tk.LEFT, padx=(12, 4)
-        )
+        ).pack(side=tk.LEFT, padx=(0, 20))
+        ttk.Label(tc_r1, text="门测试：完整开→关次数").pack(side=tk.LEFT, padx=(0, 4))
         self._tc_var_door_pairs = tk.StringVar(value="20")
         tk.Spinbox(
-            ar0,
+            tc_r1,
             from_=1,
             to=10000,
             textvariable=self._tc_var_door_pairs,
             width=6,
             justify=tk.RIGHT,
-        ).pack(side=tk.LEFT, padx=4)
-        ttk.Label(ar0, text="5灯：完整轮次", font=FONT_UI_SMALL).pack(
-            side=tk.LEFT, padx=(12, 4)
-        )
-        ttk.Label(ar0, text="(每轮含灭/绿/红/蓝/白/混色)", font=FONT_UI_SMALL).pack(
-            side=tk.LEFT, padx=0
-        )
+        ).pack(side=tk.LEFT)
+
+        # 第 2 行：5 灯轮次与说明
+        tc_r2 = ttk.Frame(auto_f)
+        tc_r2.pack(fill=tk.X, padx=8, pady=(0, 4))
+        ttk.Label(tc_r2, text="5灯：完整轮次").pack(side=tk.LEFT, padx=(0, 4))
         self._tc_var_light_rounds = tk.StringVar(value="5")
         tk.Spinbox(
-            ar0,
+            tc_r2,
             from_=1,
             to=1000,
             textvariable=self._tc_var_light_rounds,
             width=5,
             justify=tk.RIGHT,
-        ).pack(side=tk.LEFT, padx=4)
-        ar1 = ttk.Frame(auto_f)
-        ar1.pack(fill=tk.X, padx=8, pady=(0, 8))
+        ).pack(side=tk.LEFT, padx=(0, 12))
         ttk.Label(
-            ar1,
-            text="不改动其它区参数（舵机速度、灯/Rfid 等沿用当前值）；与手动一致走同一发帧。",
+            tc_r2,
+            text="每轮 6 步：灭→绿→红→蓝→白→混色；5灯自动每步将「亮度/RFID功率」置 20。",
             font=FONT_UI_SMALL,
-        ).pack(anchor=tk.W)
-        ab = ttk.Frame(auto_f)
-        ab.pack(fill=tk.X, padx=8, pady=(0, 6))
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W)
+
+        # 第 3 行：操作按钮
+        tc_r3 = ttk.Frame(auto_f)
+        tc_r3.pack(fill=tk.X, padx=8, pady=(0, 8))
         self._tc_btn_door = ttk.Button(
-            ab,
+            tc_r3,
             text="开始：自动开关门",
             command=self._tc_start_door_auto,
         )
         self._tc_btn_door.pack(side=tk.LEFT, padx=(0, 4))
         self._tc_btn_light = ttk.Button(
-            ab,
+            tc_r3,
             text="开始：5个灯自动变色",
             command=self._tc_start_light_auto,
         )
         self._tc_btn_light.pack(side=tk.LEFT, padx=4)
-        ttk.Button(ab, text="停止自动测试", command=self._tc_user_stop).pack(
+        ttk.Button(tc_r3, text="停止自动测试", command=self._tc_user_stop).pack(
             side=tk.LEFT, padx=4
         )
 
@@ -1399,7 +1397,7 @@ class SingleBoardTestModule:
             "sp_speed",
             "舵机速度(十进制)",
             0,
-            255,
+            65535,
             100,
             label_w=12,
         )
@@ -1538,7 +1536,7 @@ class SingleBoardTestModule:
 
     def _tool_changer_frame_from_ui(self) -> bytes:
         """由刀库轮询区参数组完整 36B FE FE 帧（设备 0x01、CMD 0x01，MODBUS CRC + FA）。"""
-        sp = self._poll_get_spin_int("sp_speed") & 0xFF
+        sp = min(65535, max(0, self._poll_get_spin_int("sp_speed")))
         lights = [self._poll_get_combo_int(f"light{i}") & 0xFF for i in range(1, 6)]
         v_rfid = self._poll_get_spin_int("rfid_power")
         br = min(255, max(0, v_rfid))
@@ -1547,8 +1545,8 @@ class SingleBoardTestModule:
         p = PollSendPayload(
             reset_servo_zero=self._poll_get_combo_int("reset"),
             door_switch=self._poll_get_combo_int("door"),
-            servo_speed_hi=0,
-            servo_speed_lo=sp,
+            servo_speed_hi=(sp >> 8) & 0xFF,
+            servo_speed_lo=sp & 0xFF,
             light1=lights[0],
             light2=lights[1],
             light3=lights[2],
@@ -2202,7 +2200,7 @@ class SingleBoardTestModule:
         self._poll_set_combo("reset", p.reset_servo_zero, self._tc_reset_pairs)
         self._poll_set_combo("door", p.door_switch, self._tc_door_pairs)
         sp_c = ((p.servo_speed_hi & 0xFF) << 8) | (p.servo_speed_lo & 0xFF)
-        self._poll_set_spin("sp_speed", min(255, sp_c))
+        self._poll_set_spin("sp_speed", min(65535, sp_c))
         for i, attr in enumerate(
             ("light1", "light2", "light3", "light4", "light5"), start=1
         ):
@@ -2288,7 +2286,8 @@ class SingleBoardTestModule:
         }
         self._tc_set_auto_ui(True)
         self.log(
-            f"刀库自动[开关门]: 开始，共 {n_pairs} 次开→关，间隔 {interval_ms} ms。"
+            f"刀库自动[开关门]: 开始，共 {n_pairs} 次开→关，间隔 {interval_ms} ms；"
+            "每步固定舵机速度=1000。"
         )
         self._tc_door_auto_step()
 
@@ -2296,6 +2295,7 @@ class SingleBoardTestModule:
         if self._tc_door_st is None:
             return
         s = self._tc_door_st
+        self._poll_set_spin("sp_speed", 1000)
         if s["phase"] == 0:
             self._poll_set_combo("door", 1, self._tc_door_pairs)
             if not self._send_built_frame():
