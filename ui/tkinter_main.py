@@ -2012,41 +2012,55 @@ class MainWindow:
             fixed_command = " ".join(f"{b:02X}" for b in frame)
 
             self.main_control_result_text.delete(1.0, tk.END)
-            # 与固定帧中队列序号 0x00 对齐，成功后递增至 0x01
-            self.main_control_sequence_var.set("0")
-            self.serial_comm.queue_sequence = 0
-            self.main_control_result_text.insert(
-                tk.END,
-                f"解锁：固定帧\n发送: {fixed_command}\n\n",
-            )
+            retried_after_estop = False
+            while True:
+                # 与固定帧中队列序号 0x00 对齐，成功后递增至 0x01
+                self.main_control_sequence_var.set("0")
+                self.serial_comm.queue_sequence = 0
+                self.main_control_result_text.insert(
+                    tk.END,
+                    f"解锁：固定帧\n发送: {fixed_command}\n\n",
+                )
 
-            success, response_info = self.serial_comm.send_command(frame)
-            response = response_info.get("raw", b"") if success else b""
-            err = (
-                response_info.get("error_code")
-                if success and isinstance(response_info, dict)
-                else None
-            )
+                success, response_info = self.serial_comm.send_command(frame)
+                response = response_info.get("raw", b"") if success else b""
+                err = (
+                    response_info.get("error_code")
+                    if success and isinstance(response_info, dict)
+                    else None
+                )
 
-            if not response:
-                self.main_control_result_text.insert(tk.END, "未收到响应\n")
-                self.unlock_status_var.set("解锁失败（无响应）")
-                self.log("发送解锁指令失败，未收到响应")
+                if not response:
+                    self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                    self.unlock_status_var.set("解锁失败（无响应）")
+                    self.log("发送解锁指令失败，未收到响应")
+                    return
+
+                hex_response = " ".join(f"{b:02X}" for b in response)
+                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
+                if err == 0x03:
+                    if not retried_after_estop:
+                        retried_after_estop = True
+                        self.main_control_result_text.insert(
+                            tk.END, "设备报告消息序号错误，先发送急停，再重发解锁\n"
+                        )
+                        self.log("解锁失败：序号错误，执行「急停 -> 解锁」自动恢复")
+                        self.send_main_control_emergency_stop()
+                        self.main_control_result_text.insert(
+                            tk.END, "\n急停已发送，开始重发解锁...\n\n"
+                        )
+                        continue
+                    self.main_control_result_text.insert(tk.END, "设备仍报告消息序号错误\n")
+                    self.unlock_status_var.set("解锁失败（序号错误）")
+                    self.log("解锁失败：序号错误（急停后重试仍失败）")
+                    return
+
+                self._parse_frame(response, "解锁响应")
+                self.main_control_sequence_var.set("1")
+                self.serial_comm.queue_sequence = 1
+                self.unlock_status_var.set("解锁成功")
+                self.log("发送解锁指令成功")
                 return
-
-            hex_response = " ".join(f"{b:02X}" for b in response)
-            self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-            if err == 0x03:
-                self.main_control_result_text.insert(tk.END, "设备报告消息序号错误\n")
-                self.unlock_status_var.set("解锁失败（序号错误）")
-                self.log("解锁失败：序号错误")
-                return
-
-            self._parse_frame(response, "解锁响应")
-            self.main_control_sequence_var.set("1")
-            self.serial_comm.queue_sequence = 1
-            self.unlock_status_var.set("解锁成功")
-            self.log("发送解锁指令成功")
 
         except Exception as e:
             self.log(f"发送解锁指令失败: {str(e)}")
