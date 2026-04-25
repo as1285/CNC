@@ -219,9 +219,23 @@ class OTAUpgradeModule:
         ttk.Entry(ymodem_frame, style="OTA.TEntry", textvariable=self.bin_path_var_b).grid(row=1, column=1, padx=5, pady=5, sticky=tk.EW)
         ttk.Button(ymodem_frame, style="OTA.TButton", text="浏览", command=lambda: self.select_bin_file(bin_type="b")).grid(row=1, column=2, padx=5, pady=5, sticky=tk.W)
         
-        # 开始传输按钮
-        self.start_transfer_btn = ttk.Button(ymodem_frame, style="OTA.TButton", text="开始传输", command=self.start_ymodem_transfer)
-        self.start_transfer_btn.grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
+        # 开始传输按钮 + 百分比显示
+        transfer_ctrl = ttk.Frame(ymodem_frame)
+        transfer_ctrl.grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
+        self.start_transfer_btn = ttk.Button(
+            transfer_ctrl,
+            style="OTA.TButton",
+            text="开始传输",
+            command=self.start_ymodem_transfer,
+        )
+        self.start_transfer_btn.pack(side=tk.LEFT)
+        self.transfer_percent_var = tk.StringVar(value="0.0%")
+        ttk.Label(
+            transfer_ctrl,
+            textvariable=self.transfer_percent_var,
+            style="OTA.TLabel",
+            width=8,
+        ).pack(side=tk.LEFT, padx=(10, 0))
         
         # 传输进度条
         ttk.Label(ymodem_frame, text="传输进度:", style="OTA.TLabel").grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
@@ -391,6 +405,7 @@ class OTAUpgradeModule:
         """Ymodem传输的线程函数"""
         self.log_callback(f"开始Ymodem传输: {bin_path}")
         self.start_transfer_btn.config(state=tk.DISABLED)
+        self._set_progress_ui(0)
         
         success, message = self.ota_upgrade.ymodem_send_file(bin_path)
         if success:
@@ -403,11 +418,21 @@ class OTAUpgradeModule:
                 messagebox.showerror("错误", f"Ymodem传输失败: {message}")
         
         self.start_transfer_btn.config(state=tk.NORMAL)
-        self.progress_var.set(0)
+        self._set_progress_ui(0)
     
+    def _set_progress_ui(self, progress: float):
+        """在主线程更新 OTA 传输进度条与百分比文本。"""
+        p = max(0.0, min(100.0, float(progress)))
+        self.progress_var.set(p)
+        self.transfer_percent_var.set(f"{p:.1f}%")
+
     def update_progress(self, progress):
-        """更新传输进度"""
-        self.progress_var.set(progress)
+        """更新传输进度（线程安全）。"""
+        root = getattr(self.parent, "root", None)
+        if root is not None:
+            root.after(0, lambda p=progress: self._set_progress_ui(p))
+        else:
+            self._set_progress_ui(progress)
     
     def detect_mode(self):
         """自动检测模式"""
