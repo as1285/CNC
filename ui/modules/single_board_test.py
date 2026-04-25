@@ -45,14 +45,22 @@ from core.single_board_protocol import (
 POLL_LENGTH_BYTE = 0x21
 POLL_CRC_SEGMENT_LEN = 18
 
-# 刀库·5 灯自动测试：每步一行，一轮内依次执行
-_TC_AUTO_LIGHT_PATTERNS: tuple[tuple[int, int, int, int, int], ...] = (
+# 刀库·5 灯自动测试：同色模式（每步一行，一轮内依次执行）
+_TC_AUTO_LIGHT_PATTERNS_SAME: tuple[tuple[int, int, int, int, int], ...] = (
     (0, 0, 0, 0, 0),
     (1, 1, 1, 1, 1),
     (2, 2, 2, 2, 2),
     (3, 3, 3, 3, 3),
     (4, 4, 4, 4, 4),
+)
+
+# 刀库·5 灯自动测试：不同色模式（每步 5 灯颜色均不相同，并轮转）
+_TC_AUTO_LIGHT_PATTERNS_MIXED: tuple[tuple[int, int, int, int, int], ...] = (
     (1, 2, 3, 4, 0),
+    (2, 3, 4, 0, 1),
+    (3, 4, 0, 1, 2),
+    (4, 0, 1, 2, 3),
+    (0, 1, 2, 3, 4),
 )
 
 
@@ -261,7 +269,7 @@ class SingleBoardTestModule:
         ).pack(side=tk.LEFT, padx=(0, 12))
         ttk.Label(
             tc_r2,
-            text="每轮 6 步：灭→绿→红→蓝→白→混色；5灯自动每步将「亮度/RFID功率」置 20。",
+            text="同色模式：灭→绿→红→蓝→白；不同色模式：5灯不同色轮转；每步固定「亮度/RFID功率」=20。",
             font=FONT_UI_SMALL,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W)
 
@@ -274,12 +282,18 @@ class SingleBoardTestModule:
             command=self._tc_start_door_auto,
         )
         self._tc_btn_door.pack(side=tk.LEFT, padx=(0, 4))
-        self._tc_btn_light = ttk.Button(
+        self._tc_btn_light_same = ttk.Button(
             tc_r3,
-            text="开始：5个灯自动变色",
-            command=self._tc_start_light_auto,
+            text="开始：5灯同色变色",
+            command=self._tc_start_light_same_auto,
         )
-        self._tc_btn_light.pack(side=tk.LEFT, padx=4)
+        self._tc_btn_light_same.pack(side=tk.LEFT, padx=4)
+        self._tc_btn_light_mixed = ttk.Button(
+            tc_r3,
+            text="开始：5灯不同色变色",
+            command=self._tc_start_light_mixed_auto,
+        )
+        self._tc_btn_light_mixed.pack(side=tk.LEFT, padx=4)
         ttk.Button(tc_r3, text="停止自动测试", command=self._tc_user_stop).pack(
             side=tk.LEFT, padx=4
         )
@@ -2230,8 +2244,10 @@ class SingleBoardTestModule:
         st = tk.DISABLED if running else tk.NORMAL
         if getattr(self, "_tc_btn_door", None) is not None:
             self._tc_btn_door.config(state=st)
-        if getattr(self, "_tc_btn_light", None) is not None:
-            self._tc_btn_light.config(state=st)
+        if getattr(self, "_tc_btn_light_same", None) is not None:
+            self._tc_btn_light_same.config(state=st)
+        if getattr(self, "_tc_btn_light_mixed", None) is not None:
+            self._tc_btn_light_mixed.config(state=st)
 
     def _tc_user_stop(self) -> None:
         if self._tc_auto_after_id is not None:
@@ -2322,7 +2338,23 @@ class SingleBoardTestModule:
             s["interval_ms"], self._tc_door_auto_step
         )
 
-    def _tc_start_light_auto(self) -> None:
+    def _tc_start_light_same_auto(self) -> None:
+        self._tc_start_light_auto_core(
+            _TC_AUTO_LIGHT_PATTERNS_SAME,
+            "5灯同色",
+        )
+
+    def _tc_start_light_mixed_auto(self) -> None:
+        self._tc_start_light_auto_core(
+            _TC_AUTO_LIGHT_PATTERNS_MIXED,
+            "5灯不同色",
+        )
+
+    def _tc_start_light_auto_core(
+        self,
+        patterns: tuple[tuple[int, int, int, int, int], ...],
+        mode_name: str,
+    ) -> None:
         if (
             self._tc_door_st is not None
             or self._tc_light_st is not None
@@ -2342,18 +2374,18 @@ class SingleBoardTestModule:
         if not (1 <= n_rounds <= 1000):
             self.log("刀库自动: 5灯轮次须在 1~1000。", level="ERROR")
             return
-        patterns = _TC_AUTO_LIGHT_PATTERNS
         max_steps = n_rounds * len(patterns)
         self._tc_light_st = {
             "step": 0,
             "max_steps": max_steps,
             "patterns": patterns,
             "interval_ms": interval_ms,
+            "mode_name": mode_name,
         }
         self._tc_set_auto_ui(True)
         per_round = len(patterns)
         self.log(
-            f"刀库自动[5灯]: 开始，共 {n_rounds} 轮（{per_round} 步/轮 = {max_steps} 次发送），"
+            f"刀库自动[{mode_name}]: 开始，共 {n_rounds} 轮（{per_round} 步/轮 = {max_steps} 次发送），"
             f"间隔 {interval_ms} ms；每步固定「亮度/RFID功率」= 20（否则灯可能不亮）。"
         )
         self._tc_light_auto_step()
@@ -2363,7 +2395,7 @@ class SingleBoardTestModule:
             return
         s = self._tc_light_st
         if s["step"] >= s["max_steps"]:
-            self._tc_finish_auto("刀库自动[5灯]: 已完成。")
+            self._tc_finish_auto(f"刀库自动[{s['mode_name']}]: 已完成。")
             return
         pats = s["patterns"]
         n_pat = len(pats)
@@ -2375,14 +2407,14 @@ class SingleBoardTestModule:
         for i, v in enumerate(pat, start=1):
             self._poll_set_combo(f"light{i}", v, self._tc_light_pairs)
         if not self._send_built_frame():
-            self._tc_finish_auto("刀库自动[5灯]: 组帧失败，已中止。")
+            self._tc_finish_auto(f"刀库自动[{s['mode_name']}]: 组帧失败，已中止。")
             return
         self.log(
-            f"刀库自动[5灯]: 第 {rnd} 轮 第 {sub}/{n_pat} 步 颜色(灯1~5)={pat}"
+            f"刀库自动[{s['mode_name']}]: 第 {rnd} 轮 第 {sub}/{n_pat} 步 颜色(灯1~5)={pat}"
         )
         s["step"] += 1
         if s["step"] >= s["max_steps"]:
-            self._tc_finish_auto("刀库自动[5灯]: 已完成。")
+            self._tc_finish_auto(f"刀库自动[{s['mode_name']}]: 已完成。")
             return
         self._tc_auto_after_id = self._tc_root().after(
             s["interval_ms"], self._tc_light_auto_step
