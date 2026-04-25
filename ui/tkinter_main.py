@@ -162,7 +162,6 @@ QUICK_DEBUG_CONTROLS_COL1 = [
 QUICK_DEBUG_CONTROLS_COL2 = [
     ("RFID电磁铁", [("开", "M125"), ("关", "M126")]),
     ("刀库门", [("开", "M117"), ("关", "M118")]),
-    ("读取刀库全部信息", [("移动读取", "M127")]),
     ("探针", [("下移", "M122"), ("上移", "M121")]),
     ("描边激光", [("开", "0xB4"), ("关", "0xB5")]),
     ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
@@ -174,7 +173,7 @@ QUICK_DEBUG_CONTROLS_COL2 = [
 def _build_quick_debug_selftest_steps():
     """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。
 
-    执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上移、移动读取 等），
+    执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上移 等），
     再执行全部「关」侧（含 下移）。"""
     raw = []
     for label, buttons in QUICK_DEBUG_CONTROLS_COL1:
@@ -189,7 +188,7 @@ def _build_quick_debug_selftest_steps():
     def _is_open_phase(btn: str) -> bool:
         if btn == "开" or btn.startswith("开"):
             return True
-        if btn in ("上移", "移动读取"):
+        if btn == "上移":
             return True
         return False
 
