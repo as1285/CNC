@@ -1373,8 +1373,8 @@ class SingleBoardTestModule:
         return build_frame(seg)
 
     def _build_poll_fields(self, parent: ttk.Frame):
-        """数据区 28B：前缀14B → 直径4 → 螺距4 → 使用时间2 → 刃数·刃长·柄径·总长 各1B；长度字节0x21=含帧头33B。
-        刀型 / 直径螺距 / 使用与几何 三列在第二行以四行栅格对齐。"""
+        """数据区 28B：前缀14B → 直径4 → 螺距4 → 刃数·刃长·柄径·总长 各1B → 使用时间2（末）；长度字节0x21=含帧头33B。
+        刀型 / 直径·螺距(各十进制 uint32 小端) / 使用与几何 三列在第二行栅格对齐。"""
         outer = ttk.Frame(parent)
         outer.pack(fill=tk.X, pady=(0, 4))
         # 单行排 6 组会超出可用宽度导致右侧 Spinbox 被裁切；分两行排列
@@ -1480,47 +1480,54 @@ class SingleBoardTestModule:
         g5.grid(row=0, column=1, rowspan=4, sticky=tk.NSEW, padx=(0, 6), pady=2)
         inner5 = ttk.Frame(g5)
         inner5.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
-        # 四行 × 每行两个字段（直径两行 + 螺距两行）
-        dia_pitch_rows = (
-            (("diameter0", "直径B0"), ("diameter1", "直径B1")),
-            (("diameter2", "直径B2"), ("diameter3", "直径B3")),
-            (("pitch0", "螺距B0"), ("pitch1", "螺距B1")),
-            (("pitch2", "螺距B2"), ("pitch3", "螺距B3")),
+        # 与「舵机速度(十进制)」相同：各 4 字节按小端 uint32 合一为十进制输入
+        self._spin_col(
+            inner5,
+            "tool_diameter_dec",
+            "刀具直径(十进制)",
+            0,
+            0xFFFFFFFF,
+            0,
+            label_w=14,
+            spin_w=12,
         )
-        for row_keys in dia_pitch_rows:
-            h = ttk.Frame(inner5)
-            h.pack(fill=tk.X, pady=2)
-            for key, lab in row_keys:
-                self._spin_col(
-                    h, key, lab, 0, 255, 0, label_w=7, spin_w=5, inline=True
-                )
+        self._spin_col(
+            inner5,
+            "tool_pitch_dec",
+            "刀具螺距(十进制)",
+            0,
+            0xFFFFFFFF,
+            0,
+            label_w=14,
+            spin_w=12,
+        )
 
-        g6 = ttk.LabelFrame(row2, text="使用时间 → 刀数/刃长/柄径/总长")
+        g6 = ttk.LabelFrame(row2, text="刃数 / 刃长 / 柄径 / 总长 → 使用时间")
         g6.grid(row=0, column=2, rowspan=4, sticky=tk.NSEW, pady=2)
         inner6 = ttk.Frame(g6)
         inner6.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         h6a = ttk.Frame(inner6)
         h6a.pack(fill=tk.X, pady=2)
         self._spin_col(
-            h6a, "time_used", "使用时间", 0, 65535, 0, label_w=8, spin_w=6, inline=True
+            h6a, "blade_count", "刃数", 0, 255, 0, label_w=6, inline=True
         )
         self._spin_col(
-            h6a, "blade_count", "刃数", 0, 255, 0, label_w=6, inline=True
+            h6a, "blade_length", "刃长", 0, 255, 0, label_w=6, inline=True
         )
         h6b = ttk.Frame(inner6)
         h6b.pack(fill=tk.X, pady=2)
         self._spin_col(
-            h6b, "blade_length", "刃长", 0, 255, 0, label_w=6, inline=True
+            h6b, "handle_diameter", "柄径", 0, 255, 0, label_w=6, inline=True
         )
         self._spin_col(
-            h6b, "handle_diameter", "柄径", 0, 255, 0, label_w=6, inline=True
+            h6b, "total_length", "总长", 0, 255, 0, label_w=6, inline=True
         )
         h6c = ttk.Frame(inner6)
         h6c.pack(fill=tk.X, pady=2)
         self._spin_col(
-            h6c, "total_length", "总长", 0, 255, 0, label_w=6, inline=True
+            h6c, "time_used", "使用时间", 0, 65535, 0, label_w=8, spin_w=6, inline=True
         )
-        # 第四行占位，与「直径/螺距」四行对齐
+        # 占位，与左侧「刀型 / 直径螺距」块垂直大致对齐
         ttk.Frame(inner6).pack(fill=tk.X, pady=2, ipady=6)
         # 与上列 Combo 选项一致，供「从下方读回」回填
         self._tc_reset_pairs = [("不校准", 0), ("校准", 1)]
@@ -1556,6 +1563,10 @@ class SingleBoardTestModule:
         br = min(255, max(0, v_rfid))
         rfp = min(20, max(0, v_rfid))
         wn = min(5, max(0, self._poll_get_spin_int("tool_slot")))
+        d_u32 = max(0, min(0xFFFFFFFF, self._poll_get_spin_int("tool_diameter_dec")))
+        p_u32 = max(0, min(0xFFFFFFFF, self._poll_get_spin_int("tool_pitch_dec")))
+        tool_diameter = tuple(int.to_bytes(d_u32, 4, "little"))
+        tool_pitch = tuple(int.to_bytes(p_u32, 4, "little"))
         p = PollSendPayload(
             reset_servo_zero=self._poll_get_combo_int("reset"),
             door_switch=self._poll_get_combo_int("door"),
@@ -1571,12 +1582,8 @@ class SingleBoardTestModule:
             write_tool_no=wn,
             tool_class=self._poll_get_spin_int("tool_type") & 0xFF,
             angle=self._poll_get_spin_int("rfid_pose") & 0xFF,
-            tool_diameter=tuple(
-                self._poll_get_spin_int(f"diameter{j}") & 0xFF for j in range(4)
-            ),
-            tool_pitch=tuple(
-                self._poll_get_spin_int(f"pitch{j}") & 0xFF for j in range(4)
-            ),
+            tool_diameter=tool_diameter,
+            tool_pitch=tool_pitch,
             usage_time=self._poll_get_spin_int("time_used") & 0xFFFF,
             blade_count=self._poll_get_spin_int("blade_count") & 0xFF,
             edge_length=self._poll_get_spin_int("blade_length") & 0xFF,
@@ -2226,10 +2233,12 @@ class SingleBoardTestModule:
         self._poll_set_spin("tool_slot", p.write_tool_no)
         self._poll_set_spin("rfid_pose", p.angle)
         self._poll_set_spin("tool_type", p.tool_class)
-        for j, v in enumerate(p.tool_diameter):
-            self._poll_set_spin(f"diameter{j}", v)
-        for j, v in enumerate(p.tool_pitch):
-            self._poll_set_spin(f"pitch{j}", v)
+        self._poll_set_spin(
+            "tool_diameter_dec", int.from_bytes(bytes(p.tool_diameter), "little")
+        )
+        self._poll_set_spin(
+            "tool_pitch_dec", int.from_bytes(bytes(p.tool_pitch), "little")
+        )
         self._poll_set_spin("time_used", p.usage_time)
         self._poll_set_spin("blade_count", p.blade_count)
         self._poll_set_spin("blade_length", p.edge_length)

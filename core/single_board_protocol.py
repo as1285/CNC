@@ -9,7 +9,11 @@
 - **指令长度字节 0x21**：表示 **含 FE FE 两字节帧头在内共 33（0x21）字节**；故 FE FE 之后、参与 CRC 的指令段长度为 **31 字节**（≠ 0x21）。**主轴末端/副控轮询发送** 长度字节协议固定 **0x12**，指令段仍为 **16 字节**。其它指令一般满足「长度字节 == 该指令段字节数」。
 
 **数据区（segment[3:]）28 字节**::
-    14B 控制前缀 → 刀具直径 4B → 刀具螺距 4B → 使用时间 uint16 小端 → 刃数·刃长·柄径·总长 各 1B。
+    14B 控制前缀 → 刀具直径 4B → 刀具螺距 4B → 刃数·刃长·柄径·总长 各 1B → **使用时间 uint16 小端（末 2B，紧挨数据区末尾）**。
+
+**刀库·轮询数据返回**（协议表整帧 byte0～byte31，共 32B 示例布局）::
+    ``FE FE`` | 长度 ``0x1E`` | 设备 ``0x01`` | CMD ``0x01`` | 参数区 24B（byte5 刀库门状态 0关/1开/2半开；byte6 舵机状态码；byte7 RFID 功率；byte8 安装 1竖/0横；byte9 刀号；byte10 刀类；byte11 角度；byte12～15 直径 4B；byte16～19 螺距 4B；byte20 刀刃数；byte21 刃长；byte22 柄径；byte23 总长；byte24～25 使用时间 uint16 小端；byte26～28 版本；）| CRC16 | ``0xFA``。
+    解析入参 ``data`` = ``segment[3:]``，下标 0 对应整帧 byte5；见 ``describe_poll_response_payload``。
 
 部分文档示例帧头为 AA 55、帧尾为校验和与 CRLF；本工具组帧仍为 FE FE + MODBUS CRC + FA。
 
@@ -40,6 +44,12 @@ POLL_LENGTH_BYTE = 0x21
 POLL_CRC_SEGMENT_LEN = POLL_LENGTH_BYTE - 2  # 31
 POLL_DATA_LEN = POLL_CRC_SEGMENT_LEN - 3  # 28（长度+设备+CMD 后）
 
+# 刀库·轮询数据返回：文档长度字节 0x1E→参与 CRC 的指令段 30B（FE FE 后至 CRC 前）；参数区 24B 见 describe_poll_response_payload
+POLL_RESPONSE_LENGTH_BYTE = 0x1E
+POLL_RESPONSE_CRC_SEGMENT_LEN = POLL_RESPONSE_LENGTH_BYTE  # 与「首字节=段长」约定一致时为 30
+# 参数区相对 segment[3] / 整帧 byte5～byte28
+POLL_RESPONSE_PARAM_LEN = 24
+
 # 舵机监测响应（协议表）：整帧 37B = FE FE + 指令段 32B + CRC2 + FA；指令段首字节 0x20=32
 SERVO_RESPONSE_LENGTH_BYTE = 0x20
 SERVO_RESPONSE_SEGMENT_LEN = 32
@@ -60,6 +70,8 @@ def crc_segment_len_from_length_byte(lb: int) -> int:
     """由长度字段得到 FE FE 之后、CRC 之前的指令段字节数。"""
     if lb == POLL_LENGTH_BYTE:
         return POLL_CRC_SEGMENT_LEN
+    if lb == POLL_RESPONSE_LENGTH_BYTE:
+        return POLL_RESPONSE_CRC_SEGMENT_LEN
     if lb in (SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_LENGTH_BYTE_LEGACY):
         return SPINDLE_END_FE_SEGMENT_LEN
     if lb in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT):
@@ -70,6 +82,8 @@ def crc_segment_len_from_length_byte(lb: int) -> int:
 def _length_field_matches_segment(lb: int, seg_len: int) -> bool:
     if lb == POLL_LENGTH_BYTE:
         return seg_len == POLL_CRC_SEGMENT_LEN
+    if lb == POLL_RESPONSE_LENGTH_BYTE:
+        return seg_len == POLL_RESPONSE_CRC_SEGMENT_LEN
     if lb in (SPINDLE_END_FE_LENGTH_BYTE, SPINDLE_END_FE_LENGTH_BYTE_LEGACY):
         return seg_len == SPINDLE_END_FE_SEGMENT_LEN
     if lb in (SPINDLE_END_RESP_LENGTH_BYTE, SPINDLE_END_RESP_LENGTH_BYTE_DOC_ALT):
@@ -298,55 +312,113 @@ def describe_poll_send_payload(data: bytes) -> str:
         f"  刀类: {p.tool_class}  角度: {p.angle}",
         f"  刀具直径(4B): {dh}",
         f"  刀具螺距(4B): {ph}",
-        f"  使用时间: uint16 小端 — {p.usage_time}",
         f"  刃数/刃长/柄径/总长: 各 1 字节 — "
         f"{p.blade_count}, {p.edge_length}, {p.shank_diameter}, {p.total_length}",
+        f"  使用时间: uint16 小端（数据区末 2B）— {p.usage_time}",
     ]
     return "\n".join(lines)
 
 
+def _tool_mag_poll_response_door_name(v: int) -> str:
+    m = {0: "关门", 1: "开门", 2: "半开"}
+    return m.get(v, f"未文档值{v}")
+
+
+def _tool_mag_poll_response_mount_name(v: int) -> str:
+    # 协议：1/0 — 竖/横
+    m = {1: "竖装", 0: "横装"}
+    return m.get(v, f"未文档值{v}")
+
+
 def describe_poll_response_payload(data: bytes) -> str:
     """
-    轮询返回数据区字段示意（协议表「轮询数据返回」；段长因固件可能为 0x1D/0x1E 等）。
-    数据区 = segment[3:]，下列下标相对 data[0]。
-    [7..] 中末尾 3 字节为版本号，按 v主.次.修订 显示（如 02 00 01→v2.0.1）。
+    刀库「轮询数据返回」参数区（协议表整帧 byte5～byte28，共 24 字节）。
+
+    入参 ``data`` = 指令段 ``segment[3:]``（紧接长度、设备 id、CMD 之后），
+    下标 0 对应整帧 byte5。长度字节常见 ``0x1E``（指令段 30B）、亦见 ``0x1D`` 等；
+    若 ``len(data)`` 大于 `POLL_RESPONSE_PARAM_LEN`，末尾多出的字节以「表外/保留」列出。
     """
-    if len(data) < 4:
+    if not data:
         return ""
     b = data
     lines = [
-        f"  [0] 刀库门是否在运动: {b[0]} (0未运动 1运动中)",
+        "  【刀库·轮询数据返回·参数区】"
+        f"（下标相对 segment[3]，即整帧 byte 下标 = 本下标+5；文档共 {POLL_RESPONSE_PARAM_LEN}B）",
     ]
+    lines.append(
+        f"  [0] 刀库门状态(整帧byte5): {b[0]} — {_tool_mag_poll_response_door_name(b[0])}"
+    )
     if len(b) > 1:
-        lines.append(f"  [1] 舵机状态码: {b[1]}")
+        lines.append(f"  [1] 舵机状态码(整帧byte6): {b[1]}")
     if len(b) > 2:
-        lines.append(f"  [2] 当前RFID功率等: {b[2]}")
+        lines.append(f"  [2] 当前RFID功率(整帧byte7): {b[2]}")
     if len(b) > 3:
-        lines.append(f"  [3] 刀库安装位置: {b[3]} (约定 0/1 竖/横等以固件为准)")
+        lines.append(
+            f"  [3] 刀库安装位置(整帧byte8): {b[3]} — "
+            f"{_tool_mag_poll_response_mount_name(b[3])}"
+        )
     if len(b) > 4:
-        lines.append(f"  [4] 刀号: {b[4]}")
+        lines.append(f"  [4] 刀号(整帧byte9, 文档1~5): {b[4]}")
     if len(b) > 5:
-        lines.append(f"  [5] 刀类: {b[5]}")
+        lines.append(f"  [5] 刀类(整帧byte10): {b[5]}")
     if len(b) > 6:
-        lines.append(f"  [6] 角度: {b[6]}")
-    rest = len(b) - 7
-    if rest > 0:
-        if rest >= 3:
-            vm, vn, vp = b[-3], b[-2], b[-1]
-            ver = f"v{vm}.{vn}.{vp}"
-            mid = b[7:-3]
-            if mid:
-                lines.append(
-                    f"  [7..{len(b) - 4}] 直径/螺距/刃长等({len(mid)} 字节): "
-                    + " ".join(f"{x:02X}" for x in mid)
-                )
-            lines.append(
-                f"  [{len(b) - 3}..{len(b) - 1}] 版本号: {ver} "
-                f"(HEX {vm:02X} {vn:02X} {vp:02X}；例 02 00 01→v2.0.1)"
-            )
-        else:
-            tail = " ".join(f"{x:02X}" for x in b[7:])
-            lines.append(f"  [7..] 数据尾({rest} 字节，不足3字节无法拆版本): {tail}")
+        lines.append(f"  [6] 角度(整帧byte11): {b[6]}")
+    if len(b) >= 11:
+        dh = " ".join(f"{x:02X}" for x in b[7:11])
+        d_u32 = int.from_bytes(b[7:11], "little")
+        lines.append(
+            f"  [7:10] 刀具直径（独立参数，4B 小端 uint32；整帧 byte12~15）"
+            f"HEX {dh}；十进制: {d_u32}"
+        )
+    elif len(b) > 7:
+        lines.append(
+            "  [7..] 刀具直径(不完整): " + " ".join(f"{x:02X}" for x in b[7:])
+        )
+    if len(b) >= 15:
+        ph = " ".join(f"{x:02X}" for x in b[11:15])
+        p_u32 = int.from_bytes(b[11:15], "little")
+        lines.append(
+            f"  [11:14] 刀具螺距（独立参数，4B 小端 uint32；整帧 byte16~19）"
+            f"HEX {ph}；十进制: {p_u32}"
+        )
+    elif len(b) > 11:
+        lines.append(
+            "  [11..] 刀具螺距(不完整): " + " ".join(f"{x:02X}" for x in b[11:])
+        )
+    if len(b) > 15:
+        lines.append(f"  [15] 刀刃数(整帧byte20): {b[15]}")
+    if len(b) > 16:
+        lines.append(f"  [16] 刃长(整帧byte21): {b[16]} (0x{b[16]:02X})")
+    if len(b) > 17:
+        lines.append(f"  [17] 刀柄直径(整帧byte22): {b[17]}")
+    if len(b) > 18:
+        lines.append(f"  [18] 总长(整帧byte23): {b[18]}")
+    if len(b) >= 21:
+        ut = int.from_bytes(b[19:21], "little")
+        lines.append(
+            f"  [19:20] 使用时间 uint16 小端(整帧byte24~25): {ut}"
+        )
+    elif len(b) > 19:
+        lines.append(
+            "  [19:20] 使用时间(不完整): "
+            + " ".join(f"{x:02X}" for x in b[19:])
+        )
+    if len(b) >= 24:
+        vm, vn, vp = b[21], b[22], b[23]
+        lines.append(
+            f"  [21:23] 版本号(整帧byte26~28): v{vm}.{vn}.{vp} "
+            f"(HEX {vm:02X} {vn:02X} {vp:02X}；例 v1.0.0→01 00 00)"
+        )
+    elif len(b) > 21:
+        lines.append(
+            "  [21..] 版本号(不完整): " + " ".join(f"{x:02X}" for x in b[21:])
+        )
+    if len(b) > POLL_RESPONSE_PARAM_LEN:
+        tail = b[POLL_RESPONSE_PARAM_LEN:]
+        lines.append(
+            f"  [{POLL_RESPONSE_PARAM_LEN}..] 参数区尾段({len(tail)}B，表外/保留): "
+            + " ".join(f"{x:02X}" for x in tail)
+        )
     return "\n".join(lines)
 
 
@@ -454,9 +526,7 @@ def format_single_board_protocol_detail(frame: SingleBoardFrame, index: int = 1)
             f"  (长度字节为 0x{POLL_LENGTH_BYTE:02X} 时数据区应为 {POLL_DATA_LEN} 字节，"
             f"当前 {len(data)} 字节，与协议不符；请补全数据或改正长度字节。)"
         )
-    elif seg and seg[0] == 0x1D and len(data) >= 5:
-        blocks.append(describe_poll_response_payload(data))
-    elif seg and seg[0] == 0x1E and len(data) >= 5:
+    elif seg and seg[0] in (0x1D, POLL_RESPONSE_LENGTH_BYTE) and len(data) >= 1:
         blocks.append(describe_poll_response_payload(data))
     elif (
         seg
@@ -580,7 +650,7 @@ def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
 # POLL_LENGTH_BYTE / POLL_CRC_SEGMENT_LEN / POLL_DATA_LEN 见文件顶部常量
 
 # 数据区相对 segment[3] 的偏移（28 字节）
-# 14B 前缀 → 直径4 → 螺距4 → 使用时间2 → 刃数·刃长·柄径·总长 各1B
+# 14B 前缀 → 直径4 → 螺距4 → 刃数·刃长·柄径·总长 各1B → 使用时间 uint16 小端（末 2B）
 OFF_RESET_SERVO = 0  # 1 校准 / 0 不校准
 OFF_DOOR = 1  # 0 关 / 1 开 / 2 不控制
 OFF_SPEED_HI = 2
@@ -597,15 +667,19 @@ OFF_TOOL_CLASS = 12
 OFF_ANGLE = 13
 OFF_TOOL_DIAM = 14  # 4 字节（协议 byte19~22）
 OFF_TOOL_PITCH = 18  # 4 字节（协议 byte23~26）
-OFF_USAGE_TIME = 22  # uint16 LE
-OFF_BLADE_COUNT = 24
-OFF_EDGE_LEN = 25
-OFF_SHANK_DIAM = 26
-OFF_TOTAL_LEN = 27
+OFF_BLADE_COUNT = 22
+OFF_EDGE_LEN = 23
+OFF_SHANK_DIAM = 24
+OFF_TOTAL_LEN = 25
+OFF_USAGE_TIME = 26  # uint16 LE，数据区最后 2 字节（相对 segment[3] 下标 26~27）
 
 
 def _u16_le(data: bytes, off: int) -> int:
     return int.from_bytes(data[off : off + 2], "little")
+
+
+def _u32_le(data: bytes, off: int) -> int:
+    return int.from_bytes(data[off : off + 4], "little")
 
 
 def _set_u16_le(buf: bytearray, off: int, v: int) -> None:
@@ -682,11 +756,11 @@ class PollSendPayload:
             b[OFF_TOOL_DIAM + j] = _u8(f"tool_diameter[{j}]", v)
         for j, v in enumerate(self.tool_pitch):
             b[OFF_TOOL_PITCH + j] = _u8(f"tool_pitch[{j}]", v)
-        _set_u16_le(b, OFF_USAGE_TIME, self.usage_time)
         b[OFF_BLADE_COUNT] = _u8("blade_count", self.blade_count)
         b[OFF_EDGE_LEN] = _u8("edge_length", self.edge_length)
         b[OFF_SHANK_DIAM] = _u8("shank_diameter", self.shank_diameter)
         b[OFF_TOTAL_LEN] = _u8("total_length", self.total_length)
+        _set_u16_le(b, OFF_USAGE_TIME, self.usage_time)
         if len(b) != POLL_DATA_LEN:
             raise RuntimeError("内部错误：负载长度")
         return bytes(b)
