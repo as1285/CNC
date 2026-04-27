@@ -220,6 +220,26 @@ def _gcode_format_hms(total_seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{sec:02d}"
 
 
+def _exception_indicates_serial_write_access_denied(exc: BaseException) -> bool:
+    """串口 WriteFile 拒绝访问：PermissionError、含「拒绝访问」的 SerialException 等。"""
+    if isinstance(exc, PermissionError):
+        return True
+    s = str(exc)
+    if "拒绝访问" in s or "Access is denied" in s:
+        return True
+    low = s.lower()
+    if "access is denied" in low:
+        return True
+    if "writefile" in low and "permission" in low:
+        return True
+    for attr in ("__cause__", "__context__"):
+        c = getattr(exc, attr, None)
+        if c is not None and c is not exc:
+            if _exception_indicates_serial_write_access_denied(c):
+                return True
+    return False
+
+
 class MainWindow:
     def __init__(self, root):
         self.root = root
@@ -4657,6 +4677,8 @@ class MainWindow:
                 self.send_command(command, log_level=log_level, quick_debug_ui=quick_debug_ui)
             except Exception as e:
                 self.log(f"异步发送外设指令失败: {e}", level="ERROR")
+                if _exception_indicates_serial_write_access_denied(e):
+                    self._notify_serial_access_denied()
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -4741,6 +4763,24 @@ class MainWindow:
         self.log("单板协议: 已按 MODBUS/CRC 解析并写入「测试结果」", level=log_level)
         threading.Thread(target=task, daemon=True).start()
 
+    def _notify_serial_access_denied(self) -> None:
+        """在主线程弹出提示：串口拒绝访问 / 未连接 / 被占用（可从任意线程经 after 调度）。"""
+        def box():
+            try:
+                messagebox.showwarning(
+                    "串口写入失败",
+                    "检测到「拒绝访问」或端口无写权限。串口可能未连接、已被其他程序占用或连接已失效。\n\n"
+                    "请检查线缆与端口，在「串口配置」中重新连接，或关闭占用该串口的程序后重试。",
+                    parent=self.root,
+                )
+            except tk.TclError:
+                pass
+
+        try:
+            self.root.after(0, box)
+        except tk.TclError:
+            pass
+
     def _append_peripheral_send_failure_to_test_result(
         self, quick_debug_ui: bool, command, exc: BaseException
     ) -> None:
@@ -4790,12 +4830,15 @@ class MainWindow:
                 level="ERROR",
             )
             self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e)
+            self._notify_serial_access_denied()
             self._last_peripheral_send_attempt = None
             return None
         except Exception as e:
             self._last_send_command_failure = f"{type(e).__name__}: {e}"
             self.log(f"发送外设指令失败: {str(e)} - {command}")
             self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e)
+            if _exception_indicates_serial_write_access_denied(e):
+                self._notify_serial_access_denied()
             self._last_peripheral_send_attempt = None
             return None
 

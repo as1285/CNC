@@ -1,3 +1,4 @@
+import random
 import tkinter as tk
 from tkinter import ttk
 
@@ -99,6 +100,8 @@ class SingleBoardTestModule:
         self._tc_auto_after_id: str | None = None
         self._tc_door_st: dict | None = None
         self._tc_light_st: dict | None = None
+        self._tc_write_tool_st: dict | None = None
+        self._tc_door_light_st: dict | None = None
 
     def create_tab(self):
         """创建单板测试标签页"""
@@ -218,6 +221,11 @@ class SingleBoardTestModule:
             text="从下方读回参数",
             command=self._load_poll_params_from_hex,
         ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            quick_inner,
+            text="重置数据",
+            command=self._reset_tool_changer_poll_defaults,
+        ).pack(side=tk.LEFT, padx=4)
 
         params_wrap = ttk.Frame(quick)
         params_wrap.pack(fill=tk.X, padx=4, pady=(0, 6))
@@ -225,7 +233,10 @@ class SingleBoardTestModule:
 
         auto_f = ttk.LabelFrame(
             inner,
-            text="自动测试（按页面参数组帧，重复「生成并发送」；门/灯以外沿用当前值）",
+            text=(
+                "自动测试（按页面参数组帧，重复「生成并发送」；门/灯以外沿用当前值；"
+                "「自动写刀」仅改刀位/刀类/刀具几何与时间，其余控件保持当前值）"
+            ),
         )
         auto_f.pack(fill=tk.X, pady=(0, 6))
 
@@ -273,6 +284,56 @@ class SingleBoardTestModule:
             font=FONT_UI_SMALL,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W)
 
+        # 自动写刀：固定刀号 / 轮询 1～5 / 随机刀号；刀类固定 1，直径螺距与几何、使用时间随机
+        tc_r_write = ttk.Frame(auto_f)
+        tc_r_write.pack(fill=tk.X, padx=8, pady=(0, 4))
+        ttk.Label(tc_r_write, text="自动写刀").pack(side=tk.LEFT, padx=(0, 6))
+        self._tc_var_write_tool_mode = tk.StringVar(value="fixed")
+        ttk.Radiobutton(
+            tc_r_write,
+            text="固定刀号",
+            variable=self._tc_var_write_tool_mode,
+            value="fixed",
+        ).pack(side=tk.LEFT, padx=2)
+        ttk.Radiobutton(
+            tc_r_write,
+            text="轮询1～5",
+            variable=self._tc_var_write_tool_mode,
+            value="poll",
+        ).pack(side=tk.LEFT, padx=2)
+        ttk.Radiobutton(
+            tc_r_write,
+            text="随机刀号",
+            variable=self._tc_var_write_tool_mode,
+            value="random",
+        ).pack(side=tk.LEFT, padx=2)
+        ttk.Label(tc_r_write, text="固定(1~5)").pack(side=tk.LEFT, padx=(10, 2))
+        self._tc_var_write_tool_fixed_slot = tk.StringVar(value="1")
+        tk.Spinbox(
+            tc_r_write,
+            from_=1,
+            to=5,
+            width=4,
+            textvariable=self._tc_var_write_tool_fixed_slot,
+            justify=tk.RIGHT,
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(tc_r_write, text="发送次数").pack(side=tk.LEFT, padx=(0, 2))
+        self._tc_var_write_tool_count = tk.StringVar(value="30")
+        tk.Spinbox(
+            tc_r_write,
+            from_=1,
+            to=10000,
+            width=6,
+            textvariable=self._tc_var_write_tool_count,
+            justify=tk.RIGHT,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        self._tc_btn_write_tool = ttk.Button(
+            tc_r_write,
+            text="开始：自动写刀",
+            command=self._tc_start_write_tool_auto,
+        )
+        self._tc_btn_write_tool.pack(side=tk.LEFT, padx=4)
+
         # 第 3 行：操作按钮
         tc_r3 = ttk.Frame(auto_f)
         tc_r3.pack(fill=tk.X, padx=8, pady=(0, 8))
@@ -294,6 +355,12 @@ class SingleBoardTestModule:
             command=self._tc_start_light_mixed_auto,
         )
         self._tc_btn_light_mixed.pack(side=tk.LEFT, padx=4)
+        self._tc_btn_door_light = ttk.Button(
+            tc_r3,
+            text="开始：开关门+变灯色",
+            command=self._tc_start_door_light_combined_auto,
+        )
+        self._tc_btn_door_light.pack(side=tk.LEFT, padx=4)
         ttk.Button(tc_r3, text="停止自动测试", command=self._tc_user_stop).pack(
             side=tk.LEFT, padx=4
         )
@@ -1555,6 +1622,32 @@ class SingleBoardTestModule:
         sp.delete(0, tk.END)
         sp.insert(0, str(value))
 
+    def _reset_tool_changer_poll_defaults(self) -> None:
+        """轮询组帧区恢复默认：舵机速度 1000、亮度/RFID 功率 20，其余数值与下拉均为 0。"""
+        try:
+            self._poll_set_combo("reset", 0, self._tc_reset_pairs)
+            self._poll_set_combo("door", 0, self._tc_door_pairs)
+            self._poll_set_spin("sp_speed", 1000)
+            for i in range(1, 6):
+                self._poll_set_combo(f"light{i}", 0, self._tc_light_pairs)
+            self._poll_set_spin("rfid_pose", 0)
+            self._poll_set_spin("rfid_power", 20)
+            self._poll_set_spin("tool_slot", 0)
+            self._poll_set_spin("tool_type", 0)
+            self._poll_set_spin("tool_diameter_dec", 0)
+            self._poll_set_spin("tool_pitch_dec", 0)
+            self._poll_set_spin("blade_count", 0)
+            self._poll_set_spin("blade_length", 0)
+            self._poll_set_spin("handle_diameter", 0)
+            self._poll_set_spin("total_length", 0)
+            self._poll_set_spin("time_used", 0)
+        except (KeyError, tk.TclError) as e:
+            self.log(f"重置刀库轮询参数失败: {e}", level="ERROR")
+            return
+        self.log(
+            "刀库轮询参数已重置为默认（舵机速度=1000，亮度/RFID功率=20，其余为 0）"
+        )
+
     def _tool_changer_frame_from_ui(self) -> bytes:
         """由刀库轮询区参数组完整 36B FE FE 帧（设备 0x01、CMD 0x01，MODBUS CRC + FA）。"""
         sp = min(65535, max(0, self._poll_get_spin_int("sp_speed")))
@@ -2257,6 +2350,10 @@ class SingleBoardTestModule:
             self._tc_btn_light_same.config(state=st)
         if getattr(self, "_tc_btn_light_mixed", None) is not None:
             self._tc_btn_light_mixed.config(state=st)
+        if getattr(self, "_tc_btn_write_tool", None) is not None:
+            self._tc_btn_write_tool.config(state=st)
+        if getattr(self, "_tc_btn_door_light", None) is not None:
+            self._tc_btn_door_light.config(state=st)
 
     def _tc_user_stop(self) -> None:
         if self._tc_auto_after_id is not None:
@@ -2267,6 +2364,8 @@ class SingleBoardTestModule:
         self._tc_auto_after_id = None
         self._tc_door_st = None
         self._tc_light_st = None
+        self._tc_write_tool_st = None
+        self._tc_door_light_st = None
         self._tc_set_auto_ui(False)
         self.log("刀库自动: 已停止。")
 
@@ -2279,14 +2378,206 @@ class SingleBoardTestModule:
         self._tc_auto_after_id = None
         self._tc_door_st = None
         self._tc_light_st = None
+        self._tc_write_tool_st = None
+        self._tc_door_light_st = None
         self._tc_set_auto_ui(False)
         if msg:
             self.log(msg)
+
+    def _tc_start_door_light_combined_auto(self) -> None:
+        """同一步进间隔内：交替开关门 + 按「不同色」灯序变色，每步一次组帧发送。"""
+        if (
+            self._tc_door_st is not None
+            or self._tc_light_st is not None
+            or self._tc_write_tool_st is not None
+            or self._tc_door_light_st is not None
+            or self._tc_auto_after_id is not None
+        ):
+            self.log("刀库自动: 已有任务在运行，请先停止。", level="ERROR")
+            return
+        try:
+            interval_ms = int((self._tc_var_interval_ms.get() or "500").strip())
+            n_pairs = int((self._tc_var_door_pairs.get() or "1").strip())
+            n_rounds = int((self._tc_var_light_rounds.get() or "1").strip())
+        except ValueError:
+            self.log(
+                "刀库自动[开关门+灯]: 步进间隔、门次数、5灯轮次须为整数。",
+                level="ERROR",
+            )
+            return
+        if not (50 <= interval_ms <= 120000):
+            self.log("刀库自动: 步进间隔须在 50~120000 ms。", level="ERROR")
+            return
+        if not (1 <= n_pairs <= 10000):
+            self.log("刀库自动: 完整开→关次数须在 1～10000。", level="ERROR")
+            return
+        if not (1 <= n_rounds <= 1000):
+            self.log("刀库自动: 5灯轮次须在 1～1000。", level="ERROR")
+            return
+        patterns = _TC_AUTO_LIGHT_PATTERNS_MIXED
+        n_pair_sends = 2 * n_pairs
+        n_light_sends = n_rounds * len(patterns)
+        max_steps = max(n_pair_sends, n_light_sends)
+        self._tc_door_light_st = {
+            "step": 0,
+            "max_steps": max_steps,
+            "interval_ms": interval_ms,
+            "n_pair_sends": n_pair_sends,
+            "patterns": patterns,
+        }
+        self._tc_set_auto_ui(True)
+        self.log(
+            f"刀库自动[开关门+变灯色]: 共 {max_steps} 步（门 {n_pair_sends} 次开关发送，"
+            f"灯 {n_light_sends} 步不同色轮），间隔 {interval_ms} ms；"
+            "每步舵机速度=1000、亮度/RFID功率=20。"
+        )
+        self._tc_door_light_combined_step()
+
+    def _tc_door_light_combined_step(self) -> None:
+        st = self._tc_door_light_st
+        if st is None:
+            return
+        if st["step"] >= st["max_steps"]:
+            self._tc_finish_auto("刀库自动[开关门+变灯色]: 已完成。")
+            return
+        s = st["step"]
+        nps = st["n_pair_sends"]
+        if s < nps:
+            if s % 2 == 0:
+                self._poll_set_combo("door", 1, self._tc_door_pairs)
+            else:
+                self._poll_set_combo("door", 0, self._tc_door_pairs)
+        else:
+            self._poll_set_combo("door", 0, self._tc_door_pairs)
+        self._poll_set_spin("sp_speed", 1000)
+        self._poll_set_spin("rfid_power", 20)
+        pats = st["patterns"]
+        pat = pats[s % len(pats)]
+        for i, v in enumerate(pat, start=1):
+            self._poll_set_combo(f"light{i}", v, self._tc_light_pairs)
+        if not self._send_built_frame():
+            self._tc_finish_auto("刀库自动[开关门+变灯色]: 组帧失败，已中止。")
+            return
+        door_note = (
+            "门:开"
+            if s < nps and s % 2 == 0
+            else ("门:关" if s < nps else "门:关(门序已结束)")
+        )
+        self.log(
+            f"刀库自动[开关门+变灯色]: 第 {s + 1}/{st['max_steps']} 步 {door_note} "
+            f"灯1~5={pat}"
+        )
+        st["step"] += 1
+        if st["step"] >= st["max_steps"]:
+            self._tc_finish_auto("刀库自动[开关门+变灯色]: 已完成。")
+            return
+        self._tc_auto_after_id = self._tc_root().after(
+            st["interval_ms"], self._tc_door_light_combined_step
+        )
+
+    def _tc_randomize_poll_tool_geometry(self) -> None:
+        """刀类=1，直径/螺距/刃数/刃长/柄径/总长/使用时间随机（不改门、灯、舵机速度等）。"""
+        self._poll_set_spin("tool_type", 1)
+        self._poll_set_spin("tool_diameter_dec", random.getrandbits(32))
+        self._poll_set_spin("tool_pitch_dec", random.getrandbits(32))
+        self._poll_set_spin("blade_count", random.randint(0, 255))
+        self._poll_set_spin("blade_length", random.randint(0, 255))
+        self._poll_set_spin("handle_diameter", random.randint(0, 255))
+        self._poll_set_spin("total_length", random.randint(0, 255))
+        self._poll_set_spin("time_used", random.randint(0, 65535))
+
+    def _tc_write_tool_resolve_slot(self, st: dict) -> int:
+        mode = st["mode"]
+        if mode == "fixed":
+            return max(1, min(5, int(st["fixed_slot"])))
+        if mode == "poll":
+            return (st["step"] % 5) + 1
+        return random.randint(1, 5)
+
+    def _tc_start_write_tool_auto(self) -> None:
+        if (
+            self._tc_door_st is not None
+            or self._tc_light_st is not None
+            or self._tc_write_tool_st is not None
+            or self._tc_door_light_st is not None
+            or self._tc_auto_after_id is not None
+        ):
+            self.log("刀库自动: 已有任务在运行，请先停止。", level="ERROR")
+            return
+        mode = (self._tc_var_write_tool_mode.get() or "fixed").strip()
+        if mode not in ("fixed", "poll", "random"):
+            mode = "fixed"
+        try:
+            interval_ms = int((self._tc_var_interval_ms.get() or "500").strip())
+            n_send = int((self._tc_var_write_tool_count.get() or "30").strip())
+            fixed_slot = int((self._tc_var_write_tool_fixed_slot.get() or "1").strip())
+        except ValueError:
+            self.log(
+                "刀库自动[写刀]: 步进间隔、发送次数、固定刀号须为整数。",
+                level="ERROR",
+            )
+            return
+        if not (50 <= interval_ms <= 120000):
+            self.log("刀库自动: 步进间隔须在 50~120000 ms。", level="ERROR")
+            return
+        if not (1 <= n_send <= 10000):
+            self.log("刀库自动[写刀]: 发送次数须在 1～10000。", level="ERROR")
+            return
+        if mode == "fixed" and not (1 <= fixed_slot <= 5):
+            self.log("刀库自动[写刀]: 固定刀号须在 1～5。", level="ERROR")
+            return
+        fixed_slot = max(1, min(5, fixed_slot))
+        self._tc_write_tool_st = {
+            "mode": mode,
+            "step": 0,
+            "max_steps": n_send,
+            "interval_ms": interval_ms,
+            "fixed_slot": fixed_slot,
+        }
+        self._tc_set_auto_ui(True)
+        mode_cn = {"fixed": "固定刀号", "poll": "轮询1～5", "random": "随机刀号"}[mode]
+        self.log(
+            f"刀库自动[写刀·{mode_cn}]: 共 {n_send} 次，间隔 {interval_ms} ms；"
+            "写入刀号按模式；刀类=1；直径/螺距/刃数/刃长/柄径/总长/使用时间每步随机。"
+        )
+        self._tc_write_tool_auto_step()
+
+    def _tc_write_tool_auto_step(self) -> None:
+        st = self._tc_write_tool_st
+        if st is None:
+            return
+        if st["step"] >= st["max_steps"]:
+            self._tc_finish_auto("刀库自动[写刀]: 已完成。")
+            return
+        slot = self._tc_write_tool_resolve_slot(st)
+        self._poll_set_spin("tool_slot", slot)
+        self._tc_randomize_poll_tool_geometry()
+        if not self._send_built_frame():
+            self._tc_finish_auto("刀库自动[写刀]: 组帧失败，已中止。")
+            return
+        mode_cn = {
+            "fixed": "固定刀号",
+            "poll": "轮询1～5",
+            "random": "随机刀号",
+        }[st["mode"]]
+        self.log(
+            f"刀库自动[写刀·{mode_cn}]: 第 {st['step'] + 1}/{st['max_steps']} 次 "
+            f"写入刀号={slot} 刀类=1（几何与使用时间已随机）"
+        )
+        st["step"] += 1
+        if st["step"] >= st["max_steps"]:
+            self._tc_finish_auto("刀库自动[写刀]: 已完成。")
+            return
+        self._tc_auto_after_id = self._tc_root().after(
+            st["interval_ms"], self._tc_write_tool_auto_step
+        )
 
     def _tc_start_door_auto(self) -> None:
         if (
             self._tc_door_st is not None
             or self._tc_light_st is not None
+            or self._tc_write_tool_st is not None
+            or self._tc_door_light_st is not None
             or self._tc_auto_after_id is not None
         ):
             self.log("刀库自动: 已有任务在运行，请先停止。", level="ERROR")
@@ -2367,6 +2658,8 @@ class SingleBoardTestModule:
         if (
             self._tc_door_st is not None
             or self._tc_light_st is not None
+            or self._tc_write_tool_st is not None
+            or self._tc_door_light_st is not None
             or self._tc_auto_after_id is not None
         ):
             self.log("刀库自动: 已有任务在运行，请先停止。", level="ERROR")
