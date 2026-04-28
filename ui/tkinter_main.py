@@ -25,6 +25,7 @@ from core.cnc4_protocol import (
     main_ctrl_0x05_section34_footnote,
 )
 from core.cnc4_alarm_status import explain_cnc4_alarm_status_payload
+from core.tool_data_format import format_tool_data_response
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
@@ -602,7 +603,11 @@ class MainWindow:
             ("$BS", "gcode开始", ""),
             ("$BE", "gcode结束", ""),
             ("$LE", "激光扫描结束", ""),
-            ("$A", "读取全部刀信息", "格式：{toolData:[[刀类型,角度,直径,螺距,刀刃数，刃长，刀柄直径，刀具总长，刀具使用时间(单位min)]，[刀类型,角度,直径,螺距,刀刃数，刃长，刀柄直径，刀具总长，刀具使用时间(单位min)]，......]}"),
+            (
+                "$A",
+                "读取全部刀信息",
+                "格式：{toolData:[[刀类型,涂层,角度,刀刃直径,刀柄直径,刀肩直径,螺距,刃长,刀肩长度,刀具总长,刀刃数,刀具使用时间(min)]，…]}",
+            ),
             ("$V", "获取版本号", "[version:1.0.1]"),
             ("M108(0xA8)", "主轴左风扇开启", ""),
             ("M109(0xAA)", "主轴右风扇开启", ""),
@@ -2962,6 +2967,9 @@ class MainWindow:
                             )
                         else:
                             lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                    _tdd = format_tool_data_response(raw)
+                    if _tdd:
+                        lines.append(_tdd.rstrip("\n"))
                 elif typ == "hex":
                     s34 = (
                         format_hex_payload_as_section34(mid, pl_raw)
@@ -3060,6 +3068,9 @@ class MainWindow:
                         else:
                             status_info = payload_str.strip("<>")
                             ui_updates.append(f"  状态信息: {status_info}\n")
+                    _td = format_tool_data_response(payload_str)
+                    if _td:
+                        ui_updates.append(_td)
             else:
                 ui_updates.append(f"  无载荷\n")
             
