@@ -292,6 +292,11 @@ class MainWindow:
         self.log_thread = threading.Thread(target=self._process_log_queue)
         self.log_thread.daemon = True
         self.log_thread.start()
+
+        # 日志页「实时监控」后台读串口（与 send_command 共用 port_lock）
+        self._serial_realtime_stop = threading.Event()
+        self._serial_realtime_stop.set()
+        self._serial_realtime_thread = None
         
         # 当前测试用例文件路径
         self.current_test_file = os.path.join(os.getcwd(), "主控固件的测试用例.xlsx")
@@ -873,6 +878,16 @@ class MainWindow:
         # 搜索和过滤区域
         search_frame = ttk.LabelFrame(scrollable_frame, text="搜索和过滤")
         search_frame.pack(padx=10, pady=5, fill=tk.X)
+
+        monitor_row = ttk.Frame(search_frame)
+        monitor_row.pack(fill=tk.X, padx=4, pady=(2, 6))
+        self.log_realtime_monitor_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            monitor_row,
+            text="实时监控串口上报（开启后轮询缓冲区，设备主动上报将写入下方日志）",
+            variable=self.log_realtime_monitor_var,
+            command=self._on_log_realtime_monitor_toggle,
+        ).pack(side=tk.LEFT, padx=4, pady=2)
         
         # 搜索框
         ttk.Label(search_frame, text="搜索:").pack(side=tk.LEFT, padx=5, pady=5)
@@ -897,7 +912,12 @@ class MainWindow:
         # 日志级别
         ttk.Label(search_frame, text="日志级别:").pack(side=tk.LEFT, padx=10, pady=5)
         self.log_level_var = tk.StringVar(value="全部")
-        log_level_combo = ttk.Combobox(search_frame, textvariable=self.log_level_var, values=["全部", "INFO", "ERROR", "WARNING", "DEBUG", "GCODE"], width=10)
+        log_level_combo = ttk.Combobox(
+            search_frame,
+            textvariable=self.log_level_var,
+            values=["全部", "INFO", "ERROR", "WARNING", "DEBUG", "GCODE", "MONITOR"],
+            width=10,
+        )
         log_level_combo.pack(side=tk.LEFT, padx=5, pady=5)
         
         # 应用级别过滤按钮
@@ -924,6 +944,7 @@ class MainWindow:
         self.log_text.tag_config('WARNING', foreground='#ff8c00')
         self.log_text.tag_config('DEBUG', foreground='#0066cc')
         self.log_text.tag_config('GCODE', foreground='#008000') # 绿色用于GCODE日志
+        self.log_text.tag_config("MONITOR", foreground="#006064")  # 实时监控串口上报
         
         # 保存原始日志内容，格式为 [(log_message, level), ...]
         self.original_log_content = []
@@ -940,6 +961,66 @@ class MainWindow:
         
         # 添加底部空间，确保所有内容都能滚动到
         ttk.Frame(scrollable_frame, height=20).pack()
+
+    def _on_log_realtime_monitor_toggle(self) -> None:
+        """日志页「实时监控」开关：轮询串口 in_waiting 并写入日志。"""
+        if self.log_realtime_monitor_var.get():
+            if not self.serial_comm.is_connected():
+                self.log_realtime_monitor_var.set(False)
+                self.log("实时监控: 请先连接串口后再开启", "WARNING")
+                return
+            self._start_serial_realtime_log()
+        else:
+            self._stop_serial_realtime_log()
+
+    def _start_serial_realtime_log(self) -> None:
+        if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
+            return
+        self._serial_realtime_stop.clear()
+        self._serial_realtime_thread = threading.Thread(
+            target=self._serial_realtime_log_loop, daemon=True, name="SerialRealtimeLog"
+        )
+        self._serial_realtime_thread.start()
+        self.log("实时监控: 已开启（与指令收发共用串口锁，空闲时轮询上报数据）", "INFO")
+
+    def _stop_serial_realtime_log(self) -> None:
+        t = getattr(self, "_serial_realtime_thread", None)
+        was_running = t is not None and t.is_alive()
+        self._serial_realtime_stop.set()
+        if t is not None:
+            t.join(timeout=2.0)
+        self._serial_realtime_thread = None
+        if was_running:
+            self.log("实时监控: 已关闭", "INFO")
+
+    def _serial_realtime_log_loop(self) -> None:
+        """后台线程：短周期读串口缓冲区，避免与 send_command 并发裸读。"""
+        while not self._serial_realtime_stop.is_set():
+            if self._serial_realtime_stop.wait(0.05):
+                break
+            if not self.serial_comm.is_connected():
+                continue
+            data = b""
+            try:
+                with self.serial_comm.port_lock:
+                    sp = self.serial_comm.serial_port
+                    if not (sp and sp.is_open):
+                        continue
+                    n = sp.in_waiting
+                    if n > 0:
+                        n = min(n, 4096)
+                        data = sp.read(n)
+            except Exception as e:
+                if not self._serial_realtime_stop.is_set():
+                    self.log(f"[实时监控] 读取串口失败: {e}", "WARNING")
+                continue
+            if not data:
+                continue
+            max_chars = 4000
+            hx = " ".join(f"{b:02X}" for b in data)
+            if len(hx) > max_chars:
+                hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
+            self.log(f"串口上报: {hx}", "MONITOR")
     
     def refresh_ports(self):
         """刷新串口列表"""
@@ -952,6 +1033,9 @@ class MainWindow:
             # 断开连接
             success, message = self.serial_comm.disconnect()
             if success:
+                if getattr(self, "log_realtime_monitor_var", None) and self.log_realtime_monitor_var.get():
+                    self.log_realtime_monitor_var.set(False)
+                self._stop_serial_realtime_log()
                 self.connect_button.config(text="连接")
                 self.status_var.set("未连接")
                 self.log(f"串口断开: {message}")
@@ -5196,6 +5280,9 @@ class MainWindow:
 
     def on_close(self):
         """窗口关闭处理"""
+        self._stop_serial_realtime_log()
+        if getattr(self, "log_realtime_monitor_var", None):
+            self.log_realtime_monitor_var.set(False)
         # 断开串口连接
         if hasattr(self, 'serial_comm'):
             self.serial_comm.disconnect()
