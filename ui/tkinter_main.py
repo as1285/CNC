@@ -624,18 +624,19 @@ class MainWindow:
         for item in protocol_data:
             tree.insert("", tk.END, values=item[:2])
         
-        # 添加复制功能
+        # 添加复制功能（用 Tk 剪贴板，避免依赖未收录的 pyperclip）
         def copy_selected():
             try:
                 selected_items = tree.selection()
-                if selected_items:
-                    item = selected_items[0]
-                    values = tree.item(item, "values")
-                    # 复制发送指令列
-                    import pyperclip
-                    pyperclip.copy(values[0])
-                    # 显示复制成功提示
-                    self.log("已复制选中的指令到剪贴板")
+                if not selected_items:
+                    return
+                item = selected_items[0]
+                values = tree.item(item, "values")
+                text = (values[0] if values else "") or ""
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+                self.root.update_idletasks()
+                self.log("已复制选中的指令到剪贴板")
             except Exception as e:
                 self.log(f"复制失败: {str(e)}", "ERROR")
         
@@ -4947,6 +4948,10 @@ class MainWindow:
             while index < len(response_data):
                 # 寻找帧头 FE FE
                 if response_data[index : index + 2] == b"\xFE\xFE":
+                    # 至少要有 FE FE + 消息ID + 序号 + 载荷长度 共 5 字节，否则与噪声对齐误判会在 index+4 处 IndexError
+                    if index + 5 > len(response_data):
+                        index += 1
+                        continue
                     # 提取消息ID
                     message_id = response_data[index + 2]
                     # 提取序列号

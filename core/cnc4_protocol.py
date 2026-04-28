@@ -7,6 +7,7 @@ CNC4.0 主控串口通信帧协议（V1.1.0 测试文档 节3.x）。
 队列消息(0x01) / 实时消息(0x04) 发送；响应：队列 0x02/0x03、实时 0x05、状态上报 0x06 等；CRC 为 MODBUS/工具侧实现。
 """
 from __future__ import annotations
+import re
 
 # 节 3.4 错误码 — 成功/失败响应载荷首字节（队列 0x02/0x03 与 实时 0x05 均按此表）
 MAIN_CTRL_ERROR_CODE: dict[int, str] = {
@@ -101,6 +102,80 @@ CNC4_STATUS_FIELD_LABELS: dict[str, str] = {
 }
 
 
+_MS_STATUS_DECODE_SPEC: list[tuple[str, dict[int, str]]] = [
+    ("左水箱状态", {1: "有", 0: "无"}),
+    ("右水箱状态", {1: "有", 0: "无"}),
+    ("执行Gcode", {1: "是", 0: "否"}),
+    ("激光测距", {1: "开", 0: "关"}),
+    ("防护门", {1: "开", 0: "关"}),
+    ("照明灯", {1: "开", 0: "关"}),
+    ("空气过滤", {1: "开", 0: "关"}),
+    ("回过零点", {1: "是", 0: "否"}),
+    ("主轴风扇", {1: "开", 0: "关"}),
+    ("真空吸盘", {1: "开", 0: "关"}),
+    ("刀库安装位置", {1: "竖", 0: "横"}),
+    ("毛刷状态", {1: "有", 0: "无"}),
+    ("手轮", {1: "有", 0: "无"}),
+    ("副控制器", {1: "有", 0: "无"}),
+    ("第四轴", {1: "有", 0: "无"}),
+    ("电动虎钳", {1: "有", 0: "无"}),
+    ("主轴末端板", {1: "有", 0: "无"}),
+    ("RFID通信", {1: "有", 0: "无"}),
+    ("激光器", {1: "有", 0: "无"}),
+    ("刀库", {1: "有", 0: "无"}),
+    ("前螺杆电机开关", {2: "反转", 1: "正转", 0: "关"}),
+    ("左螺杆电机开关", {2: "反转", 1: "正转", 0: "关"}),
+    ("右螺杆电机开关", {2: "反转", 1: "正转", 0: "关"}),
+    ("前螺杆电机状态", {0: "正常", 1: "异常"}),
+    ("左螺杆电机状态", {0: "正常", 1: "异常"}),
+    ("右螺杆电机状态", {0: "正常", 1: "异常"}),
+    ("通信状态重置", {0: "无需", 1: "需要"}),
+    ("刀库舵机状态", {1: "开", 0: "关", 2: "中间", 3: "正在运动"}),
+    ("拉刀主轴状态", {1: "紧", 0: "松", 2: "中间", 3: "正在运动"}),
+    ("探针升缩状态", {1: "降", 0: "升", 2: "中间", 3: "正在运动"}),
+    ("冷却喷出", {0: "关", 1: "左", 2: "右"}),
+    ("吹渣气嘴", {0: "关", 1: "左后", 2: "右后", 3: "左中", 4: "右中", 5: "摄像头吹渣"}),
+    ("安全模式", {0: "关闭", 1: "打开"}),
+]
+
+
+def _format_ms_status_decode(ms_raw: str) -> str:
+    """
+    按协议文档对状态行 `MS` 字段逐位解码。
+
+    约定：`MS` 为按位串，左到右对应状态位 1..N（与现网固件输出顺序一致）。
+    """
+    raw = (ms_raw or "").strip()
+    if not raw:
+        return ""
+    compact = re.sub(r"\s+", "", raw)
+    if not re.fullmatch(r"[0-9]+", compact):
+        return "    （MS含非数字字符，无法按状态位表解码）\n"
+
+    lines: list[str] = []
+    spec_len = len(_MS_STATUS_DECODE_SPEC)
+    lines.append("    —— MS 状态位分解（位1→位33，按原串左到右）——")
+    decode_len = min(len(compact), spec_len)
+    for i in range(decode_len):
+        bit_no = i + 1
+        state_name, value_map = _MS_STATUS_DECODE_SPEC[i]
+        ch = compact[i]
+        val = int(ch)
+        meaning = value_map.get(val, f"未定义值{val}")
+        lines.append(f"    · [{bit_no:02d}] {state_name}: {val} ({meaning})")
+
+    if len(compact) < spec_len:
+        lines.append(
+            f"    （MS长度不足：当前 {len(compact)} 位，协议定义 {spec_len} 位；后续状态位未解码）"
+        )
+    elif len(compact) > spec_len:
+        extra = compact[spec_len:]
+        lines.append(
+            f"    （MS长度超出：协议定义 {spec_len} 位，额外位数据: {extra}）"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def format_cnc4_status_bracket_body(body: str) -> str:
     """
     将尖括号内正文（无首尾 <>）按 `|` 拆段，对 `键:值` 做逐行说明（供「测试结果」追加）。
@@ -123,6 +198,10 @@ def format_cnc4_status_bracket_body(body: str) -> str:
             v = v.strip()
             label = CNC4_STATUS_FIELD_LABELS.get(k, f"字段 {k!r}")
             out_lines.append(f"  · {label}\n    [{k}] = {v}")
+            if k == "MS":
+                ms_detail = _format_ms_status_decode(v)
+                if ms_detail:
+                    out_lines.append(ms_detail.rstrip("\n"))
         else:
             label = CNC4_STATUS_FIELD_LABELS.get(p, "无冒号段(常为状态名)")
             out_lines.append(f"  · {label}\n    {p}")
