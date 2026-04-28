@@ -25,7 +25,7 @@ from core.cnc4_protocol import (
     main_ctrl_0x05_section34_footnote,
 )
 from core.cnc4_alarm_status import explain_cnc4_alarm_status_payload
-from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE
+from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
 from ui.ui_style import (
@@ -503,6 +503,9 @@ class MainWindow:
         ttk.Button(row_a, text="测试CRC校验", command=self.test_main_control_crc).pack(side=tk.LEFT, padx=(0, 6))
         
         ttk.Button(row_b, text="获取机器信息", command=self.get_machine_info).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(row_b, text="机器参数查询", command=self.query_machine_parameters).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
         ttk.Button(row_b, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
@@ -2023,6 +2026,108 @@ class MainWindow:
             self.log(f"获取机器信息失败: {str(e)}")
             messagebox.showerror("错误", f"获取机器信息失败: {str(e)}")
 
+    def query_machine_parameters(self):
+        """发送 ``$$`` 查询机器参数；按 ``core.machine_param_settings`` 协议表解析各 ``$N=`` 行。"""
+        from core.machine_param_settings import (
+            format_machine_param_lines,
+            iter_fe_fe_payload_text_lines,
+        )
+
+        try:
+            self.main_control_result_text.delete(1.0, tk.END)
+
+            msg_name = (self.main_control_message_type_var.get() or "").strip()
+            if msg_name == "实时消息":
+                mid = MESSAGE_TYPE_REALTIME
+                seq_var = self.real_time_sequence_var
+            else:
+                mid = MESSAGE_TYPE_QUEUE
+                seq_var = self.main_control_sequence_var
+
+            payload = b"$$"
+
+            if self.serial_comm.serial_port and self.serial_comm.serial_port.is_open:
+                while self.serial_comm.serial_port.in_waiting > 0:
+                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+
+            max_attempts = 6
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    seq = int(seq_var.get(), 16) & 0xFF
+                except ValueError:
+                    seq = 0
+                    seq_var.set("0")
+
+                if mid == MESSAGE_TYPE_QUEUE:
+                    self.serial_comm.queue_sequence = seq
+                else:
+                    self.serial_comm.realtime_sequence = seq
+
+                frame = bytearray([0xFE, 0xFE, mid & 0xFF, seq & 0xFF, len(payload)])
+                frame.extend(payload)
+                crc = calculate_crc(bytes(frame))
+                frame.extend(crc.to_bytes(2, "big"))
+                frame.append(0xFA)
+                frame_b = bytes(frame)
+
+                hx = " ".join(f"{b:02X}" for b in frame_b)
+                self.main_control_result_text.insert(
+                    tk.END,
+                    f"机器参数查询（消息类型：{msg_name}，载荷 $$）\n"
+                    f"第 {attempt} 次发送: {hx}\n\n",
+                )
+
+                success, response_info = self.serial_comm.send_command(frame_b)
+                response = response_info.get("raw", b"") if success else b""
+
+                if not response:
+                    self.main_control_result_text.insert(tk.END, "未收到响应\n")
+                    return
+
+                exp = self._extract_sequence_error_expected_seq(response)
+                if exp is not None:
+                    self.main_control_result_text.insert(
+                        tk.END,
+                        f"消息序号错误，按设备期望将序号改为 0x{exp:02X} 后重试\n\n",
+                    )
+                    seq_var.set(f"{exp:X}")
+                    if mid == MESSAGE_TYPE_QUEUE:
+                        self.serial_comm.queue_sequence = exp
+                    else:
+                        self.serial_comm.realtime_sequence = exp
+                    continue
+
+                hex_resp = " ".join(f"{b:02X}" for b in response)
+                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_resp}\n\n")
+                self._parse_frame(response, "机器参数($$)响应")
+                self.main_control_result_text.insert(tk.END, "\n")
+
+                text_lines = iter_fe_fe_payload_text_lines(response)
+                self.main_control_result_text.insert(tk.END, format_machine_param_lines(text_lines))
+
+                # 队列/实时应答载荷常以可打印文本开头，send_command 内未必自增序号；与发送前序号对齐后 +1
+                if mid == MESSAGE_TYPE_QUEUE:
+                    if self.serial_comm.queue_sequence == seq:
+                        self.serial_comm.queue_sequence = (seq + 1) % 256
+                    self.main_control_sequence_var.set(f"{self.serial_comm.queue_sequence:X}")
+                else:
+                    if self.serial_comm.realtime_sequence == seq:
+                        self.serial_comm.realtime_sequence = (seq + 1) % 256
+                    self.real_time_sequence_var.set(f"{self.serial_comm.realtime_sequence:X}")
+                # 同步追加的说明在 _parse_frame 的 after(0) 之后可能再滚到底，延迟再顶一次
+                self._yview_text_top_safe(self.main_control_result_text)
+                self.root.after(1, lambda: self._yview_text_top_safe(self.main_control_result_text))
+                return
+
+            self.main_control_result_text.insert(
+                tk.END,
+                f"\n已达最大重试次数 ({max_attempts})，请检查「队列/实时消息序号」或串口。\n",
+            )
+            self._yview_text_top_safe(self.main_control_result_text)
+        except Exception as e:
+            self.log(f"机器参数查询失败: {str(e)}")
+            messagebox.showerror("错误", f"机器参数查询失败: {str(e)}")
+
     def unlock_machine(self):
         """发送固定解锁帧（与 config 中 COMMON_COMMANDS['解锁'] 一致，默认 FE FE 01 00 02 24 58 28 2F FA）。"""
         try:
@@ -2518,6 +2623,14 @@ class MainWindow:
         except tk.TclError:
             pass
 
+    def _yview_text_top_safe(self, text_widget) -> None:
+        """将 ``tk.Text`` 垂直滚动条置于顶部（无则忽略）。"""
+        try:
+            if text_widget is not None and text_widget.winfo_exists():
+                text_widget.yview_moveto(0)
+        except tk.TclError:
+            pass
+
     def insert_test_result_block(self, text_widget, body: str) -> None:
         """向「测试结果」类 ``tk.Text`` 追加一块正文，块首自动加毫秒时间戳。"""
         if not body:
@@ -2981,7 +3094,8 @@ class MainWindow:
                             return
                         self.insert_test_result_block(out, "".join(ui_updates))
                         self._trim_result_text_widget(out, 1000)
-                        out.see(tk.END)
+                        # 长响应（如 $$ 多帧）勿滚到底部，便于从块首阅读
+                        out.yview_moveto(0)
                     except tk.TclError:
                         pass
 
@@ -4755,7 +4869,7 @@ class MainWindow:
                     if out is not None and out.winfo_exists():
                         self.insert_test_result_block(out, text)
                         self._trim_result_text_widget(out, 1000)
-                        out.see(tk.END)
+                        out.yview_moveto(0)
                 except tk.TclError:
                     pass
 
