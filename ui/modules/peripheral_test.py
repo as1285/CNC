@@ -1,3 +1,5 @@
+import threading
+
 import tkinter as tk
 from tkinter import ttk
 
@@ -11,7 +13,10 @@ class PeripheralTestModule:
         self.log = log
         self.peripheral_notebook = None
         self.result_text = None
-        
+        self._door_auto_stop = threading.Event()
+        self._door_auto_stop.set()
+        self._door_auto_thread = None
+
     def create_peripheral_tab(self):
         """创建外设测试标签页"""
         peripheral_tab = ttk.Frame(self.notebook)
@@ -146,6 +151,34 @@ class PeripheralTestModule:
             ttk.Button(tool_btn_row, text=txt, command=cmd, **_tool_btn_kw).pack(
                 side=tk.LEFT, padx=3, pady=4
             )
+
+        door_auto_row = ttk.Frame(tool_control_frame)
+        door_auto_row.grid(row=2, column=0, columnspan=3, sticky=tk.W, pady=(6, 2))
+        self._door_auto_interval_ms = tk.StringVar(value="1000")
+        self._door_auto_repeat_count = tk.StringVar(value="5")
+        ttk.Label(door_auto_row, text="开门关门自动测", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        ttk.Label(door_auto_row, text="间隔(ms):", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(door_auto_row, textvariable=self._door_auto_interval_ms, width=8).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Label(door_auto_row, text="次数(开+关=1次):", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(door_auto_row, textvariable=self._door_auto_repeat_count, width=6).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            door_auto_row,
+            text="开始",
+            command=self._start_door_open_close_auto_test,
+            **_tool_btn_kw,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            door_auto_row,
+            text="停止",
+            command=self._stop_door_open_close_auto_test,
+            **_tool_btn_kw,
+        ).pack(side=tk.LEFT, padx=4)
         
         # RFID 数据写入
         rfid_frame = ttk.LabelFrame(inner, text="RFID 数据写入")
@@ -574,6 +607,60 @@ class PeripheralTestModule:
         tool_number = self.tool_number_var.get()
         if tool_number:
             self.send_command(f"T{tool_number}")
+
+    def _stop_door_open_close_auto_test(self) -> None:
+        """停止开门关门自动测试（后台线程内会尽快退出）。"""
+        self._door_auto_stop.set()
+        self.log("刀库门自动测试: 已请求停止", "INFO")
+
+    def _start_door_open_close_auto_test(self) -> None:
+        """按间隔与次数循环发送 M117 开门、M118 关门（每轮先开后关）。"""
+        if self._door_auto_thread is not None and self._door_auto_thread.is_alive():
+            self.log("刀库门自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._door_auto_interval_ms.get() or "1000").strip()))
+        except ValueError:
+            interval_ms = 1000
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._door_auto_repeat_count.get() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 10_000))
+        interval_sec = interval_ms / 1000.0
+
+        self._door_auto_stop.clear()
+
+        def worker() -> None:
+            try:
+                for i in range(n):
+                    if self._door_auto_stop.is_set():
+                        self.log(f"刀库门自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 开门 M117", "INFO")
+                    self.send_command("M117")
+                    if self._door_auto_stop.wait(interval_sec):
+                        break
+                    self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 关门 M118", "INFO")
+                    self.send_command("M118")
+                    if i < n - 1 and self._door_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("刀库门自动测试: 全部轮次已完成", "INFO")
+            except Exception as e:
+                self.log(f"刀库门自动测试异常: {e}", "ERROR")
+            finally:
+                self._door_auto_stop.set()
+
+        self._door_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="DoorOpenCloseAutoTest"
+        )
+        self._door_auto_thread.start()
+        self.log(
+            f"刀库门自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M117→M118）",
+            "INFO",
+        )
     
     def spindle_forward(self):
         """主轴正转"""
