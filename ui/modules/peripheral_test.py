@@ -1,3 +1,4 @@
+import random
 import threading
 
 import tkinter as tk
@@ -16,6 +17,9 @@ class PeripheralTestModule:
         self._door_auto_stop = threading.Event()
         self._door_auto_stop.set()
         self._door_auto_thread = None
+        self._rfid_auto_stop = threading.Event()
+        self._rfid_auto_stop.set()
+        self._rfid_auto_thread = None
 
     def create_peripheral_tab(self):
         """创建外设测试标签页"""
@@ -236,6 +240,32 @@ class PeripheralTestModule:
         ttk.Button(btn_row, text="RFID数据写入", command=self._send_rfid_data_write).pack(
             side=tk.LEFT, padx=4, pady=2
         )
+
+        rfid_auto_row = ttk.Frame(rfid_frame)
+        rfid_auto_row.pack(fill=tk.X, padx=8, pady=(4, 6))
+        self._rfid_auto_interval_ms = tk.StringVar(value="1500")
+        ttk.Label(rfid_auto_row, text="RFID自动写入", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        ttk.Label(rfid_auto_row, text="(刀号1–5,T=1,其余随机)", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Label(rfid_auto_row, text="间隔(ms):", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(rfid_auto_row, textvariable=self._rfid_auto_interval_ms, width=8).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            rfid_auto_row,
+            text="开始",
+            command=self._start_rfid_auto_write_test,
+            style="PeripheralTool.TButton",
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            rfid_auto_row,
+            text="停止",
+            command=self._stop_rfid_auto_write_test,
+            style="PeripheralTool.TButton",
+        ).pack(side=tk.LEFT, padx=4)
         
         # RFID 参数指令
         rfid_cmd_frame = ttk.LabelFrame(inner, text="RFID 参数指令")
@@ -594,6 +624,84 @@ class PeripheralTestModule:
     def _send_rfid_data_write(self) -> None:
         self._sync_rfid_write_line_from_fields()
         self.send_command(self._rfid_write_line_var.get().strip())
+
+    def _stop_rfid_auto_write_test(self) -> None:
+        self._rfid_auto_stop.set()
+        self.log("RFID自动写入: 已请求停止", "INFO")
+
+    def _random_rfid_write_line(self, n: int) -> str:
+        """生成刀号 n、刀类 1、其余字段随机的 RFID 写入行（与 _build_rfid_write_line 格式一致）。"""
+        t = 1
+        c = str(random.randint(1, 3))
+        a = str(random.randint(45, 135))
+        bd = f"{random.uniform(2.0, 8.0):.3f}"
+        hd = f"{random.uniform(2.0, 8.0):.3f}"
+        sd = f"{random.uniform(2.0, 8.0):.3f}"
+        p = f"{random.uniform(0.2, 2.0):.1f}"
+        bl = str(random.randint(6, 45))
+        sl = str(random.randint(8, 55))
+        o = str(random.randint(30, 100))
+        f = str(random.randint(2, 8))
+        u = str(random.randint(0, 9999))
+        return (
+            f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|"
+            f"P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
+        )
+
+    def _start_rfid_auto_write_test(self) -> None:
+        """依次对刀号 1–5 发送随机参数 RFID 写入（T 固定为 1）。"""
+        if self._rfid_auto_thread is not None and self._rfid_auto_thread.is_alive():
+            self.log("RFID自动写入已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._rfid_auto_interval_ms.get() or "1500").strip()))
+        except ValueError:
+            interval_ms = 1500
+        interval_ms = max(100, min(interval_ms, 600_000))
+        interval_sec = interval_ms / 1000.0
+
+        self._rfid_auto_stop.clear()
+
+        def worker() -> None:
+            try:
+                for n in range(1, 6):
+                    if self._rfid_auto_stop.is_set():
+                        self.log(f"RFID自动写入: 在刀号 {n} 前已停止", "INFO")
+                        break
+                    cmd = self._random_rfid_write_line(n)
+                    self.log(f"RFID自动写入: 刀号 {n}/5 → {cmd}", "INFO")
+
+                    def _show_line(c: str = cmd) -> None:
+                        try:
+                            self._rfid_write_line_var.set(c)
+                            self._rfid_n.set(str(n))
+                            self._rfid_t.set("1")
+                        except tk.TclError:
+                            pass
+
+                    try:
+                        self.parent.root.after(0, _show_line)
+                    except Exception:
+                        pass
+
+                    self.send_command(cmd)
+                    if n < 5 and self._rfid_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("RFID自动写入: 刀号 1–5 已全部发送", "INFO")
+            except Exception as e:
+                self.log(f"RFID自动写入异常: {e}", "ERROR")
+            finally:
+                self._rfid_auto_stop.set()
+
+        self._rfid_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="RfidAutoWriteTest"
+        )
+        self._rfid_auto_thread.start()
+        self.log(
+            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 1–5，T=1，其余随机）",
+            "INFO",
+        )
     
     def _send_dollar_param(self, key: str, var: tk.StringVar) -> None:
         """发送 $key=value 形式的 RFID/刀库参数字符串（如 $43=50）。"""
