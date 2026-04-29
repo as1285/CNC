@@ -3513,6 +3513,11 @@ class MainWindow:
         zero_frame.pack(padx=10, pady=10, fill=tk.X)
         ttk.Button(zero_frame, text="机械回零", command=lambda: self.send_command("$H")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(zero_frame, text="检查工件零位", command=lambda: self.send_command("G54 G90 G0 X0 Y0 Z10")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(
+            zero_frame,
+            text="分中指令",
+            command=lambda: self.send_command("G53 G90 G0 X-115 Y-70"),
+        ).pack(side=tk.LEFT, padx=5, pady=5)
         
         # 主轴转速
         spindle_frame = ttk.Frame(control_frame)
