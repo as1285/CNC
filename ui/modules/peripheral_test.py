@@ -4,7 +4,13 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, text_frame_vertical_scrollbar
+from ui.ui_style import (
+    FONT_MONO,
+    FONT_UI_SMALL,
+    PAD_PAGE,
+    configure_spindle_tab_styles,
+    text_frame_vertical_scrollbar,
+)
 
 class PeripheralTestModule:
     def __init__(self, parent, notebook, send_command, log):
@@ -52,9 +58,6 @@ class PeripheralTestModule:
         
         # 主轴控制测试
         self.create_spindle_tab()
-        
-        # 探针测试
-        self.create_probe_tab()
         
         # 辅助设备测试
         self.create_auxiliary_tab()
@@ -305,56 +308,112 @@ class PeripheralTestModule:
     
     def create_spindle_tab(self):
         """创建主轴控制测试标签页"""
+        configure_spindle_tab_styles(ttk.Style(self.parent.root))
+        _sl, _sb, _sf, _se = "Spindle.TLabel", "Spindle.TButton", "Spindle.TLabelframe", "Spindle.TEntry"
+
         spindle_tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(spindle_tab, text="主轴控制")
         
         # 主轴控制
-        spindle_control_frame = ttk.LabelFrame(spindle_tab, text="主轴控制")
+        spindle_control_frame = ttk.LabelFrame(spindle_tab, text="主轴控制", style=_sf)
         spindle_control_frame.pack(padx=10, pady=10, fill=tk.X)
         
         # 主轴旋转
-        ttk.Label(spindle_control_frame, text="转速:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(spindle_control_frame, text="转速:", style=_sl).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.spindle_speed_var = tk.StringVar(value="1000")
-        self.spindle_speed_entry = ttk.Entry(spindle_control_frame, textvariable=self.spindle_speed_var, width=10)
+        self.spindle_speed_entry = ttk.Entry(
+            spindle_control_frame, textvariable=self.spindle_speed_var, width=10, style=_se
+        )
         self.spindle_speed_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         
-        ttk.Button(spindle_control_frame, text="正转", command=self.spindle_forward).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(spindle_control_frame, text="停止", command=lambda: self.send_command("M05")).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(spindle_control_frame, text="正转", command=self.spindle_forward, style=_sb).grid(
+            row=0, column=2, padx=5, pady=5, sticky=tk.W
+        )
+        ttk.Button(
+            spindle_control_frame,
+            text="停止",
+            command=lambda: self.send_command("M05"),
+            style=_sb,
+        ).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
         
         # 主轴风扇：M108.000~M108.100，小数点后为转速百分比（与排渣螺杆小数规则相同）
-        ttk.Label(spindle_control_frame, text="风扇:").grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(spindle_control_frame, text="转速(%)", font=FONT_UI_SMALL).grid(
+        ttk.Label(spindle_control_frame, text="风扇:", style=_sl).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(spindle_control_frame, text="转速(%)", style=_sl).grid(
             row=1, column=1, padx=(2, 4), pady=5, sticky=tk.E
         )
         self._spindle_fan_pct = tk.StringVar(value="100")
-        ttk.Entry(spindle_control_frame, textvariable=self._spindle_fan_pct, width=6).grid(
+        ttk.Entry(spindle_control_frame, textvariable=self._spindle_fan_pct, width=6, style=_se).grid(
             row=1, column=2, padx=4, pady=5, sticky=tk.W
         )
         ttk.Button(
             spindle_control_frame,
             text="主轴风扇开",
             command=lambda: self._chip_screw_speed_open(108, self._spindle_fan_pct),
+            style=_sb,
         ).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(spindle_control_frame, text="右风扇开", command=lambda: self.send_command("M109")).grid(
-            row=1, column=4, padx=5, pady=5, sticky=tk.W
-        )
-        ttk.Button(spindle_control_frame, text="风扇关", command=lambda: self.send_command("M110")).grid(
-            row=1, column=5, padx=5, pady=5, sticky=tk.W
-        )
+        ttk.Button(
+            spindle_control_frame,
+            text="右风扇开",
+            command=lambda: self.send_command("M109"),
+            style=_sb,
+        ).grid(row=1, column=4, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(
+            spindle_control_frame,
+            text="风扇关",
+            command=lambda: self.send_command("M110"),
+            style=_sb,
+        ).grid(row=1, column=5, padx=5, pady=5, sticky=tk.W)
 
-        ttk.Label(spindle_control_frame, text="刀柄:").grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Button(spindle_control_frame, text="紧刀 (M233)", command=lambda: self.send_command("M233")).grid(
-            row=2, column=1, padx=5, pady=5, sticky=tk.W
+        ttk.Label(spindle_control_frame, text="刀柄:", style=_sl).grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(
+            spindle_control_frame,
+            text="紧刀 (M233)",
+            command=lambda: self.send_command("M233"),
+            style=_sb,
+        ).grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(
+            spindle_control_frame,
+            text="松刀 (M234)",
+            command=lambda: self.send_command("M234"),
+            style=_sb,
+        ).grid(row=2, column=2, padx=5, pady=5, sticky=tk.W)
+
+        # 探针（原独立「探针测试」页，已并入本页）
+        probe_control_frame = ttk.LabelFrame(spindle_tab, text="探针控制", style=_sf)
+        probe_control_frame.pack(padx=10, pady=10, fill=tk.X)
+        ttk.Button(
+            probe_control_frame, text="探针上移", command=lambda: self.send_command("M121"), style=_sb
+        ).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(
+            probe_control_frame, text="探针下移", command=lambda: self.send_command("M122"), style=_sb
+        ).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(
+            probe_control_frame, text="对刀", command=lambda: self.send_command("M124"), style=_sb
+        ).pack(side=tk.LEFT, padx=5, pady=5)
+
+        probe_use_frame = ttk.LabelFrame(spindle_tab, text="探针使用", style=_sf)
+        probe_use_frame.pack(padx=10, pady=10, fill=tk.X)
+        ttk.Label(probe_use_frame, text="探测距离:", style=_sl).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.probe_distance_var = tk.StringVar(value="50")
+        self.probe_distance_entry = ttk.Entry(
+            probe_use_frame, textvariable=self.probe_distance_var, width=10, style=_se
         )
-        ttk.Button(spindle_control_frame, text="松刀 (M234)", command=lambda: self.send_command("M234")).grid(
-            row=2, column=2, padx=5, pady=5, sticky=tk.W
+        self.probe_distance_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(probe_use_frame, text="进给速度:", style=_sl).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        self.probe_feed_var = tk.StringVar(value="100")
+        self.probe_feed_entry = ttk.Entry(
+            probe_use_frame, textvariable=self.probe_feed_var, width=10, style=_se
         )
+        self.probe_feed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        ttk.Button(
+            probe_use_frame, text="开始探测", command=self.start_probe, style=_sb
+        ).grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
 
         # 倍率协议：进给 M200–M215（0xC0–0xCF）、主轴转速倍率 M225–M232（0xD0–0xD7）
-        override_frame = ttk.LabelFrame(spindle_tab, text="倍率协议")
+        override_frame = ttk.LabelFrame(spindle_tab, text="倍率协议", style=_sf)
         override_frame.pack(padx=10, pady=10, fill=tk.X)
 
-        ttk.Label(override_frame, text="进给倍率 (M200–M215):").grid(
+        ttk.Label(override_frame, text="进给倍率 (M200–M215):", style=_sl).grid(
             row=0, column=0, padx=5, pady=(4, 2), sticky=tk.W
         )
         feed_grid = ttk.Frame(override_frame)
@@ -367,9 +426,10 @@ class PeripheralTestModule:
                 text=f"{pct}%",
                 width=5,
                 command=lambda m=mc: self.send_command(f"M{m}"),
+                style=_sb,
             ).grid(row=r, column=c, padx=2, pady=2)
 
-        ttk.Label(override_frame, text="主轴转速倍率 (M225–M232):").grid(
+        ttk.Label(override_frame, text="主轴转速倍率 (M225–M232):", style=_sl).grid(
             row=2, column=0, padx=5, pady=(4, 2), sticky=tk.W
         )
         spin_btns = ttk.Frame(override_frame)
@@ -381,37 +441,9 @@ class PeripheralTestModule:
                 text=f"{pct}%",
                 width=6,
                 command=lambda m=mc: self.send_command(f"M{m}"),
+                style=_sb,
             ).pack(side=tk.LEFT, padx=2)
 
-    def create_probe_tab(self):
-        """创建探针测试标签页"""
-        probe_tab = ttk.Frame(self.peripheral_notebook)
-        self.peripheral_notebook.add(probe_tab, text="探针测试")
-        
-        # 探针控制
-        probe_control_frame = ttk.LabelFrame(probe_tab, text="探针控制")
-        probe_control_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(probe_control_frame, text="探针上移", command=lambda: self.send_command("M121")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(probe_control_frame, text="探针下移", command=lambda: self.send_command("M122")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(probe_control_frame, text="对刀", command=lambda: self.send_command("M124")).pack(side=tk.LEFT, padx=5, pady=5)
-        
-        # 探针使用
-        probe_use_frame = ttk.LabelFrame(probe_tab, text="探针使用")
-        probe_use_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Label(probe_use_frame, text="探测距离:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.probe_distance_var = tk.StringVar(value="50")
-        self.probe_distance_entry = ttk.Entry(probe_use_frame, textvariable=self.probe_distance_var, width=10)
-        self.probe_distance_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(probe_use_frame, text="进给速度:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.probe_feed_var = tk.StringVar(value="100")
-        self.probe_feed_entry = ttk.Entry(probe_use_frame, textvariable=self.probe_feed_var, width=10)
-        self.probe_feed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Button(probe_use_frame, text="开始探测", command=self.start_probe).grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
-    
     def create_auxiliary_tab(self):
         """创建辅助设备测试标签页"""
         auxiliary_tab = ttk.Frame(self.peripheral_notebook)

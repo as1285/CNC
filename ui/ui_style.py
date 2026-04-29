@@ -39,6 +39,19 @@ FONT_OTA_HEADING = (UI_FAMILY, 8, "bold")
 FONT_STABILITY = (UI_FAMILY, 8)
 FONT_STABILITY_HEADING = (UI_FAMILY, 8, "bold")
 
+# 外设测试 · 主轴控制（含探针、倍率按钮网）：缩小正文以减轻拥挤
+FONT_SPINDLE = (UI_FAMILY, 8)
+FONT_SPINDLE_HEADING = (UI_FAMILY, 8, "bold")
+
+
+def configure_spindle_tab_styles(style: ttk.Style) -> None:
+    """外设「主轴控制」子页专用 ttk 样式（与 OTA/稳定性页同级思路）。"""
+    style.configure("Spindle.TLabel", font=FONT_SPINDLE)
+    style.configure("Spindle.TButton", font=FONT_SPINDLE, padding=(4, 1))
+    style.configure("Spindle.TLabelframe", font=FONT_SPINDLE)
+    style.configure("Spindle.TLabelframe.Label", font=FONT_SPINDLE_HEADING)
+    style.configure("Spindle.TEntry", font=("Consolas", 8))
+
 
 def configure_stability_tab_styles(style: ttk.Style, *, accent: str = "#0066cc") -> None:
     """稳定性测试专用 ttk 样式（在主窗口 configure_global_style 之后调用）。"""
