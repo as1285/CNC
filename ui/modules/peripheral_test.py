@@ -67,9 +67,6 @@ class PeripheralTestModule:
         
         # 运动控制测试
         self.create_motion_tab()
-        
-        # 手轮测试
-        self.create_handwheel_tab()
     
     def create_tool_changer_tab(self):
         """创建刀库测试标签页（左侧可滚动，避免窗体较矮时底部区块被裁切）"""
@@ -523,45 +520,6 @@ class PeripheralTestModule:
         ttk.Button(other_motion_frame, text="设置X零点", command=lambda: self.send_command("G10 L20 P1 X0")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_motion_frame, text="设置Y零点", command=lambda: self.send_command("G10 L20 P1 Y0")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_motion_frame, text="设置Z零点", command=lambda: self.send_command("G10 L20 P1 Z0")).pack(side=tk.LEFT, padx=5, pady=5)
-    
-    def create_handwheel_tab(self):
-        """创建手轮测试标签页"""
-        handwheel_tab = ttk.Frame(self.peripheral_notebook)
-        self.peripheral_notebook.add(handwheel_tab, text="手轮测试")
-        
-        # 轴点动控制
-        jog_frame = ttk.LabelFrame(handwheel_tab, text="轴点动控制")
-        jog_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Label(jog_frame, text="每步距离 (mm):").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.handwheel_jog_step_var = tk.StringVar(value="10")
-        self.handwheel_jog_step_entry = ttk.Entry(jog_frame, textvariable=self.handwheel_jog_step_var, width=10)
-        self.handwheel_jog_step_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Label(jog_frame, text="移动速度:").grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        self.handwheel_jog_speed_var = tk.StringVar(value="3000")
-        self.handwheel_jog_speed_entry = ttk.Entry(jog_frame, textvariable=self.handwheel_jog_speed_var, width=10)
-        self.handwheel_jog_speed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        # 方向按钮
-        direction_frame = ttk.Frame(jog_frame)
-        direction_frame.grid(row=1, column=0, columnspan=4, padx=5, pady=5, sticky=tk.W)
-        
-        ttk.Button(direction_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.handwheel_jog_step_var.get()}Y0Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=0, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Y+", command=lambda: self.send_command(f"$J=G21G91X0Y{self.handwheel_jog_step_var.get()}Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=2, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Z+", command=lambda: self.send_command(f"$J=G21G91X0Y0Z{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="A+", command=lambda: self.send_command(f"$J=G21G91A{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=0, padx=2, pady=2)
-        
-        ttk.Button(direction_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.handwheel_jog_step_var.get()}Y0Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=2, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Y-", command=lambda: self.send_command(f"$J=G21G91X0Y-{self.handwheel_jog_step_var.get()}Z0F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=3, padx=2, pady=2)
-        ttk.Button(direction_frame, text="Z-", command=lambda: self.send_command(f"$J=G21G91X0Y0Z-{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=3, column=1, padx=2, pady=2)
-        ttk.Button(direction_frame, text="A-", command=lambda: self.send_command(f"$J=G21G91A-{self.handwheel_jog_step_var.get()}F{self.handwheel_jog_speed_var.get()}")).grid(row=1, column=4, padx=2, pady=2)
-        
-        # 功能测试
-        function_frame = ttk.LabelFrame(handwheel_tab, text="功能测试")
-        function_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(function_frame, text="查询版本号", command=lambda: self.send_command("M144")).pack(side=tk.LEFT, padx=5, pady=5)
     
     def create_subcontroller_tab(self):
         """副控制器 · 排渣：螺杆启停与转速（M128–M133）、方向（M235–M240）"""
