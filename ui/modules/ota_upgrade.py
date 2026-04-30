@@ -87,16 +87,37 @@ class OTAUpgradeModule:
         except (tk.TclError, ValueError):
             pass
 
-    def _restore_ota_sash(self, pos):
+    def _restore_ota_sash(self, pos, attempt=0):
+        """恢复分隔条位置。竖向 PanedWindow 的 sash 距顶部过小会把「指令区」压成 0 高度，只剩日志框。"""
         try:
-            self.ota_paned.sashpos(0, int(pos))
-        except (tk.TclError, ValueError):
+            self.ota_paned.update_idletasks()
+            h = int(self.ota_paned.winfo_height())
+            min_u, min_l, margin = 200, 88, 24
+            root = getattr(self.parent, "root", None)
+            if h < min_u + min_l + margin:
+                if root is not None and attempt < 30:
+                    root.after(100, lambda: self._restore_ota_sash(pos, attempt + 1))
+                return
+            default_p = max(min_u, min(int(h * 0.58), h - min_l))
+            try:
+                p = int(pos) if pos is not None else default_p
+            except (TypeError, ValueError):
+                p = default_p
+            p = max(min_u, min(p, h - min_l))
+            self.ota_paned.sashpos(0, p)
+        except (tk.TclError, ValueError, TypeError):
             pass
 
     def _on_ota_paned_release(self, event=None):
         try:
+            self.ota_paned.update_idletasks()
+            h = int(self.ota_paned.winfo_height())
+            raw = int(self.ota_paned.sashpos(0))
+            min_u, min_l = 160, 72
+            if h > min_u + min_l + 16:
+                raw = max(min_u, min(raw, h - min_l))
             merged = self._load_ota_ui_prefs()
-            merged["sash_pos"] = self.ota_paned.sashpos(0)
+            merged["sash_pos"] = raw
             self._save_ota_ui_prefs(merged)
         except Exception:
             pass
@@ -117,6 +138,7 @@ class OTAUpgradeModule:
 
         # ---------- 上：可滚动内容 ----------
         upper_wrap = ttk.Frame(self.ota_paned)
+        self.ota_paned.add(upper_wrap, weight=5)
         canvas = tk.Canvas(upper_wrap, highlightthickness=0)
         vsb = ttk.Scrollbar(upper_wrap, orient=tk.VERTICAL, command=canvas.yview)
         inner = ttk.Frame(canvas)
@@ -291,7 +313,6 @@ class OTAUpgradeModule:
         )
         log_outer.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
-        self.ota_paned.add(upper_wrap, weight=5)
         self.ota_paned.add(log_frame, weight=1)
         try:
             self.ota_paned.paneconfigure(upper_wrap, minsize=160)
@@ -302,7 +323,13 @@ class OTAUpgradeModule:
 
         spos = prefs.get("sash_pos")
         if spos is not None:
-            self.parent.root.after(150, lambda p=spos: self._restore_ota_sash(p))
+            try:
+                spos = int(spos)
+                if spos < 120:
+                    spos = None
+            except (TypeError, ValueError):
+                spos = None
+        self.parent.root.after(150, lambda p=spos: self._restore_ota_sash(p, 0))
         
         # 初始化
         self.load_config()
