@@ -220,6 +220,15 @@ def _gcode_format_hms(total_seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{sec:02d}"
 
 
+def _append_grbl_line_terminator_if_needed(line: str) -> str:
+    """Grbl 侧常按「一行」解析；队列载荷末尾若无 \\n/\\r，部分固件会误解析并报 error:1（Letter expected）。"""
+    if not line:
+        return line
+    if line.endswith("\n") or line.endswith("\r"):
+        return line
+    return line + "\n"
+
+
 def _exception_indicates_serial_write_access_denied(exc: BaseException) -> bool:
     """串口 WriteFile 拒绝访问：PermissionError、含「拒绝访问」的 SerialException 等。"""
     if isinstance(exc, PermissionError):
@@ -1471,7 +1480,9 @@ class MainWindow:
             sequence = current_seq
             
             for i, payload in enumerate(payloads):
-                # 处理载荷
+                # 处理载荷（队列消息：缺换行则补 \\n，与 send_command 一致）
+                if message_type == "队列消息":
+                    payload = _append_grbl_line_terminator_if_needed(payload)
                 payload_bytes = payload.encode('utf-8')
                 payload_length = len(payload_bytes)
                 
@@ -1494,7 +1505,7 @@ class MainWindow:
                 hex_frame = ' '.join(f'{b:02X}' for b in frame)
                 self.main_control_result_text.insert(tk.END, f"帧 {i+1} (十六进制):\n{hex_frame}\n")
                 self.main_control_result_text.insert(tk.END, f"  消息序号: 0x{sequence:02X}\n")
-                self.main_control_result_text.insert(tk.END, f"  载荷: {payload}\n\n")
+                self.main_control_result_text.insert(tk.END, f"  载荷: {payload!r}\n\n")
                 
                 # 序列号自增
                 sequence = (sequence + 1) % 256
@@ -1551,7 +1562,9 @@ class MainWindow:
             frame_header = b'\xFE\xFE'
             frame_tail = b'\xFA'
             
-            # 处理载荷
+            # 处理载荷（队列消息：缺换行则补 \\n）
+            if message_type == "队列消息":
+                payload = _append_grbl_line_terminator_if_needed(payload)
             payload_bytes = payload.encode('utf-8')
             payload_length = len(payload_bytes)
             
@@ -1618,7 +1631,9 @@ class MainWindow:
             # 生成所有帧
             frames = []
             for i, payload in enumerate(payloads):
-                # 处理载荷
+                # 处理载荷（队列消息：缺换行则补 \\n）
+                if message_type == "队列消息":
+                    payload = _append_grbl_line_terminator_if_needed(payload)
                 payload_bytes = payload.encode('utf-8')
                 payload_length = len(payload_bytes)
                 
@@ -2284,7 +2299,7 @@ class MainWindow:
             # 清空测试结果文本框
             self.main_control_result_text.delete(1.0, tk.END)
             
-            # 回零指令
+            # 回零指令（与 send_command 队列路径一致：末尾补换行，便于固件按整行送 Grbl）
             home_cmd = "$H"
             
             # 生成协议指令
@@ -2294,8 +2309,9 @@ class MainWindow:
             except ValueError:
                 current_seq = 0
             
-            # 构建帧
-            payload = home_cmd.encode('utf-8')
+            # 构建帧（与「批量发送」队列路径一致：$H 末尾补 \\n，载荷长为 3 字节）
+            payload_str = _append_grbl_line_terminator_if_needed(home_cmd)
+            payload = payload_str.encode("utf-8")
             frame = bytearray()
             frame.extend(b'\xFE\xFE')  # 帧头
             frame.append(message_type)
@@ -2309,9 +2325,10 @@ class MainWindow:
             frame.append(crc & 0xFF)
             frame.append(0xFA)  # 帧尾
             
-            # 显示发送的指令
+            # 显示发送的指令（明示实际载荷，避免与仅两字节 $H 的旧行为混淆）
             frame_hex = ' '.join(f'{b:02X}' for b in frame)
             self.main_control_result_text.insert(tk.END, f"发送回零指令: {home_cmd}\n")
+            self.main_control_result_text.insert(tk.END, f"载荷(实际下发): {payload_str!r}\n")
             self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
             
             # 发送命令
@@ -5070,6 +5087,8 @@ class MainWindow:
             else:
                 message_type = "队列消息"
             payload = command
+            if message_type == "队列消息" and isinstance(payload, str):
+                payload = _append_grbl_line_terminator_if_needed(payload)
 
             # 确定消息ID
             message_id = 0x01 if message_type == "队列消息" else 0x04
