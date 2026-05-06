@@ -26,6 +26,7 @@ from core.cnc4_protocol import (
 )
 from core.cnc4_alarm_status import explain_cnc4_alarm_status_payload
 from core.tool_data_format import format_tool_data_response
+from core.gui_diagnostic_log import attach_ui_watchdog
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
 from config.config_manager import ConfigManager
 from ui.modules.peripheral_test import PeripheralTestModule
@@ -394,6 +395,9 @@ class MainWindow:
             font=FONT_STATUS,
         )
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=2, pady=1)
+
+        # 主线程心跳：异常卡死时写入 gui_diagnostics.db（见 core/gui_diagnostic_log.py）
+        attach_ui_watchdog(self.root)
         
         # 自动搜索并连接串口
         self.auto_connect_serial()

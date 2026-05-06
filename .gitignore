@@ -148,4 +148,5 @@ execution_records.db
 profile.out
 test_*.py
 ota_test.db
+gui_diagnostics.db
 config/ota_ui_prefs.json
