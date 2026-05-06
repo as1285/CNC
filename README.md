@@ -116,6 +116,7 @@ flowchart TB
 | OTA 传输 | ymodem |
 | 图表（稳定性等） | matplotlib |
 | Excel 用例 | pandas、openpyxl |
+| Word 报告（若有） | python-docx |
 | GCODE 解析/生成 | pygcode、gscrib、numpy 等（见 `requirements.txt`） |
 | 本地数据 | sqlite3（标准库），OTA 使用 **`ota_test.db`** |
 
@@ -129,19 +130,50 @@ pip install -r requirements.txt
 python main.py
 ```
 
+在 **Windows** 上若 `python` 指向 Microsoft Store 占位程序或无法启动，请改用 **Python Launcher**：
+
+```powershell
+py -3 -m pip install -r requirements.txt
+py -3 main.py
+```
+
 **入口**：`main.py` 创建根窗口并启动 `ui.tkinter_main.MainWindow`。
+
+---
+
+## 打包为 EXE（Windows）
+
+使用仓库内的 **PyInstaller** 规格文件与 PowerShell 脚本一键打包（依赖安装 + 生成目录版程序）：
+
+```powershell
+cd cnc4_test_tool
+.\build_exe.ps1
+```
+
+| 项 | 说明 |
+|----|------|
+| **规格文件** | `CNC4TestTool.spec`（已纳入版本库；其余 `*.spec` 默认仍由 `.gitignore` 忽略） |
+| **脚本** | `build_exe.ps1`：使用 `py -3` 调用 pip / PyInstaller，避免 `python` 为商店别名导致失败 |
+| **产物路径** | `dist\CNC4TestTool\CNC4TestTool.exe`（无控制台窗口） |
+| **附带复制** | 若存在根目录 `config.json`，会复制到 `dist\CNC4TestTool\`；若存在 `分发说明.txt`，亦会复制到该目录 |
+
+**分发时请整体拷贝 `dist\CNC4TestTool` 文件夹**（内含 `_internal` 及依赖），不要只拷贝单个 `.exe`。
+
+本地完整重建可先删除 `build\` 与 `dist\CNC4TestTool\` 后再执行 `.\build_exe.ps1`。打包耗时会随分析依赖（如 pandas/matplotlib 等）较长，属正常现象。
 
 ---
 
 ## 项目结构（源码布局）
 
-以下为**版本库内 Python 源码与配置**的组织方式；本地若用 PyInstaller 打包，会产生 `build/`、`dist/`、`*.spec` 等，**已在 `.gitignore` 中忽略**，不必提交。
+以下为**版本库内 Python 源码与配置**的组织方式；本地 PyInstaller 构建会产生 `build/`、`dist/`（**已在 `.gitignore` 中忽略**）；`CNC4TestTool.spec` 与 `build_exe.ps1` **保留在仓库中**便于重复打包。
 
 ```
 cnc4_test_tool/
 ├── main.py                      # 应用入口
 ├── config.json                  # 运行时 JSON（串口、协议、UI、主题、测试参数等）
 ├── requirements.txt
+├── CNC4TestTool.spec            # PyInstaller 打包规格（目录分发）
+├── build_exe.ps1                # Windows：安装依赖并执行打包、复制配置与分发说明
 ├── README.md
 ├── .gitignore
 │
@@ -229,4 +261,5 @@ cnc4_test_tool/
 ## 文档维护
 
 - 本文档与当前仓库目录及标签页顺序对齐；**无**独立 `docs/`、`scripts/` 目录时以上表为准。  
-- 若增加新 `core` 或 `utils` 模块，请同步更新本文「项目结构」与 `utils/` 表。
+- 若增加新 `core` 或 `utils` 模块，请同步更新本文「项目结构」与 `utils/` 表。  
+- 若调整打包入口、依赖采集或输出目录，请同步更新「打包为 EXE」与 `build_exe.ps1` / `CNC4TestTool.spec` 注释。

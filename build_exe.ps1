@@ -3,10 +3,11 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-python -m pip install -r requirements.txt -q
-python -m pip install "pyinstaller>=6.0" -q
+# Prefer Windows Python Launcher (python.exe may be the Store alias stub).
+py -3 -m pip install -r requirements.txt -q
+py -3 -m pip install "pyinstaller>=6.0" -q
 
-python -m PyInstaller --noconfirm --clean CNC4TestTool.spec
+py -3 -m PyInstaller --noconfirm --clean CNC4TestTool.spec
 
 $outDir = Join-Path "dist" "CNC4TestTool"
 if (Test-Path "config.json") {
@@ -14,7 +15,7 @@ if (Test-Path "config.json") {
 }
 # UTF-8 filename: avoid Test-Path/Copy-Item encoding issues in some shells
 $env:_BUILD_ROOT = $PSScriptRoot
-python -c "import pathlib, shutil, os; r = pathlib.Path(os.environ['_BUILD_ROOT']); s = r / '\u5206\u53d1\u8bf4\u660e.txt'; d = pathlib.Path(os.environ['_BUILD_ROOT']) / 'dist' / 'CNC4TestTool' / '\u5206\u53d1\u8bf4\u660e.txt'; shutil.copy2(s, d) if s.is_file() else None"
+py -3 -c "import pathlib, shutil, os; r = pathlib.Path(os.environ['_BUILD_ROOT']); s = r / '\u5206\u53d1\u8bf4\u660e.txt'; d = pathlib.Path(os.environ['_BUILD_ROOT']) / 'dist' / 'CNC4TestTool' / '\u5206\u53d1\u8bf4\u660e.txt'; shutil.copy2(s, d) if s.is_file() else None"
 Remove-Item env:_BUILD_ROOT -ErrorAction SilentlyContinue
 
 $exePath = Join-Path $outDir "CNC4TestTool.exe"
