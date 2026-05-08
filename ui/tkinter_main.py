@@ -17,6 +17,11 @@ from utils.grbl_errors import (
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from core.serial_communication import SerialCommunication
+from core.single_board_protocol import (
+    build_spindle_end_example_feedback,
+    build_sub_controller_example_frame,
+    default_poll_send_frame,
+)
 from core.cnc4_protocol import (
     main_ctrl_message_id_brief,
     main_ctrl_frame_error_string_for_test_result,
@@ -149,7 +154,7 @@ def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
     return True, ""
 
 
-# 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令）
+# 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令；探针为先下移后上移）
 QUICK_DEBUG_CONTROLS_COL1 = [
     ("空气净化", [("开", "M102"), ("关", "M103")]),
     ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
@@ -162,7 +167,6 @@ QUICK_DEBUG_CONTROLS_COL1 = [
 ]
 
 QUICK_DEBUG_CONTROLS_COL2 = [
-    ("RFID电磁铁", [("开", "M125"), ("关", "M126")]),
     ("刀库门", [("开", "M117"), ("关", "M118")]),
     ("探针", [("下移", "M122"), ("上移", "M121")]),
     ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
@@ -175,7 +179,7 @@ def _build_quick_debug_selftest_steps():
     """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。
 
     执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上移 等），
-    再执行全部「关」侧（含 下移）。"""
+    再执行全部「关」侧（含 下移）。探针例外：与其它行相反，为先下移(M122)再上移(M121)。"""
     raw = []
     for label, buttons in QUICK_DEBUG_CONTROLS_COL1:
         for btn_text, cmd in buttons:
@@ -186,27 +190,75 @@ def _build_quick_debug_selftest_steps():
             key = f"{label}|{btn_text}"
             raw.append((key, f"{label} {btn_text}", cmd, btn_text))
 
-    def _is_open_phase(btn: str) -> bool:
+    def _is_open_phase(btn: str, row_label: str) -> bool:
+        if row_label == "探针":
+            return btn == "下移"
         if btn == "开" or btn.startswith("开"):
             return True
         if btn == "上移":
             return True
         return False
 
-    def _is_close_phase(btn: str) -> bool:
+    def _is_close_phase(btn: str, row_label: str) -> bool:
+        if row_label == "探针":
+            return btn == "上移"
         if btn == "关":
             return True
         if btn == "下移":
             return True
         return False
 
-    open_steps = [(a, b, c) for a, b, c, btn in raw if _is_open_phase(btn)]
-    close_steps = [(a, b, c) for a, b, c, btn in raw if _is_close_phase(btn)]
-    rest = [(a, b, c) for a, b, c, btn in raw if not _is_open_phase(btn) and not _is_close_phase(btn)]
+    open_steps = [
+        (a, b, c)
+        for a, b, c, btn in raw
+        if _is_open_phase(btn, a.split("|", 1)[0])
+    ]
+    close_steps = [
+        (a, b, c)
+        for a, b, c, btn in raw
+        if _is_close_phase(btn, a.split("|", 1)[0])
+    ]
+    rest = [
+        (a, b, c)
+        for a, b, c, btn in raw
+        if not _is_open_phase(btn, a.split("|", 1)[0])
+        and not _is_close_phase(btn, a.split("|", 1)[0])
+    ]
     return open_steps + close_steps + rest
 
 
 QUICK_DEBUG_SELFTEST_STEPS = _build_quick_debug_selftest_steps()
+
+# 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本载荷，单板为完整 FE FE … FA 十六进制帧）
+_STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
+
+STABILITY_FIRMWARE_OPTIONS: list[tuple[str, str]] = [
+    ("main_queue", "主控队列（GCODE / 文本载荷）"),
+    ("tool_magazine", "刀库（单板 MODBUS 轮询）"),
+    ("spindle_end", "主轴末端板（21B 轮询发送）"),
+    ("sub_controller", "副控制器板（21B 轮询发送）"),
+]
+
+
+def _bytes_to_hex_cmd_line(frame: bytes) -> str:
+    return " ".join(f"{b:02X}" for b in frame)
+
+
+def get_stability_preset_commands(preset_key: str) -> list[str]:
+    """返回指定场景下一组预设命令行（副本）。"""
+    global _STABILITY_PRESET_CACHE
+    if _STABILITY_PRESET_CACHE is None:
+        _STABILITY_PRESET_CACHE = {
+            "main_queue": ["$X"],
+            "tool_magazine": [_bytes_to_hex_cmd_line(default_poll_send_frame())],
+            "spindle_end": [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())],
+            "sub_controller": [_bytes_to_hex_cmd_line(build_sub_controller_example_frame())],
+        }
+    lines = _STABILITY_PRESET_CACHE.get(preset_key)
+    if not lines:
+        lines = _STABILITY_PRESET_CACHE["main_queue"]
+    return list(lines)
+
 
 # 控制台「执行GCODE」：行间发送间隔；全部行发出后再等待一段时间再置「完成」（设备运动常滞后于上位机）
 GCODE_EXEC_LINE_DELAY_SEC = 0.5
@@ -316,6 +368,8 @@ class MainWindow:
         self._send_command_lock = threading.RLock()
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
+        # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
+        self._last_send_command_frame_bytes: bytes | None = None
         # 顶部工具条（单行：状态 + 急停/解锁，压缩竖向留白）
         top_frame = ttk.Frame(root)
         top_frame.pack(side=tk.TOP, fill=tk.X, padx=PAD_PAGE[0], pady=(4, 2))
@@ -3865,7 +3919,7 @@ class MainWindow:
         self.insert_test_result_block(
             rt,
             "=== 一键自检开始 ===\n"
-            f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，再全部「关」类）\n\n",
+            f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，再全部「关」类；探针为先下移后上移）\n\n",
         )
         self._quick_debug_selftest_run_next()
 
@@ -3953,6 +4007,31 @@ class MainWindow:
         ttk.Entry(count_frame, textvariable=self.stability_test_max_count_var, width=10, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Label(count_frame, text="（0表示无限次）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         
+        # 固件场景：预设与刀库 / 主轴末端 / 副控等拆分
+        fw_row = ttk.Frame(config_frame)
+        fw_row.pack(padx=8, pady=3, fill=tk.X)
+        ttk.Label(fw_row, text="固件场景:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        self.stability_firmware_combo = ttk.Combobox(
+            fw_row,
+            values=[lbl for _, lbl in STABILITY_FIRMWARE_OPTIONS],
+            state="readonly",
+            width=34,
+        )
+        self.stability_firmware_combo.pack(side=tk.LEFT, padx=4, pady=2)
+        self.stability_firmware_combo.current(0)
+        ttk.Button(
+            fw_row,
+            text="加载预设命令",
+            command=self.apply_stability_firmware_preset,
+            style="Stability.Accent.TButton",
+        ).pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(
+            fw_row,
+            text="主控用文本行；单板类用整帧 HEX（与单板测试一致）",
+            style="Stability.TLabel",
+            font=FONT_UI_SMALL,
+        ).pack(side=tk.LEFT, padx=(8, 4), pady=2)
+
         # 测试命令设置
         cmd_frame = ttk.Frame(config_frame)
         cmd_frame.pack(padx=8, pady=3, fill=tk.X)
@@ -3962,7 +4041,7 @@ class MainWindow:
             cmd_frame, height=4, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
         _stc.pack(side=tk.LEFT, padx=4, pady=2)
-        self.stability_test_cmd_text.insert(tk.END, "$X")
+        self.apply_stability_firmware_preset()
         
         # 发送间隔设置
         interval_frame = ttk.Frame(config_frame)
@@ -4042,6 +4121,20 @@ class MainWindow:
         self.stability_test_start_time = None
         self.stability_test_results = []
 
+    def apply_stability_firmware_preset(self):
+        """按当前「固件场景」将预设命令写入命令列表。"""
+        combo = getattr(self, "stability_firmware_combo", None)
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if combo is None or txt is None:
+            return
+        idx = combo.current()
+        if idx < 0 or idx >= len(STABILITY_FIRMWARE_OPTIONS):
+            idx = 0
+        key = STABILITY_FIRMWARE_OPTIONS[idx][0]
+        lines = get_stability_preset_commands(key)
+        txt.delete(1.0, tk.END)
+        txt.insert(tk.END, "\n".join(lines))
+
     def stability_test_unlock(self):
         """在稳定性测试页面发送解锁指令"""
         try:
@@ -4115,28 +4208,17 @@ class MainWindow:
         self.stability_test_text.insert(tk.END, "正在获取机器信息...\n")
         self.root.update_idletasks()
         
-        # 执行获取机器信息
+        # 执行获取机器信息（便于主控队列序号等与首页一致）
         self.get_machine_info()
         
-        # 从输入框获取校验后的序列号作为起始序列号
-        try:
-            # 尝试将输入框中的值解析为十六进制
-            self.stability_test_sequence = int(self.main_control_sequence_var.get(), 16)
-            # 确保序列号在0-255的范围内
-            self.stability_test_sequence = self.stability_test_sequence % 256
-            self.stability_test_text.insert(tk.END, f"使用校验后的序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
-        except ValueError:
-            try:
-                # 如果十六进制解析失败，尝试解析为十进制
-                self.stability_test_sequence = int(self.main_control_sequence_var.get())
-                # 确保序列号在0-255的范围内
-                self.stability_test_sequence = self.stability_test_sequence % 256
-                self.stability_test_text.insert(tk.END, f"使用校验后的序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
-            except ValueError:
-                # 如果都失败，使用默认值0
-                self.stability_test_sequence = 0
-                self.stability_test_text.insert(tk.END, f"使用默认序列号作为起始序列号: 0x{self.stability_test_sequence:02X}\n")
-        
+        fw_idx = self.stability_firmware_combo.current()
+        fw_label = (
+            STABILITY_FIRMWARE_OPTIONS[fw_idx][1]
+            if 0 <= fw_idx < len(STABILITY_FIRMWARE_OPTIONS)
+            else ""
+        )
+        self.stability_test_text.insert(tk.END, f"固件场景: {fw_label}\n")
+
         # 获取测试配置
         try:
             test_hours = int(self.stability_test_hours_var.get())
@@ -4161,7 +4243,10 @@ class MainWindow:
         self.stability_test_max_count = test_max_count
         
         # 记录日志
-        self.log(f"开始稳定性测试，持续 {test_hours} 小时 {test_minutes} 分钟，测试命令: {', '.join(test_cmds)}")
+        self.log(
+            f"开始稳定性测试 [{fw_label}]，持续 {test_hours} 小时 {test_minutes} 分钟，"
+            f"测试命令: {', '.join(test_cmds)}"
+        )
         
         # 开始测试循环
         self.current_cmd_index = 0
@@ -4187,58 +4272,34 @@ class MainWindow:
         # 获取当前测试命令
         test_cmd = self.test_cmds[self.current_cmd_index]
         
-        # 发送测试命令
         start_time = time.time()
+        send_data = ""
+        response_hex = "无"
+        err_detail = None
+        success = False
+        accuracy = 0
+        response_time = 0.0
+        response_for_csv = None
+
         try:
-            # 构建协议帧
-            message_type = "队列消息"
-            payload = test_cmd
-            
-            # 确定消息ID
-            message_id = 0x01 if message_type == "队列消息" else 0x04
-            
-            # 构建帧
-            frame_header = b'\xFE\xFE'
-            frame_tail = b'\xFA'
-            
-            # 处理载荷
-            payload_bytes = payload.encode('utf-8')
-            payload_length = len(payload_bytes)
-            
-            # 构建帧内容
-            frame = bytearray(frame_header)
-            frame.extend(message_id.to_bytes(1, byteorder='big'))
-            # 使用稳定性测试专用序列号
-            sequence = self.stability_test_sequence
-            frame.extend(sequence.to_bytes(1, byteorder='big'))
-            frame.extend(payload_length.to_bytes(1, byteorder='big'))
-            frame.extend(payload_bytes)
-            
-            # 计算CRC
-            crc = calculate_crc(frame)
-            frame.extend(crc.to_bytes(2, byteorder='big'))
-            frame.extend(frame_tail)
-            
-            # 发送命令（不预先判断串口；未打开时 send_command 按无响应处理）
-            frame_bytes = bytes(frame)
-            success_flag, response_info = self.serial_comm.send_command(frame_bytes)
+            ret = self.send_command(test_cmd, log_level="INFO", quick_debug_ui=False)
             end_time = time.time()
-            response_time = (end_time - start_time) * 1000  # 转换为毫秒
+            response_time = (end_time - start_time) * 1000
 
-            raw = b""
-            if success_flag and isinstance(response_info, dict):
-                r = response_info.get("raw")
-                if isinstance(r, (bytes, bytearray)):
-                    raw = bytes(r)
-            # 有返回载荷即视为成功
-            success = bool(success_flag and len(raw) > 0)
-            accuracy = 100 if success else 0
+            sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
+            send_data = " ".join(f"{b:02X}" for b in sent) if sent else ""
 
-            send_data = " ".join(f"{b:02X}" for b in frame_bytes)
+            raw = bytes.fromhex(ret) if ret else b""
             response_hex = " ".join(f"{b:02X}" for b in raw) if raw else "无"
-            err_detail = None if success else (
-                "无响应" if success_flag else str(response_info)
-            )
+
+            fail_reason = getattr(self, "_last_send_command_failure", None)
+            success = bool(ret) and fail_reason is None
+            if not success and fail_reason is None and not ret:
+                fail_reason = "无响应或发送失败"
+            err_detail = None if success else fail_reason
+
+            accuracy = 100 if success else 0
+            response_for_csv = ret if ret else err_detail
 
             self.stability_test_results.append({
                 "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -4246,7 +4307,7 @@ class MainWindow:
                 "success": success,
                 "response_time": response_time,
                 "accuracy": accuracy,
-                "response": response_info,
+                "response": response_for_csv,
                 "send_data": send_data,
                 "response_data": response_hex,
                 "error": err_detail,
@@ -4266,43 +4327,34 @@ class MainWindow:
             self.stability_test_text.insert(tk.END, result_str)
             self.stability_test_text.see(tk.END)
 
-            self.stability_test_sequence = (self.stability_test_sequence + 1) % 256
         except Exception as e:
             end_time = time.time()
             response_time = (end_time - start_time) * 1000
-            
-            # 格式化发送数据
-            frame_bytes = bytes(frame)
-            send_data = ' '.join(f'{b:02X}' for b in frame_bytes)
-            response_data = "无"
+
+            sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
+            send_data = " ".join(f"{b:02X}" for b in sent) if sent else "(未知)"
             error = str(e)
-            
-            # 记录测试结果
+
             self.stability_test_results.append({
-                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
-                'command': test_cmd,
-                'success': False,
-                'response_time': response_time,
-                'accuracy': 0,
-                'response': f"错误: {error}",
-                'send_data': send_data,
-                'response_data': response_data,
-                'error': error
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "command": test_cmd,
+                "success": False,
+                "response_time": response_time,
+                "accuracy": 0,
+                "response": f"错误: {error}",
+                "send_data": send_data,
+                "response_data": "无",
+                "error": error,
             })
-            
-            # 更新统计数据
+
             self.update_stability_test_stats()
-            
-            # 显示测试结果
+
             result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
             result_str += f"发送数据: {send_data}\n"
-            result_str += f"响应数据: {response_data}\n"
+            result_str += f"响应数据: 无\n"
             result_str += f"失败原因: {error}\n"
             self.stability_test_text.insert(tk.END, result_str)
             self.stability_test_text.see(tk.END)
-            
-            # 序列号自增，0-FF循环
-            self.stability_test_sequence = (self.stability_test_sequence + 1) % 256
         
         # 更新命令索引，循环执行
         self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
@@ -5124,6 +5176,7 @@ class MainWindow:
             frame.extend(frame_tail)
 
         sent_mid = frame[2]
+        self._last_send_command_frame_bytes = bytes(frame)
 
         # 记录日志（完整十六进制帧直发，不再二次封装）
         hex_frame = " ".join(f"{b:02X}" for b in frame)
