@@ -42,6 +42,7 @@ from ui.ui_style import (
     FONT_MONO_SMALL,
     FONT_STATUS,
     FONT_UI,
+    FONT_UI_SMALL,
     PAD_PAGE,
     PAD_SECTION,
     configure_global_style,
@@ -359,7 +360,7 @@ class MainWindow:
         self._serial_realtime_stop = threading.Event()
         self._serial_realtime_stop.set()
         self._serial_realtime_thread = None
-        
+
         # 当前测试用例文件路径
         self.current_test_file = os.path.join(os.getcwd(), "主控固件的测试用例.xlsx")
         
@@ -642,6 +643,7 @@ class MainWindow:
             ("M03 S+转速", "主轴旋转+转速", ""),
             ("M05", "主轴停止转动", ""),
             ("$J=G21G91X{移动位置}Y{移动位置}Z{移动位置}F{移动速度}", "点动(增量，单位mm)", ""),
+            ("G21 G91 G1 X{增量} F{进给}", "增量直线切削 G1(受进给倍率影响)", ""),
             ("(0x85)", "点动停止", ""),
             ("G10 L20 P1 X0", "设置工件坐标x零点", "0"),
             ("G10 L20 P1 Y0", "设置工件坐标y零点", ""),
@@ -1090,7 +1092,7 @@ class MainWindow:
             if len(hx) > max_chars:
                 hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
             self.log(f"串口上报: {hx}", "MONITOR")
-    
+
     def refresh_ports(self):
         """刷新串口列表"""
         self.port_combo['values'] = self.serial_comm.get_available_ports()
@@ -3607,11 +3609,10 @@ class MainWindow:
         # 进给速度和速率设置
         speed_frame = ttk.Frame(direction_frame)
         speed_frame.pack(padx=10, pady=10, fill=tk.X)
-        ttk.Label(speed_frame, text="进给:").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(speed_frame, text="步距(mm):").pack(side=tk.LEFT, padx=5, pady=5)
         self.feed_rate_var = tk.StringVar(value="5")
         ttk.Combobox(speed_frame, textvariable=self.feed_rate_var, values=["1", "5", "10", "20", "50"], width=5).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(speed_frame, text="mm/min").pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Label(speed_frame, text="速率:").pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Label(speed_frame, text="F(mm/min):").pack(side=tk.LEFT, padx=5, pady=5)
         self.speed_var = tk.StringVar(value="2000")
         ttk.Entry(speed_frame, textvariable=self.speed_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
         
@@ -3620,24 +3621,58 @@ class MainWindow:
         btn_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
         
         # 第一行
-        ttk.Button(btn_frame, text="Y+", command=lambda: self.send_command(f"$J=G21G91X0Y{self.feed_rate_var.get()}Z0F{self.speed_var.get()}")).grid(row=0, column=1, padx=5, pady=5)
-        ttk.Button(btn_frame, text="Z+", command=lambda: self.send_command(f"$J=G21G91X0Y0Z{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=0, column=2, padx=5, pady=5)
-        ttk.Button(btn_frame, text="A+", command=lambda: self.send_command(f"$J=G21G91A{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=0, column=3, padx=5, pady=5)
+        _step = lambda: self.feed_rate_var.get()
+        _f = lambda: self.speed_var.get()
+        ttk.Button(
+            btn_frame,
+            text="Y+",
+            command=lambda: self.send_command(f"G21 G91 G1 Y{_step()} F{_f()}"),
+        ).grid(row=0, column=1, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="Z+",
+            command=lambda: self.send_command(f"G21 G91 G1 Z{_step()} F{_f()}"),
+        ).grid(row=0, column=2, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="A+",
+            command=lambda: self.send_command(f"G21 G91 G1 A{_step()} F{_f()}"),
+        ).grid(row=0, column=3, padx=5, pady=5)
         
         # 第二行
-        ttk.Button(btn_frame, text="X-", command=lambda: self.send_command(f"$J=G21G91X-{self.feed_rate_var.get()}Y0Z0F{self.speed_var.get()}")).grid(row=1, column=0, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="X-",
+            command=lambda: self.send_command(f"G21 G91 G1 X-{_step()} F{_f()}"),
+        ).grid(row=1, column=0, padx=5, pady=5)
         ttk.Button(
             btn_frame,
             text="||",
             command=self.on_gcode_pause_during_machining,
             style="Accent.TButton",
         ).grid(row=1, column=1, padx=5, pady=5)
-        ttk.Button(btn_frame, text="X+", command=lambda: self.send_command(f"$J=G21G91X{self.feed_rate_var.get()}Y0Z0F{self.speed_var.get()}")).grid(row=1, column=2, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="X+",
+            command=lambda: self.send_command(f"G21 G91 G1 X{_step()} F{_f()}"),
+        ).grid(row=1, column=2, padx=5, pady=5)
         
         # 第三行
-        ttk.Button(btn_frame, text="Y-", command=lambda: self.send_command(f"$J=G21G91X0Y-{self.feed_rate_var.get()}Z0F{self.speed_var.get()}")).grid(row=2, column=1, padx=5, pady=5)
-        ttk.Button(btn_frame, text="Z-", command=lambda: self.send_command(f"$J=G21G91X0Y0Z-{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=2, column=2, padx=5, pady=5)
-        ttk.Button(btn_frame, text="A-", command=lambda: self.send_command(f"$J=G21G91A-{self.feed_rate_var.get()}F{self.speed_var.get()}")).grid(row=2, column=3, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="Y-",
+            command=lambda: self.send_command(f"G21 G91 G1 Y-{_step()} F{_f()}"),
+        ).grid(row=2, column=1, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="Z-",
+            command=lambda: self.send_command(f"G21 G91 G1 Z-{_step()} F{_f()}"),
+        ).grid(row=2, column=2, padx=5, pady=5)
+        ttk.Button(
+            btn_frame,
+            text="A-",
+            command=lambda: self.send_command(f"G21 G91 G1 A-{_step()} F{_f()}"),
+        ).grid(row=2, column=3, padx=5, pady=5)
         
         # 关闭按钮
         ttk.Button(control_frame, text="关闭", command=lambda: self.send_command("M05")).pack(padx=10, pady=10)

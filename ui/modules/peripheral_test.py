@@ -307,108 +307,115 @@ class PeripheralTestModule:
         """创建主轴控制测试标签页"""
         configure_spindle_tab_styles(ttk.Style(self.parent.root))
         _sl, _sb, _sf, _se = "Spindle.TLabel", "Spindle.TButton", "Spindle.TLabelframe", "Spindle.TEntry"
+        _slt, _sbt, _sft, _set = (
+            "SpindleTop.TLabel",
+            "SpindleTop.TButton",
+            "SpindleTop.TLabelframe",
+            "SpindleTop.TEntry",
+        )
+        _tp = dict(padx=3, pady=2)
 
         spindle_tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(spindle_tab, text="主轴控制")
         
         # 主轴控制
-        spindle_control_frame = ttk.LabelFrame(spindle_tab, text="主轴控制", style=_sf)
-        spindle_control_frame.pack(padx=10, pady=10, fill=tk.X)
+        spindle_control_frame = ttk.LabelFrame(spindle_tab, text="主轴控制", style=_sft)
+        spindle_control_frame.pack(padx=8, pady=(6, 3), fill=tk.X)
         
         # 主轴旋转
-        ttk.Label(spindle_control_frame, text="转速:", style=_sl).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(spindle_control_frame, text="转速:", style=_slt).grid(row=0, column=0, **_tp, sticky=tk.W)
         self.spindle_speed_var = tk.StringVar(value="1000")
         self.spindle_speed_entry = ttk.Entry(
-            spindle_control_frame, textvariable=self.spindle_speed_var, width=10, style=_se
+            spindle_control_frame, textvariable=self.spindle_speed_var, width=10, style=_set
         )
-        self.spindle_speed_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+        self.spindle_speed_entry.grid(row=0, column=1, **_tp, sticky=tk.W)
         
-        ttk.Button(spindle_control_frame, text="正转", command=self.spindle_forward, style=_sb).grid(
-            row=0, column=2, padx=5, pady=5, sticky=tk.W
+        ttk.Button(spindle_control_frame, text="正转", command=self.spindle_forward, style=_sbt).grid(
+            row=0, column=2, **_tp, sticky=tk.W
         )
         ttk.Button(
             spindle_control_frame,
             text="停止",
             command=lambda: self.send_command("M05"),
-            style=_sb,
-        ).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+            style=_sbt,
+        ).grid(row=0, column=3, **_tp, sticky=tk.W)
         
         # 主轴风扇：M108.000~M108.100，小数点后为转速百分比（与排渣螺杆小数规则相同）
-        ttk.Label(spindle_control_frame, text="风扇:", style=_sl).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(spindle_control_frame, text="转速(%)", style=_sl).grid(
-            row=1, column=1, padx=(2, 4), pady=5, sticky=tk.E
+        ttk.Label(spindle_control_frame, text="风扇:", style=_slt).grid(row=1, column=0, **_tp, sticky=tk.W)
+        ttk.Label(spindle_control_frame, text="转速(%)", style=_slt).grid(
+            row=1, column=1, padx=(2, 3), pady=2, sticky=tk.E
         )
         self._spindle_fan_pct = tk.StringVar(value="100")
-        ttk.Entry(spindle_control_frame, textvariable=self._spindle_fan_pct, width=6, style=_se).grid(
-            row=1, column=2, padx=4, pady=5, sticky=tk.W
+        ttk.Entry(spindle_control_frame, textvariable=self._spindle_fan_pct, width=6, style=_set).grid(
+            row=1, column=2, padx=3, pady=2, sticky=tk.W
         )
         ttk.Button(
             spindle_control_frame,
             text="主轴风扇开",
             command=lambda: self._chip_screw_speed_open(108, self._spindle_fan_pct),
-            style=_sb,
-        ).grid(row=1, column=3, padx=5, pady=5, sticky=tk.W)
+            style=_sbt,
+        ).grid(row=1, column=3, **_tp, sticky=tk.W)
         ttk.Button(
             spindle_control_frame,
             text="右风扇开",
             command=lambda: self.send_command("M109"),
-            style=_sb,
-        ).grid(row=1, column=4, padx=5, pady=5, sticky=tk.W)
+            style=_sbt,
+        ).grid(row=1, column=4, **_tp, sticky=tk.W)
         ttk.Button(
             spindle_control_frame,
             text="风扇关",
             command=lambda: self.send_command("M110"),
-            style=_sb,
-        ).grid(row=1, column=5, padx=5, pady=5, sticky=tk.W)
+            style=_sbt,
+        ).grid(row=1, column=5, **_tp, sticky=tk.W)
 
-        ttk.Label(spindle_control_frame, text="刀柄:", style=_sl).grid(row=2, column=0, padx=5, pady=5, sticky=tk.W)
+        ttk.Label(spindle_control_frame, text="刀柄:", style=_slt).grid(row=2, column=0, **_tp, sticky=tk.W)
         ttk.Button(
             spindle_control_frame,
             text="紧刀 (M233)",
             command=lambda: self.send_command("M233"),
-            style=_sb,
-        ).grid(row=2, column=1, padx=5, pady=5, sticky=tk.W)
+            style=_sbt,
+        ).grid(row=2, column=1, **_tp, sticky=tk.W)
         ttk.Button(
             spindle_control_frame,
             text="松刀 (M234)",
             command=lambda: self.send_command("M234"),
-            style=_sb,
-        ).grid(row=2, column=2, padx=5, pady=5, sticky=tk.W)
+            style=_sbt,
+        ).grid(row=2, column=2, **_tp, sticky=tk.W)
 
         # 探针（原独立「探针测试」页，已并入本页）
-        probe_control_frame = ttk.LabelFrame(spindle_tab, text="探针控制", style=_sf)
-        probe_control_frame.pack(padx=10, pady=10, fill=tk.X)
+        probe_control_frame = ttk.LabelFrame(spindle_tab, text="探针控制", style=_sft)
+        probe_control_frame.pack(padx=8, pady=(2, 3), fill=tk.X)
         ttk.Button(
-            probe_control_frame, text="探针上移", command=lambda: self.send_command("M121"), style=_sb
-        ).pack(side=tk.LEFT, padx=5, pady=5)
+            probe_control_frame, text="探针上移", command=lambda: self.send_command("M121"), style=_sbt
+        ).pack(side=tk.LEFT, padx=3, pady=2)
         ttk.Button(
-            probe_control_frame, text="探针下移", command=lambda: self.send_command("M122"), style=_sb
-        ).pack(side=tk.LEFT, padx=5, pady=5)
+            probe_control_frame, text="探针下移", command=lambda: self.send_command("M122"), style=_sbt
+        ).pack(side=tk.LEFT, padx=3, pady=2)
         ttk.Button(
-            probe_control_frame, text="对刀", command=lambda: self.send_command("M124"), style=_sb
-        ).pack(side=tk.LEFT, padx=5, pady=5)
+            probe_control_frame, text="对刀", command=lambda: self.send_command("M124"), style=_sbt
+        ).pack(side=tk.LEFT, padx=3, pady=2)
 
-        probe_use_frame = ttk.LabelFrame(spindle_tab, text="探针使用", style=_sf)
-        probe_use_frame.pack(padx=10, pady=10, fill=tk.X)
-        ttk.Label(probe_use_frame, text="探测距离:", style=_sl).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        probe_use_frame = ttk.LabelFrame(spindle_tab, text="探针使用", style=_sft)
+        probe_use_frame.pack(padx=8, pady=(2, 4), fill=tk.X)
+        ttk.Label(probe_use_frame, text="探测距离:", style=_slt).grid(row=0, column=0, **_tp, sticky=tk.W)
         self.probe_distance_var = tk.StringVar(value="50")
         self.probe_distance_entry = ttk.Entry(
-            probe_use_frame, textvariable=self.probe_distance_var, width=10, style=_se
+            probe_use_frame, textvariable=self.probe_distance_var, width=10, style=_set
         )
-        self.probe_distance_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        ttk.Label(probe_use_frame, text="进给速度:", style=_sl).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
+        self.probe_distance_entry.grid(row=0, column=1, **_tp, sticky=tk.W)
+        ttk.Label(probe_use_frame, text="进给速度:", style=_slt).grid(row=0, column=2, **_tp, sticky=tk.W)
         self.probe_feed_var = tk.StringVar(value="100")
         self.probe_feed_entry = ttk.Entry(
-            probe_use_frame, textvariable=self.probe_feed_var, width=10, style=_se
+            probe_use_frame, textvariable=self.probe_feed_var, width=10, style=_set
         )
-        self.probe_feed_entry.grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
+        self.probe_feed_entry.grid(row=0, column=3, **_tp, sticky=tk.W)
         ttk.Button(
-            probe_use_frame, text="开始探测", command=self.start_probe, style=_sb
-        ).grid(row=0, column=4, padx=5, pady=5, sticky=tk.W)
+            probe_use_frame, text="开始探测", command=self.start_probe, style=_sbt
+        ).grid(row=0, column=4, **_tp, sticky=tk.W)
 
         # 倍率协议：进给 M200–M215（0xC0–0xCF）、主轴转速倍率 M225–M232（0xD0–0xD7）
         override_frame = ttk.LabelFrame(spindle_tab, text="倍率协议", style=_sf)
-        override_frame.pack(padx=10, pady=10, fill=tk.X)
+        override_frame.pack(padx=8, pady=(2, 8), fill=tk.X)
 
         ttk.Label(override_frame, text="进给倍率 (M200–M215):", style=_sl).grid(
             row=0, column=0, padx=5, pady=(4, 2), sticky=tk.W
@@ -426,11 +433,63 @@ class PeripheralTestModule:
                 style=_sb,
             ).grid(row=r, column=c, padx=2, pady=2)
 
+        ttk.Label(
+            override_frame,
+            text="增量移动 (G91 G1，切削进给，受进给倍率影响；非 $J 点动):",
+            style=_sl,
+        ).grid(row=2, column=0, padx=5, pady=(6, 2), sticky=tk.W)
+        g1_block = ttk.Frame(override_frame)
+        g1_block.grid(row=3, column=0, sticky=tk.W, padx=5, pady=(0, 6))
+        self._feed_ov_step_var = tk.StringVar(value="5")
+        self._feed_ov_f_var = tk.StringVar(value="2000")
+        g1_params = ttk.Frame(g1_block)
+        g1_params.pack(anchor=tk.W)
+        ttk.Label(g1_params, text="步距(mm):", style=_sl).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Entry(g1_params, textvariable=self._feed_ov_step_var, width=8, style=_se).pack(
+            side=tk.LEFT, padx=(0, 12)
+        )
+        ttk.Label(g1_params, text="F(mm/min):", style=_sl).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Entry(g1_params, textvariable=self._feed_ov_f_var, width=10, style=_se).pack(
+            side=tk.LEFT
+        )
+
+        g1_btn_frame = ttk.Frame(g1_block)
+        g1_btn_frame.pack(anchor=tk.W, pady=(6, 0))
+        _bw = 5
+
+        def _ov_g1(axis: str, sign: int):
+            return lambda: self._send_feed_override_g1(axis, sign)
+
+        ttk.Button(g1_btn_frame, text="Y+", width=_bw, command=_ov_g1("Y", 1), style=_sb).grid(
+            row=0, column=1, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="Z+", width=_bw, command=_ov_g1("Z", 1), style=_sb).grid(
+            row=0, column=2, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="A+", width=_bw, command=_ov_g1("A", 1), style=_sb).grid(
+            row=0, column=3, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="X-", width=_bw, command=_ov_g1("X", -1), style=_sb).grid(
+            row=1, column=0, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="X+", width=_bw, command=_ov_g1("X", 1), style=_sb).grid(
+            row=1, column=2, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="Y-", width=_bw, command=_ov_g1("Y", -1), style=_sb).grid(
+            row=2, column=1, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="Z-", width=_bw, command=_ov_g1("Z", -1), style=_sb).grid(
+            row=2, column=2, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="A-", width=_bw, command=_ov_g1("A", -1), style=_sb).grid(
+            row=2, column=3, padx=2, pady=2
+        )
+
         ttk.Label(override_frame, text="主轴转速倍率 (M225–M232):", style=_sl).grid(
-            row=2, column=0, padx=5, pady=(4, 2), sticky=tk.W
+            row=4, column=0, padx=5, pady=(4, 2), sticky=tk.W
         )
         spin_btns = ttk.Frame(override_frame)
-        spin_btns.grid(row=3, column=0, sticky=tk.W, padx=5, pady=(0, 4))
+        spin_btns.grid(row=5, column=0, sticky=tk.W, padx=5, pady=(0, 4))
         for pct in range(50, 121, 10):
             mc = 225 + (pct - 50) // 10
             ttk.Button(
@@ -760,6 +819,23 @@ class PeripheralTestModule:
             "INFO",
         )
     
+    def _send_feed_override_g1(self, axis: str, sign: int) -> None:
+        """进给倍率区：单轴增量直线切削 G91 G1（带 F，受进给倍率影响）。"""
+        step = self._feed_ov_step_var.get().strip()
+        fv = self._feed_ov_f_var.get().strip()
+        if not step or not fv:
+            return
+        try:
+            float(step)
+            float(fv)
+        except ValueError:
+            self.log("增量移动: 步距与 F 须为数字", "WARNING")
+            return
+        if axis not in ("X", "Y", "Z", "A"):
+            return
+        coord = f"{axis}{step}" if sign > 0 else f"{axis}-{step}"
+        self.send_command(f"G21 G91 G1 {coord} F{fv}")
+
     def spindle_forward(self):
         """主轴正转"""
         speed = self.spindle_speed_var.get()

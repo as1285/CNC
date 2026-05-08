@@ -42,6 +42,9 @@ FONT_STABILITY_HEADING = (UI_FAMILY, 8, "bold")
 # 外设测试 · 主轴控制（含探针、倍率按钮网）：缩小正文以减轻拥挤
 FONT_SPINDLE = (UI_FAMILY, 8)
 FONT_SPINDLE_HEADING = (UI_FAMILY, 8, "bold")
+# 主轴控制 / 探针区再压一档（页面上方信息密度）
+FONT_SPINDLE_TOP = (UI_FAMILY, 7)
+FONT_SPINDLE_TOP_HEADING = (UI_FAMILY, 7, "bold")
 
 
 def configure_spindle_tab_styles(style: ttk.Style) -> None:
@@ -51,6 +54,11 @@ def configure_spindle_tab_styles(style: ttk.Style) -> None:
     style.configure("Spindle.TLabelframe", font=FONT_SPINDLE)
     style.configure("Spindle.TLabelframe.Label", font=FONT_SPINDLE_HEADING)
     style.configure("Spindle.TEntry", font=("Consolas", 8))
+    style.configure("SpindleTop.TLabel", font=FONT_SPINDLE_TOP)
+    style.configure("SpindleTop.TButton", font=FONT_SPINDLE_TOP, padding=(3, 0))
+    style.configure("SpindleTop.TLabelframe", font=FONT_SPINDLE_TOP)
+    style.configure("SpindleTop.TLabelframe.Label", font=FONT_SPINDLE_TOP_HEADING)
+    style.configure("SpindleTop.TEntry", font=("Consolas", 7))
 
 
 def configure_stability_tab_styles(style: ttk.Style, *, accent: str = "#0066cc") -> None:
