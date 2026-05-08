@@ -1,5 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+import queue
 import threading
 import time
 import sys
@@ -345,7 +346,6 @@ class MainWindow:
         self.serial_comm.set_log_callback(self.log)
         
         # 日志队列，用于异步处理日志更新
-        import queue
         self.log_queue = queue.Queue()
         self.log_max_length = 1000
         # 日志批处理参数
@@ -367,6 +367,15 @@ class MainWindow:
         self._gcode_stop_event = threading.Event()
         # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
         self._send_command_lock = threading.RLock()
+        # 串口按钮类操作统一进入单工作队列，避免 UI 线程等待串口超时或瞬时创建大量线程
+        self._serial_cmd_queue: queue.Queue = queue.Queue(maxsize=200)
+        self._serial_cmd_stop = threading.Event()
+        self._serial_cmd_thread = threading.Thread(
+            target=self._serial_command_worker_loop,
+            daemon=True,
+            name="SerialCommandWorker",
+        )
+        self._serial_cmd_thread.start()
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
         # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
@@ -3530,13 +3539,13 @@ class MainWindow:
 
     def init_test_modules(self):
         """初始化测试模块"""
-        # 外设测试模块（使用新的send_command方法）
-        self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self.send_command, self.log)
+        # 外设/单板按钮类发送走串口工作队列，避免 UI 主线程等待串口响应
+        self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self._send_command_async, self.log)
         self.peripheral_test_module.create_peripheral_tab()
         
         # 单板直连外设固件测试（协议字段顺序与主控不同，见 core/single_board_protocol）
         from ui.modules.single_board_test import SingleBoardTestModule
-        self.single_board_module = SingleBoardTestModule(self, self.notebook, self.send_command, self.log)
+        self.single_board_module = SingleBoardTestModule(self, self.notebook, self._send_command_async, self.log)
         self.single_board_module.create_tab()
         
         # 创建OTA升级标签页
@@ -3585,12 +3594,12 @@ class MainWindow:
         # 机械回零和检查工件零位按钮
         zero_frame = ttk.Frame(control_frame)
         zero_frame.pack(padx=10, pady=10, fill=tk.X)
-        ttk.Button(zero_frame, text="机械回零", command=lambda: self.send_command("$H")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(zero_frame, text="检查工件零位", command=lambda: self.send_command("G54 G90 G0 X0 Y0 Z10")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(zero_frame, text="机械回零", command=lambda: self._send_command_async("$H")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(zero_frame, text="检查工件零位", command=lambda: self._send_command_async("G54 G90 G0 X0 Y0 Z10")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(
             zero_frame,
             text="分中指令",
-            command=lambda: self.send_command("G53 G90 G0 X-115 Y-70"),
+            command=lambda: self._send_command_async("G53 G90 G0 X-115 Y-70"),
         ).pack(side=tk.LEFT, padx=5, pady=5)
         
         # 主轴转速
@@ -3599,8 +3608,8 @@ class MainWindow:
         ttk.Label(spindle_frame, text="主轴转速:").pack(side=tk.LEFT, padx=5, pady=5)
         self.spindle_speed_var = tk.StringVar(value="2000")
         ttk.Entry(spindle_frame, textvariable=self.spindle_speed_var, width=10).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(spindle_frame, text="启动主轴", command=lambda: self.send_command(f"M03 S{self.spindle_speed_var.get()}")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(spindle_frame, text="停止主轴", command=lambda: self.send_command("M05")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(spindle_frame, text="启动主轴", command=lambda: self._send_command_async(f"M03 S{self.spindle_speed_var.get()}")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(spindle_frame, text="停止主轴", command=lambda: self._send_command_async("M05")).pack(side=tk.LEFT, padx=5, pady=5)
         
         # 方向控制按钮
         direction_frame = ttk.Frame(control_frame)
@@ -3626,24 +3635,24 @@ class MainWindow:
         ttk.Button(
             btn_frame,
             text="Y+",
-            command=lambda: self.send_command(f"G21 G91 G1 Y{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 Y{_step()} F{_f()}"),
         ).grid(row=0, column=1, padx=5, pady=5)
         ttk.Button(
             btn_frame,
             text="Z+",
-            command=lambda: self.send_command(f"G21 G91 G1 Z{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 Z{_step()} F{_f()}"),
         ).grid(row=0, column=2, padx=5, pady=5)
         ttk.Button(
             btn_frame,
             text="A+",
-            command=lambda: self.send_command(f"G21 G91 G1 A{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 A{_step()} F{_f()}"),
         ).grid(row=0, column=3, padx=5, pady=5)
         
         # 第二行
         ttk.Button(
             btn_frame,
             text="X-",
-            command=lambda: self.send_command(f"G21 G91 G1 X-{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 X-{_step()} F{_f()}"),
         ).grid(row=1, column=0, padx=5, pady=5)
         ttk.Button(
             btn_frame,
@@ -3654,28 +3663,28 @@ class MainWindow:
         ttk.Button(
             btn_frame,
             text="X+",
-            command=lambda: self.send_command(f"G21 G91 G1 X{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 X{_step()} F{_f()}"),
         ).grid(row=1, column=2, padx=5, pady=5)
         
         # 第三行
         ttk.Button(
             btn_frame,
             text="Y-",
-            command=lambda: self.send_command(f"G21 G91 G1 Y-{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 Y-{_step()} F{_f()}"),
         ).grid(row=2, column=1, padx=5, pady=5)
         ttk.Button(
             btn_frame,
             text="Z-",
-            command=lambda: self.send_command(f"G21 G91 G1 Z-{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 Z-{_step()} F{_f()}"),
         ).grid(row=2, column=2, padx=5, pady=5)
         ttk.Button(
             btn_frame,
             text="A-",
-            command=lambda: self.send_command(f"G21 G91 G1 A-{_step()} F{_f()}"),
+            command=lambda: self._send_command_async(f"G21 G91 G1 A-{_step()} F{_f()}"),
         ).grid(row=2, column=3, padx=5, pady=5)
         
         # 关闭按钮
-        ttk.Button(control_frame, text="关闭", command=lambda: self.send_command("M05")).pack(padx=10, pady=10)
+        ttk.Button(control_frame, text="关闭", command=lambda: self._send_command_async("M05")).pack(padx=10, pady=10)
         
         # Gcode 子标签页（内容区）
         gcode_sub_tab = ttk.Frame(sub_notebook)
@@ -3772,7 +3781,7 @@ class MainWindow:
         debug_row.pack(fill=tk.X, padx=10, pady=(0, 10))
         self.debug_input_var = tk.StringVar()
         ttk.Entry(debug_row, textvariable=self.debug_input_var, width=50).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(debug_row, text="发送", command=lambda: self.send_command(self.debug_input_var.get())).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(debug_row, text="发送", command=lambda: self._send_command_async(self.debug_input_var.get())).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(debug_row, text="清除", command=lambda: self.debug_input_var.set("")).pack(side=tk.LEFT, padx=5, pady=5)
 
         # 右侧：加工部分
@@ -3819,7 +3828,7 @@ class MainWindow:
         run_row2 = ttk.Frame(right_frame)
         run_row2.pack(fill=tk.X, padx=10, pady=(0, 10))
         
-        ttk.Button(run_row1, text="运行程序", command=lambda: self.send_command("$BS"), style="Accent.TButton", width=14).pack(side=tk.LEFT, padx=(0, 8), pady=4)
+        ttk.Button(run_row1, text="运行程序", command=lambda: self._send_command_async("$BS"), style="Accent.TButton", width=14).pack(side=tk.LEFT, padx=(0, 8), pady=4)
         ttk.Button(run_row1, text="执行GCODE", command=self.execute_gcode, style="Accent.TButton", width=14).pack(side=tk.LEFT, padx=8, pady=4)
         ttk.Button(
             run_row1,
@@ -3906,7 +3915,7 @@ class MainWindow:
                 cell,
                 text=btn_text,
                 width=5,
-                command=lambda c=cmd: self.send_command(c),
+                command=lambda c=cmd: self._send_command_async(c),
             ).pack(side=tk.LEFT)
             cv = tk.Canvas(cell, width=20, height=20, highlightthickness=0)
             cv.pack(side=tk.LEFT, padx=(6, 0))
@@ -3967,32 +3976,40 @@ class MainWindow:
             self._quick_debug_selftest_finish()
             return
         key, name, cmd = steps[idx]
-        rt = self.quick_debug_result_text
 
-        ret = self.send_command(cmd, quick_debug_ui=False)
-        ok = False
-        reason = ""
-        if ret is None:
-            reason = "未收到响应或发送失败"
-        else:
-            try:
-                resp = bytes.fromhex(ret)
-            except ValueError:
-                reason = "响应格式异常"
+        def worker():
+            ret = self.send_command(cmd, quick_debug_ui=False)
+            ok = False
+            reason = ""
+            if ret is None:
+                reason = "未收到响应或发送失败"
             else:
-                ok, reason = validate_quick_debug_response(resp)
+                try:
+                    resp = bytes.fromhex(ret)
+                except ValueError:
+                    reason = "响应格式异常"
+                else:
+                    ok, reason = validate_quick_debug_response(resp)
 
-        line_tail = "通过\n" if ok else f"失败 — {reason}\n"
-        self.insert_test_result_block(
-            rt,
-            f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... " + line_tail,
-        )
-        rt.see(tk.END)
-        self._quick_debug_selftest_results.append((name, cmd, ok, reason))
-        if getattr(self, "_quick_debug_light_by_key", None):
-            self._set_quick_debug_button_light(key, "ok" if ok else "fail")
-        self._quick_debug_selftest_idx = idx + 1
-        self.root.after(30, self._quick_debug_selftest_run_next)
+            def apply_result():
+                if not getattr(self, "_quick_debug_selftest_busy", False):
+                    return
+                rt = self.quick_debug_result_text
+                line_tail = "通过\n" if ok else f"失败 — {reason}\n"
+                self.insert_test_result_block(
+                    rt,
+                    f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... " + line_tail,
+                )
+                rt.see(tk.END)
+                self._quick_debug_selftest_results.append((name, cmd, ok, reason))
+                if getattr(self, "_quick_debug_light_by_key", None):
+                    self._set_quick_debug_button_light(key, "ok" if ok else "fail")
+                self._quick_debug_selftest_idx = idx + 1
+                self.root.after(30, self._quick_debug_selftest_run_next)
+
+            self.root.after(0, apply_result)
+
+        threading.Thread(target=worker, daemon=True, name="QuickDebugSelftestStep").start()
 
     def _quick_debug_selftest_finish(self):
         self._quick_debug_selftest_busy = False
@@ -4239,12 +4256,8 @@ class MainWindow:
         self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.delete(1.0, tk.END)
         
-        # 先执行获取机器信息功能，获取正确的序列号
-        self.stability_test_text.insert(tk.END, "正在获取机器信息...\n")
-        self.root.update_idletasks()
-        
-        # 执行获取机器信息（便于主控队列序号等与首页一致）
-        self.get_machine_info()
+        # 稳定性测试不再在 UI 线程预先获取机器信息，避免开始测试时等待串口超时导致界面卡顿。
+        self.stability_test_text.insert(tk.END, "使用当前队列/实时序号开始测试；如需校验序号，请先在主控页手动获取机器信息。\n")
         
         fw_idx = self.stability_firmware_combo.current()
         fw_label = (
@@ -4306,101 +4319,83 @@ class MainWindow:
         
         # 获取当前测试命令
         test_cmd = self.test_cmds[self.current_cmd_index]
-        
-        start_time = time.time()
-        send_data = ""
-        response_hex = "无"
-        err_detail = None
-        success = False
-        accuracy = 0
-        response_time = 0.0
-        response_for_csv = None
 
-        try:
-            ret = self.send_command(test_cmd, log_level="INFO", quick_debug_ui=False)
-            end_time = time.time()
-            response_time = (end_time - start_time) * 1000
+        def worker():
+            start_time = time.time()
+            try:
+                ret = self.send_command(test_cmd, log_level="INFO", quick_debug_ui=False)
+                response_time = (time.time() - start_time) * 1000
+                sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
+                send_data = " ".join(f"{b:02X}" for b in sent) if sent else ""
+                raw = bytes.fromhex(ret) if ret else b""
+                response_hex = " ".join(f"{b:02X}" for b in raw) if raw else "无"
+                fail_reason = getattr(self, "_last_send_command_failure", None)
+                success = bool(ret) and fail_reason is None
+                if not success and fail_reason is None and not ret:
+                    fail_reason = "无响应或发送失败"
+                err_detail = None if success else fail_reason
+                result = {
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "command": test_cmd,
+                    "success": success,
+                    "response_time": response_time,
+                    "accuracy": 100 if success else 0,
+                    "response": ret if ret else err_detail,
+                    "send_data": send_data,
+                    "response_data": response_hex,
+                    "error": err_detail,
+                }
+            except Exception as e:
+                response_time = (time.time() - start_time) * 1000
+                sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
+                send_data = " ".join(f"{b:02X}" for b in sent) if sent else "(未知)"
+                error = str(e)
+                result = {
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "command": test_cmd,
+                    "success": False,
+                    "response_time": response_time,
+                    "accuracy": 0,
+                    "response": f"错误: {error}",
+                    "send_data": send_data,
+                    "response_data": "无",
+                    "error": error,
+                }
 
-            sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
-            send_data = " ".join(f"{b:02X}" for b in sent) if sent else ""
+            def apply_result():
+                if not self.stability_test_running:
+                    return
+                self.stability_test_results.append(result)
+                self.update_stability_test_stats()
+                if result["success"]:
+                    result_str = (
+                        f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | "
+                        f"响应时间: {result['response_time']:.2f}ms\n"
+                        f"发送数据: {result['send_data']}\n"
+                        f"响应数据: {result['response_data']}\n"
+                    )
+                else:
+                    result_str = (
+                        f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | "
+                        f"响应时间: {result['response_time']:.2f}ms\n"
+                        f"发送数据: {result['send_data']}\n"
+                        f"响应数据: {result['response_data']}\n"
+                        f"失败原因: {result['error']}\n"
+                    )
+                self.stability_test_text.insert(tk.END, result_str)
+                self.stability_test_text.see(tk.END)
 
-            raw = bytes.fromhex(ret) if ret else b""
-            response_hex = " ".join(f"{b:02X}" for b in raw) if raw else "无"
+                self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
+                actual_interval = 0.5 if test_interval == 0 else test_interval
+                self.stability_test_timer = self.root.after(
+                    int(actual_interval * 1000),
+                    self.run_stability_test,
+                    actual_interval,
+                )
 
-            fail_reason = getattr(self, "_last_send_command_failure", None)
-            success = bool(ret) and fail_reason is None
-            if not success and fail_reason is None and not ret:
-                fail_reason = "无响应或发送失败"
-            err_detail = None if success else fail_reason
+            self.root.after(0, apply_result)
 
-            accuracy = 100 if success else 0
-            response_for_csv = ret if ret else err_detail
-
-            self.stability_test_results.append({
-                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "command": test_cmd,
-                "success": success,
-                "response_time": response_time,
-                "accuracy": accuracy,
-                "response": response_for_csv,
-                "send_data": send_data,
-                "response_data": response_hex,
-                "error": err_detail,
-            })
-
-            self.update_stability_test_stats()
-
-            if success:
-                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | 响应时间: {response_time:.2f}ms\n"
-                result_str += f"发送数据: {send_data}\n"
-                result_str += f"响应数据: {response_hex}\n"
-            else:
-                result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
-                result_str += f"发送数据: {send_data}\n"
-                result_str += f"响应数据: {response_hex}\n"
-                result_str += f"失败原因: {err_detail}\n"
-            self.stability_test_text.insert(tk.END, result_str)
-            self.stability_test_text.see(tk.END)
-
-        except Exception as e:
-            end_time = time.time()
-            response_time = (end_time - start_time) * 1000
-
-            sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
-            send_data = " ".join(f"{b:02X}" for b in sent) if sent else "(未知)"
-            error = str(e)
-
-            self.stability_test_results.append({
-                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "command": test_cmd,
-                "success": False,
-                "response_time": response_time,
-                "accuracy": 0,
-                "response": f"错误: {error}",
-                "send_data": send_data,
-                "response_data": "无",
-                "error": error,
-            })
-
-            self.update_stability_test_stats()
-
-            result_str = f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | 响应时间: {response_time:.2f}ms\n"
-            result_str += f"发送数据: {send_data}\n"
-            result_str += f"响应数据: 无\n"
-            result_str += f"失败原因: {error}\n"
-            self.stability_test_text.insert(tk.END, result_str)
-            self.stability_test_text.see(tk.END)
-        
-        # 更新命令索引，循环执行
-        self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
-        
-        # 安排下一次测试
-        # 当发送间隔为0秒时，设置为500毫秒，避免界面卡死
-        if test_interval == 0:
-            actual_interval = 0.5  # 500毫秒
-        else:
-            actual_interval = test_interval
-        self.stability_test_timer = self.root.after(int(actual_interval * 1000), self.run_stability_test, actual_interval)
+        threading.Thread(target=worker, daemon=True, name="StabilityTestStep").start()
     
     def stop_stability_test(self):
         """停止稳定性测试"""
@@ -4991,16 +4986,110 @@ class MainWindow:
             self.log(f"更新GCODE解释失败: {str(e)}")
     
     def _send_command_async(self, command, log_level="INFO", quick_debug_ui=True):
-        """在后台线程执行 send_command，避免加工中与 GCODE 并发串口时阻塞 UI 主线程。"""
-        def run():
+        """提交到串口单工作队列，避免 UI 线程等待串口超时或频繁创建线程。"""
+        ui_context = None
+        if quick_debug_ui:
+            if threading.current_thread() is threading.main_thread():
+                ui_context = (
+                    self._resolve_test_result_widget_for_send_command(),
+                    self._active_tab_is_single_board_test(),
+                )
+            else:
+                # 非 UI 线程不能读取当前选中标签页；后台自动任务只保留日志，避免 Tk 跨线程访问。
+                quick_debug_ui = False
+        try:
+            self._serial_cmd_queue.put_nowait((command, log_level, quick_debug_ui, ui_context))
+            return True
+        except queue.Full:
+            self.log("串口发送队列已满，本次指令已丢弃，请稍后再试", level="WARNING")
+            return False
+
+    def _serial_command_worker_loop(self):
+        """后台串口发送工作线程：所有按钮类异步指令在这里串行执行。"""
+        while not self._serial_cmd_stop.is_set():
             try:
-                self.send_command(command, log_level=log_level, quick_debug_ui=quick_debug_ui)
+                item = self._serial_cmd_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if item is None:
+                self._serial_cmd_queue.task_done()
+                break
+            command, log_level, quick_debug_ui, ui_context = item
+            try:
+                self.send_command(
+                    command,
+                    log_level=log_level,
+                    quick_debug_ui=quick_debug_ui,
+                    _ui_context=ui_context,
+                )
             except Exception as e:
                 self.log(f"异步发送外设指令失败: {e}", level="ERROR")
                 if _exception_indicates_serial_write_access_denied(e):
                     self._notify_serial_access_denied()
+            finally:
+                self._serial_cmd_queue.task_done()
 
-        threading.Thread(target=run, daemon=True).start()
+    def _run_on_ui_thread(self, func, *args, **kwargs):
+        """Tk 控件只能在主线程访问；后台串口线程统一经 after 回 UI。"""
+        if threading.current_thread() is threading.main_thread():
+            try:
+                return func(*args, **kwargs)
+            except tk.TclError:
+                return None
+
+        def apply():
+            try:
+                func(*args, **kwargs)
+            except tk.TclError:
+                pass
+
+        try:
+            self.root.after(0, apply)
+        except tk.TclError:
+            pass
+        return None
+
+    def _set_queue_sequence_value(self, seq: int) -> None:
+        seq &= 0xFF
+        self.serial_comm.queue_sequence = seq
+        self._run_on_ui_thread(self.main_control_sequence_var.set, f"{seq:X}")
+
+    def _set_realtime_sequence_value(self, seq: int) -> None:
+        seq &= 0xFF
+        self.serial_comm.realtime_sequence = seq
+        self._run_on_ui_thread(self.real_time_sequence_var.set, f"{seq:X}")
+
+    def _get_queue_sequence_value(self) -> int:
+        if threading.current_thread() is not threading.main_thread():
+            return int(getattr(self.serial_comm, "queue_sequence", 0)) & 0xFF
+        try:
+            return int(self.main_control_sequence_var.get(), 16) & 0xFF
+        except ValueError:
+            try:
+                return int(self.main_control_sequence_var.get()) & 0xFF
+            except ValueError:
+                return int(getattr(self.serial_comm, "queue_sequence", 0)) & 0xFF
+
+    def _get_realtime_sequence_value(self) -> int:
+        if threading.current_thread() is not threading.main_thread():
+            return int(getattr(self.serial_comm, "realtime_sequence", 0)) & 0xFF
+        try:
+            return int(self.real_time_sequence_var.get(), 16) & 0xFF
+        except ValueError:
+            try:
+                return int(self.real_time_sequence_var.get()) & 0xFF
+            except ValueError:
+                return int(getattr(self.serial_comm, "realtime_sequence", 0)) & 0xFF
+
+    def _clear_text_widget_safe(self, text_widget) -> None:
+        if text_widget is None:
+            return
+
+        def clear():
+            if text_widget.winfo_exists():
+                text_widget.delete(1.0, tk.END)
+
+        self._run_on_ui_thread(clear)
 
     def _resolve_test_result_widget_for_send_command(self):
         """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设 / 单板测试）。"""
@@ -5025,6 +5114,16 @@ class MainWindow:
             return self.notebook.tab(self.notebook.select(), "text") == "单板测试"
         except tk.TclError:
             return False
+
+    def _send_command_ui_context(self, quick_debug_ui: bool, ui_context=None):
+        """返回 send_command 本次应写入的结果控件与是否单板页；后台线程不直接读 Tk 状态。"""
+        if not quick_debug_ui:
+            return None, False
+        if ui_context is not None:
+            return ui_context
+        if threading.current_thread() is threading.main_thread():
+            return self._resolve_test_result_widget_for_send_command(), self._active_tab_is_single_board_test()
+        return None, False
 
     def _append_single_board_exchange_to_result(
         self,
@@ -5102,16 +5201,16 @@ class MainWindow:
             pass
 
     def _append_peripheral_send_failure_to_test_result(
-        self, quick_debug_ui: bool, command, exc: BaseException
+        self, quick_debug_ui: bool, command, exc: BaseException, ui_context=None
     ) -> None:
         """WriteFile/串口异常时，把与日志一致的发送说明与失败原因写入「测试结果」（外设/快速调试/单板测试页）。"""
         if not quick_debug_ui:
             return
-        rt = self._resolve_test_result_widget_for_send_command()
+        rt, _is_single_board = self._send_command_ui_context(quick_debug_ui, ui_context)
         if rt is None:
             return
         ctx = getattr(self, "_last_peripheral_send_attempt", None)
-        rt.delete(1.0, tk.END)
+        self._clear_text_widget_safe(rt)
         parts: list[str] = []
         if isinstance(ctx, dict):
             hx = ctx.get("hex", "")
@@ -5124,9 +5223,16 @@ class MainWindow:
             )
         else:
             parts.append(f"\n指令: {command!r}\n")
-        self.insert_test_result_block(rt, "".join(parts))
+        self._run_on_ui_thread(self.insert_test_result_block, rt, "".join(parts))
 
-    def send_command(self, command, log_level="INFO", quick_debug_ui=True, _seq_retries_remaining=3):
+    def send_command(
+        self,
+        command,
+        log_level="INFO",
+        quick_debug_ui=True,
+        _seq_retries_remaining=3,
+        _ui_context=None,
+    ):
         """发送外设指令（与主控测试模块协议同步）。
         quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
 
@@ -5140,6 +5246,7 @@ class MainWindow:
                     log_level=log_level,
                     quick_debug_ui=quick_debug_ui,
                     _seq_retries_remaining=_seq_retries_remaining,
+                    _ui_context=_ui_context,
                 )
         except PermissionError as e:
             self._last_send_command_failure = (
@@ -5149,20 +5256,27 @@ class MainWindow:
                 f"发送外设指令失败: 串口写入被拒绝（可能被其他线程占用或端口异常），请重连串口或关闭其他占用该端口的程序。{e} — {command}",
                 level="ERROR",
             )
-            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e)
+            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e, _ui_context)
             self._notify_serial_access_denied()
             self._last_peripheral_send_attempt = None
             return None
         except Exception as e:
             self._last_send_command_failure = f"{type(e).__name__}: {e}"
             self.log(f"发送外设指令失败: {str(e)} - {command}")
-            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e)
+            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e, _ui_context)
             if _exception_indicates_serial_write_access_denied(e):
                 self._notify_serial_access_denied()
             self._last_peripheral_send_attempt = None
             return None
 
-    def _send_command_impl(self, command, log_level="INFO", quick_debug_ui=True, _seq_retries_remaining=3):
+    def _send_command_impl(
+        self,
+        command,
+        log_level="INFO",
+        quick_debug_ui=True,
+        _seq_retries_remaining=3,
+        _ui_context=None,
+    ):
         """send_command 的实际逻辑（须在 _send_command_lock 内调用）。"""
         raw_frame = _try_parse_raw_hex_protocol_frame(command)
         if raw_frame is not None:
@@ -5172,8 +5286,8 @@ class MainWindow:
             sequence = frame[3]
         else:
             # 构建协议帧
-            # 对于点动停止指令（chr(0x85)），使用实时消息
-            if command == chr(0x85):
+            # 单字节实时控制类指令不进队列，避免被长队列阻塞。
+            if command in (chr(0x85), chr(0x18), "!", "~", "?"):
                 message_type = "实时消息"
             else:
                 message_type = "队列消息"
@@ -5194,9 +5308,9 @@ class MainWindow:
 
             # 使用当前消息序号
             if message_type == "实时消息":
-                sequence = int(self.real_time_sequence_var.get(), 16)
+                sequence = self._get_realtime_sequence_value()
             else:
-                sequence = int(self.main_control_sequence_var.get(), 16)
+                sequence = self._get_queue_sequence_value()
 
             # 构建帧内容
             frame = bytearray(frame_header)
@@ -5235,10 +5349,10 @@ class MainWindow:
         else:
             self.log(f"未接收到外设响应数据: {command}")
             if quick_debug_ui:
-                rt = self._resolve_test_result_widget_for_send_command()
+                rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
                 if rt is not None:
-                    rt.delete(1.0, tk.END)
-                    if self._active_tab_is_single_board_test():
+                    self._clear_text_widget_safe(rt)
+                    if is_single_board:
                         self._append_single_board_exchange_to_result(
                             rt,
                             bytes(frame),
@@ -5309,17 +5423,16 @@ class MainWindow:
                             if resp_mid in (0x02, 0x03):
                                 self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
                                 if message_type == "实时消息":
-                                    self.real_time_sequence_var.set(f"{correct_sequence:X}")
-                                    self.serial_comm.realtime_sequence = correct_sequence
+                                    self._set_realtime_sequence_value(correct_sequence)
                                 else:
-                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                                    self.serial_comm.queue_sequence = correct_sequence
+                                    self._set_queue_sequence_value(correct_sequence)
                                 self.log(f"重新发送外设指令: {command}")
                                 self.send_command(
                                     command,
                                     log_level=log_level,
                                     quick_debug_ui=quick_debug_ui,
                                     _seq_retries_remaining=_seq_retries_remaining - 1,
+                                    _ui_context=_ui_context,
                                 )
                                 return None
 
@@ -5333,41 +5446,39 @@ class MainWindow:
                                         break
                                     new_cmd = " ".join(f"{b:02X}" for b in patched)
                                     if sent_mid in (0x04, 0x05):
-                                        self.real_time_sequence_var.set(f"{correct_sequence:X}")
-                                        self.serial_comm.realtime_sequence = correct_sequence
+                                        self._set_realtime_sequence_value(correct_sequence)
                                     else:
-                                        self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                                        self.serial_comm.queue_sequence = correct_sequence
+                                        self._set_queue_sequence_value(correct_sequence)
                                     self.log(f"已更正序号并重发: {new_cmd}")
                                     self.send_command(
                                         new_cmd,
                                         log_level=log_level,
                                         quick_debug_ui=quick_debug_ui,
                                         _seq_retries_remaining=_seq_retries_remaining - 1,
+                                        _ui_context=_ui_context,
                                     )
                                     return None
                                 if message_type == "实时消息":
-                                    self.real_time_sequence_var.set(f"{correct_sequence:X}")
-                                    self.serial_comm.realtime_sequence = correct_sequence
+                                    self._set_realtime_sequence_value(correct_sequence)
                                 else:
-                                    self.main_control_sequence_var.set(f"{correct_sequence:X}")
-                                    self.serial_comm.queue_sequence = correct_sequence
+                                    self._set_queue_sequence_value(correct_sequence)
                                 self.log(f"重新发送外设指令: {command}")
                                 self.send_command(
                                     command,
                                     log_level=log_level,
                                     quick_debug_ui=quick_debug_ui,
                                     _seq_retries_remaining=_seq_retries_remaining - 1,
+                                    _ui_context=_ui_context,
                                 )
                                 return None
                 index += 1
 
             # 单板测试页：仅用 single_board_protocol；其它页用主控 _parse_frame
             if quick_debug_ui:
-                rt = self._resolve_test_result_widget_for_send_command()
+                rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
                 if rt is not None:
-                    rt.delete(1.0, tk.END)
-                    if self._active_tab_is_single_board_test():
+                    self._clear_text_widget_safe(rt)
+                    if is_single_board:
                         self._append_single_board_exchange_to_result(
                             rt,
                             bytes(frame),
@@ -5388,16 +5499,16 @@ class MainWindow:
                             outer_preamble=f"已发送指令: {hex_frame}\n\n",
                             between_prepend_and_response=f"收到响应: {hex_response}\n\n",
                         )
-                elif not self._active_tab_is_single_board_test():
+                elif not is_single_board:
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")
 
         # 更新序列号，与主控测试一致
         sequence = (sequence + 1) % 256
         if message_type == "实时消息":
-            self.real_time_sequence_var.set(f"{sequence:X}")
+            self._set_realtime_sequence_value(sequence)
         else:
-            self.main_control_sequence_var.set(f"{sequence:X}")
+            self._set_queue_sequence_value(sequence)
 
         # 返回响应内容
         return response.hex().upper() if response else None
@@ -5407,6 +5518,12 @@ class MainWindow:
         self._stop_serial_realtime_log()
         if getattr(self, "log_realtime_monitor_var", None):
             self.log_realtime_monitor_var.set(False)
+        if getattr(self, "_serial_cmd_stop", None):
+            self._serial_cmd_stop.set()
+            try:
+                self._serial_cmd_queue.put_nowait(None)
+            except Exception:
+                pass
         # 断开串口连接
         if hasattr(self, 'serial_comm'):
             self.serial_comm.disconnect()
