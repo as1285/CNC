@@ -1105,6 +1105,12 @@ class MainWindow:
             if len(hx) > max_chars:
                 hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
             self.log(f"串口上报: {hx}", "MONITOR")
+            # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
+            if b"\xfe\xfe" in data:
+                self.log("协议解析: 开始解析串口上报…", "INFO")
+                _, monitor_fc = self._scan_fe_fe_buffer(data)
+                if monitor_fc > 0:
+                    self.log(f"协议解析: 完成解析，共找到{monitor_fc}个帧", "INFO")
 
     def refresh_ports(self):
         """刷新串口列表"""
