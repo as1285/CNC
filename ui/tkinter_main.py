@@ -226,10 +226,14 @@ def _build_quick_debug_selftest_steps():
         if not _is_open_phase(btn, a.split("|", 1)[0])
         and not _is_close_phase(btn, a.split("|", 1)[0])
     ]
-    return open_steps + close_steps + rest
+    steps = open_steps + close_steps + rest
+    return steps, len(open_steps)
 
 
-QUICK_DEBUG_SELFTEST_STEPS = _build_quick_debug_selftest_steps()
+# 一键自检：全部「开」类步骤完成后，暂停多久再执行「关」类（毫秒）
+QUICK_DEBUG_SELFTEST_PHASE_GAP_MS = 4000
+
+QUICK_DEBUG_SELFTEST_STEPS, QUICK_DEBUG_SELFTEST_OPEN_COUNT = _build_quick_debug_selftest_steps()
 
 # 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本载荷，单板为完整 FE FE … FA 十六进制帧）
 _STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
@@ -3960,10 +3964,11 @@ class MainWindow:
         self._quick_debug_selftest_results = []
         rt = self.quick_debug_result_text
         rt.delete(1.0, tk.END)
+        gap_s = QUICK_DEBUG_SELFTEST_PHASE_GAP_MS / 1000.0
         self.insert_test_result_block(
             rt,
             "=== 一键自检开始 ===\n"
-            f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，再全部「关」类；探针为先下移后上移）\n\n",
+            f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，间隔约 {gap_s:g} 秒后再全部「关」类；探针为先下移后上移）\n\n",
         )
         self._quick_debug_selftest_run_next()
 
@@ -4004,8 +4009,22 @@ class MainWindow:
                 self._quick_debug_selftest_results.append((name, cmd, ok, reason))
                 if getattr(self, "_quick_debug_light_by_key", None):
                     self._set_quick_debug_button_light(key, "ok" if ok else "fail")
-                self._quick_debug_selftest_idx = idx + 1
-                self.root.after(30, self._quick_debug_selftest_run_next)
+                next_idx = idx + 1
+                self._quick_debug_selftest_idx = next_idx
+                gap_after_open = (
+                    next_idx == QUICK_DEBUG_SELFTEST_OPEN_COUNT
+                    and next_idx < len(steps)
+                )
+                if gap_after_open:
+                    self.insert_test_result_block(
+                        rt,
+                        f"「开」阶段已完成，等待 {QUICK_DEBUG_SELFTEST_PHASE_GAP_MS // 1000} 秒后执行「关」阶段...\n",
+                    )
+                    rt.see(tk.END)
+                delay_ms = (
+                    QUICK_DEBUG_SELFTEST_PHASE_GAP_MS if gap_after_open else 30
+                )
+                self.root.after(delay_ms, self._quick_debug_selftest_run_next)
 
             self.root.after(0, apply_result)
 
