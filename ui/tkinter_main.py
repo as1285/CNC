@@ -384,7 +384,7 @@ class MainWindow:
         self._last_send_command_failure = None
         # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
         self._last_send_command_frame_bytes: bytes | None = None
-        # 顶部工具条（单行：状态 + 急停/解锁，压缩竖向留白）
+        # 顶部工具条（单行：状态 + 机械回零/急停/解锁，压缩竖向留白）
         top_frame = ttk.Frame(root)
         top_frame.pack(side=tk.TOP, fill=tk.X, padx=PAD_PAGE[0], pady=(4, 2))
 
@@ -415,7 +415,13 @@ class MainWindow:
             command=self.send_main_control_emergency_stop,
             style="ToolbarAccent.TButton",
         ).pack(side=tk.RIGHT, padx=(4, 0), pady=1)
-        
+        ttk.Button(
+            button_frame,
+            text="机械回零",
+            command=lambda: self._send_command_async("$H"),
+            style="ToolbarAccent.TButton",
+        ).pack(side=tk.RIGHT, padx=(4, 0), pady=1)
+
         # 创建标签页
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=(0, PAD_PAGE[1]))
@@ -593,7 +599,6 @@ class MainWindow:
             side=tk.LEFT, padx=(0, 6)
         )
         ttk.Button(row_b, text="解锁", command=self.unlock_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(row_b, text="回零", command=self.home_machine, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(row_b, text="急停", command=self.send_main_control_emergency_stop, style="Accent.TButton").pack(side=tk.LEFT, padx=(0, 6))
         
         # --- 测试结果（占据左侧剩余垂直空间）---
@@ -2372,72 +2377,6 @@ class MainWindow:
             self.log(f"发送解锁指令失败: {str(e)}")
             messagebox.showerror("错误", f"发送解锁指令失败: {str(e)}")
     
-    def home_machine(self):
-        """发送回零指令"""
-        try:
-            # 清空测试结果文本框
-            self.main_control_result_text.delete(1.0, tk.END)
-            
-            # 回零指令（与 send_command 队列路径一致：末尾补换行，便于固件按整行送 Grbl）
-            home_cmd = "$H"
-            
-            # 生成协议指令
-            message_type = 1  # 队列消息
-            try:
-                current_seq = int(self.main_control_sequence_var.get(), 16)
-            except ValueError:
-                current_seq = 0
-            
-            # 构建帧（与「批量发送」队列路径一致：$H 末尾补 \\n，载荷长为 3 字节）
-            payload_str = _append_grbl_line_terminator_if_needed(home_cmd)
-            payload = payload_str.encode("utf-8")
-            frame = bytearray()
-            frame.extend(b'\xFE\xFE')  # 帧头
-            frame.append(message_type)
-            frame.append(current_seq)
-            frame.append(len(payload))  # 载荷长度
-            frame.extend(payload)
-            
-            # 计算CRC
-            crc = calculate_crc(bytes(frame))
-            frame.append((crc >> 8) & 0xFF)
-            frame.append(crc & 0xFF)
-            frame.append(0xFA)  # 帧尾
-            
-            # 显示发送的指令（明示实际载荷，避免与仅两字节 $H 的旧行为混淆）
-            frame_hex = ' '.join(f'{b:02X}' for b in frame)
-            self.main_control_result_text.insert(tk.END, f"发送回零指令: {home_cmd}\n")
-            self.main_control_result_text.insert(tk.END, f"载荷(实际下发): {payload_str!r}\n")
-            self.main_control_result_text.insert(tk.END, f"帧数据: {frame_hex}\n")
-            
-            # 发送命令
-            success, response_info = self.serial_comm.send_command(frame)
-            response = response_info.get('raw', b'') if success else b''
-            
-            if response:
-                # 显示原始响应数据
-                hex_response = ' '.join(f'{b:02X}' for b in response)
-                self.main_control_result_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                
-                # 解析响应
-                self._parse_frame(response, "响应数据")
-                
-                # 更新序列号
-                current_seq = (current_seq + 1) % 256
-                self.main_control_sequence_var.set(f"{current_seq:X}")
-                
-                # 记录日志
-                self.log(f"发送回零指令成功")
-            else:
-                # 显示失败结果
-                self.main_control_result_text.insert(tk.END, f"未收到响应\n")
-                
-                # 记录日志
-                self.log("发送回零指令失败，未收到响应")
-        except Exception as e:
-            self.log(f"发送回零指令失败: {str(e)}")
-            messagebox.showerror("错误", f"发送回零指令失败: {str(e)}")
-    
     def check_input_crc(self):
         """校验输入指令的CRC值"""
         try:
@@ -3601,10 +3540,9 @@ class MainWindow:
         control_frame = ttk.Frame(control_sub_tab)
         control_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        # 机械回零和检查工件零位按钮
+        # 检查工件零位等（机械回零已移至窗口顶部工具条，急停左侧）
         zero_frame = ttk.Frame(control_frame)
         zero_frame.pack(padx=10, pady=10, fill=tk.X)
-        ttk.Button(zero_frame, text="机械回零", command=lambda: self._send_command_async("$H")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(zero_frame, text="检查工件零位", command=lambda: self._send_command_async("G54 G90 G0 X0 Y0 Z10")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(
             zero_frame,
@@ -3712,7 +3650,10 @@ class MainWindow:
         ttk.Label(file_frame, text="行数").pack(side=tk.LEFT, padx=(8, 2))
         self.simple_gcode_lines_var = tk.StringVar(value="200")
         ttk.Entry(file_frame, textvariable=self.simple_gcode_lines_var, width=7).pack(side=tk.LEFT, padx=2)
-        ttk.Button(file_frame, text="生成简单GCODE", command=self.generate_simple_gcode).pack(side=tk.LEFT, padx=5, pady=5)
+        self.generate_simple_gcode_btn = ttk.Button(
+            file_frame, text="生成简单GCODE", command=self.generate_simple_gcode
+        )
+        self.generate_simple_gcode_btn.pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(file_frame, text="校验GCODE", command=self.validate_gcode_in_editor).pack(side=tk.LEFT, padx=8, pady=5)
         ttk.Button(file_frame, text="检测分析", command=self.analyze_gcode_in_editor).pack(side=tk.LEFT, padx=5, pady=5)
         
@@ -4710,33 +4651,70 @@ class MainWindow:
             self.log(f"换刀清理失败: {e}", level="ERROR")
 
     def generate_simple_gcode(self):
-        """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。"""
-        try:
-            raw = (self.simple_gcode_lines_var.get() or "200").strip()
-            try:
-                n_lines = int(raw)
-            except ValueError:
-                messagebox.showerror("错误", "行数请输入整数")
-                return
-            if n_lines < 1:
-                messagebox.showerror("错误", "行数至少为 1")
-                return
-            if n_lines > 100_000:
-                messagebox.showerror("错误", "行数过大（最大 100000）")
-                return
-            from utils.gcode_third_party import generate_gcode_program
+        """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。
 
-            gcode = generate_gcode_program(n_lines, seed=None)
-            count = len(gcode.splitlines())
-            self.gcode_text.delete(1.0, tk.END)
-            self.gcode_text.insert(tk.END, gcode)
-            self.update_gcode_explanation()
-            self.log(
-                f"生成简单GCODE成功（gscrib 优先，否则 NumPy；共 {count} 行）",
-                level="GCODE",
-            )
-        except Exception as e:
-            self.log(f"生成简单GCODE失败: {str(e)}", level="ERROR")
+        生成在后台线程执行，避免 gscrib 循环阻塞 Tk 主线程导致界面「未响应」。"""
+        if getattr(self, "_simple_gcode_gen_busy", False):
+            self.log("生成简单GCODE 正在进行，请稍候", level="GCODE")
+            return
+        raw = (self.simple_gcode_lines_var.get() or "200").strip()
+        try:
+            n_lines = int(raw)
+        except ValueError:
+            messagebox.showerror("错误", "行数请输入整数")
+            return
+        if n_lines < 1:
+            messagebox.showerror("错误", "行数至少为 1")
+            return
+        if n_lines > 100_000:
+            messagebox.showerror("错误", "行数过大（最大 100000）")
+            return
+
+        self._simple_gcode_gen_busy = True
+        btn = getattr(self, "generate_simple_gcode_btn", None)
+        if btn is not None:
+            try:
+                btn.state(["disabled"])
+            except tk.TclError:
+                pass
+        self.log("生成简单GCODE：后台计算中…", level="GCODE")
+
+        def worker():
+            err: BaseException | None = None
+            gcode: str | None = None
+            count = 0
+            try:
+                from utils.gcode_third_party import generate_gcode_program
+
+                gcode = generate_gcode_program(n_lines, seed=None)
+                count = len(gcode.splitlines())
+            except BaseException as e:
+                err = e
+
+            def apply():
+                self._simple_gcode_gen_busy = False
+                if btn is not None:
+                    try:
+                        btn.state(["!disabled"])
+                    except tk.TclError:
+                        pass
+                if err is not None:
+                    self.log(f"生成简单GCODE失败: {err!s}", level="ERROR")
+                    return
+                try:
+                    self.gcode_text.delete(1.0, tk.END)
+                    self.gcode_text.insert(tk.END, gcode)
+                    self.update_gcode_explanation()
+                except tk.TclError:
+                    return
+                self.log(
+                    f"生成简单GCODE成功（gscrib 优先，否则 NumPy；共 {count} 行）",
+                    level="GCODE",
+                )
+
+            self.root.after(0, apply)
+
+        threading.Thread(target=worker, daemon=True, name="SimpleGcodeGen").start()
 
     def validate_gcode_in_editor(self):
         """使用 pygcode 校验当前编辑器中的 G 代码。"""

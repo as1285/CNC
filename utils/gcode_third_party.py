@@ -344,33 +344,38 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
 
     safety = 0
     max_iter = max(target_main * 4, 500_000)
+    # 每批多次 move 再统计行数，减少 StringIO.getvalue() 全量扫描次数（大行数时避免近似 O(n²)）
+    batch_moves = 32
     while safety < max_iter:
-        safety += 1
+        for _ in range(batch_moves):
+            if safety >= max_iter:
+                break
+            safety += 1
+            mode = int(rng.integers(0, 8))
+            f = float(max(1, int(rng.integers(200, 900) * FEED_BODY_MULTIPLIER)))
+            if mode <= 2:
+                g.move(x=float(rng.uniform(XY_LO, XY_HI)), f=f)
+            elif mode <= 4:
+                g.move(y=float(rng.uniform(XY_LO, XY_HI)), f=f)
+            elif mode <= 5:
+                g.move(z=float(rng.uniform(Z_MIN, Z_MAX)), f=f)
+            elif mode <= 6:
+                g.move(
+                    x=float(rng.uniform(XY_LO, XY_HI)),
+                    y=float(rng.uniform(XY_LO, XY_HI)),
+                    f=f,
+                )
+            else:
+                g.move(
+                    x=float(rng.uniform(XY_LO, XY_HI)),
+                    y=float(rng.uniform(XY_LO, XY_HI)),
+                    z=float(rng.uniform(Z_MIN, Z_MAX)),
+                    f=f,
+                )
         s = _normalize_newlines(buf.getvalue())
         cur = len(s.strip().splitlines()) if s.strip() else 0
         if cur >= target_main:
             break
-        mode = int(rng.integers(0, 8))
-        f = float(max(1, int(rng.integers(200, 900) * FEED_BODY_MULTIPLIER)))
-        if mode <= 2:
-            g.move(x=float(rng.uniform(XY_LO, XY_HI)), f=f)
-        elif mode <= 4:
-            g.move(y=float(rng.uniform(XY_LO, XY_HI)), f=f)
-        elif mode <= 5:
-            g.move(z=float(rng.uniform(Z_MIN, Z_MAX)), f=f)
-        elif mode <= 6:
-            g.move(
-                x=float(rng.uniform(XY_LO, XY_HI)),
-                y=float(rng.uniform(XY_LO, XY_HI)),
-                f=f,
-            )
-        else:
-            g.move(
-                x=float(rng.uniform(XY_LO, XY_HI)),
-                y=float(rng.uniform(XY_LO, XY_HI)),
-                z=float(rng.uniform(Z_MIN, Z_MAX)),
-                f=f,
-            )
 
     main = _normalize_newlines(buf.getvalue()).strip()
     lines = main.splitlines() if main else []
