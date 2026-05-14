@@ -1,9 +1,14 @@
-"""主控「获取机器信息」独立页：实时消息 0x04，载荷 0x3F；并结构化展示 MS 状态位。"""
+"""主控「获取机器信息」独立页：实时消息 0x04，载荷 0x3F；展示状态行字段与 MS 状态位。"""
 
 import tkinter as tk
 from tkinter import ttk
 
-from core.cnc4_protocol import decode_ms_status_field_for_ui, extract_ms_digit_run_from_rx
+from core.cnc4_protocol import (
+    decode_ms_status_field_for_ui,
+    extract_cnc4_bracket_status_line_from_rx,
+    extract_ms_digit_run_from_rx,
+    format_cnc4_status_full,
+)
 from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, text_frame_vertical_scrollbar
 from utils.crc_utils import calculate_crc
 
@@ -24,6 +29,7 @@ class MachineInfoModule:
         self.send_command_async = send_command_async
         self.log = log
         self.result_text = None
+        self._status_fields_text = None
         self._ms_tree = None
         self._ms_raw_label = None
         self._ms_note_label = None
@@ -35,25 +41,23 @@ class MachineInfoModule:
         outer = ttk.Frame(tab)
         outer.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
 
-        tip = ttk.Label(
-            outer,
-            font=FONT_UI_SMALL,
-            justify=tk.LEFT,
-            wraplength=720,
-            text=(
-                "协议：实时消息 0x04，载荷长度 1，载荷 0x3F（与 Grbl 「?」查询同义）。\n"
-                "序号使用窗口「主控测试」中的「实时消息序号」；若设备回 0x05 载荷首字节 0x03（序号错），"
-                "串口队列会自动按设备期望序号修补帧并重发。下方「机器状态位」与协议解析表一致。"
-            ),
-        )
-        tip.pack(anchor=tk.W, pady=(0, 8))
-
         btn_row = ttk.Frame(outer)
         btn_row.pack(fill=tk.X, pady=(0, 8))
         ttk.Button(btn_row, text="获取机器信息", command=self._on_get_machine_info).pack(
             side=tk.LEFT, padx=(0, 8)
         )
         ttk.Button(btn_row, text="清空结果", command=self._clear_result).pack(side=tk.LEFT)
+
+        st_lf = ttk.LabelFrame(outer, text="状态行字段分解 (Grbl / 协议)")
+        st_lf.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        st_outer, self._status_fields_text = text_frame_vertical_scrollbar(
+            st_lf, height=14, font=FONT_UI_SMALL, wrap=tk.WORD
+        )
+        st_outer.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        try:
+            self._status_fields_text.configure(state=tk.DISABLED)
+        except tk.TclError:
+            pass
 
         ms_lf = ttk.LabelFrame(outer, text="机器状态位 (MS)")
         ms_lf.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
@@ -68,7 +72,7 @@ class MachineInfoModule:
             tree_wrap,
             columns=("name", "val", "mean"),
             show="tree headings",
-            height=12,
+            height=10,
             yscrollcommand=vsb.set,
         )
         vsb.config(command=self._ms_tree.yview)
@@ -89,20 +93,40 @@ class MachineInfoModule:
         lf = ttk.LabelFrame(outer, text="协议解析 / 收发")
         lf.pack(fill=tk.BOTH, expand=True)
         rt_outer, self.result_text = text_frame_vertical_scrollbar(
-            lf, height=16, font=FONT_MONO
+            lf, height=14, font=FONT_MONO
         )
         rt_outer.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
     def schedule_ms_update_from_rx(self, rx: bytes) -> None:
-        """可在串口工作线程调用；内部经 after 回主线程刷新表格。"""
+        """可在串口工作线程调用；内部经 after 回主线程刷新状态行文案与 MS 表。"""
         ms = extract_ms_digit_run_from_rx(rx)
         rows, note = decode_ms_status_field_for_ui(ms)
+        bracket = extract_cnc4_bracket_status_line_from_rx(rx)
+        status_block = (
+            format_cnc4_status_full(bracket, omit_ms_bit_decode=True) if bracket else ""
+        )
 
         def apply():
             self._apply_ms_table(ms, rows, note)
+            self._apply_status_fields_block(status_block)
 
         try:
             self.parent.root.after(0, apply)
+        except tk.TclError:
+            pass
+
+    def _apply_status_fields_block(self, block: str) -> None:
+        tw = self._status_fields_text
+        if tw is None:
+            return
+        try:
+            tw.configure(state=tk.NORMAL)
+            tw.delete(1.0, tk.END)
+            if block.strip():
+                tw.insert(tk.END, block.rstrip() + "\n")
+            else:
+                tw.insert(tk.END, "（本批响应中未解析到 <…> 状态行，或内容非 ASCII 尖括号格式）\n")
+            tw.configure(state=tk.DISABLED)
         except tk.TclError:
             pass
 
@@ -136,6 +160,13 @@ class MachineInfoModule:
         if self.result_text is not None:
             try:
                 self.result_text.delete(1.0, tk.END)
+            except tk.TclError:
+                pass
+        if self._status_fields_text is not None:
+            try:
+                self._status_fields_text.configure(state=tk.NORMAL)
+                self._status_fields_text.delete(1.0, tk.END)
+                self._status_fields_text.configure(state=tk.DISABLED)
             except tk.TclError:
                 pass
         if self._ms_tree is not None:

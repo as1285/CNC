@@ -218,11 +218,12 @@ def _format_ms_status_decode(ms_raw: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_cnc4_status_bracket_body(body: str) -> str:
+def format_cnc4_status_bracket_body(body: str, *, omit_ms_bit_decode: bool = False) -> str:
     """
     将尖括号内正文（无首尾 <>）按 `|` 拆段，对 `键:值` 做逐行说明（供「测试结果」追加）。
 
     无法识别键时仍原样输出值说明。
+    ``omit_ms_bit_decode=True`` 时仅输出 ``[MS]=…`` 一行，不追加 MS 按位分解（供另有表格展示 MS 的界面）。
     """
     body = (body or "").strip()
     if not body:
@@ -240,7 +241,7 @@ def format_cnc4_status_bracket_body(body: str) -> str:
             v = v.strip()
             label = CNC4_STATUS_FIELD_LABELS.get(k, f"字段 {k!r}")
             out_lines.append(f"  · {label}\n    [{k}] = {v}")
-            if k == "MS":
+            if k == "MS" and not omit_ms_bit_decode:
                 ms_detail = _format_ms_status_decode(v)
                 if ms_detail:
                     out_lines.append(ms_detail.rstrip("\n"))
@@ -250,7 +251,7 @@ def format_cnc4_status_bracket_body(body: str) -> str:
     return "\n".join(out_lines) + "\n"
 
 
-def format_cnc4_status_full(text: str) -> str:
+def format_cnc4_status_full(text: str, *, omit_ms_bit_decode: bool = False) -> str:
     """
     若 `text` 为 `<...>` 整段状态，返回原文 + 分解；否则返回空串。
     """
@@ -258,7 +259,46 @@ def format_cnc4_status_full(text: str) -> str:
     if len(t) < 2 or not (t[0] == "<" and t[-1] == ">"):
         return ""
     inner = t[1:-1]
-    return format_cnc4_status_bracket_body(inner)
+    return format_cnc4_status_bracket_body(inner, omit_ms_bit_decode=omit_ms_bit_decode)
+
+
+def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
+    """
+    从原始接收缓冲中提取一条尖括号状态行 ``<Ready|MPos:...>``。
+
+    缓冲中可能含多帧二进制；仅在 ``<`` 与 ``>`` 之间为纯 ASCII 且含 ``|`` 的片段中选取，
+    优先含 ``MPos:``/``WPos:`` 的最长片段。
+    """
+    if not rx:
+        return None
+    best: str | None = None
+    best_key = (-1, -1)
+    i = 0
+    while i < len(rx):
+        try:
+            a = rx.index(b"<", i)
+        except ValueError:
+            break
+        try:
+            b = rx.index(b">", a + 1)
+        except ValueError:
+            break
+        chunk = rx[a : b + 1]
+        try:
+            s = chunk.decode("ascii")
+        except UnicodeDecodeError:
+            i = a + 1
+            continue
+        inner = s[1:-1]
+        if "|" not in inner or len(inner) < 12:
+            i = b + 1
+            continue
+        key = (1 if ("MPos:" in inner or "WPos:" in inner) else 0, len(inner))
+        if key > best_key:
+            best_key = key
+            best = s
+        i = b + 1
+    return best
 
 
 def main_ctrl_0x05_section34_footnote(crc_line_valid: bool) -> str:
