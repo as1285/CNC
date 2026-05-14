@@ -12,6 +12,26 @@ from ui.ui_style import (
     text_frame_vertical_scrollbar,
 )
 
+
+def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
+    """对刀仪参数：$210–$227（竖）、$228–$245（横），默认值与协议说明一致。"""
+    blocks = [
+        ("1号刀", (2.0, 0.0, 0.0)),
+        ("2号刀", (-1.0, 10.0, 10.0)),
+        ("3号刀", (-1.0, 20.0, 20.0)),
+        ("4号刀", (-1.0, 30.0, 30.0)),
+        ("5号刀", (-1.0, 40.0, 40.0)),
+        ("对刀仪", (-1.0, 50.0, 50.0)),
+    ]
+    rows: list[tuple[int, str, str]] = []
+    p = start_param
+    for name, xyz in blocks:
+        for axis, v in zip("XYZ", xyz):
+            rows.append((p, f"刀库{orientation}·{name}{axis}坐标", f"{v:.3f}"))
+            p += 1
+    return rows
+
+
 class PeripheralTestModule:
     def __init__(self, parent, notebook, send_command, log):
         self.parent = parent
@@ -26,6 +46,7 @@ class PeripheralTestModule:
         self._rfid_auto_stop = threading.Event()
         self._rfid_auto_stop.set()
         self._rfid_auto_thread = None
+        self._tool_setting_vars: dict[int, tk.StringVar] = {}
 
     def create_peripheral_tab(self):
         """创建外设测试标签页"""
@@ -67,6 +88,9 @@ class PeripheralTestModule:
         
         # 运动控制测试
         self.create_motion_tab()
+
+        # 对刀测试（$200–$245）
+        self.create_tool_setting_tab()
     
     def create_tool_changer_tab(self):
         """创建刀库测试标签页（左侧可滚动，避免窗体较矮时底部区块被裁切）"""
@@ -580,6 +604,107 @@ class PeripheralTestModule:
         ttk.Button(other_motion_frame, text="设置Y零点", command=lambda: self.send_command("G10 L20 P1 Y0")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_motion_frame, text="设置Z零点", command=lambda: self.send_command("G10 L20 P1 Z0")).pack(side=tk.LEFT, padx=5, pady=5)
     
+    def create_tool_setting_tab(self) -> None:
+        """对刀测试：$200–$202 基本参数；$210–$227 刀库竖着；$228–$245 刀库横着（单行发送 $N=value）。"""
+        tab = ttk.Frame(self.peripheral_notebook)
+        self.peripheral_notebook.add(tab, text="对刀测试")
+        tab.grid_rowconfigure(0, weight=1)
+        tab.grid_columnconfigure(0, weight=1)
+
+        scroll_canvas = tk.Canvas(tab, highlightthickness=0, borderwidth=0)
+        vsb = ttk.Scrollbar(tab, orient=tk.VERTICAL, command=scroll_canvas.yview)
+        inner = ttk.Frame(scroll_canvas)
+        inner_id = scroll_canvas.create_window((0, 0), window=inner, anchor=tk.NW)
+
+        def _on_inner_configure(_event=None):
+            scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
+
+        inner.bind("<Configure>", _on_inner_configure)
+
+        def _on_canvas_configure(event):
+            w = max(event.width, 1)
+            scroll_canvas.itemconfigure(inner_id, width=w)
+
+        scroll_canvas.bind("<Configure>", _on_canvas_configure)
+
+        def _wheel(event):
+            d = getattr(event, "delta", 0) or 0
+            if d:
+                scroll_canvas.yview_scroll(int(-d / 120), "units")
+
+        scroll_canvas.bind("<MouseWheel>", _wheel)
+        scroll_canvas.bind("<Button-4>", lambda e: scroll_canvas.yview_scroll(-3, "units"))
+        scroll_canvas.bind("<Button-5>", lambda e: scroll_canvas.yview_scroll(3, "units"))
+        scroll_canvas.configure(yscrollcommand=vsb.set)
+        scroll_canvas.grid(row=0, column=0, sticky=tk.NSEW)
+        vsb.grid(row=0, column=1, sticky=tk.NS)
+
+        _style = ttk.Style(self.parent.root)
+        _style.configure("PeripheralTool.TButton", font=FONT_UI_SMALL, padding=(4, 2))
+        btn_kw: dict = {"style": "PeripheralTool.TButton"}
+
+        def _bind_toolset_scroll(widg):
+            for ch in widg.winfo_children():
+                ch.bind("<MouseWheel>", _wheel)
+                ch.bind("<Button-4>", lambda e: scroll_canvas.yview_scroll(-3, "units"))
+                ch.bind("<Button-5>", lambda e: scroll_canvas.yview_scroll(3, "units"))
+                _bind_toolset_scroll(ch)
+
+        def _add_section(title: str, rows: list[tuple[int, str, str]]) -> None:
+            lf = ttk.LabelFrame(inner, text=title)
+            lf.pack(padx=10, pady=10, fill=tk.X)
+            head = ttk.Frame(lf)
+            head.pack(fill=tk.X, padx=4, pady=(4, 2))
+            ttk.Label(head, text="参数", width=9, font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=2)
+            ttk.Label(head, text="说明", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=4, expand=True, fill=tk.X)
+            ttk.Label(head, text="数值", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=4)
+            ttk.Label(head, text="", width=7).pack(side=tk.LEFT)
+            for param, label, default in rows:
+                rowf = ttk.Frame(lf)
+                rowf.pack(fill=tk.X, padx=4, pady=1)
+                var = tk.StringVar(value=default)
+                self._tool_setting_vars[param] = var
+                ttk.Label(rowf, text=f"${param}", width=9, font=FONT_MONO).pack(side=tk.LEFT, padx=2)
+                ttk.Label(rowf, text=label, font=FONT_UI_SMALL).pack(
+                    side=tk.LEFT, padx=4, expand=True, fill=tk.X
+                )
+                ttk.Entry(rowf, textvariable=var, width=12).pack(side=tk.LEFT, padx=4)
+                ttk.Button(
+                    rowf,
+                    text="发送",
+                    command=lambda p=param: self._send_dollar_param(str(p), self._tool_setting_vars[p]),
+                    **btn_kw,
+                ).pack(side=tk.LEFT, padx=4)
+
+            def _send_group() -> None:
+                for p, _, _ in rows:
+                    self._send_dollar_param(str(p), self._tool_setting_vars[p])
+
+            ttk.Button(lf, text="发送本组全部", command=_send_group, **btn_kw).pack(
+                anchor=tk.W, padx=8, pady=(6, 8)
+            )
+
+        _add_section(
+            "基本参数 ($200–$202)",
+            [
+                (200, "当前刀号", "0"),
+                (201, "刀长", "0"),
+                (202, "对刀时Z值", "0"),
+            ],
+        )
+        _add_section("刀库竖着 ($210–$227)", _tool_setting_magazine_rows(210, "竖着"))
+        _add_section("刀库横着 ($228–$245)", _tool_setting_magazine_rows(228, "横着"))
+
+        tip = ttk.Label(
+            inner,
+            text="每条为 Grbl 风格 $参数=值；单条点「发送」，整段配置可点「发送本组全部」（按行顺序连续下发）。",
+            font=FONT_UI_SMALL,
+            wraplength=560,
+            justify=tk.LEFT,
+        )
+        tip.pack(anchor=tk.W, padx=12, pady=(0, 12))
+        _bind_toolset_scroll(inner)
+
     def create_subcontroller_tab(self):
         """副控制器 · 排渣：螺杆启停与转速（M128–M133）、方向（M235–M240）"""
         tab = ttk.Frame(self.peripheral_notebook)
