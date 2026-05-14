@@ -35,6 +35,7 @@ from core.tool_data_format import format_tool_data_response
 from core.gui_diagnostic_log import attach_ui_watchdog
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
 from config.config_manager import ConfigManager
+from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.peripheral_test import PeripheralTestModule
 from ui.ui_style import (
     FONT_HEADING,
@@ -2109,23 +2110,8 @@ class MainWindow:
             except ValueError:
                 sequence = 0
             
-            # 构建获取机器信息指令
-            # FE FE 04 [sequence] 01 3F [CRC] FA
-            payload = b'\x3F'
-            message_id = 0x04
-            payload_length = len(payload)
-            
-            # 构建帧头
-            frame = b'\xFE\xFE'
-            frame += bytes([message_id])
-            frame += bytes([sequence])
-            frame += bytes([payload_length])
-            frame += payload
-            
-            # CRC 与串口/解析/节3.5 一致：自双字节 0xFE 0xFE 起至载荷末（含帧头，勿用 frame[2:]）
-            crc = calculate_crc(frame[0 : 5 + payload_length])
-            frame += crc.to_bytes(2, byteorder='big')
-            frame += b'\xFA'
+            # 构建获取机器信息指令（与「机器信息」标签页、协议文档一致）
+            frame = build_get_machine_info_frame(sequence)
             
             # 转换为十六进制字符串
             command_hex = ' '.join(f'{b:02X}' for b in frame)
@@ -2179,14 +2165,7 @@ class MainWindow:
                             self.main_control_result_text.insert(tk.END, f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n")
                             
                             # 使用正确的序列号重新构建指令
-                            frame = b'\xFE\xFE'
-                            frame += bytes([0x04])
-                            frame += bytes([correct_sequence])
-                            frame += bytes([1])
-                            frame += b'\x3F'
-                            crc = calculate_crc(frame[0:6])
-                            frame += crc.to_bytes(2, byteorder='big')
-                            frame += b'\xFA'
+                            frame = build_get_machine_info_frame(correct_sequence)
                             
                             # 转换为十六进制字符串
                             corrected_command_hex = ' '.join(f'{b:02X}' for b in frame)
@@ -3491,6 +3470,9 @@ class MainWindow:
         # 外设/单板按钮类发送走串口工作队列，避免 UI 主线程等待串口响应
         self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self._send_command_async, self.log)
         self.peripheral_test_module.create_peripheral_tab()
+
+        self.machine_info_module = MachineInfoModule(self, self.notebook, self._send_command_async, self.log)
+        self.machine_info_module.create_tab()
         
         # 单板直连外设固件测试（协议字段顺序与主控不同，见 core/single_board_protocol）
         from ui.modules.single_board_test import SingleBoardTestModule
@@ -5095,7 +5077,7 @@ class MainWindow:
         self._run_on_ui_thread(clear)
 
     def _resolve_test_result_widget_for_send_command(self):
-        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设 / 单板测试）。"""
+        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设 / 机器信息 / 单板测试）。"""
         try:
             tab_text = self.notebook.tab(self.notebook.select(), "text")
         except tk.TclError:
@@ -5106,11 +5088,35 @@ class MainWindow:
             rt = getattr(self.peripheral_test_module, "result_text", None)
             if rt is not None:
                 return rt
+        if tab_text == "机器信息" and getattr(self, "machine_info_module", None):
+            rt = getattr(self.machine_info_module, "result_text", None)
+            if rt is not None:
+                return rt
         if tab_text == "单板测试" and getattr(self, "single_board_module", None):
             rt = getattr(self.single_board_module, "result_text", None)
             if rt is not None:
                 return rt
         return None
+
+    def _maybe_refresh_machine_info_ms_table(self, result_widget, response: bytes) -> None:
+        """串口线程：若本次结果写入「机器信息」页，则刷新 MS 状态位表格。"""
+        mi = getattr(self, "machine_info_module", None)
+        if mi is None or result_widget is not getattr(mi, "result_text", None):
+            return
+        mi.schedule_ms_update_from_rx(response)
+
+    def _maybe_apply_peripheral_tool_setting_from_t_response(
+        self, command, result_widget, response: bytes
+    ) -> None:
+        """串口线程：发送 ``$T`` 且结果写外设栏时，把回显 ``$N=value`` 填回对刀测试页（若该子页为当前选中）。"""
+        if not isinstance(command, str) or not response:
+            return
+        if command.strip() != "$T":
+            return
+        pe = getattr(self, "peripheral_test_module", None)
+        if pe is None or result_widget is not getattr(pe, "result_text", None):
+            return
+        pe.schedule_tool_setting_from_t_response(response)
 
     def _active_tab_is_single_board_test(self) -> bool:
         try:
@@ -5502,6 +5508,8 @@ class MainWindow:
                             outer_preamble=f"已发送指令: {hex_frame}\n\n",
                             between_prepend_and_response=f"收到响应: {hex_response}\n\n",
                         )
+                        self._maybe_refresh_machine_info_ms_table(rt, response)
+                        self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
                 elif not is_single_board:
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")

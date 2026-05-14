@@ -1,4 +1,5 @@
 import random
+import re
 import threading
 
 import tkinter as tk
@@ -11,6 +12,27 @@ from ui.ui_style import (
     configure_spindle_tab_styles,
     text_frame_vertical_scrollbar,
 )
+
+# 从 $T 等回包原始字节中抓取 Grbl 风格 $N=value。
+# 值必须严格匹配数值 token，避免把同一缓冲里紧挨着的其它帧（如 0x06 载荷「R」、CRC、FA）吃进「数值」导致 0.153R 类乱码。
+_TOOL_SETTING_DOLLAR_LINE_RE = re.compile(
+    rb"\$([0-9]{1,4})\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
+)
+
+
+def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
+    """解析固件回显中的 ``$200=…``、``$210=…`` 等行，返回参号→字符串值（后者覆盖前者）。"""
+    out: dict[int, str] = {}
+    if not rx:
+        return out
+    for m in _TOOL_SETTING_DOLLAR_LINE_RE.finditer(rx):
+        try:
+            n = int(m.group(1))
+        except ValueError:
+            continue
+        val = m.group(2).decode("utf-8", errors="replace").strip()
+        out[n] = val
+    return out
 
 
 def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
@@ -650,6 +672,20 @@ class PeripheralTestModule:
                 ch.bind("<Button-5>", lambda e: scroll_canvas.yview_scroll(3, "units"))
                 _bind_toolset_scroll(ch)
 
+        top_bar = ttk.Frame(inner)
+        top_bar.pack(fill=tk.X, padx=10, pady=(4, 6))
+        ttk.Button(
+            top_bar,
+            text="从设备读取 ($T)",
+            command=self._request_tool_setting_from_device,
+            **btn_kw,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(
+            top_bar,
+            text="下方数值应与固件 $T 回显一致；其它页发送 $T 时，若当前子页为「对刀测试」也会同步更新。",
+            font=FONT_UI_SMALL,
+        ).pack(side=tk.LEFT, padx=(0, 0))
+
         def _add_section(title: str, rows: list[tuple[int, str, str]]) -> None:
             lf = ttk.LabelFrame(inner, text=title)
             lf.pack(padx=10, pady=10, fill=tk.X)
@@ -697,13 +733,49 @@ class PeripheralTestModule:
 
         tip = ttk.Label(
             inner,
-            text="每条为 Grbl 风格 $参数=值；单条点「发送」，整段配置可点「发送本组全部」（按行顺序连续下发）。",
+            text=(
+                "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245 等行（与「刀库测试」获取刀库信息相同指令）。"
+                "单条修改后点「发送」写回；整组可点「发送本组全部」。"
+            ),
             font=FONT_UI_SMALL,
             wraplength=560,
             justify=tk.LEFT,
         )
         tip.pack(anchor=tk.W, padx=12, pady=(0, 12))
         _bind_toolset_scroll(inner)
+
+    def _request_tool_setting_from_device(self) -> None:
+        """发送 ``$T``；回包经主窗口转发后在本页填入 ``$N=value``。"""
+        self.send_command("$T")
+
+    def schedule_tool_setting_from_t_response(self, rx: bytes) -> None:
+        """串口线程可调用：从原始回包解析 ``$N=value``，仅当当前子页为「对刀测试」时更新输入框。"""
+        if not rx:
+            return
+        mapping = parse_dollar_param_lines_from_controller_rx(rx)
+
+        def apply():
+            try:
+                sel = self.peripheral_notebook.select()
+                tab = self.peripheral_notebook.tab(sel, "text")
+            except tk.TclError:
+                return
+            if tab != "对刀测试":
+                return
+            n = 0
+            for param, val in mapping.items():
+                var = self._tool_setting_vars.get(param)
+                if var is None:
+                    continue
+                var.set(val)
+                n += 1
+            if n:
+                self.log(f"对刀测试: 已从 $T 回显更新 {n} 个参数字段", "INFO")
+
+        try:
+            self.parent.root.after(0, apply)
+        except tk.TclError:
+            pass
 
     def create_subcontroller_tab(self):
         """副控制器 · 排渣：螺杆启停与转速（M128–M133）、方向（M235–M240）"""

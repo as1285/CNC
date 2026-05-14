@@ -139,12 +139,68 @@ _MS_STATUS_DECODE_SPEC: list[tuple[str, dict[int, str]]] = [
 ]
 
 
-def _format_ms_status_decode(ms_raw: str) -> str:
+def _decode_ms_rows_and_footer(compact: str) -> tuple[list[tuple[int, str, int, str]], list[str]]:
     """
-    按协议文档对状态行 `MS` 字段逐位解码。
+    将已去掉空白、且为纯数字的 MS 位串解码为行数据与页脚提示（内部用）。
 
     约定：`MS` 为按位串，左到右对应状态位 1..N（与现网固件输出顺序一致）。
     """
+    rows: list[tuple[int, str, int, str]] = []
+    footers: list[str] = []
+    spec_len = len(_MS_STATUS_DECODE_SPEC)
+    decode_len = min(len(compact), spec_len)
+    for i in range(decode_len):
+        bit_no = i + 1
+        state_name, value_map = _MS_STATUS_DECODE_SPEC[i]
+        ch = compact[i]
+        val = int(ch)
+        meaning = value_map.get(val, f"未定义值{val}")
+        rows.append((bit_no, state_name, val, meaning))
+
+    if len(compact) < spec_len:
+        footers.append(
+            f"（MS长度不足：当前 {len(compact)} 位，协议定义 {spec_len} 位；后续状态位未解码）"
+        )
+    elif len(compact) > spec_len:
+        extra = compact[spec_len:]
+        footers.append(f"（MS长度超出：协议定义 {spec_len} 位，额外位数据: {extra}）")
+    return rows, footers
+
+
+def decode_ms_status_field_for_ui(ms_raw: str | None) -> tuple[list[tuple[int, str, int, str]], str | None]:
+    """
+    供界面表格展示：返回 (各行: 位号, 名称, 数字, 文义), 可选整段提示。
+
+    无法解码时 rows 为空，第二项为简短错误说明。
+    """
+    raw = (ms_raw or "").strip()
+    if not raw:
+        return [], None
+    compact = re.sub(r"\s+", "", raw)
+    if not re.fullmatch(r"[0-9]+", compact):
+        return [], "MS 含非数字字符，无法按状态位表解码"
+
+    rows, footers = _decode_ms_rows_and_footer(compact)
+    note = " ".join(footers) if footers else None
+    return rows, note
+
+
+def extract_ms_digit_run_from_rx(rx: bytes) -> str | None:
+    """从主控侧原始接收缓冲中提取 `MS:` 后的数字位串；多段时取最长一段。"""
+    if not rx:
+        return None
+    best: str | None = None
+    best_len = 0
+    for m in re.finditer(rb"MS:([0-9]+)", rx):
+        chunk = m.group(1).decode("ascii")
+        if len(chunk) > best_len:
+            best_len = len(chunk)
+            best = chunk
+    return best
+
+
+def _format_ms_status_decode(ms_raw: str) -> str:
+    """按协议文档对状态行 `MS` 字段逐位解码（文本块，写入「测试结果」）。"""
     raw = (ms_raw or "").strip()
     if not raw:
         return ""
@@ -153,26 +209,12 @@ def _format_ms_status_decode(ms_raw: str) -> str:
         return "    （MS含非数字字符，无法按状态位表解码）\n"
 
     lines: list[str] = []
-    spec_len = len(_MS_STATUS_DECODE_SPEC)
     lines.append("    —— MS 状态位分解（位1→位33，按原串左到右）——")
-    decode_len = min(len(compact), spec_len)
-    for i in range(decode_len):
-        bit_no = i + 1
-        state_name, value_map = _MS_STATUS_DECODE_SPEC[i]
-        ch = compact[i]
-        val = int(ch)
-        meaning = value_map.get(val, f"未定义值{val}")
+    rows, footers = _decode_ms_rows_and_footer(compact)
+    for bit_no, state_name, val, meaning in rows:
         lines.append(f"    · [{bit_no:02d}] {state_name}: {val} ({meaning})")
-
-    if len(compact) < spec_len:
-        lines.append(
-            f"    （MS长度不足：当前 {len(compact)} 位，协议定义 {spec_len} 位；后续状态位未解码）"
-        )
-    elif len(compact) > spec_len:
-        extra = compact[spec_len:]
-        lines.append(
-            f"    （MS长度超出：协议定义 {spec_len} 位，额外位数据: {extra}）"
-        )
+    for f in footers:
+        lines.append(f"    {f}")
     return "\n".join(lines) + "\n"
 
 
