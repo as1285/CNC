@@ -871,6 +871,11 @@ class PeripheralTestModule:
         self._sync_rfid_write_line_from_fields()
         self.send_command(self._rfid_write_line_var.get().strip())
 
+    def _peripheral_result_ui_context(self):
+        """外设测试右侧「测试结果」控件上下文（供后台 RFID 自动写入等固定写入）。"""
+        rt = self.result_text
+        return (rt, False) if rt is not None else None
+
     def _stop_rfid_auto_write_test(self) -> None:
         self._rfid_auto_stop.set()
         self.log("RFID自动写入: 已请求停止", "INFO")
@@ -906,6 +911,14 @@ class PeripheralTestModule:
         interval_ms = max(100, min(interval_ms, 600_000))
         interval_sec = interval_ms / 1000.0
 
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                "=== RFID 自动写入（刀号 1–5，T=1，其余随机）===\n\n",
+            )
+
         self._rfid_auto_stop.clear()
 
         def worker() -> None:
@@ -930,7 +943,11 @@ class PeripheralTestModule:
                     except Exception:
                         pass
 
-                    self.send_command(cmd)
+                    self.send_command(
+                        cmd,
+                        ui_context=ui_ctx,
+                        clear_result=False,
+                    )
                     if n < 5 and self._rfid_auto_stop.wait(interval_sec):
                         break
                 else:

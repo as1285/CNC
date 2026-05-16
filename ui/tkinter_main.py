@@ -504,6 +504,7 @@ class MainWindow:
                     self.connect_button.config(text="断开")
                     self.status_var.set(f"已连接到 {port}")
                     self.log(f"自动连接串口: {message}")
+                    self._try_start_log_realtime_monitor_if_enabled()
                 else:
                     self.log(f"自动连接串口失败: {message}")
             else:
@@ -971,7 +972,7 @@ class MainWindow:
 
         monitor_row = ttk.Frame(search_frame)
         monitor_row.pack(fill=tk.X, padx=4, pady=(2, 6))
-        self.log_realtime_monitor_var = tk.BooleanVar(value=False)
+        self.log_realtime_monitor_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             monitor_row,
             text="实时监控串口上报（开启后轮询缓冲区，设备主动上报将写入下方日志）",
@@ -1051,6 +1052,16 @@ class MainWindow:
         
         # 添加底部空间，确保所有内容都能滚动到
         ttk.Frame(scrollable_frame, height=20).pack()
+
+    def _try_start_log_realtime_monitor_if_enabled(self) -> None:
+        """串口已连接且开关为开时启动实时监控（默认开启、自动/手动连接后调用）。"""
+        if not getattr(self, "log_realtime_monitor_var", None):
+            return
+        if not self.log_realtime_monitor_var.get():
+            return
+        if not self.serial_comm.is_connected():
+            return
+        self._start_serial_realtime_log()
 
     def _on_log_realtime_monitor_toggle(self) -> None:
         """日志页「实时监控」开关：轮询串口 in_waiting 并写入日志。"""
@@ -1156,6 +1167,7 @@ class MainWindow:
                 self.connect_button.config(text="断开")
                 self.status_var.set(f"已连接到 {port}")
                 self.log(f"串口连接: {message}")
+                self._try_start_log_realtime_monitor_if_enabled()
             else:
                 messagebox.showerror("错误", message)
     
@@ -4970,20 +4982,34 @@ class MainWindow:
         except Exception as e:
             self.log(f"更新GCODE解释失败: {str(e)}")
     
-    def _send_command_async(self, command, log_level="INFO", quick_debug_ui=True):
-        """提交到串口单工作队列，避免 UI 线程等待串口超时或频繁创建线程。"""
-        ui_context = None
-        if quick_debug_ui:
+    def _send_command_async(
+        self,
+        command,
+        log_level="INFO",
+        quick_debug_ui=True,
+        ui_context=None,
+        clear_result=True,
+    ):
+        """提交到串口单工作队列，避免 UI 线程等待串口超时或频繁创建线程。
+
+        ``ui_context`` 为 ``(result_text, is_single_board)`` 时可在后台线程固定写入指定「测试结果」框；
+        ``clear_result=False`` 时追加解析块而不先清空（如 RFID 自动写入多刀连续测试）。
+        """
+        if ui_context is not None:
+            quick_debug_ui = True
+        elif quick_debug_ui:
             if threading.current_thread() is threading.main_thread():
                 ui_context = (
                     self._resolve_test_result_widget_for_send_command(),
                     self._active_tab_is_single_board_test(),
                 )
             else:
-                # 非 UI 线程不能读取当前选中标签页；后台自动任务只保留日志，避免 Tk 跨线程访问。
+                # 非 UI 线程不能读取当前选中标签页；须由调用方传入 ui_context 才能写入测试结果。
                 quick_debug_ui = False
         try:
-            self._serial_cmd_queue.put_nowait((command, log_level, quick_debug_ui, ui_context))
+            self._serial_cmd_queue.put_nowait(
+                (command, log_level, quick_debug_ui, ui_context, clear_result)
+            )
             return True
         except queue.Full:
             self.log("串口发送队列已满，本次指令已丢弃，请稍后再试", level="WARNING")
@@ -4999,13 +5025,14 @@ class MainWindow:
             if item is None:
                 self._serial_cmd_queue.task_done()
                 break
-            command, log_level, quick_debug_ui, ui_context = item
+            command, log_level, quick_debug_ui, ui_context, clear_result = item
             try:
                 self.send_command(
                     command,
                     log_level=log_level,
                     quick_debug_ui=quick_debug_ui,
                     _ui_context=ui_context,
+                    _clear_result_widget=clear_result,
                 )
             except Exception as e:
                 self.log(f"异步发送外设指令失败: {e}", level="ERROR")
@@ -5241,6 +5268,7 @@ class MainWindow:
         quick_debug_ui=True,
         _seq_retries_remaining=3,
         _ui_context=None,
+        _clear_result_widget=True,
     ):
         """发送外设指令（与主控测试模块协议同步）。
         quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
@@ -5256,6 +5284,7 @@ class MainWindow:
                     quick_debug_ui=quick_debug_ui,
                     _seq_retries_remaining=_seq_retries_remaining,
                     _ui_context=_ui_context,
+                    _clear_result_widget=_clear_result_widget,
                 )
         except PermissionError as e:
             self._last_send_command_failure = (
@@ -5285,6 +5314,7 @@ class MainWindow:
         quick_debug_ui=True,
         _seq_retries_remaining=3,
         _ui_context=None,
+        _clear_result_widget=True,
     ):
         """send_command 的实际逻辑（须在 _send_command_lock 内调用）。"""
         raw_frame = _try_parse_raw_hex_protocol_frame(command)
@@ -5360,7 +5390,8 @@ class MainWindow:
             if quick_debug_ui:
                 rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
                 if rt is not None:
-                    self._clear_text_widget_safe(rt)
+                    if _clear_result_widget:
+                        self._clear_text_widget_safe(rt)
                     if is_single_board:
                         self._append_single_board_exchange_to_result(
                             rt,
@@ -5442,6 +5473,7 @@ class MainWindow:
                                     quick_debug_ui=quick_debug_ui,
                                     _seq_retries_remaining=_seq_retries_remaining - 1,
                                     _ui_context=_ui_context,
+                                    _clear_result_widget=_clear_result_widget,
                                 )
                                 return None
 
@@ -5465,6 +5497,7 @@ class MainWindow:
                                         quick_debug_ui=quick_debug_ui,
                                         _seq_retries_remaining=_seq_retries_remaining - 1,
                                         _ui_context=_ui_context,
+                                        _clear_result_widget=_clear_result_widget,
                                     )
                                     return None
                                 if message_type == "实时消息":
@@ -5478,6 +5511,7 @@ class MainWindow:
                                     quick_debug_ui=quick_debug_ui,
                                     _seq_retries_remaining=_seq_retries_remaining - 1,
                                     _ui_context=_ui_context,
+                                    _clear_result_widget=_clear_result_widget,
                                 )
                                 return None
                 index += 1
@@ -5486,7 +5520,8 @@ class MainWindow:
             if quick_debug_ui:
                 rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
                 if rt is not None:
-                    self._clear_text_widget_safe(rt)
+                    if _clear_result_widget:
+                        self._clear_text_widget_safe(rt)
                     if is_single_board:
                         self._append_single_board_exchange_to_result(
                             rt,
