@@ -36,6 +36,7 @@ from core.gui_diagnostic_log import attach_ui_watchdog
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
 from config.config_manager import ConfigManager
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
+from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
 from ui.ui_style import (
     FONT_HEADING,
@@ -235,14 +236,44 @@ QUICK_DEBUG_SELFTEST_PHASE_GAP_MS = 4000
 
 QUICK_DEBUG_SELFTEST_STEPS, QUICK_DEBUG_SELFTEST_OPEN_COUNT = _build_quick_debug_selftest_steps()
 
-# 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本载荷，单板为完整 FE FE … FA 十六进制帧）
+# 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本 M/G 载荷，单板为完整 FE FE … FA 十六进制帧）
 _STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
 
+# 主控队列：按外设部件拆分，M 字与「外设测试」各子页一致
+_STABILITY_MAIN_M_PRESETS: dict[str, list[str]] = {
+    "main_queue": ["$X"],
+    "peripheral_tool_door": ["M117", "M118"],
+    "peripheral_tool_servo": ["M123"],
+    "peripheral_probe": ["M122", "M121"],
+    "peripheral_spindle": ["M108.100", "M109", "M110", "M233", "M234"],
+    "peripheral_spray": ["M7", "M8", "M9"],
+    "peripheral_chip_blow": ["M104", "M105", "M106", "M107"],
+    "peripheral_aux": ["M125", "M126", "M138", "M139"],
+    "peripheral_sub_screw": [
+        "M128.100",
+        "M129",
+        "M130.100",
+        "M131",
+        "M132.100",
+        "M133",
+    ],
+    "peripheral_sub_dir": ["M235", "M236", "M237", "M238", "M239", "M240"],
+}
+
 STABILITY_FIRMWARE_OPTIONS: list[tuple[str, str]] = [
-    ("main_queue", "主控队列（GCODE / 文本载荷）"),
-    ("tool_magazine", "刀库（单板 MODBUS 轮询）"),
-    ("spindle_end", "主轴末端板（21B 轮询发送）"),
-    ("sub_controller", "副控制器板（21B 轮询发送）"),
+    ("main_queue", "主控 · 解锁/复位 ($X)"),
+    ("peripheral_tool_door", "主控 · 刀库门 (M117/M118)"),
+    ("peripheral_tool_servo", "主控 · 刀库舵机零位 (M123)"),
+    ("peripheral_probe", "主控 · 探针 (M122/M121)"),
+    ("peripheral_spindle", "主控 · 主轴风扇/刀柄 (M108–M110/M233/M234)"),
+    ("peripheral_spray", "主控 · 喷淋 (M7/M8/M9)"),
+    ("peripheral_chip_blow", "主控 · 吹渣 (M104–M107)"),
+    ("peripheral_aux", "主控 · 照明/真空吸盘 (M125/M126/M138/M139)"),
+    ("peripheral_sub_screw", "主控 · 排渣螺杆启停 (M128–M133)"),
+    ("peripheral_sub_dir", "主控 · 排渣螺杆方向 (M235–M240)"),
+    ("tool_magazine", "单板 · 刀库轮询 (HEX)"),
+    ("spindle_end", "单板 · 主轴末端板 (HEX)"),
+    ("sub_controller", "单板 · 副控制器板 (HEX)"),
 ]
 
 
@@ -250,16 +281,19 @@ def _bytes_to_hex_cmd_line(frame: bytes) -> str:
     return " ".join(f"{b:02X}" for b in frame)
 
 
+def _build_stability_preset_cache() -> dict[str, list[str]]:
+    presets = dict(_STABILITY_MAIN_M_PRESETS)
+    presets["tool_magazine"] = [_bytes_to_hex_cmd_line(default_poll_send_frame())]
+    presets["spindle_end"] = [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())]
+    presets["sub_controller"] = [_bytes_to_hex_cmd_line(build_sub_controller_example_frame())]
+    return presets
+
+
 def get_stability_preset_commands(preset_key: str) -> list[str]:
     """返回指定场景下一组预设命令行（副本）。"""
     global _STABILITY_PRESET_CACHE
     if _STABILITY_PRESET_CACHE is None:
-        _STABILITY_PRESET_CACHE = {
-            "main_queue": ["$X"],
-            "tool_magazine": [_bytes_to_hex_cmd_line(default_poll_send_frame())],
-            "spindle_end": [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())],
-            "sub_controller": [_bytes_to_hex_cmd_line(build_sub_controller_example_frame())],
-        }
+        _STABILITY_PRESET_CACHE = _build_stability_preset_cache()
     lines = _STABILITY_PRESET_CACHE.get(preset_key)
     if not lines:
         lines = _STABILITY_PRESET_CACHE["main_queue"]
@@ -3484,6 +3518,11 @@ class MainWindow:
 
         self.machine_info_module = MachineInfoModule(self, self.notebook, self._send_command_async, self.log)
         self.machine_info_module.create_tab()
+
+        self.machine_params_module = MachineParamsModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
+        self.machine_params_module.create_tab()
         
         # 单板直连外设固件测试（协议字段顺序与主控不同，见 core/single_board_protocol）
         from ui.modules.single_board_test import SingleBoardTestModule
@@ -4026,7 +4065,7 @@ class MainWindow:
             fw_row,
             values=[lbl for _, lbl in STABILITY_FIRMWARE_OPTIONS],
             state="readonly",
-            width=34,
+            width=42,
         )
         self.stability_firmware_combo.pack(side=tk.LEFT, padx=4, pady=2)
         self.stability_firmware_combo.current(0)
@@ -5118,14 +5157,34 @@ class MainWindow:
             rt = getattr(self.machine_info_module, "result_text", None)
             if rt is not None:
                 return rt
+        if tab_text == "机器参数" and getattr(self, "machine_params_module", None):
+            rt = getattr(self.machine_params_module, "result_text", None)
+            if rt is not None:
+                return rt
         if tab_text == "单板测试" and getattr(self, "single_board_module", None):
             rt = getattr(self.single_board_module, "result_text", None)
             if rt is not None:
                 return rt
         return None
 
+    def _maybe_refresh_machine_info_from_rx(
+        self, command, result_widget, response: bytes
+    ) -> None:
+        """串口线程：结果写入「机器信息」或「机器参数」页时刷新对应结构化展示。"""
+        mi = getattr(self, "machine_info_module", None)
+        mp = getattr(self, "machine_params_module", None)
+        if mi is not None and result_widget is getattr(mi, "result_text", None):
+            mi.schedule_ms_update_from_rx(response)
+        if (
+            mp is not None
+            and result_widget is getattr(mp, "result_text", None)
+            and isinstance(command, str)
+            and command.strip() == "$$"
+        ):
+            mp.schedule_params_update_from_rx(response)
+
     def _maybe_refresh_machine_info_ms_table(self, result_widget, response: bytes) -> None:
-        """串口线程：若本次结果写入「机器信息」页，则刷新 MS 状态位表格。"""
+        """兼容旧调用：仅刷新 MS（无 command 时）。"""
         mi = getattr(self, "machine_info_module", None)
         if mi is None or result_widget is not getattr(mi, "result_text", None):
             return
@@ -5542,7 +5601,7 @@ class MainWindow:
                             outer_preamble=f"已发送指令: {hex_frame}\n\n",
                             between_prepend_and_response=f"收到响应: {hex_response}\n\n",
                         )
-                        self._maybe_refresh_machine_info_ms_table(rt, response)
+                        self._maybe_refresh_machine_info_from_rx(command, rt, response)
                         self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
                 elif not is_single_board:
                     self._parse_frame(response, "外设响应数据")

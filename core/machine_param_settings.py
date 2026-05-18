@@ -115,6 +115,29 @@ MACHINE_PARAM_DOLLAR_DESC: dict[int, str] = dict(_MACHINE_PARAM_ROWS)
 _RE_DOLLAR_SETTING = re.compile(r"^\s*\$([0-9]+)\s*=\s*(.*)\s*$")
 
 
+def iter_machine_param_spec_rows() -> list[tuple[int, str]]:
+    """协议表全部 ``$N`` 项：(参号, 说明文案)，供界面预填列表。"""
+    return list(_MACHINE_PARAM_ROWS)
+
+
+def parse_dollar_settings_from_lines(lines: Iterable[str]) -> dict[int, str]:
+    """从 ``$N=值`` 文本行解析参号→值。"""
+    out: dict[int, str] = {}
+    for raw in lines:
+        line = (raw or "").strip()
+        if not line:
+            continue
+        m = _RE_DOLLAR_SETTING.match(line)
+        if m:
+            out[int(m.group(1), 10)] = (m.group(2) or "").strip()
+    return out
+
+
+def parse_dollar_settings_from_rx(data: bytes) -> dict[int, str]:
+    """从原始串口缓冲（FE FE…FA）中提取并解析 ``$N=值``。"""
+    return parse_dollar_settings_from_lines(iter_fe_fe_payload_text_lines(data))
+
+
 def iter_fe_fe_payload_text_lines(data: bytes) -> list[str]:
     """
     从原始字节中扫描 FE FE…FA 帧，将各帧 UTF-8 载荷按行拆出（去空行），顺序与线上帧一致。
