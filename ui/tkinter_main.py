@@ -30,7 +30,12 @@ from core.cnc4_protocol import (
     format_hex_payload_as_section34,
     main_ctrl_0x05_section34_footnote,
 )
-from core.cnc4_alarm_status import explain_cnc4_alarm_status_payload
+from core.cnc4_alarm_status import (
+    detect_device_safety_halt,
+    detect_device_safety_halt_from_log_message,
+    detect_device_safety_halt_in_bytes,
+    explain_cnc4_alarm_status_payload,
+)
 from core.tool_data_format import format_tool_data_response
 from core.gui_diagnostic_log import attach_ui_watchdog
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
@@ -1150,6 +1155,9 @@ class MainWindow:
                 continue
             if not data:
                 continue
+            safety_reason = detect_device_safety_halt_in_bytes(data)
+            if safety_reason:
+                self._request_stability_halt_for_safety(safety_reason)
             max_chars = 4000
             hx = " ".join(f"{b:02X}" for b in data)
             if len(hx) > max_chars:
@@ -1276,6 +1284,9 @@ class MainWindow:
     def log(self, message, level="INFO"):
         """记录日志"""
         from datetime import datetime
+        safety_reason = detect_device_safety_halt_from_log_message(message)
+        if safety_reason:
+            self._request_stability_halt_for_safety(safety_reason)
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
         log_message = f"[{timestamp}] [{level}] {message}\n"
         
@@ -4088,7 +4099,7 @@ class MainWindow:
         ttk.Label(cmd_frame, text="测试命令:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Label(cmd_frame, text="（每行一个命令）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
         _stc, self.stability_test_cmd_text = text_frame_vertical_scrollbar(
-            cmd_frame, height=4, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
+            cmd_frame, height=12, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
         _stc.pack(side=tk.LEFT, padx=4, pady=2)
         self.apply_stability_firmware_preset()
@@ -4172,7 +4183,7 @@ class MainWindow:
         self.stability_test_results = []
 
     def apply_stability_firmware_preset(self):
-        """按当前「固件场景」将预设命令写入命令列表。"""
+        """按当前「固件场景」将预设命令追加到命令列表末尾（不清空已有内容）。"""
         combo = getattr(self, "stability_firmware_combo", None)
         txt = getattr(self, "stability_test_cmd_text", None)
         if combo is None or txt is None:
@@ -4182,8 +4193,12 @@ class MainWindow:
             idx = 0
         key = STABILITY_FIRMWARE_OPTIONS[idx][0]
         lines = get_stability_preset_commands(key)
-        txt.delete(1.0, tk.END)
-        txt.insert(tk.END, "\n".join(lines))
+        block = "\n".join(lines)
+        existing = txt.get(1.0, tk.END).rstrip()
+        if existing:
+            txt.insert(tk.END, "\n" + block)
+        else:
+            txt.insert(tk.END, block)
 
     def stability_test_unlock(self):
         """在稳定性测试页面发送解锁指令"""
@@ -4283,6 +4298,7 @@ class MainWindow:
             return
         
         # 开始测试
+        self._stability_safety_halt_armed = False
         self.stability_test_running = True
         self.stability_test_start_time = time.time()
         self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600 + test_minutes * 60
@@ -4298,6 +4314,28 @@ class MainWindow:
         self.current_cmd_index = 0
         self.test_cmds = test_cmds
         self.run_stability_test(test_interval)
+
+    def _request_stability_halt_for_safety(self, reason: str) -> None:
+        """日志/串口上报检测到锁定或急停时，停止稳定性测试后续发令。"""
+        if not getattr(self, "stability_test_running", False):
+            return
+        if getattr(self, "_stability_safety_halt_armed", False):
+            return
+        self._stability_safety_halt_armed = True
+        self._stability_safety_halt_reason = reason
+
+        def _do_stop() -> None:
+            if not getattr(self, "stability_test_running", False):
+                self._stability_safety_halt_armed = False
+                return
+            msg = getattr(self, "_stability_safety_halt_reason", reason)
+            self.log(f"稳定性测试: 检测到 {msg}，已停止发送指令", "WARNING")
+            self.stop_stability_test(safety_reason=msg)
+
+        if threading.current_thread() is threading.main_thread():
+            _do_stop()
+        else:
+            self.root.after(0, _do_stop)
     
     def run_stability_test(self, test_interval):
         """运行稳定性测试"""
@@ -4328,6 +4366,11 @@ class MainWindow:
                 raw = bytes.fromhex(ret) if ret else b""
                 response_hex = " ".join(f"{b:02X}" for b in raw) if raw else "无"
                 fail_reason = getattr(self, "_last_send_command_failure", None)
+                safety_hit = detect_device_safety_halt_in_bytes(raw) if raw else None
+                if not safety_hit and fail_reason:
+                    safety_hit = detect_device_safety_halt(fail_reason)
+                if safety_hit:
+                    self._request_stability_halt_for_safety(safety_hit)
                 success = bool(ret) and fail_reason is None
                 if not success and fail_reason is None and not ret:
                     fail_reason = "无响应或发送失败"
@@ -4363,6 +4406,8 @@ class MainWindow:
             def apply_result():
                 if not self.stability_test_running:
                     return
+                if getattr(self, "_stability_safety_halt_armed", False):
+                    return
                 self.stability_test_results.append(result)
                 self.update_stability_test_stats()
                 if result["success"]:
@@ -4395,7 +4440,7 @@ class MainWindow:
 
         threading.Thread(target=worker, daemon=True, name="StabilityTestStep").start()
     
-    def stop_stability_test(self):
+    def stop_stability_test(self, *, safety_reason: str | None = None):
         """停止稳定性测试"""
         if not self.stability_test_running:
             return
@@ -4407,6 +4452,9 @@ class MainWindow:
         
         # 停止测试
         self.stability_test_running = False
+        halt_reason = safety_reason or getattr(self, "_stability_safety_halt_reason", None)
+        self._stability_safety_halt_armed = False
+        self._stability_safety_halt_reason = None
         
         # 记录日志
         test_duration = time.time() - self.stability_test_start_time
@@ -4415,7 +4463,13 @@ class MainWindow:
         self.log(f"稳定性测试停止，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒")
         
         # 显示测试完成信息
-        completion_str = f"\n测试完成，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
+        if halt_reason:
+            completion_str = (
+                f"\n测试因安全条件停止: {halt_reason}\n"
+                f"持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
+            )
+        else:
+            completion_str = f"\n测试完成，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
         self.stability_test_text.insert(tk.END, completion_str)
         self.stability_test_text.see(tk.END)
         
