@@ -144,6 +144,7 @@ ehthumbs.db
 Thumbs.db
 
 # Project specific files
+log/
 execution_records.db
 profile.out
 test_*.py

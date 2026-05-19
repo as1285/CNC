@@ -404,6 +404,14 @@ class MainWindow:
         self._serial_realtime_stop.set()
         self._serial_realtime_thread = None
 
+        # 实时日志保存：项目根目录 log/，每满 50 行追加写入 txt
+        self._project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        self._log_realtime_save_dir = os.path.join(self._project_root, "log")
+        self._log_realtime_save_lock = threading.Lock()
+        self._log_realtime_save_pending: list[str] = []
+        self._log_realtime_save_path: str | None = None
+        self._log_realtime_save_batch = 50
+
         # 当前测试用例文件路径
         self.current_test_file = os.path.join(os.getcwd(), "主控固件的测试用例.xlsx")
         
@@ -1037,6 +1045,14 @@ class MainWindow:
         # 应用过滤按钮
         filter_button = ttk.Button(search_frame, text="应用过滤", command=self.apply_filter)
         filter_button.pack(side=tk.LEFT, padx=5, pady=5)
+
+        self.log_realtime_save_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            search_frame,
+            text="实时日志保存",
+            variable=self.log_realtime_save_var,
+            command=self._on_log_realtime_save_toggle,
+        ).pack(side=tk.LEFT, padx=8, pady=5)
         
         # 日志级别
         ttk.Label(search_frame, text="日志级别:").pack(side=tk.LEFT, padx=10, pady=5)
@@ -1318,6 +1334,7 @@ class MainWindow:
                 if batch_logs:
                     # 保存到原始日志内容，包含级别信息
                     self.original_log_content.extend(batch_logs)
+                    self._accumulate_log_realtime_save(batch_logs)
                     
                     # 限制日志长度
                     if len(self.original_log_content) > self.log_max_length:
@@ -1361,6 +1378,84 @@ class MainWindow:
                 # 避免日志处理线程崩溃
                 pass
     
+    def _on_log_realtime_save_toggle(self) -> None:
+        """开启/关闭实时日志保存（每 50 行写入项目 log/ 目录）。"""
+        if self.log_realtime_save_var.get():
+            try:
+                os.makedirs(self._log_realtime_save_dir, exist_ok=True)
+                fname = f"cnc4_realtime_{self.get_current_time()}.txt"
+                path = os.path.join(self._log_realtime_save_dir, fname)
+                with self._log_realtime_save_lock:
+                    self._log_realtime_save_pending.clear()
+                    self._log_realtime_save_path = path
+                from datetime import datetime
+
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"# CNC4.0 实时日志 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    )
+                self.log(f"实时日志保存已开启，文件: log/{fname}")
+            except OSError as e:
+                self.log_realtime_save_var.set(False)
+                self._log_realtime_save_path = None
+                messagebox.showerror("错误", f"无法创建日志目录或文件: {e}")
+        else:
+            saved = self._flush_log_realtime_save(force=True)
+            path = self._log_realtime_save_path
+            self._log_realtime_save_path = None
+            if path:
+                hint = f"log/{os.path.basename(path)}"
+                if saved:
+                    self.log(f"实时日志保存已关闭，剩余已写入: {hint}")
+                else:
+                    self.log(f"实时日志保存已关闭: {hint}")
+
+    def _write_log_realtime_save_chunk(self, lines: list[str]) -> None:
+        path = self._log_realtime_save_path
+        if not path or not lines:
+            return
+        with open(path, "a", encoding="utf-8") as f:
+            f.writelines(lines)
+
+    def _accumulate_log_realtime_save(self, batch_logs: list) -> None:
+        if not getattr(self, "log_realtime_save_var", None):
+            return
+        if not self.log_realtime_save_var.get() or not self._log_realtime_save_path:
+            return
+        try:
+            with self._log_realtime_save_lock:
+                for log_message, _level in batch_logs:
+                    self._log_realtime_save_pending.append(log_message)
+                while len(self._log_realtime_save_pending) >= self._log_realtime_save_batch:
+                    chunk = self._log_realtime_save_pending[: self._log_realtime_save_batch]
+                    del self._log_realtime_save_pending[: self._log_realtime_save_batch]
+                    self._write_log_realtime_save_chunk(chunk)
+        except OSError as e:
+            self.log_realtime_save_var.set(False)
+            self._log_realtime_save_path = None
+            with self._log_realtime_save_lock:
+                self._log_realtime_save_pending.clear()
+            self.root.after(
+                0,
+                lambda: messagebox.showerror("错误", f"实时日志写入失败，已关闭保存: {e}"),
+            )
+
+    def _flush_log_realtime_save(self, *, force: bool = False) -> bool:
+        """将未满 50 行的剩余日志写入文件；force 为 True 时关闭保存也会刷盘。"""
+        if not self._log_realtime_save_path:
+            return False
+        wrote = False
+        try:
+            with self._log_realtime_save_lock:
+                if self._log_realtime_save_pending:
+                    self._write_log_realtime_save_chunk(self._log_realtime_save_pending)
+                    self._log_realtime_save_pending.clear()
+                    wrote = True
+        except OSError:
+            if force:
+                raise
+        return wrote
+
     def clear_log(self):
         """清空日志"""
         # 添加安全检查，确保log_text组件仍然存在
@@ -5688,6 +5783,12 @@ class MainWindow:
 
     def on_close(self):
         """窗口关闭处理"""
+        if getattr(self, "log_realtime_save_var", None) and self.log_realtime_save_var.get():
+            try:
+                self._flush_log_realtime_save(force=True)
+            except OSError:
+                pass
+            self.log_realtime_save_var.set(False)
         self._stop_serial_realtime_log()
         if getattr(self, "log_realtime_monitor_var", None):
             self.log_realtime_monitor_var.set(False)
