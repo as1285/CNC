@@ -1187,6 +1187,7 @@ class MainWindow:
                 self.connect_button.config(text="连接")
                 self.status_var.set("未连接")
                 self.log(f"串口断开: {message}")
+                self._halt_stability_test_for_serial_disconnect()
             else:
                 messagebox.showerror("错误", message)
         else:
@@ -4315,6 +4316,11 @@ class MainWindow:
         self.test_cmds = test_cmds
         self.run_stability_test(test_interval)
 
+    def _halt_stability_test_for_serial_disconnect(self) -> None:
+        """串口未连接时停止稳定性测试（用户断开、关闭窗口或发送前检测到）。"""
+        if getattr(self, "stability_test_running", False) and not self.serial_comm.is_connected():
+            self._request_stability_halt_for_safety("串口已断开")
+
     def _request_stability_halt_for_safety(self, reason: str) -> None:
         """日志/串口上报检测到锁定或急停时，停止稳定性测试后续发令。"""
         if not getattr(self, "stability_test_running", False):
@@ -4341,6 +4347,9 @@ class MainWindow:
         """运行稳定性测试"""
         if not self.stability_test_running:
             return
+        if not self.serial_comm.is_connected():
+            self._halt_stability_test_for_serial_disconnect()
+            return
         
         # 检查测试是否超时
         if time.time() > self.stability_test_end_time:
@@ -4357,6 +4366,9 @@ class MainWindow:
         test_cmd = self.test_cmds[self.current_cmd_index]
 
         def worker():
+            if not self.serial_comm.is_connected():
+                self.root.after(0, self._halt_stability_test_for_serial_disconnect)
+                return
             start_time = time.time()
             try:
                 ret = self.send_command(test_cmd, log_level="INFO", quick_debug_ui=False)
@@ -4407,6 +4419,9 @@ class MainWindow:
                 if not self.stability_test_running:
                     return
                 if getattr(self, "_stability_safety_halt_armed", False):
+                    return
+                if not self.serial_comm.is_connected():
+                    self._halt_stability_test_for_serial_disconnect()
                     return
                 self.stability_test_results.append(result)
                 self.update_stability_test_stats()
@@ -5682,6 +5697,8 @@ class MainWindow:
                 self._serial_cmd_queue.put_nowait(None)
             except Exception:
                 pass
+        if getattr(self, "stability_test_running", False):
+            self.stop_stability_test(safety_reason="串口已断开")
         # 断开串口连接
         if hasattr(self, 'serial_comm'):
             self.serial_comm.disconnect()
