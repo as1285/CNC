@@ -248,7 +248,6 @@ _STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
 _STABILITY_MAIN_M_PRESETS: dict[str, list[str]] = {
     "main_queue": ["$X"],
     "peripheral_tool_door": ["M117", "M118"],
-    "peripheral_tool_servo": ["M123"],
     "peripheral_probe": ["M122", "M121"],
     "peripheral_spindle": ["M108.100", "M109", "M110", "M233", "M234"],
     "peripheral_spray": ["M7", "M8", "M9"],
@@ -268,7 +267,6 @@ _STABILITY_MAIN_M_PRESETS: dict[str, list[str]] = {
 STABILITY_FIRMWARE_OPTIONS: list[tuple[str, str]] = [
     ("main_queue", "主控 · 解锁/复位 ($X)"),
     ("peripheral_tool_door", "主控 · 刀库门 (M117/M118)"),
-    ("peripheral_tool_servo", "主控 · 刀库舵机零位 (M123)"),
     ("peripheral_probe", "主控 · 探针 (M122/M121)"),
     ("peripheral_spindle", "主控 · 主轴风扇/刀柄 (M108–M110/M233/M234)"),
     ("peripheral_spray", "主控 · 喷淋 (M7/M8/M9)"),
@@ -292,6 +290,28 @@ def _build_stability_preset_cache() -> dict[str, list[str]]:
     presets["spindle_end"] = [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())]
     presets["sub_controller"] = [_bytes_to_hex_cmd_line(build_sub_controller_example_frame())]
     return presets
+
+
+def build_stability_axis_move_commands(
+    step_x: float, step_y: float, step_z: float, feed: float
+) -> list[str]:
+    """稳定性测试：按步距生成 G91 增量直线移动（每轴正负各一条）。"""
+    f_str = str(int(feed)) if feed == int(feed) else f"{feed:g}"
+
+    def _axis_pair(axis: str, step: float) -> list[str]:
+        if step == 0:
+            return []
+        s = f"{step:g}"
+        return [
+            f"G21 G91 G1 {axis}{s} F{f_str}",
+            f"G21 G91 G1 {axis}{-step:g} F{f_str}",
+        ]
+
+    cmds: list[str] = []
+    cmds.extend(_axis_pair("X", step_x))
+    cmds.extend(_axis_pair("Y", step_y))
+    cmds.extend(_axis_pair("Z", step_z))
+    return cmds
 
 
 def get_stability_preset_commands(preset_key: str) -> list[str]:
@@ -1666,29 +1686,26 @@ class MainWindow:
             self.main_control_result_text.delete(1.0, tk.END)
 
             # 获取当前消息序列号
+            ch = self._main_control_sequence_channel_label()
+            seq_var = self._get_main_control_sequence_var()
             current_seq = self.get_current_sequence()
             if current_seq is None:
-                # 如果无法获取当前序列号，尝试从输入框获取
                 try:
-                    current_seq = int(self.main_control_sequence_var.get(), 16)
-                    # 确保序列号在0-255的范围内
-                    current_seq = current_seq % 256
-                    self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                    current_seq = int(seq_var.get(), 16) % 256
                 except ValueError:
                     try:
-                        # 如果十六进制解析失败，尝试解析为十进制
-                        current_seq = int(self.main_control_sequence_var.get())
-                        # 确保序列号在0-255的范围内
-                        current_seq = current_seq % 256
-                        self.main_control_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n\n")
+                        current_seq = int(seq_var.get()) % 256
                     except ValueError:
-                        # 如果都失败，使用默认值0
                         current_seq = 0
-                        self.main_control_sequence_var.set(f"{current_seq}")
-                        self.main_control_result_text.insert(tk.END, f"使用默认序列号: {current_seq}\n\n")
+                        seq_var.set(f"{current_seq:X}")
+                self.main_control_result_text.insert(
+                    tk.END, f"从{ch}序号输入框获取: 0x{current_seq:02X}\n\n"
+                )
             else:
-                # 使用获取到的序列号
-                self.main_control_result_text.insert(tk.END, f"当前消息序列号: {current_seq}\n\n")
+                self.main_control_result_text.insert(
+                    tk.END,
+                    f"当前{ch}消息序列号: 0x{current_seq:02X} ({current_seq})\n\n",
+                )
             
             # 获取测试配置
             message_type = self.main_control_message_type_var.get()
@@ -1772,9 +1789,11 @@ class MainWindow:
             else:
                 self.main_control_result_text.insert(tk.END, f"\n未收到响应\n")
             
-            # 更新序列号输入框为最后使用的序列号
-            self.main_control_sequence_var.set(f"{sequence}")
-            self.main_control_result_text.insert(tk.END, f"\n下次使用的序列号: 0x{sequence:02X}\n")
+            self._set_main_control_sequence_value(sequence)
+            self.main_control_result_text.insert(
+                tk.END,
+                f"\n下次使用的{ch}序号: 0x{sequence:02X}\n",
+            )
             
         except Exception as e:
             self.log(f"批量发送失败: {str(e)}")
@@ -1787,7 +1806,7 @@ class MainWindow:
             message_type = self.main_control_message_type_var.get()
             # 从多行文本框获取第一行作为载荷
             payload = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')[0].strip()
-            sequence = int(self.main_control_sequence_var.get(), 16)
+            sequence = self._get_main_control_sequence_value()
             
             # 确定消息ID
             if message_type == "队列消息":
@@ -1853,7 +1872,8 @@ class MainWindow:
             payloads = self.main_control_payload_text.get(1.0, tk.END).strip().split('\n')
             # 过滤空行
             payloads = [p.strip() for p in payloads if p.strip()]
-            sequence = int(self.main_control_sequence_var.get(), 16)
+            sequence = self._get_main_control_sequence_value()
+            ch = self._main_control_sequence_channel_label()
             
             # 确定消息ID
             if message_type == "队列消息":
@@ -1916,9 +1936,11 @@ class MainWindow:
                 self.main_control_result_text.insert(tk.END, f"  CRC: 0x{crc:04X}\n")
                 self.main_control_result_text.insert(tk.END, f"  帧尾: FA\n\n")
             
-            # 显示生成成功信息
-            self.main_control_result_text.insert(tk.END, f"\n协议指令生成成功，未发送\n")
-            
+            next_seq = (sequence + len(frames)) % 256
+            self.main_control_result_text.insert(
+                tk.END,
+                f"\n协议指令生成成功（{ch}序号起 0x{sequence:02X}，下一序号 0x{next_seq:02X}），未发送\n",
+            )
 
             
         except Exception as e:
@@ -2100,12 +2122,14 @@ class MainWindow:
                 processed_frames.append(frame_data)
                 last_next_seq = (frame_data[3] + 1) % 256
 
-            # 非原样发送且成功发出至少一帧时，将界面队列序号更新为「最后一帧序号+1」
             if not raw_send and processed_frames and last_next_seq is not None:
-                self.main_control_sequence_var.set(f"{last_next_seq:X}")
+                last_mid = processed_frames[-1][2]
+                ch = self._update_main_control_sequence_after_send(
+                    last_next_seq, message_id=last_mid
+                )
                 self.main_control_result_text.insert(
                     tk.END,
-                    f"\n界面队列序号已更新为下一序号: 0x{last_next_seq:02X}\n",
+                    f"\n界面{ch}序号已更新为下一序号: 0x{last_next_seq:02X}\n",
                 )
             
             # 如果没有有效的帧，返回
@@ -2121,23 +2145,47 @@ class MainWindow:
             self.log(f"发送输入指令失败: {str(e)}")
             messagebox.showerror("错误", f"发送输入指令失败: {str(e)}")
 
+    def _is_main_control_realtime_message(self) -> bool:
+        return (self.main_control_message_type_var.get() or "").strip() == "实时消息"
+
+    def _main_control_sequence_channel_label(self) -> str:
+        return "实时" if self._is_main_control_realtime_message() else "队列"
+
+    def _get_main_control_sequence_var(self) -> tk.StringVar:
+        if self._is_main_control_realtime_message():
+            return self.real_time_sequence_var
+        return self.main_control_sequence_var
+
+    def _get_main_control_sequence_value(self) -> int:
+        if self._is_main_control_realtime_message():
+            return self._get_realtime_sequence_value()
+        return self._get_queue_sequence_value()
+
+    def _set_main_control_sequence_value(self, seq: int) -> None:
+        if self._is_main_control_realtime_message():
+            self._set_realtime_sequence_value(seq)
+        else:
+            self._set_queue_sequence_value(seq)
+
+    def _update_main_control_sequence_after_send(
+        self, next_seq: int, *, message_id: int | None = None
+    ) -> str:
+        """按消息 ID 或当前单选类型，将「下一序号」写回对应输入框与 serial_comm。"""
+        use_realtime = (
+            (int(message_id) & 0xFF) in (0x04, 0x05)
+            if message_id is not None
+            else self._is_main_control_realtime_message()
+        )
+        if use_realtime:
+            self._set_realtime_sequence_value(next_seq)
+            return "实时"
+        self._set_queue_sequence_value(next_seq)
+        return "队列"
+
     def get_current_sequence(self):
-        """获取当前的消息序列号"""
+        """获取当前消息类型对应的序列号（队列 / 实时）。"""
         try:
-            # 从输入框获取序列号
-            try:
-                current_seq = int(self.main_control_sequence_var.get(), 16)
-                # 确保序列号在0-255的范围内
-                return current_seq % 256
-            except ValueError:
-                try:
-                    # 如果十六进制解析失败，尝试解析为十进制
-                    current_seq = int(self.main_control_sequence_var.get())
-                    # 确保序列号在0-255的范围内
-                    return current_seq % 256
-                except ValueError:
-                    # 如果都失败，使用默认值0
-                    return 0
+            return self._get_main_control_sequence_value()
         except Exception as e:
             self.log(f"获取序列号失败: {str(e)}")
             return None
@@ -4207,6 +4255,49 @@ class MainWindow:
         self.stability_test_interval_var = tk.StringVar(value="1")
         ttk.Entry(interval_frame, textvariable=self.stability_test_interval_var, width=10, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Label(interval_frame, text="秒", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+
+        axis_frame = ttk.LabelFrame(config_frame, text="XYZ 轴移动", style="Stability.TLabelframe")
+        axis_frame.pack(padx=8, pady=3, fill=tk.X)
+        self.stability_axis_move_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            axis_frame,
+            text="启用（每条测试命令后插入一步轴移动，与下方步距/F 一致）",
+            variable=self.stability_axis_move_var,
+        ).pack(side=tk.TOP, anchor=tk.W, padx=4, pady=(2, 4))
+        axis_params = ttk.Frame(axis_frame)
+        axis_params.pack(fill=tk.X, padx=4, pady=2)
+        ttk.Label(axis_params, text="X步距(mm):", style="Stability.TLabel").grid(row=0, column=0, padx=4, pady=2, sticky=tk.W)
+        self.stability_axis_step_x_var = tk.StringVar(value="5")
+        ttk.Entry(axis_params, textvariable=self.stability_axis_step_x_var, width=8, style="Stability.TEntry").grid(
+            row=0, column=1, padx=4, pady=2
+        )
+        ttk.Label(axis_params, text="Y步距(mm):", style="Stability.TLabel").grid(row=0, column=2, padx=4, pady=2, sticky=tk.W)
+        self.stability_axis_step_y_var = tk.StringVar(value="5")
+        ttk.Entry(axis_params, textvariable=self.stability_axis_step_y_var, width=8, style="Stability.TEntry").grid(
+            row=0, column=3, padx=4, pady=2
+        )
+        ttk.Label(axis_params, text="Z步距(mm):", style="Stability.TLabel").grid(row=0, column=4, padx=4, pady=2, sticky=tk.W)
+        self.stability_axis_step_z_var = tk.StringVar(value="5")
+        ttk.Entry(axis_params, textvariable=self.stability_axis_step_z_var, width=8, style="Stability.TEntry").grid(
+            row=0, column=5, padx=4, pady=2
+        )
+        ttk.Label(axis_params, text="F(mm/min):", style="Stability.TLabel").grid(row=0, column=6, padx=4, pady=2, sticky=tk.W)
+        self.stability_axis_feed_var = tk.StringVar(value="2000")
+        ttk.Entry(axis_params, textvariable=self.stability_axis_feed_var, width=8, style="Stability.TEntry").grid(
+            row=0, column=7, padx=4, pady=2
+        )
+        ttk.Button(
+            axis_frame,
+            text="追加 XYZ 往返到命令列表",
+            command=self.append_stability_axis_moves_to_cmd_list,
+            style="Stability.Accent.TButton",
+        ).pack(side=tk.LEFT, padx=4, pady=(0, 4))
+        ttk.Label(
+            axis_frame,
+            text="G21 G91 G1 增量；步距为 0 的轴不生成；顺序 X± → Y± → Z±",
+            style="Stability.TLabel",
+            font=FONT_UI_SMALL,
+        ).pack(side=tk.LEFT, padx=4, pady=(0, 4))
         
         # 测试结果：固定行数高度，不占满剩余纵向空间，便于统计区与底部按钮上移
         result_frame = ttk.LabelFrame(stability_tab, text="测试结果", style="Stability.TLabelframe")
@@ -4277,6 +4368,51 @@ class MainWindow:
         self.stability_test_timer = None
         self.stability_test_start_time = None
         self.stability_test_results = []
+
+    def _parse_stability_axis_move_params(self) -> tuple[float, float, float, float]:
+        return (
+            float(self.stability_axis_step_x_var.get()),
+            float(self.stability_axis_step_y_var.get()),
+            float(self.stability_axis_step_z_var.get()),
+            float(self.stability_axis_feed_var.get()),
+        )
+
+    def _build_stability_axis_move_commands(self) -> list[str]:
+        sx, sy, sz, feed = self._parse_stability_axis_move_params()
+        return build_stability_axis_move_commands(sx, sy, sz, feed)
+
+    def append_stability_axis_moves_to_cmd_list(self) -> None:
+        """将 XYZ 往返 G 代码追加到测试命令列表末尾。"""
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is None:
+            return
+        try:
+            lines = self._build_stability_axis_move_commands()
+        except ValueError:
+            messagebox.showerror("错误", "XYZ 步距或进给 F 请输入有效数字")
+            return
+        if not lines:
+            messagebox.showinfo("提示", "X/Y/Z 步距均为 0，未生成移动指令")
+            return
+        block = "\n".join(lines)
+        existing = txt.get(1.0, tk.END).rstrip()
+        if existing:
+            txt.insert(tk.END, "\n" + block)
+        else:
+            txt.insert(tk.END, block)
+
+    def _expand_stability_test_cmds_with_axis(self, test_cmds: list[str]) -> list[str]:
+        """启用 XYZ 时，在每条测试命令后轮流插入一步轴移动。"""
+        axis_cmds = self._build_stability_axis_move_commands()
+        if not axis_cmds:
+            return list(test_cmds)
+        merged: list[str] = []
+        ai = 0
+        for cmd in test_cmds:
+            merged.append(cmd)
+            merged.append(axis_cmds[ai % len(axis_cmds)])
+            ai += 1
+        return merged
 
     def apply_stability_firmware_preset(self):
         """按当前「固件场景」将预设命令追加到命令列表末尾（不清空已有内容）。"""
@@ -4376,6 +4512,11 @@ class MainWindow:
         )
         self.stability_test_text.insert(tk.END, f"固件场景: {fw_label}\n")
 
+        axis_enabled = bool(
+            getattr(self, "stability_axis_move_var", None)
+            and self.stability_axis_move_var.get()
+        )
+
         # 获取测试配置
         try:
             test_hours = int(self.stability_test_hours_var.get())
@@ -4385,6 +4526,11 @@ class MainWindow:
             # 过滤空命令
             test_cmds = [cmd.strip() for cmd in test_cmds if cmd.strip()]
             test_interval = float(self.stability_test_interval_var.get())
+            if axis_enabled:
+                if not self._build_stability_axis_move_commands():
+                    messagebox.showerror("错误", "已启用 XYZ 移动，但 X/Y/Z 步距均为 0")
+                    return
+                test_cmds = self._expand_stability_test_cmds_with_axis(test_cmds)
         except ValueError:
             messagebox.showerror("错误", "测试配置参数无效")
             return
@@ -4400,6 +4546,12 @@ class MainWindow:
         self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600 + test_minutes * 60
         self.stability_test_max_count = test_max_count
         
+        if axis_enabled:
+            self.stability_test_text.insert(
+                tk.END,
+                f"已启用 XYZ 轴移动（每条测试命令后插入一步 G91 移动，共 {len(test_cmds)} 条待发）\n",
+            )
+
         # 记录日志
         self.log(
             f"开始稳定性测试 [{fw_label}]，持续 {test_hours} 小时 {test_minutes} 分钟，"
