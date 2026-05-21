@@ -1,6 +1,6 @@
 # CNC4.0 串口 GUI 测试工具
 
-基于 **Python 3**、**Tkinter** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志、Excel 用例、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、快速调试、按固件场景拆分的长时间稳定性统计等。
+基于 **Python 3**、**Tkinter** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、快速调试、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
 
 ---
 
@@ -14,10 +14,14 @@ flowchart TB
         MW[MainWindow / tkinter_main]
         Q[SerialCommandWorker]
         PT[PeripheralTestModule]
+        MI[MachineInfoModule]
+        MP[MachineParamsModule]
         SB[SingleBoardTestModule]
         OTA_UI[OTAUpgradeModule]
         MW --> Q
         MW --> PT
+        MW --> MI
+        MW --> MP
         MW --> SB
         MW --> OTA_UI
     end
@@ -46,13 +50,16 @@ flowchart TB
 | 层级 | 职责 |
 |------|------|
 | **main.py** | 创建根窗口，启动 `MainWindow`。 |
-| **ui/tkinter_main.py** | 主窗口、多数标签页（串口/日志/主控/导入用例/控制台/快速调试/效率/稳定性）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
-| **ui/modules/** | 外设测试、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
+| **ui/tkinter_main.py** | 主窗口、多数标签页（串口/日志/主控/导入用例/控制台/快速调试/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
+| **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
 | **ui/ui_style.py** | 布局与控件样式（主题、字体、间距等）。 |
 | **core/serial_communication.py** | 串口连接、队列/实时双序号、读响应缓冲、发送后静默判帧与超时。 |
 | **core/ota_upgrade.py** | OTA 流程与 Ymodem 传输。 |
 | **core/database.py** | `ota_test.db`：OTA 测试记录与界面保存的串口/固件路径等。 |
 | **core/single_board_protocol.py** | 单板直连外设协议（帧布局与 **MODBUS CRC**，与主控侧 CRC 算法不同）。 |
+| **core/cnc4_protocol.py** | 主控状态行 `<...>` 字段分解、MS 位解码等。 |
+| **core/cnc4_alarm_status.py** | `Alarm:N`、Hold、锁定/急停等文本释义；稳定性测试安全停机检测。 |
+| **core/machine_param_settings.py** | `$$` / `$N=` 机器参数协议表与解析。 |
 | **core/auto_update.py** | 可选：从 GitLab Releases 检查/下载更新（依赖 `config` 中版本与项目 ID 等常量）。 |
 | **config/** | `ConfigManager` 读写 `config.json`，与 `config.py` 默认值对齐。 |
 | **utils/** | CRC、GRBL 错误码、gcode 校验/生成/去换刀等辅助逻辑（见下表）。 |
@@ -66,16 +73,18 @@ flowchart TB
 | 顺序 | 标签页 | 说明 |
 |------|--------|------|
 | 1 | **串口配置** | 端口、波特率、数据位、停止位、校验、流控、超时；连接/断开；启动时可自动连接首个可用端口。 |
-| 2 | **日志** | 收发与调试日志；搜索、过滤、级别、导出；可开启实时监控，将设备主动上报的原始 HEX 写入日志。 |
-| 3 | **主控测试** | 生成/解析主控协议帧、发送、CRC、批量与专项测试、序号校验与常用机台指令。 |
+| 2 | **日志** | 收发与调试日志；搜索、过滤、级别、导出；**实时监控**（默认开启，连接后自动轮询上报）；**实时日志保存**（勾选后每 50 行追加写入项目根目录 `log/cnc4_realtime_时间戳.txt`）。 |
+| 3 | **主控测试** | 生成/解析主控协议帧、发送、CRC、批量与专项测试；**队列/实时消息序号分离**（选「实时消息」时使用实时序号）；机器参数 `$$` 查询等。 |
 | 4 | **导入用例测试** | 从 Excel 加载用例（默认当前目录下 `主控固件的测试用例.xlsx`）、搜索、执行并解析响应。 |
-| 5 | **外设测试** | 多子标签外设场景（见下表）。 |
-| 6 | **单板测试** | 外设固件直连协议（字段顺序与 CRC 规则与主控不同，见 `core/single_board_protocol.py`）。 |
-| 7 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；配置与记录见 **`ota_test.db`**。 |
-| 8 | **控制台** | 子标签 **控制台**（回零、主轴、`G91 G1` 增量轴移动等快捷指令，按钮发送走后台队列）与 **Gcode**（文件导入、编辑、校验、执行与进度）。 |
-| 9 | **快速调试** | 常用控制按钮矩阵、一键自检、指示灯与日志区；探针自检按先下移再上移执行，单步收发在后台执行。 |
-| 10 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
-| 11 | **稳定性测试** | 定时或定次数循环发令、成功率与响应时间、图表与导出；支持主控队列、刀库、主轴末端板、副控制器板等固件场景预设；每轮收发在后台执行，结果回主线程更新。 |
+| 5 | **外设测试** | 多子标签外设场景（见下表）；含对刀测试、`$T` 回显填表、RFID 自动写入解析到测试结果等。 |
+| 6 | **机器信息** | 独立页发送 `0x3F` 获取机器信息；Grbl 风格状态行分解、**MS 状态位**表格。 |
+| 7 | **机器参数** | 独立页 `$$` 查询与协议表（`$0`～`245`）；与机器信息页职责分离。 |
+| 8 | **单板测试** | 外设固件直连协议（字段顺序与 CRC 规则与主控不同，见 `core/single_board_protocol.py`）。 |
+| 9 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；配置与记录见 **`ota_test.db`**。 |
+| 10 | **控制台** | 子标签 **控制台**（回零、主轴、`G91 G1` 增量轴移动等快捷指令，按钮发送走后台队列）与 **Gcode**（文件导入、编辑、校验、执行与进度）。 |
+| 11 | **快速调试** | 常用控制按钮矩阵、一键自检、指示灯与日志区；探针自检按先下移再上移执行，单步收发在后台执行。 |
+| 12 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
+| 13 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发。 |
 
 ### 外设测试子标签
 
@@ -130,14 +139,34 @@ flowchart TB
 
 单板协议不使用上表帧结构时，请以 `single_board_protocol.py` 内说明为准。
 
+### 序号（队列 / 实时）
+
+- **队列消息（0x01）**：使用界面「队列消息序号」，发送成功后递增并写回 `serial_comm.queue_sequence`。
+- **实时消息（0x04）**：使用「实时消息序号」，与队列序号**独立**；主控测试生成/批量发送、外设 `send_command` 组帧均按当前所选消息类型取对应序号。
+- 协议解析若收到序号错误（载荷 `0x03`），会按响应帧同步对应序号输入框。
+
 ### 单板与稳定性测试
 
-单板直连外设使用 `core/single_board_protocol.py` 中定义的帧布局与 **MODBUS CRC16**，不要与主控 CRC 混用。稳定性测试页的固件场景预设会直接调用这些组帧函数生成完整 HEX：
+单板直连外设使用 `core/single_board_protocol.py` 中定义的帧布局与 **MODBUS CRC16**，不要与主控 CRC 混用。
 
-- 主控队列：文本载荷示例，如 `$X`。
-- 刀库：`default_poll_send_frame()`。
-- 主轴末端板：`build_spindle_end_example_feedback()`。
-- 副控制器板：`build_sub_controller_example_frame()`。
+**稳定性测试 · 固件场景预设**（`加载预设命令` 为**末尾追加**，不清空已有行）：
+
+| 场景键 | 说明 |
+|--------|------|
+| `main_queue` | 主控 · 解锁/复位 `$X` |
+| `peripheral_tool_door` | 刀库门 M117/M118 |
+| `peripheral_probe` | 探针 M122/M121 |
+| `peripheral_spindle` | 主轴风扇/刀柄等 |
+| `peripheral_spray` / `peripheral_chip_blow` / `peripheral_aux` | 喷淋、吹渣、照明/真空等 |
+| `peripheral_sub_screw` / `peripheral_sub_dir` | 排渣螺杆启停/方向 |
+| `tool_magazine` | 单板刀库轮询 HEX |
+| `spindle_end` / `sub_controller` | 主轴末端板 / 副控板 HEX |
+
+**稳定性测试 · 其它行为**：
+
+- **XYZ 轴移动**：可配置 X/Y/Z 步距与 F，勾选后每条测试命令后轮流插入 `G21 G91 G1` 增量行；也可一键「追加 XYZ 往返到命令列表」。
+- **安全停机**：日志/应答中出现设备锁定（`Please unlock`）、Hold/Alarm、硬急停等时停止后续发令；串口断开同样停止。
+- 单轮收发在后台线程执行，统计与结果区在主线程更新。
 
 ---
 
@@ -221,6 +250,10 @@ cnc4_test_tool/
 │   ├── ota_upgrade.py           # OTA / Ymodem
 │   ├── database.py              # SQLite：ota_test.db 访问
 │   ├── single_board_protocol.py # 单板协议解析与校验（MODBUS CRC）
+│   ├── cnc4_protocol.py         # 主控状态行 / MS 位
+│   ├── cnc4_alarm_status.py     # 报警码与安全停机检测
+│   ├── machine_param_settings.py# 机器参数 $$ 表与解析
+│   ├── gui_diagnostic_log.py    # 未捕获异常日志
 │   └── auto_update.py           # 可选：GitLab Release 检查/更新
 │
 ├── ui/                          # 界面层
@@ -228,7 +261,9 @@ cnc4_test_tool/
 │   ├── tkinter_main.py          # 主窗口与大部分标签页逻辑
 │   ├── ui_style.py              # 样式与布局辅助
 │   └── modules/                 # 大块功能拆出的子模块
-│       ├── peripheral_test.py   # 外设测试各子页
+│       ├── peripheral_test.py   # 外设测试各子页（含对刀测试）
+│       ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
+│       ├── machine_params.py    # 机器参数（$$）
 │       ├── ota_upgrade.py       # OTA 界面
 │       └── single_board_test.py # 单板测试（如刀库轮询等）
 │
@@ -257,6 +292,7 @@ cnc4_test_tool/
 | **`主控固件的测试用例.xlsx`** | 导入用例默认路径（可改用「导入本地文件」）。 |
 | **`ota_test.db`** | OTA 测试记录及 OTA 页保存的串口、波特率、固件路径等（工作目录下自动生成）。 |
 | **`config/ota_ui_prefs.json`** | OTA 界面偏好（若存在；默认 **`.gitignore`**）。 |
+| **`log/`** | 开启「实时日志保存」后生成的 `cnc4_realtime_*.txt`（默认 **`.gitignore`**）。 |
 
 ---
 
@@ -264,7 +300,7 @@ cnc4_test_tool/
 
 | 区域 | 说明 |
 |------|------|
-| `ui/tkinter_main.py` | ~5500 行，主界面、串口发送队列与业务编排 |
+| `ui/tkinter_main.py` | ~6000 行，主界面、串口发送队列与业务编排 |
 | `ui/modules/*.py` | 外设 / OTA / 单板界面 |
 | `core/*.py` | 串口、OTA、数据库、单板协议、自动更新 |
 | `config/`、`utils/` | 配置与工具函数 |
@@ -292,6 +328,7 @@ cnc4_test_tool/
 7. UI 按钮类串口发送优先走 `_send_command_async` / `SerialCommandWorker`；只有 GCODE 执行线程、稳定性测试工作线程等明确在后台运行的流程才直接调用同步 `send_command`。  
 8. 后台线程不得直接更新 Tk 控件，需用 `root.after(...)` 或现有安全辅助方法回主线程。  
 9. 新增界面功能时优先放在 **`ui/modules/`**，避免 `tkinter_main.py` 无限膨胀。
+10. 稳定性测试与日志实时监控共用串口锁；长测时建议关注设备锁定/急停提示，必要时在主控或稳定性页 **解锁** 后再继续。
 
 ---
 

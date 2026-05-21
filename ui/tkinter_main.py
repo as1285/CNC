@@ -314,6 +314,42 @@ def build_stability_axis_move_commands(
     return cmds
 
 
+def build_stability_report_preset_catalog() -> tuple[list[dict], list[str]]:
+    """Word 报告：全部固件场景预设 + 主控 M/G 指令去重列表。"""
+    catalog = [
+        {"label": label, "commands": list(get_stability_preset_commands(key))}
+        for key, label in STABILITY_FIRMWARE_OPTIONS
+    ]
+    return catalog, list(_collect_stability_main_m_commands())
+
+
+def _collect_stability_main_m_commands() -> list[str]:
+    """稳定性/报告：合并全部主控预设场景中的 M/G 文本指令（去重、保持预设顺序）。"""
+    seen: set[str] = set()
+    all_main: list[str] = []
+    for cmds in _STABILITY_MAIN_M_PRESETS.values():
+        for c in cmds:
+            if c not in seen:
+                seen.add(c)
+                all_main.append(c)
+    return all_main
+
+
+def build_stability_all_main_planned_commands(
+    *,
+    include_axis: bool = False,
+    step_x: float = 0,
+    step_y: float = 0,
+    step_z: float = 0,
+    feed: float = 2000,
+) -> list[str]:
+    """本次轮询命令列表：全部主控 M/G，可选追加 G91 轴往返。"""
+    planned = _collect_stability_main_m_commands()
+    if include_axis and (step_x or step_y or step_z):
+        planned = planned + build_stability_axis_move_commands(step_x, step_y, step_z, feed)
+    return planned
+
+
 def get_stability_preset_commands(preset_key: str) -> list[str]:
     """返回指定场景下一组预设命令行（副本）。"""
     global _STABILITY_PRESET_CACHE
@@ -4238,12 +4274,20 @@ class MainWindow:
         ).pack(side=tk.LEFT, padx=(8, 4), pady=2)
 
         # 测试命令设置
+        cmd_head = ttk.Frame(config_frame)
+        cmd_head.pack(padx=8, pady=(3, 0), fill=tk.X)
+        ttk.Label(cmd_head, text="测试命令:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(cmd_head, text="（每行一个命令）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(
+            cmd_head,
+            text="随机打乱指令",
+            command=self.shuffle_stability_test_commands,
+            style="Stability.Accent.TButton",
+        ).pack(side=tk.LEFT, padx=8, pady=2)
         cmd_frame = ttk.Frame(config_frame)
-        cmd_frame.pack(padx=8, pady=3, fill=tk.X)
-        ttk.Label(cmd_frame, text="测试命令:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
-        ttk.Label(cmd_frame, text="（每行一个命令）", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        cmd_frame.pack(padx=8, pady=(0, 3), fill=tk.X)
         _stc, self.stability_test_cmd_text = text_frame_vertical_scrollbar(
-            cmd_frame, height=12, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
+            cmd_frame, height=6, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
         _stc.pack(side=tk.LEFT, padx=4, pady=2)
         self.apply_stability_firmware_preset()
@@ -4356,7 +4400,13 @@ class MainWindow:
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Button(button_frame, text="获取机器信息", command=self.get_machine_info, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
-        ttk.Button(button_frame, text="导出结果", command=self.export_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(button_frame, text="导出 CSV", command=self.export_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(
+            button_frame,
+            text="导出 Word 报告",
+            command=self.export_stability_test_word,
+            style="Stability.Accent.TButton",
+        ).pack(side=tk.LEFT, padx=4, pady=2)
 
         config_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(4, 2))
         result_frame.pack(side=tk.TOP, fill=tk.X, expand=False, padx=8, pady=(2, 2))
@@ -4368,6 +4418,50 @@ class MainWindow:
         self.stability_test_timer = None
         self.stability_test_start_time = None
         self.stability_test_results = []
+        self._stability_last_halt_reason: str | None = None
+
+    def _collect_stability_report_config(self) -> dict:
+        """收集当前稳定性测试配置，供 Word 报告使用。"""
+        from datetime import datetime
+
+        fw_idx = self.stability_firmware_combo.current()
+        fw_label = (
+            STABILITY_FIRMWARE_OPTIONS[fw_idx][1]
+            if 0 <= fw_idx < len(STABILITY_FIRMWARE_OPTIONS)
+            else ""
+        )
+        duration_text = "—"
+        if getattr(self, "stability_test_start_time", None):
+            elapsed = time.time() - self.stability_test_start_time
+            if not getattr(self, "stability_test_running", False):
+                h, rem = divmod(max(0, elapsed), 3600)
+                m, s = divmod(rem, 60)
+                duration_text = f"{int(h)} 小时 {int(m)} 分钟 {int(s)} 秒"
+        port = getattr(self, "port_var", None)
+        baud = getattr(self, "baudrate_var", None)
+        preset_catalog, all_main_m = build_stability_report_preset_catalog()
+        return {
+            "firmware_label": fw_label,
+            "test_hours": self.stability_test_hours_var.get(),
+            "test_minutes": self.stability_test_minutes_var.get(),
+            "max_count": self.stability_test_max_count_var.get(),
+            "interval_sec": self.stability_test_interval_var.get(),
+            "commands_text": self.stability_test_cmd_text.get(1.0, tk.END).strip(),
+            "axis_enabled": bool(
+                getattr(self, "stability_axis_move_var", None)
+                and self.stability_axis_move_var.get()
+            ),
+            "axis_step_x": getattr(self, "stability_axis_step_x_var", tk.StringVar()).get(),
+            "axis_step_y": getattr(self, "stability_axis_step_y_var", tk.StringVar()).get(),
+            "axis_step_z": getattr(self, "stability_axis_step_z_var", tk.StringVar()).get(),
+            "axis_feed": getattr(self, "stability_axis_feed_var", tk.StringVar()).get(),
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "duration_text": getattr(self, "_stability_last_duration_text", None) or duration_text,
+            "port": port.get() if port else "",
+            "baudrate": baud.get() if baud else "",
+            "preset_catalog": preset_catalog,
+            "all_main_m_commands": all_main_m,
+        }
 
     def _parse_stability_axis_move_params(self) -> tuple[float, float, float, float]:
         return (
@@ -4380,6 +4474,21 @@ class MainWindow:
     def _build_stability_axis_move_commands(self) -> list[str]:
         sx, sy, sz, feed = self._parse_stability_axis_move_params()
         return build_stability_axis_move_commands(sx, sy, sz, feed)
+
+    def shuffle_stability_test_commands(self) -> None:
+        """将测试命令列表随机打乱（每行一条，保留非空行）。"""
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is None:
+            return
+        lines = [ln.strip() for ln in txt.get(1.0, tk.END).splitlines() if ln.strip()]
+        if len(lines) < 2:
+            messagebox.showinfo("提示", "至少需要 2 条命令才能打乱顺序")
+            return
+        import random
+
+        random.shuffle(lines)
+        txt.delete(1.0, tk.END)
+        txt.insert(tk.END, "\n".join(lines))
 
     def append_stability_axis_moves_to_cmd_list(self) -> None:
         """将 XYZ 往返 G 代码追加到测试命令列表末尾。"""
@@ -4715,6 +4824,7 @@ class MainWindow:
         # 停止测试
         self.stability_test_running = False
         halt_reason = safety_reason or getattr(self, "_stability_safety_halt_reason", None)
+        self._stability_last_halt_reason = halt_reason
         self._stability_safety_halt_armed = False
         self._stability_safety_halt_reason = None
         
@@ -4722,6 +4832,9 @@ class MainWindow:
         test_duration = time.time() - self.stability_test_start_time
         hours, remainder = divmod(test_duration, 3600)
         minutes, seconds = divmod(remainder, 60)
+        self._stability_last_duration_text = (
+            f"{int(hours)} 小时 {int(minutes)} 分钟 {int(seconds)} 秒"
+        )
         self.log(f"稳定性测试停止，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒")
         
         # 显示测试完成信息
@@ -4938,6 +5051,53 @@ class MainWindow:
         except Exception as e:
             messagebox.showerror("错误", f"导出失败: {str(e)}")
             self.log(f"导出稳定性测试结果失败: {str(e)}")
+
+    def export_stability_test_word(self) -> None:
+        """导出主控稳定性测试 Word 报告到项目根目录。"""
+        from utils.stability_report_docx import write_stability_report_docx
+
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        ts = self.get_current_time()
+        default_name = f"主控稳定性测试报告_{ts}.docx"
+        default_path = os.path.join(project_root, default_name)
+
+        file_path = filedialog.asksaveasfilename(
+            defaultextension=".docx",
+            filetypes=[("Word 文档", "*.docx"), ("所有文件", "*.*")],
+            title="导出 Word 测试报告",
+            initialdir=project_root,
+            initialfile=default_name,
+        )
+        if not file_path:
+            return
+
+        try:
+            path = write_stability_report_docx(
+                file_path,
+                results=list(self.stability_test_results),
+                config=self._collect_stability_report_config(),
+                halt_reason=getattr(self, "_stability_last_halt_reason", None),
+            )
+            messagebox.showinfo("成功", f"Word 报告已保存:\n{path}")
+            self.log(f"稳定性测试 Word 报告已导出: {path}")
+        except ImportError as e:
+            messagebox.showerror("错误", f"缺少依赖 python-docx，请执行: pip install python-docx\n{e}")
+        except Exception as e:
+            messagebox.showerror("错误", f"导出 Word 报告失败: {str(e)}")
+            self.log(f"导出 Word 报告失败: {str(e)}")
+
+    def generate_stability_report_to_project_root(self) -> str | None:
+        """无对话框：将 Word 报告写入项目根目录（供脚本或测试后快速生成）。"""
+        from utils.stability_report_docx import write_stability_report_docx
+
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        path = os.path.join(project_root, f"主控稳定性测试报告_{self.get_current_time()}.docx")
+        return write_stability_report_docx(
+            path,
+            results=list(getattr(self, "stability_test_results", []) or []),
+            config=self._collect_stability_report_config(),
+            halt_reason=getattr(self, "_stability_last_halt_reason", None),
+        )
 
     def import_gcode_file(self):
         """导入GCODE文件"""
