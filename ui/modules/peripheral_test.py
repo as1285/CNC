@@ -105,6 +105,9 @@ class PeripheralTestModule:
         # 辅助设备测试
         self.create_auxiliary_tab()
 
+        # 虎钳（主控 M241/M242 + 实时 0xE4/0xE5）
+        self.create_vise_tab()
+
         # 副控制器（排渣）
         self.create_subcontroller_tab()
         
@@ -578,6 +581,55 @@ class PeripheralTestModule:
         ttk.Button(other_frame, text="真空吸盘关", command=lambda: self.send_command("M126")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_frame, text="照明灯开", command=lambda: self.send_command("M138")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(other_frame, text="照明灯关", command=lambda: self.send_command("M139")).pack(side=tk.LEFT, padx=5, pady=5)
+
+    def create_vise_tab(self) -> None:
+        """虎钳：队列 M241/M242；实时载荷 0xE4/0xE5（走实时消息 0x04，不进长队列）。"""
+        tab = ttk.Frame(self.peripheral_notebook)
+        self.peripheral_notebook.add(tab, text="虎钳")
+        _style = ttk.Style(self.parent.root)
+        _style.configure("PeripheralTool.TButton", font=FONT_UI_SMALL, padding=(4, 2))
+        sty = {"style": "PeripheralTool.TButton"}
+
+        ttk.Label(
+            tab,
+            text="松开：M241（队列）/ 0xE4（实时）；加紧：M242（队列）/ 0xE5（实时）。实时指令使用「实时消息序号」。",
+            font=FONT_UI_SMALL,
+            wraplength=520,
+        ).pack(anchor=tk.W, padx=12, pady=(10, 4))
+
+        queue_frame = ttk.LabelFrame(tab, text="队列指令（消息 ID 0x01）")
+        queue_frame.pack(padx=10, pady=8, fill=tk.X)
+        q_row = ttk.Frame(queue_frame)
+        q_row.pack(fill=tk.X, padx=8, pady=8)
+        ttk.Button(
+            q_row,
+            text="虎钳松开 (M241)",
+            command=lambda: self.send_command("M241"),
+            **sty,
+        ).pack(side=tk.LEFT, padx=5, pady=4)
+        ttk.Button(
+            q_row,
+            text="虎钳加紧 (M242)",
+            command=lambda: self.send_command("M242"),
+            **sty,
+        ).pack(side=tk.LEFT, padx=5, pady=4)
+
+        rt_frame = ttk.LabelFrame(tab, text="实时指令（消息 ID 0x04，载荷单字节）")
+        rt_frame.pack(padx=10, pady=(0, 10), fill=tk.X)
+        r_row = ttk.Frame(rt_frame)
+        r_row.pack(fill=tk.X, padx=8, pady=8)
+        ttk.Button(
+            r_row,
+            text="虎钳松开 (0xE4)",
+            command=lambda: self.send_command(bytes([0xE4])),
+            **sty,
+        ).pack(side=tk.LEFT, padx=5, pady=4)
+        ttk.Button(
+            r_row,
+            text="虎钳加紧 (0xE5)",
+            command=lambda: self.send_command(bytes([0xE5])),
+            **sty,
+        ).pack(side=tk.LEFT, padx=5, pady=4)
     
     def create_motion_tab(self):
         """创建运动控制测试标签页"""

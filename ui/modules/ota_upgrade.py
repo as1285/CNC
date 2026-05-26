@@ -205,7 +205,7 @@ class OTAUpgradeModule:
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0x02 副控升级", command=lambda: self.send_bootloader_command(0x02)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0x03 主轴末端板升级", command=lambda: self.send_bootloader_command(0x03)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0x04 第4轴升级", command=lambda: self.send_bootloader_command(0x04)).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x05 RFID升级", command=lambda: self.send_bootloader_command(0x05)).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(bootloader_frame, style="OTA.TButton", text="0x05 虎钳升级", command=lambda: self.send_bootloader_command(0x05)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0x06 刀库升级", command=lambda: self.send_bootloader_command(0x06)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0xFF 停止升级", command=lambda: self.send_bootloader_command(0xFF)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0xEE 退出Bootloader", command=lambda: self.send_bootloader_command(0xEE)).pack(side=tk.LEFT, padx=5, pady=5)
@@ -938,7 +938,7 @@ class OTAUpgradeModule:
             (0x02, "副控"),
             (0x03, "主轴末端板"),
             (0x04, "第4轴"),
-            (0x05, "RFID"),
+            (0x05, "虎钳"),
             (0x06, "刀库")
         ]
         

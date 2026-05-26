@@ -383,6 +383,24 @@ def _append_grbl_line_terminator_if_needed(line: str) -> str:
     return line + "\n"
 
 
+def _encode_main_ctrl_payload_bytes(payload: str | bytes, message_type: str) -> bytes:
+    """主控载荷字节：实时消息须 Latin-1（0xE4/0xE5/0x85 等），否则 UTF-8 会编成多字节（如 C3 A4）。"""
+    if isinstance(payload, bytes):
+        return payload
+    if message_type == "实时消息":
+        return payload.encode("latin-1")
+    return payload.encode("utf-8")
+
+
+def _is_realtime_control_command(command) -> bool:
+    """单字节实时控制（0x04 消息），不进队列。"""
+    if isinstance(command, bytes):
+        return len(command) == 1 and command[0] in (0x85, 0x18, 0xE4, 0xE5, ord("!"), ord("~"), ord("?"))
+    if isinstance(command, str):
+        return command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), "!", "~", "?")
+    return False
+
+
 def _exception_indicates_serial_write_access_denied(exc: BaseException) -> bool:
     """串口 WriteFile 拒绝访问：PermissionError、含「拒绝访问」的 SerialException 等。"""
     if isinstance(exc, PermissionError):
@@ -810,6 +828,8 @@ class MainWindow:
             ("M107(0xB3)", "吹渣关", ""),
             ("M125(0xAB)", "真空吸盘开启", ""),
             ("M126(0xAC)", "真空吸盘关闭", ""),
+            ("M241(0xE4)", "虎钳松开", ""),
+            ("M242(0xE5)", "虎钳加紧", ""),
             ("0xB6", "开始手轮", ""),
             ("0xB7", "关闭手轮", ""),
             ("M121", "探针上移", ""),
@@ -5860,7 +5880,7 @@ class MainWindow:
         else:
             # 构建协议帧
             # 单字节实时控制类指令不进队列，避免被长队列阻塞。
-            if command in (chr(0x85), chr(0x18), "!", "~", "?"):
+            if _is_realtime_control_command(command):
                 message_type = "实时消息"
             else:
                 message_type = "队列消息"
@@ -5876,7 +5896,7 @@ class MainWindow:
             frame_tail = b'\xFA'
 
             # 处理载荷
-            payload_bytes = payload.encode('utf-8')
+            payload_bytes = _encode_main_ctrl_payload_bytes(payload, message_type)
             payload_length = len(payload_bytes)
 
             # 使用当前消息序号

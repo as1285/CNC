@@ -197,11 +197,13 @@ class SerialCommunication:
                     if message_type is None:
                         message_type = self.determine_message_type(command)
                     
-                    # 构建帧
-                    if isinstance(command, str):
-                        payload = command.encode('utf-8')
-                    else:
+                    # 构建帧（实时载荷按 Latin-1，避免 0xE4 等被 UTF-8 编成 C3 A4）
+                    if isinstance(command, bytes):
                         payload = command
+                    elif message_type == MESSAGE_TYPE_REALTIME:
+                        payload = command.encode("latin-1")
+                    else:
+                        payload = command.encode("utf-8")
                     
                     # 检查载荷长度
                     payload_length = len(payload)
