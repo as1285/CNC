@@ -466,11 +466,14 @@ class PeripheralTestModule:
         override_frame = ttk.LabelFrame(spindle_tab, text="倍率协议", style=_sf)
         override_frame.pack(padx=8, pady=(2, 8), fill=tk.X)
 
-        ttk.Label(override_frame, text="进给倍率 (M200–M215):", style=_sl).grid(
+        ttk.Label(override_frame, text="进给倍率 (M200–M215 / 0xC0–0xCF):", style=_sl).grid(
             row=0, column=0, padx=5, pady=(4, 2), sticky=tk.W
         )
+        ttk.Label(override_frame, text="队列 (0x01)", style=_slt).grid(
+            row=1, column=0, padx=5, pady=(0, 2), sticky=tk.W
+        )
         feed_grid = ttk.Frame(override_frame)
-        feed_grid.grid(row=1, column=0, sticky=tk.W, padx=5, pady=(0, 6))
+        feed_grid.grid(row=2, column=0, sticky=tk.W, padx=5, pady=(0, 4))
         for i, pct in enumerate(range(0, 151, 10)):
             mc = 200 + pct // 10
             r, c = divmod(i, 8)
@@ -482,13 +485,29 @@ class PeripheralTestModule:
                 style=_sb,
             ).grid(row=r, column=c, padx=2, pady=2)
 
+        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
+            row=3, column=0, padx=5, pady=(2, 2), sticky=tk.W
+        )
+        feed_rt_grid = ttk.Frame(override_frame)
+        feed_rt_grid.grid(row=4, column=0, sticky=tk.W, padx=5, pady=(0, 6))
+        for i, pct in enumerate(range(0, 151, 10)):
+            hx = 0xC0 + pct // 10
+            r, c = divmod(i, 8)
+            ttk.Button(
+                feed_rt_grid,
+                text=f"0x{hx:02X}",
+                width=5,
+                command=lambda b=hx: self.send_command(bytes([b])),
+                style=_sb,
+            ).grid(row=r, column=c, padx=2, pady=2)
+
         ttk.Label(
             override_frame,
             text="增量移动 (G91 G1，切削进给，受进给倍率影响；非 $J 点动):",
             style=_sl,
-        ).grid(row=2, column=0, padx=5, pady=(6, 2), sticky=tk.W)
+        ).grid(row=5, column=0, padx=5, pady=(6, 2), sticky=tk.W)
         g1_block = ttk.Frame(override_frame)
-        g1_block.grid(row=3, column=0, sticky=tk.W, padx=5, pady=(0, 6))
+        g1_block.grid(row=6, column=0, sticky=tk.W, padx=5, pady=(0, 6))
         self._feed_ov_step_var = tk.StringVar(value="5")
         self._feed_ov_f_var = tk.StringVar(value="2000")
         g1_params = ttk.Frame(g1_block)
@@ -534,11 +553,14 @@ class PeripheralTestModule:
             row=2, column=3, padx=2, pady=2
         )
 
-        ttk.Label(override_frame, text="主轴转速倍率 (M225–M232):", style=_sl).grid(
-            row=4, column=0, padx=5, pady=(4, 2), sticky=tk.W
+        ttk.Label(override_frame, text="主轴转速倍率 (M225–M232 / 0xD0–0xD7):", style=_sl).grid(
+            row=7, column=0, padx=5, pady=(4, 2), sticky=tk.W
+        )
+        ttk.Label(override_frame, text="队列 (0x01)", style=_slt).grid(
+            row=8, column=0, padx=5, pady=(0, 2), sticky=tk.W
         )
         spin_btns = ttk.Frame(override_frame)
-        spin_btns.grid(row=5, column=0, sticky=tk.W, padx=5, pady=(0, 4))
+        spin_btns.grid(row=9, column=0, sticky=tk.W, padx=5, pady=(0, 4))
         for pct in range(50, 121, 10):
             mc = 225 + (pct - 50) // 10
             ttk.Button(
@@ -546,6 +568,21 @@ class PeripheralTestModule:
                 text=f"{pct}%",
                 width=6,
                 command=lambda m=mc: self.send_command(f"M{m}"),
+                style=_sb,
+            ).pack(side=tk.LEFT, padx=2)
+
+        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
+            row=10, column=0, padx=5, pady=(2, 2), sticky=tk.W
+        )
+        spin_rt_btns = ttk.Frame(override_frame)
+        spin_rt_btns.grid(row=11, column=0, sticky=tk.W, padx=5, pady=(0, 4))
+        for pct in range(50, 121, 10):
+            hx = 0xD0 + (pct - 50) // 10
+            ttk.Button(
+                spin_rt_btns,
+                text=f"0x{hx:02X}",
+                width=6,
+                command=lambda b=hx: self.send_command(bytes([b])),
                 style=_sb,
             ).pack(side=tk.LEFT, padx=2)
 

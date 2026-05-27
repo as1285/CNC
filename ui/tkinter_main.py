@@ -395,9 +395,19 @@ def _encode_main_ctrl_payload_bytes(payload: str | bytes, message_type: str) -> 
 def _is_realtime_control_command(command) -> bool:
     """单字节实时控制（0x04 消息），不进队列。"""
     if isinstance(command, bytes):
-        return len(command) == 1 and command[0] in (0x85, 0x18, 0xE4, 0xE5, ord("!"), ord("~"), ord("?"))
+        if len(command) != 1:
+            return False
+        b = command[0]
+        if b in (0x85, 0x18, 0xE4, 0xE5, ord("!"), ord("~"), ord("?")):
+            return True
+        # 进给倍率 0xC0–0xCF、主轴转速倍率 0xD0–0xD7
+        return 0xC0 <= b <= 0xCF or 0xD0 <= b <= 0xD7
     if isinstance(command, str):
-        return command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), "!", "~", "?")
+        if command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), "!", "~", "?"):
+            return True
+        if len(command) == 1:
+            o = ord(command)
+            return 0xC0 <= o <= 0xCF or 0xD0 <= o <= 0xD7
     return False
 
 
