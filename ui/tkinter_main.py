@@ -43,6 +43,7 @@ from config.config_manager import ConfigManager
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
+from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 from ui.ui_style import (
     FONT_HEADING,
     FONT_MONO,
@@ -395,13 +396,7 @@ def _encode_main_ctrl_payload_bytes(payload: str | bytes, message_type: str) -> 
 def _is_realtime_control_command(command) -> bool:
     """单字节实时控制（0x04 消息），不进队列。"""
     if isinstance(command, bytes):
-        if len(command) != 1:
-            return False
-        b = command[0]
-        if b in (0x85, 0x18, 0xE4, 0xE5, ord("!"), ord("~"), ord("?")):
-            return True
-        # 进给倍率 0xC0–0xCF、主轴转速倍率 0xD0–0xD7
-        return 0xC0 <= b <= 0xCF or 0xD0 <= b <= 0xD7
+        return len(command) == 1
     if isinstance(command, str):
         if command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), "!", "~", "?"):
             return True
@@ -428,6 +423,31 @@ def _exception_indicates_serial_write_access_denied(exc: BaseException) -> bool:
         if c is not None and c is not exc:
             if _exception_indicates_serial_write_access_denied(c):
                 return True
+    return False
+
+
+def _exception_indicates_serial_io_failure(exc: BaseException) -> bool:
+    """串口读写不可恢复：拒绝访问、ClearCommError、句柄无效等（宜主动断开）。"""
+    if _exception_indicates_serial_write_access_denied(exc):
+        return True
+    s = str(exc)
+    low = s.lower()
+    if "clearcommerror" in low:
+        return True
+    if isinstance(exc, OSError):
+        winerr = getattr(exc, "winerror", None)
+        if winerr in (5, 13, 22, 995):
+            return True
+    try:
+        import serial
+        if isinstance(exc, serial.SerialException):
+            return True
+    except ImportError:
+        pass
+    for attr in ("__cause__", "__context__"):
+        c = getattr(exc, attr, None)
+        if c is not None and c is not exc and _exception_indicates_serial_io_failure(c):
+            return True
     return False
 
 
@@ -471,6 +491,8 @@ class MainWindow:
         self.serial_comm = SerialCommunication()
         # 设置日志回调函数
         self.serial_comm.set_log_callback(self.log)
+        self.serial_comm.set_io_failure_callback(self._on_serial_comm_io_failure)
+        self._serial_io_disconnect_pending = False
         
         # 日志队列，用于异步处理日志更新
         self.log_queue = queue.Queue()
@@ -496,9 +518,6 @@ class MainWindow:
         self._log_realtime_save_path: str | None = None
         self._log_realtime_save_batch = 50
 
-        # 当前测试用例文件路径
-        self.current_test_file = os.path.join(os.getcwd(), "主控固件的测试用例.xlsx")
-        
         self._gcode_stop_event = threading.Event()
         # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
         self._send_command_lock = threading.RLock()
@@ -570,7 +589,6 @@ class MainWindow:
         self.create_log_tab()
         
         self.create_main_control_test_tab()
-        self.create_test_case_tab()
         
         # 外设测试、OTA、效率、稳定性测试
         self.init_test_modules()
@@ -606,6 +624,46 @@ class MainWindow:
         
         # 自动搜索并连接串口
         self.auto_connect_serial()
+
+    def _apply_serial_disconnected_ui(self, log_message: str) -> None:
+        """主线程：串口断开后的统一 UI 与伴生逻辑。"""
+        if getattr(self, "log_realtime_monitor_var", None) and self.log_realtime_monitor_var.get():
+            self.log_realtime_monitor_var.set(False)
+        self._stop_serial_realtime_log()
+        if hasattr(self, "connect_button"):
+            self.connect_button.config(text="连接")
+        if hasattr(self, "status_var"):
+            self.status_var.set("未连接")
+        self.log(log_message)
+        self._halt_stability_test_for_serial_disconnect()
+
+    def _request_serial_disconnect_on_io_error(self, reason: str, source: str = "") -> None:
+        """后台/串口层检测到读写失败时，回主线程主动断开（防重复触发）。"""
+        if getattr(self, "_serial_io_disconnect_pending", False):
+            return
+        self._serial_io_disconnect_pending = True
+        detail = reason if not source else f"{reason} ({source})"
+
+        def _do() -> None:
+            self._serial_io_disconnect_pending = False
+            if not self.serial_comm.is_connected():
+                return
+            try:
+                success, message = self.serial_comm.disconnect()
+            except Exception as e:
+                self.log(f"主动断开串口失败: {e}", "ERROR")
+                return
+            suffix = message if success else detail
+            self._apply_serial_disconnected_ui(f"串口异常，主动断开: {detail} — {suffix}")
+
+        if threading.current_thread() is threading.main_thread():
+            _do()
+        else:
+            self.root.after(0, _do)
+
+    def _on_serial_comm_io_failure(self, exc: BaseException, source: str) -> None:
+        if _exception_indicates_serial_io_failure(exc):
+            self._request_serial_disconnect_on_io_error(str(exc), source)
 
     def auto_connect_serial(self):
         """自动搜索并连接串口"""
@@ -896,80 +954,6 @@ class MainWindow:
         
         tree.bind("<Double-1>", on_double_click)
     
-    def create_test_case_tab(self):
-        """创建导入用例测试标签页"""
-        test_case_tab = ttk.Frame(self.notebook)
-        self.notebook.add(test_case_tab, text="导入用例测试")
-        
-        # 创建可滚动的主框架
-        main_frame = ttk.Frame(test_case_tab)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 添加滚动条
-        canvas = tk.Canvas(main_frame)
-        scrollbar = ttk.Scrollbar(main_frame, orient=tk.VERTICAL, command=canvas.yview)
-        scrollable_frame = ttk.Frame(canvas)
-        
-        scrollable_frame.bind(
-            "<Configure>",
-            lambda e: canvas.configure(
-                scrollregion=canvas.bbox("all")
-            )
-        )
-        
-        canvas.create_window((0, 0), window=scrollable_frame, anchor=tk.NW)
-        canvas.configure(yscrollcommand=scrollbar.set)
-        
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        
-        # 测试用例选择区域
-        case_frame = ttk.LabelFrame(scrollable_frame, text="测试用例选择")
-        case_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Label(case_frame, text="选择用例:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        self.test_case_var = tk.StringVar()
-        self.test_case_combobox = ttk.Combobox(case_frame, textvariable=self.test_case_var, width=50)
-        self.test_case_combobox.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
-        
-        # 保存原始用例列表
-        self.original_test_cases = []
-        
-        # 绑定下拉框选择事件
-        self.test_case_combobox.bind("<<ComboboxSelected>>", self.on_case_selected)
-        # 绑定输入事件，实现模糊搜索
-        self.test_case_combobox.bind("<KeyRelease>", self.on_test_case_search)
-        
-        # 加载用例按钮
-        ttk.Button(case_frame, text="加载用例", command=self.load_test_cases).grid(row=0, column=2, padx=5, pady=5, sticky=tk.W)
-        
-        # 导入本地文件按钮
-        ttk.Button(case_frame, text="导入本地文件", command=self.import_local_file).grid(row=0, column=3, padx=5, pady=5, sticky=tk.W)
-        
-        # 用例详情区域（固定约行数，不抢纵向空间；长内容可滚动）
-        detail_frame = ttk.LabelFrame(scrollable_frame, text="用例详情")
-        detail_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        _cd, self.case_detail_text = text_frame_vertical_scrollbar(
-            detail_frame, height=7, font=FONT_MONO, wrap=tk.WORD
-        )
-        _cd.pack(padx=10, pady=10, fill=tk.X)
-        
-        # 执行按钮
-        button_frame = ttk.Frame(scrollable_frame)
-        button_frame.pack(padx=10, pady=10, fill=tk.X)
-        
-        ttk.Button(button_frame, text="执行测试", command=self.execute_test_case, style="Accent.TButton").pack(side=tk.LEFT, padx=5)
-        
-        # 测试结果
-        result_frame = ttk.LabelFrame(scrollable_frame, text="测试结果")
-        result_frame.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
-        
-        _tr, self.test_case_result_text = text_frame_vertical_scrollbar(
-            result_frame, height=20, font=FONT_MONO
-        )
-        _tr.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
-    
     def create_serial_tab(self):
         """创建串口配置标签页"""
         serial_tab = ttk.Frame(self.notebook)
@@ -1252,8 +1236,12 @@ class MainWindow:
                         n = min(n, 4096)
                         data = sp.read(n)
             except Exception as e:
-                if not self._serial_realtime_stop.is_set():
-                    self.log(f"[实时监控] 读取串口失败: {e}", "WARNING")
+                if self._serial_realtime_stop.is_set():
+                    break
+                if _exception_indicates_serial_io_failure(e):
+                    self._request_serial_disconnect_on_io_error(str(e), "实时监控")
+                    break
+                self.log(f"[实时监控] 读取串口失败: {e}", "WARNING")
                 continue
             if not data:
                 continue
@@ -1283,13 +1271,7 @@ class MainWindow:
             # 断开连接
             success, message = self.serial_comm.disconnect()
             if success:
-                if getattr(self, "log_realtime_monitor_var", None) and self.log_realtime_monitor_var.get():
-                    self.log_realtime_monitor_var.set(False)
-                self._stop_serial_realtime_log()
-                self.connect_button.config(text="连接")
-                self.status_var.set("未连接")
-                self.log(f"串口断开: {message}")
-                self._halt_stability_test_for_serial_disconnect()
+                self._apply_serial_disconnected_ui(f"串口断开: {message}")
             else:
                 messagebox.showerror("错误", message)
         else:
@@ -2690,294 +2672,6 @@ class MainWindow:
             messagebox.showerror("错误", f"CRC校验失败: {str(e)}")
     
 
-    
-    def load_test_cases(self):
-        """加载测试用例"""
-        try:
-            import os
-            import pandas as pd
-            
-            # 构建Excel文件路径
-            file_path = os.path.join(os.getcwd(), "主控固件的测试用例.xlsx")
-            self.current_test_file = file_path
-            
-            if not os.path.exists(file_path):
-                messagebox.showerror("错误", f"文件不存在: {file_path}")
-                return
-            
-            # 读取Excel文件
-            df = pd.read_excel(file_path)
-            
-            # 提取用例标题
-            if '标题' in df.columns:
-                case_titles = df['标题'].dropna().tolist()
-                # 保存原始用例列表
-                self.original_test_cases = case_titles
-                self.test_case_combobox['values'] = case_titles
-                
-                if case_titles:
-                    self.test_case_var.set(case_titles[0])
-                    self.display_case_detail(df, case_titles[0])
-                self.log(f"成功加载测试用例文件: {file_path}")
-            else:
-                messagebox.showerror("错误", "Excel文件中缺少'标题'列")
-        except Exception as e:
-            self.log(f"加载测试用例失败: {str(e)}")
-            messagebox.showerror("错误", f"加载测试用例失败: {str(e)}")
-    
-    def import_local_file(self):
-        """导入本地测试用例文件"""
-        try:
-            from tkinter import filedialog
-            import pandas as pd
-            
-            # 打开文件选择对话框
-            file_path = filedialog.askopenfilename(
-                title="选择测试用例文件",
-                filetypes=[("Excel文件", "*.xlsx"), ("所有文件", "*")]
-            )
-            
-            if not file_path:
-                return  # 用户取消选择
-            
-            # 更新当前测试用例文件路径
-            self.current_test_file = file_path
-            
-            # 读取Excel文件
-            df = pd.read_excel(file_path)
-            
-            # 提取用例标题
-            if '标题' in df.columns:
-                case_titles = df['标题'].dropna().tolist()
-                # 保存原始用例列表
-                self.original_test_cases = case_titles
-                self.test_case_combobox['values'] = case_titles
-                
-                if case_titles:
-                    self.test_case_var.set(case_titles[0])
-                    self.display_case_detail(df, case_titles[0])
-                self.log(f"成功导入测试用例文件: {file_path}")
-            else:
-                messagebox.showerror("错误", "Excel文件中缺少'标题'列")
-        except Exception as e:
-            self.log(f"导入测试用例失败: {str(e)}")
-            messagebox.showerror("错误", f"导入测试用例失败: {str(e)}")
-    
-    def display_case_detail(self, df, title):
-        """显示用例详情"""
-        try:
-            import pandas as pd
-            # 查找对应标题的行
-            case_row = df[df['标题'] == title].iloc[0]
-            
-            # 构建详情文本
-            detail_text = f"用例标题: {title}\n\n"
-            
-            # 显示协议帧信息
-            if '协议帧' in case_row:
-                protocol_frame = case_row['协议帧']
-                detail_text += f"协议帧: {protocol_frame}\n\n"
-                
-                # 解析协议帧，提取payload参数
-                if isinstance(protocol_frame, str):
-                    # 简单解析，假设协议帧格式为 FE FE 01 00 02 24 58 28 2F FA
-                    parts = protocol_frame.split()
-                    if len(parts) >= 8:
-                        payload_start = 6  # 第7个元素开始是payload
-                        payload_length = int(parts[4], 16)  # 第5个元素是payload长度
-                        payload = ' '.join(parts[payload_start:payload_start + payload_length])
-                        detail_text += f"Payload参数: {payload}\n"
-                        detail_text += f"Payload长度: {payload_length} 字节\n\n"
-            
-            # 显示其他信息
-            for col in df.columns:
-                if col not in ['标题', '协议帧']:
-                    # 避免使用pd.notna，直接检查值是否为NaN
-                    value = case_row[col]
-                    if value == value:  # 检查是否为NaN
-                        detail_text += f"{col}: {value}\n"
-            
-            # 更新详情文本框
-            self.case_detail_text.delete(1.0, tk.END)
-            self.case_detail_text.insert(tk.END, detail_text)
-        except Exception as e:
-            self.log(f"显示用例详情失败: {str(e)}")
-            messagebox.showerror("错误", f"显示用例详情失败: {str(e)}")
-    
-    def on_case_selected(self, event):
-        """当选择用例时更新详情"""
-        try:
-            import pandas as pd
-            
-            # 获取选中的用例标题
-            selected_title = self.test_case_var.get()
-            if not selected_title:
-                return
-            
-            # 读取Excel文件
-            df = pd.read_excel(self.current_test_file)
-            
-            # 显示用例详情
-            self.display_case_detail(df, selected_title)
-        except Exception as e:
-            self.log(f"更新用例详情失败: {str(e)}")
-            messagebox.showerror("错误", f"更新用例详情失败: {str(e)}")
-    
-    def on_test_case_search(self, event):
-        """实现用例下拉框的模糊搜索"""
-        try:
-            # 获取当前输入的搜索关键词
-            search_term = self.test_case_var.get().lower()
-            
-            # 如果搜索词为空，恢复原始用例列表
-            if not search_term:
-                self.test_case_combobox['values'] = self.original_test_cases
-                return
-            
-            # 筛选匹配的用例
-            filtered_cases = [case for case in self.original_test_cases if search_term in case.lower()]
-            
-            # 更新下拉框选项
-            self.test_case_combobox['values'] = filtered_cases
-            
-            # 如果有匹配的结果，自动选择第一个
-            if filtered_cases:
-                self.test_case_var.set(filtered_cases[0])
-                # 显示选中用例的详情
-                self.on_case_selected(None)
-        except Exception as e:
-            self.log(f"用例搜索失败: {str(e)}")
-    
-    def execute_test_case(self):
-        """执行测试用例"""
-        try:
-            import pandas as pd
-            
-            # 获取选中的用例标题
-            selected_title = self.test_case_var.get()
-            if not selected_title:
-                messagebox.showerror("错误", "请先选择测试用例")
-                return
-            
-            # 读取Excel文件
-            df = pd.read_excel(self.current_test_file)
-            
-            # 查找对应标题的行
-            case_row = df[df['标题'] == selected_title].iloc[0]
-            
-            # 获取协议帧，优先使用'协议帧'列，其次使用'下发指令'列
-            protocol_frame = None
-            if '协议帧' in case_row:
-                protocol_frame = case_row['协议帧']
-            elif '下发指令' in case_row:
-                protocol_frame = case_row['下发指令']
-            
-            if protocol_frame is not None:
-                if isinstance(protocol_frame, str):
-                    # 解析协议帧
-                    parts = protocol_frame.split()
-                    try:
-                        frame_data = bytes([int(b, 16) for b in parts])
-                    except ValueError:
-                        messagebox.showerror("错误", "协议帧格式错误")
-                        return
-                    
-                    # 检查帧头和帧尾
-                    if not (len(frame_data) >= 9 and frame_data[0] == 0xFE and frame_data[1] == 0xFE and frame_data[-1] == 0xFA):
-                        messagebox.showerror("错误", "协议帧格式错误，需要FE FE开头和FA结尾")
-                        return
-                    
-                    # 获取当前消息序列号
-                    current_seq = self.get_current_sequence()
-                    if current_seq is None:
-                        # 如果无法获取当前序列号，尝试从输入框获取
-                        try:
-                            current_seq = int(self.main_control_sequence_var.get(), 16)
-                            # 确保序列号在0-255的范围内
-                            current_seq = current_seq % 256
-                            self.test_case_result_text.insert(tk.END, f"从输入框获取序列号: {current_seq}\n")
-                        except ValueError:
-                            # 如果输入框中的值无效，使用默认值0
-                            current_seq = 0
-                            self.main_control_sequence_var.set(f"{current_seq:X}")
-                            self.test_case_result_text.insert(tk.END, f"使用默认序列号: 0x{current_seq:02X}\n")
-                    else:
-                        # 更新序列号输入框
-                        self.main_control_sequence_var.set(f"{current_seq:X}")
-                        self.test_case_result_text.insert(tk.END, f"已同步消息序列号: 0x{current_seq:02X}\n")
-                    
-                    # 更新帧中的序列号
-                    frame_data = frame_data[:3] + current_seq.to_bytes(1, byteorder='big') + frame_data[4:]
-                    
-                    # 重新计算CRC
-                    frame_to_crc = frame_data[0:-3]  # 不包括CRC和帧尾
-                    crc_calculated = calculate_crc(frame_to_crc)
-                    
-                    # 构建修正后的帧数据
-                    frame_data = frame_data[0:-3] + crc_calculated.to_bytes(2, byteorder='big') + frame_data[-1:]
-                    
-                    # 显示序列号和CRC修正信息
-                    self.test_case_result_text.insert(tk.END, f"序列号更新: {current_seq}\n")
-                    self.test_case_result_text.insert(tk.END, f"CRC值已重新计算\n")
-                    
-                    # 发送指令
-                    # 显示执行结果
-                    hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
-                    self.test_case_result_text.delete(1.0, tk.END)
-                    self.test_case_result_text.insert(tk.END, f"执行结果:\n")
-                    self.test_case_result_text.insert(tk.END, f"已发送指令: {hex_frame}\n")
-                    
-                    # 使用send_command方法发送命令和获取响应
-                    success, response_info = self.serial_comm.send_command(frame_data)
-                    response = response_info.get('raw', b'') if success else b''
-                    
-                    if response:
-                        hex_response = ' '.join(f'{b:02X}' for b in response)
-                        self.test_case_result_text.insert(tk.END, f"收到响应: {hex_response}\n\n")
-                        self._parse_frame(
-                            response,
-                            "导入用例响应",
-                            result_widget=self.test_case_result_text,
-                            prepend_frame_data=bytes(frame_data),
-                        )
-                        
-                        # 从响应中提取序列号并更新
-                        if len(response) >= 8:
-                            # 解析响应帧结构
-                            payload_length = response[4]
-                            
-                            # 检查响应是否成功（错误码为0）
-                            error_code = None
-                            if len(response) >= 5 + payload_length:
-                                if payload_length > 0:
-                                    error_code = response[5]
-                                else:
-                                    error_code = 0
-                            else:
-                                error_code = 0
-                            
-                            if error_code == 0:
-                                # 如果响应成功，更新序列号为发送的序列号 + 1
-                                current_seq = (current_seq + 1) % 256
-                                self.main_control_sequence_var.set(f"{current_seq:X}")
-                            else:
-                                # 如果响应失败（消息序号错误），仍然使用发送的序列号 + 1
-                                # 这样可以确保序列号始终是累加的，避免跳变
-                                current_seq = (current_seq + 1) % 256
-                                self.main_control_sequence_var.set(f"{current_seq:X}")
-                    else:
-                        self.test_case_result_text.insert(tk.END, "未收到响应\n")
-                        # 如果没有收到响应，序列号仍然递增
-                        current_seq = (current_seq + 1) % 256
-                        self.main_control_sequence_var.set(f"{current_seq:X}")
-                else:
-                    messagebox.showerror("错误", "协议帧为空")
-            else:
-                messagebox.showerror("错误", "用例中缺少协议帧")
-        except Exception as e:
-            self.log(f"执行测试用例失败: {str(e)}")
-            messagebox.showerror("错误", f"执行测试用例失败: {str(e)}")
-
     def _trim_result_text_widget(self, text_widget, max_lines=1000):
         """限制多行 Text 行数，避免无限增长"""
         try:
@@ -3376,11 +3070,11 @@ class MainWindow:
         between_prepend_and_response=None,
         tail_after_response=None,
     ):
-        """主控 / 导入用例 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
+        """主控 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
 
         帧含义与节3.4 错码见 `core.cnc4_protocol`（CNC4.0 主控协议测试文档 3.2~3.4，与单板外设 `single_board_protocol` 独立）。
 
-        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如导入用例、外设右侧栏、快速调试）。
+        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如外设右侧栏、快速调试）。
         外设发送时可传 `prepend_frame_data` 为已发送完整帧字节，并配合 `outer_preamble` / `between_prepend_and_response`
         在响应解析前展示「=== 已发送指令 ===」载荷分解。"""
         out = result_widget if result_widget is not None else self.main_control_result_text
@@ -3736,6 +3430,11 @@ class MainWindow:
         # 外设/单板按钮类发送走串口工作队列，避免 UI 主线程等待串口响应
         self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self._send_command_async, self.log)
         self.peripheral_test_module.create_peripheral_tab()
+
+        self.realtime_cmd_test_module = RealtimeCmdTestModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
+        self.realtime_cmd_test_module.create_tab()
 
         self.machine_info_module = MachineInfoModule(self, self.notebook, self._send_command_async, self.log)
         self.machine_info_module.create_tab()
@@ -5657,6 +5356,10 @@ class MainWindow:
             return self.quick_debug_result_text
         if tab_text == "外设测试" and getattr(self, "peripheral_test_module", None):
             rt = getattr(self.peripheral_test_module, "result_text", None)
+            if rt is not None:
+                return rt
+        if tab_text == "实时指令测试" and getattr(self, "realtime_cmd_test_module", None):
+            rt = getattr(self.realtime_cmd_test_module, "result_text", None)
             if rt is not None:
                 return rt
         if tab_text == "机器信息" and getattr(self, "machine_info_module", None):

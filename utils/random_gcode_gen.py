@@ -4,7 +4,7 @@
 
 默认假定 **XY 移动范围约 48mm×48mm 可用区（以原点为中心，含正负坐标）**，**不显式输出 G90**（沿用控制器当前距离模式），
 **运动一律用 G91**（不含 G0 快速定位）；X/Y 限制在边距内；Z 与抬刀高度随小行程收紧。
-随机进给 **F 为基准区间 [200,900) 的 8%**（在先减慢 60% 的基础上再减慢 80%，即再保留 20%）。
+随机进给 **F 为 [1500, 2500] mm/min**（与控制台/外设点动常用 F2000 同量级）。
 """
 from __future__ import annotations
 
@@ -23,20 +23,21 @@ Z_MIN = -1.5
 Z_MAX = 1.5
 Z_CLEARANCE = 3.0  # 结束抬刀（mm），勿大于常见小行程 Z
 
-# 随机行 F∈[200,900) 再乘以下系数（0.4×0.2=0.08：在上版基础上再减慢 80%）
-FEED_BODY_MULTIPLIER = 0.08
-_HEADER_F1 = max(1, int(300 * FEED_BODY_MULTIPLIER))
-_HEADER_F2 = max(1, int(100 * FEED_BODY_MULTIPLIER))
+# 进给 F（mm/min）：简单 G 代码测试用常规切削速度
+FEED_BODY_MIN = 1500
+FEED_BODY_MAX = 2500
+HEADER_FEED_1 = 2000
+HEADER_FEED_2 = 1000
 
 HEADER = [
     "G21 ; mm",
     "M03 S1000",
     "M09",
-    f"G91 X0 Y0 Z1 F{_HEADER_F1}",
-    f"G91 Z-0.5 F{_HEADER_F2}",
+    f"G91 X0 Y0 Z1 F{HEADER_FEED_1}",
+    f"G91 Z-0.5 F{HEADER_FEED_2}",
 ]
 FOOTER = [
-    f"G91 Z{Z_CLEARANCE} F{_HEADER_F1}",
+    f"G91 Z{Z_CLEARANCE} F{HEADER_FEED_1}",
     "M05",
     "M30",
 ]
@@ -45,7 +46,7 @@ FOOTER = [
 def _random_body_line(rng: np.random.Generator) -> str:
     """单条随机进给运动（G91，X/Y 在 [XY_LO, XY_HI]，含正负）。"""
     mode = rng.integers(0, 12)
-    f = max(1, int(rng.integers(200, 900) * FEED_BODY_MULTIPLIER))
+    f = int(rng.integers(FEED_BODY_MIN, FEED_BODY_MAX + 1))
 
     if mode <= 3:
         x = float(rng.uniform(XY_LO, XY_HI))

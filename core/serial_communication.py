@@ -51,6 +51,7 @@ class SerialCommunication:
         self._buffer_lock = threading.Lock()
         self._response_buffer = bytearray()
         self._response_event = threading.Event()
+        self._io_failure_callback = None
         # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
         self._port_lock = threading.RLock()
 
@@ -64,12 +65,29 @@ class SerialCommunication:
         with self._port_lock:
             if not (self.serial_port and self.serial_port.is_open):
                 return b""
-            self.serial_port.write(frame)
-            return self._read_raw_response_after_send()
+            try:
+                self.serial_port.write(frame)
+                return self._read_raw_response_after_send()
+            except Exception as e:
+                self._notify_io_failure(e, "write_frame")
+                return b""
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
         self.log_callback = callback
+
+    def set_io_failure_callback(self, callback):
+        """串口读写不可恢复异常时回调 (exc, source)，由 UI 层决定是否主动断开。"""
+        self._io_failure_callback = callback
+
+    def _notify_io_failure(self, exc: BaseException, source: str) -> None:
+        cb = self._io_failure_callback
+        if cb is None:
+            return
+        try:
+            cb(exc, source)
+        except Exception:
+            pass
     
     def _log(self, message, level="INFO"):
         """记录日志"""
@@ -117,11 +135,15 @@ class SerialCommunication:
         start = time.time()
         last_rx = start
         while time.time() - start < RESPONSE_TOTAL_TIMEOUT_SEC:
-            if self.serial_port.in_waiting > 0:
-                data = self.serial_port.read(self.serial_port.in_waiting)
-                response.extend(data)
-                last_rx = time.time()
-            elif response and (time.time() - last_rx) >= RESPONSE_RX_IDLE_SEC:
+            try:
+                if self.serial_port.in_waiting > 0:
+                    data = self.serial_port.read(self.serial_port.in_waiting)
+                    response.extend(data)
+                    last_rx = time.time()
+                elif response and (time.time() - last_rx) >= RESPONSE_RX_IDLE_SEC:
+                    break
+            except Exception as e:
+                self._notify_io_failure(e, "read_response")
                 break
             time.sleep(SERIAL_POLL_INTERVAL_SEC)
         return bytes(response)
@@ -307,7 +329,9 @@ class SerialCommunication:
                                 response_data.extend(data)
                                 last_receive_time = time.time()
                         except Exception as e:
+                            self._notify_io_failure(e, "read_buffer")
                             self._log(f"直接读取数据失败: {str(e)}", "WARNING")
+                            break
                 
                 time.sleep(SERIAL_POLL_INTERVAL_SEC)
             

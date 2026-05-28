@@ -323,7 +323,9 @@ def _simple_linear_g1_to_g91(s: str) -> str:
 
 def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
     from utils.random_gcode_gen import (
-        FEED_BODY_MULTIPLIER,
+        FEED_BODY_MAX,
+        FEED_BODY_MIN,
+        HEADER_FEED_1,
         XY_HI,
         XY_LO,
         Z_CLEARANCE,
@@ -337,8 +339,7 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
     g.set_length_units(LengthUnits.MILLIMETERS)
     # 不显式 set_distance_mode，避免输出 G90；与 random_gcode_gen 一致不用 G0
 
-    _footer_f = max(1, int(300 * FEED_BODY_MULTIPLIER))
-    footer = [f"G1 Z{Z_CLEARANCE} F{_footer_f}", "M05", "M30"]
+    footer = [f"G1 Z{Z_CLEARANCE} F{HEADER_FEED_1}", "M05", "M30"]
     footer_n = len(footer)
     target_main = max(0, total_lines - footer_n)
 
@@ -352,7 +353,7 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
                 break
             safety += 1
             mode = int(rng.integers(0, 8))
-            f = float(max(1, int(rng.integers(200, 900) * FEED_BODY_MULTIPLIER)))
+            f = float(rng.integers(FEED_BODY_MIN, FEED_BODY_MAX + 1))
             if mode <= 2:
                 g.move(x=float(rng.uniform(XY_LO, XY_HI)), f=f)
             elif mode <= 4:
