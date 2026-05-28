@@ -28,7 +28,6 @@ from core.cnc4_protocol import (
     main_ctrl_frame_error_string_for_test_result,
     format_cnc4_status_full,
     format_hex_payload_as_section34,
-    main_ctrl_0x05_section34_footnote,
 )
 from core.cnc4_alarm_status import (
     detect_device_safety_halt,
@@ -2949,8 +2948,6 @@ class MainWindow:
                     )
                     if s34:
                         _tip = "应答载荷首字节(与整帧CRC行不同层)"
-                        if mid == 0x05:
-                            _tip = "0x05 应答·载荷3.4(与整帧CRC=通过不矛盾，见逐帧说明)"
                         lines.append(
                             f"【{label}·帧{i + 1}】 {_tip}: {s34}  (原HEX: {payload_info.get('content', '')})"
                         )
@@ -3048,10 +3045,6 @@ class MainWindow:
             # 节3.4：队列 0x02/0x03、实时 0x05 的载荷首字节为错码；0x06 可打印状态行不按此解释
             if frame_info.get("error_code"):
                 ui_updates.append(f"  节3.4(应答载荷第1字节, 与「整帧CRC行」是两层): {frame_info['error_code']}\n")
-                if mid == 0x05:
-                    ui_updates.append(
-                        main_ctrl_0x05_section34_footnote(bool(frame_info.get("crc_valid")))
-                    )
             
             # 空行
             ui_updates.append("\n")

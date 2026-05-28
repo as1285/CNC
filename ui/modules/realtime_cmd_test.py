@@ -12,7 +12,6 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
     (
         "基本控制",
         [
-            (0x18, "—", "急停"),
             (0x85, "—", "点动停止"),
             (0x84, "—", "描边激光开启"),
             (0x85, "—", "描边激光关闭"),
@@ -65,11 +64,11 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
     (
         "排渣螺杆（开/关）",
         [
-            (0x8B, "M128", "前螺杆开(100%)"),
+            (0xBB, "M128", "前螺杆开(100%)"),
             (0xBC, "M129", "前螺杆关"),
-            (0x8D, "M130", "左螺杆开(100%)"),
+            (0xBD, "M130", "左螺杆开(100%)"),
             (0xBE, "M131", "左螺杆关"),
-            (0x8F, "M132", "右螺杆开(100%)"),
+            (0xBF, "M132", "右螺杆开(100%)"),
             (0xA0, "M133", "右螺杆关"),
         ],
     ),
@@ -104,12 +103,7 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
     ),
 ]
 
-_FEED_OVERRIDE = [
-    (0xC0 + i, f"M{200 + i}", f"进给倍率 {i * 10}%") for i in range(16)
-]
-_SPINDLE_OVERRIDE = [
-    (0xD0 + i, f"M{225 + i}", f"主轴转速 {50 + i * 10}%") for i in range(8)
-]
+
 
 
 class RealtimeCmdTestModule:
@@ -178,13 +172,9 @@ class RealtimeCmdTestModule:
         sty = ttk.Style(self.parent.root)
         sty.configure("RtCmd.TButton", font=FONT_UI_SMALL, padding=(4, 3))
         btn_kw = {"style": "RtCmd.TButton", "width": 14}
-        btn_kw_compact = {"style": "RtCmd.TButton", "width": 10}
 
         for title, items in _REALTIME_CMD_GROUPS:
             self._add_button_group(inner, title, items, btn_kw, cols=4)
-
-        self._add_button_group(inner, "进给倍率", _FEED_OVERRIDE, btn_kw_compact, cols=8)
-        self._add_button_group(inner, "主轴转速倍率", _SPINDLE_OVERRIDE, btn_kw_compact, cols=8)
 
     def _add_button_group(
         self,

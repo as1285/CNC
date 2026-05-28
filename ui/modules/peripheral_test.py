@@ -406,30 +406,52 @@ class PeripheralTestModule:
         ).grid(row=1, column=3, **_tp, sticky=tk.W)
         ttk.Button(
             spindle_control_frame,
-            text="右风扇开",
-            command=lambda: self.send_command("M109"),
-            style=_sbt,
-        ).grid(row=1, column=4, **_tp, sticky=tk.W)
-        ttk.Button(
-            spindle_control_frame,
             text="风扇关",
             command=lambda: self.send_command("M110"),
             style=_sbt,
-        ).grid(row=1, column=5, **_tp, sticky=tk.W)
+        ).grid(row=1, column=4, **_tp, sticky=tk.W)
 
-        ttk.Label(spindle_control_frame, text="刀柄:", style=_slt).grid(row=2, column=0, **_tp, sticky=tk.W)
+        ttk.Label(spindle_control_frame, text="刀柄:", style=_slt).grid(
+            row=2, column=0, **_tp, sticky=tk.NW
+        )
+        tool_holder_block = ttk.Frame(spindle_control_frame)
+        tool_holder_block.grid(row=2, column=1, columnspan=6, sticky=tk.W, padx=(0, 3), pady=2)
+
+        queue_tool = ttk.Frame(tool_holder_block)
+        queue_tool.pack(side=tk.LEFT)
+        ttk.Label(queue_tool, text="队列 (0x01)", style=_slt).pack(anchor=tk.W)
+        q_tool_btns = ttk.Frame(queue_tool)
+        q_tool_btns.pack(anchor=tk.W, pady=(2, 0))
         ttk.Button(
-            spindle_control_frame,
+            q_tool_btns,
             text="紧刀 (M233)",
             command=lambda: self.send_command("M233"),
             style=_sbt,
-        ).grid(row=2, column=1, **_tp, sticky=tk.W)
+        ).pack(side=tk.LEFT, padx=(0, 3))
         ttk.Button(
-            spindle_control_frame,
+            q_tool_btns,
             text="松刀 (M234)",
             command=lambda: self.send_command("M234"),
             style=_sbt,
-        ).grid(row=2, column=2, **_tp, sticky=tk.W)
+        ).pack(side=tk.LEFT)
+
+        rt_tool = ttk.Frame(tool_holder_block)
+        rt_tool.pack(side=tk.LEFT, padx=(24, 0))
+        ttk.Label(rt_tool, text="实时 (0x04，单字节)", style=_slt).pack(anchor=tk.W)
+        r_tool_btns = ttk.Frame(rt_tool)
+        r_tool_btns.pack(anchor=tk.W, pady=(2, 0))
+        ttk.Button(
+            r_tool_btns,
+            text="紧刀",
+            command=lambda: self.send_command(bytes([0xD8])),
+            style=_sbt,
+        ).pack(side=tk.LEFT, padx=(0, 3))
+        ttk.Button(
+            r_tool_btns,
+            text="松刀",
+            command=lambda: self.send_command(bytes([0xD9])),
+            style=_sbt,
+        ).pack(side=tk.LEFT)
 
         # 探针（原独立「探针测试」页，已并入本页）
         probe_control_frame = ttk.LabelFrame(spindle_tab, text="探针控制", style=_sft)
@@ -465,15 +487,19 @@ class PeripheralTestModule:
         # 倍率协议：进给 M200–M215（0xC0–0xCF）、主轴转速倍率 M225–M232（0xD0–0xD7）
         override_frame = ttk.LabelFrame(spindle_tab, text="倍率协议", style=_sf)
         override_frame.pack(padx=8, pady=(2, 8), fill=tk.X)
+        override_frame.grid_columnconfigure(1, weight=1)
 
         ttk.Label(override_frame, text="进给倍率 (M200–M215 / 0xC0–0xCF):", style=_sl).grid(
-            row=0, column=0, padx=5, pady=(4, 2), sticky=tk.W
+            row=0, column=0, columnspan=2, padx=5, pady=(4, 2), sticky=tk.W
         )
         ttk.Label(override_frame, text="队列 (0x01)", style=_slt).grid(
             row=1, column=0, padx=5, pady=(0, 2), sticky=tk.W
         )
+        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
+            row=1, column=1, padx=(16, 5), pady=(0, 2), sticky=tk.W
+        )
         feed_grid = ttk.Frame(override_frame)
-        feed_grid.grid(row=2, column=0, sticky=tk.W, padx=5, pady=(0, 4))
+        feed_grid.grid(row=2, column=0, sticky=tk.NW, padx=5, pady=(0, 4))
         for i, pct in enumerate(range(0, 151, 10)):
             mc = 200 + pct // 10
             r, c = divmod(i, 8)
@@ -485,17 +511,14 @@ class PeripheralTestModule:
                 style=_sb,
             ).grid(row=r, column=c, padx=2, pady=2)
 
-        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
-            row=3, column=0, padx=5, pady=(2, 2), sticky=tk.W
-        )
         feed_rt_grid = ttk.Frame(override_frame)
-        feed_rt_grid.grid(row=4, column=0, sticky=tk.W, padx=5, pady=(0, 6))
+        feed_rt_grid.grid(row=2, column=1, sticky=tk.NW, padx=(16, 5), pady=(0, 6))
         for i, pct in enumerate(range(0, 151, 10)):
             hx = 0xC0 + pct // 10
             r, c = divmod(i, 8)
             ttk.Button(
                 feed_rt_grid,
-                text=f"0x{hx:02X}",
+                text=f"{pct}%",
                 width=5,
                 command=lambda b=hx: self.send_command(bytes([b])),
                 style=_sb,
@@ -505,9 +528,9 @@ class PeripheralTestModule:
             override_frame,
             text="增量移动 (G91 G1，切削进给，受进给倍率影响；非 $J 点动):",
             style=_sl,
-        ).grid(row=5, column=0, padx=5, pady=(6, 2), sticky=tk.W)
+        ).grid(row=3, column=0, columnspan=2, padx=5, pady=(6, 2), sticky=tk.W)
         g1_block = ttk.Frame(override_frame)
-        g1_block.grid(row=6, column=0, sticky=tk.W, padx=5, pady=(0, 6))
+        g1_block.grid(row=4, column=0, columnspan=2, sticky=tk.W, padx=5, pady=(0, 6))
         self._feed_ov_step_var = tk.StringVar(value="5")
         self._feed_ov_f_var = tk.StringVar(value="2000")
         g1_params = ttk.Frame(g1_block)
@@ -554,13 +577,16 @@ class PeripheralTestModule:
         )
 
         ttk.Label(override_frame, text="主轴转速倍率 (M225–M232 / 0xD0–0xD7):", style=_sl).grid(
-            row=7, column=0, padx=5, pady=(4, 2), sticky=tk.W
+            row=5, column=0, columnspan=2, padx=5, pady=(4, 2), sticky=tk.W
         )
         ttk.Label(override_frame, text="队列 (0x01)", style=_slt).grid(
-            row=8, column=0, padx=5, pady=(0, 2), sticky=tk.W
+            row=6, column=0, padx=5, pady=(0, 2), sticky=tk.W
+        )
+        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
+            row=6, column=1, padx=(16, 5), pady=(0, 2), sticky=tk.W
         )
         spin_btns = ttk.Frame(override_frame)
-        spin_btns.grid(row=9, column=0, sticky=tk.W, padx=5, pady=(0, 4))
+        spin_btns.grid(row=7, column=0, sticky=tk.NW, padx=5, pady=(0, 4))
         for pct in range(50, 121, 10):
             mc = 225 + (pct - 50) // 10
             ttk.Button(
@@ -571,16 +597,13 @@ class PeripheralTestModule:
                 style=_sb,
             ).pack(side=tk.LEFT, padx=2)
 
-        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
-            row=10, column=0, padx=5, pady=(2, 2), sticky=tk.W
-        )
         spin_rt_btns = ttk.Frame(override_frame)
-        spin_rt_btns.grid(row=11, column=0, sticky=tk.W, padx=5, pady=(0, 4))
+        spin_rt_btns.grid(row=7, column=1, sticky=tk.NW, padx=(16, 5), pady=(0, 4))
         for pct in range(50, 121, 10):
             hx = 0xD0 + (pct - 50) // 10
             ttk.Button(
                 spin_rt_btns,
-                text=f"0x{hx:02X}",
+                text=f"{pct}%",
                 width=6,
                 command=lambda b=hx: self.send_command(bytes([b])),
                 style=_sb,
@@ -629,13 +652,16 @@ class PeripheralTestModule:
 
         ttk.Label(
             tab,
-            text="松开：M241（队列）/ 0xE4（实时）；加紧：M242（队列）/ 0xE5（实时）。实时指令使用「实时消息序号」。",
+            text="左侧队列为 M 字（0x01）；右侧实时为单字节（0x04），使用「实时消息序号」。",
             font=FONT_UI_SMALL,
             wraplength=520,
         ).pack(anchor=tk.W, padx=12, pady=(10, 4))
 
-        queue_frame = ttk.LabelFrame(tab, text="队列指令（消息 ID 0x01）")
-        queue_frame.pack(padx=10, pady=8, fill=tk.X)
+        cmd_row = ttk.Frame(tab)
+        cmd_row.pack(padx=10, pady=8, fill=tk.X)
+
+        queue_frame = ttk.LabelFrame(cmd_row, text="队列指令（消息 ID 0x01）")
+        queue_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
         q_row = ttk.Frame(queue_frame)
         q_row.pack(fill=tk.X, padx=8, pady=8)
         ttk.Button(
@@ -651,19 +677,19 @@ class PeripheralTestModule:
             **sty,
         ).pack(side=tk.LEFT, padx=5, pady=4)
 
-        rt_frame = ttk.LabelFrame(tab, text="实时指令（消息 ID 0x04，载荷单字节）")
-        rt_frame.pack(padx=10, pady=(0, 10), fill=tk.X)
+        rt_frame = ttk.LabelFrame(cmd_row, text="实时指令（消息 ID 0x04，载荷单字节）")
+        rt_frame.pack(side=tk.LEFT, fill=tk.Y)
         r_row = ttk.Frame(rt_frame)
         r_row.pack(fill=tk.X, padx=8, pady=8)
         ttk.Button(
             r_row,
-            text="虎钳松开 (0xE4)",
+            text="虎钳松开",
             command=lambda: self.send_command(bytes([0xE4])),
             **sty,
         ).pack(side=tk.LEFT, padx=5, pady=4)
         ttk.Button(
             r_row,
-            text="虎钳加紧 (0xE5)",
+            text="虎钳加紧",
             command=lambda: self.send_command(bytes([0xE5])),
             **sty,
         ).pack(side=tk.LEFT, padx=5, pady=4)

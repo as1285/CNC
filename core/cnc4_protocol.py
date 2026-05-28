@@ -301,24 +301,6 @@ def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
     return best
 
 
-def main_ctrl_0x05_section34_footnote(crc_line_valid: bool) -> str:
-    """
-    避免用户将「本行整帧 CRC=通过」与「应答载荷 0x01(节3.4)」对立理解。
-
-    整帧 CRC 校验的是当前 FE~FA 的线路/拼帧；节3.4 是**设备在应答数据区**回告的协议状态。
-    """
-    if crc_line_valid:
-        return (
-            "  说明: 上行「本帧 CRC 验证: 通过」= 本响应在工具侧**整帧**算式正确、帧尾齐；"
-            "节3.4 为**应答载荷首字节**在表中的含义，是设备在数据里**主动回告**的状态/判读，"
-            "可针对**上一报文/内部处理**，与「本行整帧已正确收到」不矛盾，亦**不是**工具在否定您刚发送的「获取机器信息」帧的线路 CRC。\n"
-        )
-    return (
-        "  说明: 本行整帧 CRC 已失败，应以截断/杂散字节排查串口；"
-        "若仍解出载荷，3.4 仅作参考。\n"
-    )
-
-
 def format_hex_payload_as_section34(message_id: int, payload: bytes) -> str | None:
     """单字节且为 0x02/0x03/0x05 时返回节3.4 文义，否则 None。"""
     if len(payload) != 1:
