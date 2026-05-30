@@ -69,28 +69,64 @@ class PeripheralTestModule:
         self._rfid_auto_stop.set()
         self._rfid_auto_thread = None
         self._tool_setting_vars: dict[int, tk.StringVar] = {}
+        self._peripheral_tab = None
+        self._peripheral_paned = None
+
+    def _apply_peripheral_result_sash(self, retry: int = 0) -> None:
+        """「测试结果」默认约占 55% 宽；切换回本页时重新应用（避免初次在隐藏标签上算错宽度）。"""
+        paned = getattr(self, "_peripheral_paned", None)
+        tab = getattr(self, "_peripheral_tab", None)
+        if paned is None or tab is None:
+            return
+        try:
+            paned.update_idletasks()
+            tw = int(paned.winfo_width())
+            if tw <= 1 and retry < 30:
+                tab.after(100, lambda: self._apply_peripheral_result_sash(retry + 1))
+                return
+            if tw <= 1:
+                return
+            min_right = 520
+            right_w = max(min_right, int(tw * 0.55))
+            paned.sashpos(0, max(tw - right_w, int(tw * 0.38)))
+        except tk.TclError:
+            pass
+
+    def _on_peripheral_tab_shown(self, _event=None) -> None:
+        if self._peripheral_tab is None:
+            return
+        try:
+            if self.notebook.select() != str(self._peripheral_tab):
+                return
+        except tk.TclError:
+            return
+        self._apply_peripheral_result_sash()
 
     def create_peripheral_tab(self):
         """创建外设测试标签页"""
         peripheral_tab = ttk.Frame(self.notebook)
         self.notebook.add(peripheral_tab, text="外设测试")
+        self._peripheral_tab = peripheral_tab
         
-        # 创建左右布局
-        content_frame = ttk.Frame(peripheral_tab)
-        content_frame.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
-        
-        # 左侧：测试配置
-        left_frame = ttk.Frame(content_frame)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
-        
-        # 创建外设测试的笔记本
+        # 可拖拽分隔：默认「测试结果」约占 55% 宽
+        paned = ttk.Panedwindow(peripheral_tab, orient=tk.HORIZONTAL)
+        paned.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
+        self._peripheral_paned = paned
+
+        left_frame = ttk.Frame(paned)
+        right_frame = ttk.LabelFrame(paned, text="测试结果")
+        try:
+            paned.add(left_frame, weight=2)
+            paned.add(right_frame, weight=5)
+        except tk.TclError:
+            paned.add(left_frame)
+            paned.add(right_frame)
+
+        peripheral_tab.after(200, self._apply_peripheral_result_sash)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_peripheral_tab_shown, add="+")
         self.peripheral_notebook = ttk.Notebook(left_frame)
         self.peripheral_notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        # 右侧：测试结果
-        right_frame = ttk.LabelFrame(content_frame, text="测试结果", width=400)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=5)
-        
+
         rt_outer, self.result_text = text_frame_vertical_scrollbar(
             right_frame, height=30, font=FONT_MONO
         )
@@ -893,63 +929,102 @@ class PeripheralTestModule:
             pass
 
     def create_subcontroller_tab(self):
-        """副控制器 · 排渣：螺杆启停与转速（M128–M133）、方向（M235–M240）"""
+        """副控制器 · 排渣：螺杆启停（M128–M133 / 0xBB–0xA0）、方向（M235–M240 / 0xDC–0xE3）"""
         tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(tab, text="副控制器")
         _style = ttk.Style(self.parent.root)
         _style.configure("PeripheralTool.TButton", font=FONT_UI_SMALL, padding=(4, 2))
         sty = {"style": "PeripheralTool.TButton"}
 
-        run_frame = ttk.LabelFrame(tab, text="排渣 · 螺杆启停（M128–M133）")
+        run_frame = ttk.LabelFrame(tab, text="排渣 · 螺杆启停（M128–M133 / 0xBB–0xA0）")
         run_frame.pack(padx=10, pady=10, fill=tk.X)
+        run_frame.grid_columnconfigure(1, weight=1)
         ttk.Label(
             run_frame,
-            text="开启：M128/M130/M132.xxx，小数点后 000~100 对应转速 0%~100%；关：M129/M131/M133。",
+            text="队列：M128/M130/M132.xxx 小数点后 000~100 为转速%；实时：单字节 0x04，默认 100% 开。",
             font=FONT_UI_SMALL,
-        ).grid(row=0, column=0, columnspan=5, padx=6, pady=(4, 8), sticky=tk.W)
+        ).grid(row=0, column=0, columnspan=2, padx=6, pady=(4, 6), sticky=tk.W)
+        ttk.Label(run_frame, text="队列 (0x01)", font=FONT_UI_SMALL).grid(
+            row=1, column=0, padx=6, pady=(0, 2), sticky=tk.W
+        )
+        ttk.Label(run_frame, text="实时 (0x04，单字节)", font=FONT_UI_SMALL).grid(
+            row=1, column=1, padx=(20, 6), pady=(0, 2), sticky=tk.W
+        )
 
         self._chip_front_pct = tk.StringVar(value="100")
         self._chip_left_pct = tk.StringVar(value="100")
         self._chip_right_pct = tk.StringVar(value="100")
 
         screws = (
-            ("前螺杆", 128, 129, self._chip_front_pct),
-            ("左螺杆", 130, 131, self._chip_left_pct),
-            ("右螺杆", 132, 133, self._chip_right_pct),
+            ("前螺杆", 128, 129, self._chip_front_pct, 0xBB, 0xBC),
+            ("左螺杆", 130, 131, self._chip_left_pct, 0xBD, 0xBE),
+            ("右螺杆", 132, 133, self._chip_right_pct, 0xBF, 0xA0),
         )
-        for i, (name, m_on, m_off, pct_var) in enumerate(screws, start=1):
-            ttk.Label(run_frame, text=f"{name}：").grid(row=i, column=0, padx=6, pady=4, sticky=tk.W)
-            ttk.Label(run_frame, text="转速(%)", font=FONT_UI_SMALL).grid(row=i, column=1, padx=4, pady=4, sticky=tk.E)
-            ttk.Entry(run_frame, textvariable=pct_var, width=6).grid(row=i, column=2, padx=4, pady=4, sticky=tk.W)
+        for i, (name, m_on, m_off, pct_var, hx_on, hx_off) in enumerate(screws, start=2):
+            q_row = ttk.Frame(run_frame)
+            q_row.grid(row=i, column=0, padx=6, pady=4, sticky=tk.W)
+            ttk.Label(q_row, text=f"{name}：").pack(side=tk.LEFT, padx=(0, 4))
+            ttk.Label(q_row, text="转速(%)", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+            ttk.Entry(q_row, textvariable=pct_var, width=6).pack(side=tk.LEFT, padx=(0, 6))
             ttk.Button(
-                run_frame,
+                q_row,
                 text="开",
                 command=lambda mo=m_on, pv=pct_var: self._chip_screw_speed_open(mo, pv),
                 **sty,
-            ).grid(row=i, column=3, padx=4, pady=4, sticky=tk.W)
+            ).pack(side=tk.LEFT, padx=2)
             ttk.Button(
-                run_frame,
+                q_row,
                 text="关",
                 command=lambda c=m_off: self.send_command(f"M{c}"),
                 **sty,
-            ).grid(row=i, column=4, padx=4, pady=4, sticky=tk.W)
+            ).pack(side=tk.LEFT, padx=2)
 
-        dir_frame = ttk.LabelFrame(tab, text="排渣 · 螺杆方向（M235–M240）")
+            rt_row = ttk.Frame(run_frame)
+            rt_row.grid(row=i, column=1, padx=(20, 6), pady=4, sticky=tk.W)
+            ttk.Button(
+                rt_row,
+                text=f"{name}开(100%)",
+                command=lambda b=hx_on: self.send_command(bytes([b])),
+                **sty,
+            ).pack(side=tk.LEFT, padx=2)
+            ttk.Button(
+                rt_row,
+                text=f"{name}关",
+                command=lambda b=hx_off: self.send_command(bytes([b])),
+                **sty,
+            ).pack(side=tk.LEFT, padx=2)
+
+        dir_frame = ttk.LabelFrame(tab, text="排渣 · 螺杆方向（M235–M240 / 0xDC–0xE3）")
         dir_frame.pack(padx=10, pady=(0, 10), fill=tk.X)
-        dirs = (
-            ("前螺杆正转", "M235"),
-            ("前螺杆反转", "M236"),
-            ("左螺杆正转", "M237"),
-            ("左螺杆反转", "M238"),
-            ("右螺杆正转", "M239"),
-            ("右螺杆反转", "M240"),
+        dir_frame.grid_columnconfigure(1, weight=1)
+        ttk.Label(dir_frame, text="队列 (0x01)", font=FONT_UI_SMALL).grid(
+            row=0, column=0, padx=6, pady=(6, 2), sticky=tk.W
         )
-        btn_row = ttk.Frame(dir_frame)
-        btn_row.pack(fill=tk.X, padx=6, pady=8)
-        for txt, cmd in dirs:
-            ttk.Button(btn_row, text=txt, command=lambda c=cmd: self.send_command(c), **sty).pack(
+        ttk.Label(dir_frame, text="实时 (0x04，单字节)", font=FONT_UI_SMALL).grid(
+            row=0, column=1, padx=(20, 6), pady=(6, 2), sticky=tk.W
+        )
+        dirs = (
+            ("前螺杆正转", "M235", 0xDC),
+            ("前螺杆反转", "M236", 0xDD),
+            ("左螺杆正转", "M237", 0xDE),
+            ("左螺杆反转", "M238", 0xDF),
+            ("右螺杆正转", "M239", 0xE0),
+            ("右螺杆反转", "M240", 0xE3),
+        )
+        q_btns = ttk.Frame(dir_frame)
+        q_btns.grid(row=1, column=0, padx=6, pady=(0, 8), sticky=tk.NW)
+        rt_btns = ttk.Frame(dir_frame)
+        rt_btns.grid(row=1, column=1, padx=(20, 6), pady=(0, 8), sticky=tk.NW)
+        for i, (txt, m_cmd, hx) in enumerate(dirs):
+            ttk.Button(q_btns, text=txt, command=lambda c=m_cmd: self.send_command(c), **sty).pack(
                 side=tk.LEFT, padx=3, pady=4
             )
+            ttk.Button(
+                rt_btns,
+                text=txt,
+                command=lambda b=hx: self.send_command(bytes([b])),
+                **sty,
+            ).grid(row=i // 3, column=i % 3, padx=3, pady=4, sticky=tk.W)
 
     def _chip_screw_speed_open(self, base_m: int, pct_var: tk.StringVar) -> None:
         """发送 M<base>.xxx：xxx 为 000~100，表示 0%~100%（排渣螺杆启停、主轴风扇 M108 等）。"""

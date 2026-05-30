@@ -274,11 +274,9 @@ class OTAUpgradeModule:
         self.test_item_var = tk.StringVar()
         self.test_item_combobox = ttk.Combobox(test_frame, style="OTA.TCombobox", textvariable=self.test_item_var, width=30)
         self.test_item_combobox['values'] = [
-            "1. 指令返回值校验",
             "2. AB区反复升级",
-            "3. 外设全组件升级",
-            "一键全部自动化"
         ]
+        self.test_item_var.set("2. AB区反复升级")
         self.test_item_combobox.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
         
         # 执行测试按钮
@@ -497,31 +495,10 @@ class OTAUpgradeModule:
     
     def _execute_test(self, test_item, loop_count):
         """执行测试的线程函数"""
-        # AB区反复升级：循环次数仅表示单次任务内的 AB 切换次数，避免与外层循环重复相乘
         if test_item == "2. AB区反复升级":
             self._test_ab_area_repeated_upgrade(loop_count)
-            self.stop_test_btn.config(state=tk.DISABLED)
-            return
-
-        for i in range(loop_count):
-            # 检查是否需要停止测试
-            if self.stop_test_flag:
-                self.log_callback("测试已停止")
-                break
-            
-            self.log_callback(f"开始测试: {test_item} (第{i+1}/{loop_count}次)")
-            
-            # 执行测试
-            if test_item == "1. 指令返回值校验":
-                self._test_command_validation()
-            elif test_item == "3. 外设全组件升级":
-                self._test_peripheral_upgrade()
-            elif test_item == "一键全部自动化":
-                self._test_all()
-            
-            time.sleep(1)
-        
-        # 测试完成或停止后，禁用停止测试按钮
+        else:
+            self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
         self.stop_test_btn.config(state=tk.DISABLED)
     
     def _test_version_query(self):
@@ -726,21 +703,6 @@ class OTAUpgradeModule:
                 "Bootloader中0xEE退出", "主控", "", "", "FAIL", f"退出Bootloader失败: {response}"
             )
     
-    def _test_command_validation(self):
-        """测试指令返回值校验"""
-        # 测试各种指令的返回值
-        commands = ["$V", "$REBOOT"]
-        for cmd in commands:
-            success, response = self.ota_upgrade.send_app_command(cmd)
-            if success:
-                self.log_callback(f"指令 {cmd} 返回值校验成功")
-            else:
-                self.log_callback(f"指令 {cmd} 返回值校验失败", "ERROR")
-        
-        self.db_manager.add_test_record(
-            "指令返回值校验", "主控", "", "", "PASS", "指令返回值校验完成"
-        )
-    
     def _test_power_off_rollback(self):
         """测试断电升级回滚"""
         self.log_callback("测试断电升级回滚，请手动断电...")
@@ -931,96 +893,6 @@ class OTAUpgradeModule:
                 self.db_manager.add_test_record(
                     "掉电数据保存", "主控", "", "", "FAIL", "掉电数据保存失败"
                 )
-    
-    def _test_peripheral_upgrade(self):
-        """测试外设全组件升级"""
-        peripherals = [
-            (0x02, "副控"),
-            (0x03, "主轴末端板"),
-            (0x04, "第4轴"),
-            (0x05, "虎钳"),
-            (0x06, "刀库")
-        ]
-        
-        for cmd, name in peripherals:
-            self.log_callback(f"测试{name}升级")
-            # 进入Bootloader
-            self.ota_upgrade.send_app_command("$REBOOT")
-            time.sleep(2)
-            # 发送升级指令
-            success, response = self.ota_upgrade.send_bootloader_command(cmd)
-            if success:
-                self.log_callback(f"{name}升级指令发送成功")
-            else:
-                self.log_callback(f"{name}升级指令发送失败", "ERROR")
-            # 退出Bootloader
-            self.ota_upgrade.send_bootloader_command(0xEE)
-            time.sleep(2)
-        
-        self.db_manager.add_test_record(
-            "外设全组件升级", "外设", "", "", "PASS", "外设全组件升级测试完成"
-        )
-    
-    def _test_all(self):
-        """一键全部自动化测试"""
-        test_items = [
-            "1. $V版本查询",
-            "2. $REBOOT进入bootloader",
-            "3. Bootloader无操作自动退出",
-            "4. 进入Ymodem发C",
-            "5. Ymodem无操作超时退出",
-            "6. 正常升级成功",
-            "7. 传输中途断开串口→自动退出",
-            "8. A区烧B区异常检测",
-            "9. 升级中发送0xFF停止",
-            "10. Bootloader中0xEE退出",
-            "11. 指令返回值校验",
-            "12. 断电升级回滚",
-            "13. AB区反复升级",
-            "14. 升级后功能正常",
-            "15. 掉电数据保存",
-            "16. 外设全组件升级"
-        ]
-        
-        for test_item in test_items:
-            self.log_callback(f"开始测试: {test_item}")
-            if test_item == "1. $V版本查询":
-                self._test_version_query()
-            elif test_item == "2. $REBOOT进入bootloader":
-                self._test_reboot_bootloader()
-            elif test_item == "3. Bootloader无操作自动退出":
-                self._test_bootloader_auto_exit()
-            elif test_item == "4. 进入Ymodem发C":
-                self._test_enter_ymodem()
-            elif test_item == "5. Ymodem无操作超时退出":
-                self._test_ymodem_timeout()
-            elif test_item == "6. 正常升级成功":
-                self._test_normal_upgrade()
-            elif test_item == "7. 传输中途断开串口→自动退出":
-                self._test_transfer_disconnect()
-            elif test_item == "8. A区烧B区异常检测":
-                self._test_ab_area_error()
-            elif test_item == "9. 升级中发送0xFF停止":
-                self._test_stop_upgrade()
-            elif test_item == "10. Bootloader中0xEE退出":
-                self._test_exit_bootloader()
-            elif test_item == "11. 指令返回值校验":
-                self._test_command_validation()
-            elif test_item == "12. 断电升级回滚":
-                self._test_power_off_rollback()
-            elif test_item == "13. AB区反复升级":
-                try:
-                    _lc = int(self.loop_count_var.get())
-                except ValueError:
-                    _lc = 1
-                self._test_ab_area_repeated_upgrade(_lc)
-            elif test_item == "14. 升级后功能正常":
-                self._test_post_upgrade_function()
-            elif test_item == "15. 掉电数据保存":
-                self._test_power_off_data_save()
-            elif test_item == "16. 外设全组件升级":
-                self._test_peripheral_upgrade()
-            time.sleep(2)
     
     def show_history(self):
         """显示历史记录"""

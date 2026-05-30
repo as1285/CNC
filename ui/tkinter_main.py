@@ -626,8 +626,6 @@ class MainWindow:
 
     def _apply_serial_disconnected_ui(self, log_message: str) -> None:
         """主线程：串口断开后的统一 UI 与伴生逻辑。"""
-        if getattr(self, "log_realtime_monitor_var", None) and self.log_realtime_monitor_var.get():
-            self.log_realtime_monitor_var.set(False)
         self._stop_serial_realtime_log()
         if hasattr(self, "connect_button"):
             self.connect_button.config(text="连接")
@@ -1084,16 +1082,6 @@ class MainWindow:
         # 搜索和过滤区域
         search_frame = ttk.LabelFrame(scrollable_frame, text="搜索和过滤")
         search_frame.pack(padx=10, pady=5, fill=tk.X)
-
-        monitor_row = ttk.Frame(search_frame)
-        monitor_row.pack(fill=tk.X, padx=4, pady=(2, 6))
-        self.log_realtime_monitor_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            monitor_row,
-            text="实时监控串口上报（开启后轮询缓冲区，设备主动上报将写入下方日志）",
-            variable=self.log_realtime_monitor_var,
-            command=self._on_log_realtime_monitor_toggle,
-        ).pack(side=tk.LEFT, padx=4, pady=2)
         
         # 搜索框
         ttk.Label(search_frame, text="搜索:").pack(side=tk.LEFT, padx=5, pady=5)
@@ -1177,25 +1165,10 @@ class MainWindow:
         ttk.Frame(scrollable_frame, height=20).pack()
 
     def _try_start_log_realtime_monitor_if_enabled(self) -> None:
-        """串口已连接且开关为开时启动实时监控（默认开启、自动/手动连接后调用）。"""
-        if not getattr(self, "log_realtime_monitor_var", None):
-            return
-        if not self.log_realtime_monitor_var.get():
-            return
+        """串口已连接时默认启动实时监控。"""
         if not self.serial_comm.is_connected():
             return
         self._start_serial_realtime_log()
-
-    def _on_log_realtime_monitor_toggle(self) -> None:
-        """日志页「实时监控」开关：轮询串口 in_waiting 并写入日志。"""
-        if self.log_realtime_monitor_var.get():
-            if not self.serial_comm.is_connected():
-                self.log_realtime_monitor_var.set(False)
-                self.log("实时监控: 请先连接串口后再开启", "WARNING")
-                return
-            self._start_serial_realtime_log()
-        else:
-            self._stop_serial_realtime_log()
 
     def _start_serial_realtime_log(self) -> None:
         if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
@@ -5828,8 +5801,6 @@ class MainWindow:
                 pass
             self.log_realtime_save_var.set(False)
         self._stop_serial_realtime_log()
-        if getattr(self, "log_realtime_monitor_var", None):
-            self.log_realtime_monitor_var.set(False)
         if getattr(self, "_serial_cmd_stop", None):
             self._serial_cmd_stop.set()
             try:
