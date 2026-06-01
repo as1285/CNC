@@ -397,7 +397,7 @@ def _is_realtime_control_command(command) -> bool:
     if isinstance(command, bytes):
         return len(command) == 1
     if isinstance(command, str):
-        if command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), "!", "~", "?"):
+        if command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), chr(0xE6), "!", "~", "?"):
             return True
         if len(command) == 1:
             o = ord(command)

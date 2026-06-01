@@ -141,7 +141,7 @@ class PeripheralTestModule:
         # 辅助设备测试
         self.create_auxiliary_tab()
 
-        # 虎钳（主控 M241/M242 + 实时 0xE4/0xE5）
+        # 虎钳（主控 M241/M242/M243 + 实时 0xE4/0xE5/0xE6）
         self.create_vise_tab()
 
         # 副控制器（排渣）
@@ -406,54 +406,20 @@ class PeripheralTestModule:
         # 主轴控制
         spindle_control_frame = ttk.LabelFrame(spindle_tab, text="主轴控制", style=_sft)
         spindle_control_frame.pack(padx=8, pady=(6, 3), fill=tk.X)
-        
-        # 主轴旋转
-        ttk.Label(spindle_control_frame, text="转速:", style=_slt).grid(row=0, column=0, **_tp, sticky=tk.W)
-        self.spindle_speed_var = tk.StringVar(value="1000")
-        self.spindle_speed_entry = ttk.Entry(
-            spindle_control_frame, textvariable=self.spindle_speed_var, width=10, style=_set
-        )
-        self.spindle_speed_entry.grid(row=0, column=1, **_tp, sticky=tk.W)
-        
-        ttk.Button(spindle_control_frame, text="正转", command=self.spindle_forward, style=_sbt).grid(
-            row=0, column=2, **_tp, sticky=tk.W
-        )
-        ttk.Button(
-            spindle_control_frame,
-            text="停止",
-            command=lambda: self.send_command("M05"),
-            style=_sbt,
-        ).grid(row=0, column=3, **_tp, sticky=tk.W)
-        
-        # 主轴风扇：M108.000~M108.100，小数点后为转速百分比（与排渣螺杆小数规则相同）
-        ttk.Label(spindle_control_frame, text="风扇:", style=_slt).grid(row=1, column=0, **_tp, sticky=tk.W)
-        ttk.Label(spindle_control_frame, text="转速(%)", style=_slt).grid(
-            row=1, column=1, padx=(2, 3), pady=2, sticky=tk.E
-        )
-        self._spindle_fan_pct = tk.StringVar(value="100")
-        ttk.Entry(spindle_control_frame, textvariable=self._spindle_fan_pct, width=6, style=_set).grid(
-            row=1, column=2, padx=3, pady=2, sticky=tk.W
-        )
-        ttk.Button(
-            spindle_control_frame,
-            text="主轴风扇开",
-            command=lambda: self._chip_screw_speed_open(108, self._spindle_fan_pct),
-            style=_sbt,
-        ).grid(row=1, column=3, **_tp, sticky=tk.W)
-        ttk.Button(
-            spindle_control_frame,
-            text="风扇关",
-            command=lambda: self.send_command("M110"),
-            style=_sbt,
-        ).grid(row=1, column=4, **_tp, sticky=tk.W)
 
-        ttk.Label(spindle_control_frame, text="刀柄:", style=_slt).grid(
-            row=2, column=0, **_tp, sticky=tk.NW
-        )
-        tool_holder_block = ttk.Frame(spindle_control_frame)
-        tool_holder_block.grid(row=2, column=1, columnspan=6, sticky=tk.W, padx=(0, 3), pady=2)
+        spindle_top = ttk.Frame(spindle_control_frame)
+        spindle_top.pack(fill=tk.X, padx=3, pady=2)
 
-        queue_tool = ttk.Frame(tool_holder_block)
+        spindle_left = ttk.Frame(spindle_top)
+        spindle_left.pack(side=tk.LEFT, anchor=tk.NW)
+
+        tool_holder_block = ttk.Frame(spindle_top)
+        tool_holder_block.pack(side=tk.RIGHT, anchor=tk.NE, padx=(12, 0))
+        ttk.Label(tool_holder_block, text="刀柄:", style=_slt).pack(anchor=tk.W)
+        tool_holder_btns = ttk.Frame(tool_holder_block)
+        tool_holder_btns.pack(anchor=tk.E, pady=(2, 0))
+
+        queue_tool = ttk.Frame(tool_holder_btns)
         queue_tool.pack(side=tk.LEFT)
         ttk.Label(queue_tool, text="队列 (0x01)", style=_slt).pack(anchor=tk.W)
         q_tool_btns = ttk.Frame(queue_tool)
@@ -471,7 +437,7 @@ class PeripheralTestModule:
             style=_sbt,
         ).pack(side=tk.LEFT)
 
-        rt_tool = ttk.Frame(tool_holder_block)
+        rt_tool = ttk.Frame(tool_holder_btns)
         rt_tool.pack(side=tk.LEFT, padx=(24, 0))
         ttk.Label(rt_tool, text="实时 (0x04，单字节)", style=_slt).pack(anchor=tk.W)
         r_tool_btns = ttk.Frame(rt_tool)
@@ -488,6 +454,46 @@ class PeripheralTestModule:
             command=lambda: self.send_command(bytes([0xD9])),
             style=_sbt,
         ).pack(side=tk.LEFT)
+        
+        # 主轴旋转
+        ttk.Label(spindle_left, text="转速:", style=_slt).grid(row=0, column=0, **_tp, sticky=tk.W)
+        self.spindle_speed_var = tk.StringVar(value="1000")
+        self.spindle_speed_entry = ttk.Entry(
+            spindle_left, textvariable=self.spindle_speed_var, width=10, style=_set
+        )
+        self.spindle_speed_entry.grid(row=0, column=1, **_tp, sticky=tk.W)
+        
+        ttk.Button(spindle_left, text="正转", command=self.spindle_forward, style=_sbt).grid(
+            row=0, column=2, **_tp, sticky=tk.W
+        )
+        ttk.Button(
+            spindle_left,
+            text="停止",
+            command=lambda: self.send_command("M05"),
+            style=_sbt,
+        ).grid(row=0, column=3, **_tp, sticky=tk.W)
+        
+        # 主轴风扇：M108.000~M108.100，小数点后为转速百分比（与排渣螺杆小数规则相同）
+        ttk.Label(spindle_left, text="风扇:", style=_slt).grid(row=1, column=0, **_tp, sticky=tk.W)
+        ttk.Label(spindle_left, text="转速(%)", style=_slt).grid(
+            row=1, column=1, padx=(2, 3), pady=2, sticky=tk.E
+        )
+        self._spindle_fan_pct = tk.StringVar(value="100")
+        ttk.Entry(spindle_left, textvariable=self._spindle_fan_pct, width=6, style=_set).grid(
+            row=1, column=2, padx=3, pady=2, sticky=tk.W
+        )
+        ttk.Button(
+            spindle_left,
+            text="主轴风扇开",
+            command=lambda: self._chip_screw_speed_open(108, self._spindle_fan_pct),
+            style=_sbt,
+        ).grid(row=1, column=3, **_tp, sticky=tk.W)
+        ttk.Button(
+            spindle_left,
+            text="风扇关",
+            command=lambda: self.send_command("M110"),
+            style=_sbt,
+        ).grid(row=1, column=4, **_tp, sticky=tk.W)
 
         # 探针（原独立「探针测试」页，已并入本页）
         probe_control_frame = ttk.LabelFrame(spindle_tab, text="探针控制", style=_sft)
@@ -679,7 +685,7 @@ class PeripheralTestModule:
         ttk.Button(other_frame, text="照明灯关", command=lambda: self.send_command("M139")).pack(side=tk.LEFT, padx=5, pady=5)
 
     def create_vise_tab(self) -> None:
-        """虎钳：队列 M241/M242；实时载荷 0xE4/0xE5（走实时消息 0x04，不进长队列）。"""
+        """虎钳：队列 M241/M242/M243；实时载荷 0xE4/0xE5/0xE6（走实时消息 0x04，不进长队列）。"""
         tab = ttk.Frame(self.peripheral_notebook)
         self.peripheral_notebook.add(tab, text="虎钳")
         _style = ttk.Style(self.parent.root)
@@ -712,6 +718,12 @@ class PeripheralTestModule:
             command=lambda: self.send_command("M242"),
             **sty,
         ).pack(side=tk.LEFT, padx=5, pady=4)
+        ttk.Button(
+            q_row,
+            text="虎钳停止 (M243)",
+            command=lambda: self.send_command("M243"),
+            **sty,
+        ).pack(side=tk.LEFT, padx=5, pady=4)
 
         rt_frame = ttk.LabelFrame(cmd_row, text="实时指令（消息 ID 0x04，载荷单字节）")
         rt_frame.pack(side=tk.LEFT, fill=tk.Y)
@@ -727,6 +739,12 @@ class PeripheralTestModule:
             r_row,
             text="虎钳加紧",
             command=lambda: self.send_command(bytes([0xE5])),
+            **sty,
+        ).pack(side=tk.LEFT, padx=5, pady=4)
+        ttk.Button(
+            r_row,
+            text="虎钳停止",
+            command=lambda: self.send_command(bytes([0xE6])),
             **sty,
         ).pack(side=tk.LEFT, padx=5, pady=4)
     
@@ -996,13 +1014,6 @@ class PeripheralTestModule:
 
         dir_frame = ttk.LabelFrame(tab, text="排渣 · 螺杆方向（M235–M240 / 0xDC–0xE3）")
         dir_frame.pack(padx=10, pady=(0, 10), fill=tk.X)
-        dir_frame.grid_columnconfigure(1, weight=1)
-        ttk.Label(dir_frame, text="队列 (0x01)", font=FONT_UI_SMALL).grid(
-            row=0, column=0, padx=6, pady=(6, 2), sticky=tk.W
-        )
-        ttk.Label(dir_frame, text="实时 (0x04，单字节)", font=FONT_UI_SMALL).grid(
-            row=0, column=1, padx=(20, 6), pady=(6, 2), sticky=tk.W
-        )
         dirs = (
             ("前螺杆正转", "M235", 0xDC),
             ("前螺杆反转", "M236", 0xDD),
@@ -1011,20 +1022,22 @@ class PeripheralTestModule:
             ("右螺杆正转", "M239", 0xE0),
             ("右螺杆反转", "M240", 0xE3),
         )
-        q_btns = ttk.Frame(dir_frame)
-        q_btns.grid(row=1, column=0, padx=6, pady=(0, 8), sticky=tk.NW)
-        rt_btns = ttk.Frame(dir_frame)
-        rt_btns.grid(row=1, column=1, padx=(20, 6), pady=(0, 8), sticky=tk.NW)
+        dir_row = ttk.Frame(dir_frame)
+        dir_row.pack(padx=6, pady=8, fill=tk.X)
+
+        q_dir = ttk.LabelFrame(dir_row, text="队列 (0x01)")
+        q_dir.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 12))
+        rt_dir = ttk.LabelFrame(dir_row, text="实时 (0x04，单字节)")
+        rt_dir.pack(side=tk.LEFT, fill=tk.Y)
+
         for i, (txt, m_cmd, hx) in enumerate(dirs):
-            ttk.Button(q_btns, text=txt, command=lambda c=m_cmd: self.send_command(c), **sty).pack(
-                side=tk.LEFT, padx=3, pady=4
+            r, c = divmod(i, 3)
+            ttk.Button(q_dir, text=txt, command=lambda c=m_cmd: self.send_command(c), **sty).grid(
+                row=r, column=c, padx=3, pady=4, sticky=tk.W
             )
-            ttk.Button(
-                rt_btns,
-                text=txt,
-                command=lambda b=hx: self.send_command(bytes([b])),
-                **sty,
-            ).grid(row=i // 3, column=i % 3, padx=3, pady=4, sticky=tk.W)
+            ttk.Button(rt_dir, text=txt, command=lambda b=hx: self.send_command(bytes([b])), **sty).grid(
+                row=r, column=c, padx=3, pady=4, sticky=tk.W
+            )
 
     def _chip_screw_speed_open(self, base_m: int, pct_var: tk.StringVar) -> None:
         """发送 M<base>.xxx：xxx 为 000~100，表示 0%~100%（排渣螺杆启停、主轴风扇 M108 等）。"""

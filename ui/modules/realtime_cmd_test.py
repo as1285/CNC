@@ -68,7 +68,6 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
             (0xD9, "M234", "松刀"),
             (0xE4, "M241", "虎钳松开"),
             (0xE5, "M242", "虎钳加紧"),
-            (0xE6, "M243", "虎钳停止"),
         ],
     ),
     (

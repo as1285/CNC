@@ -210,17 +210,6 @@ class OTAUpgradeModule:
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0xFF 停止升级", command=lambda: self.send_bootloader_command(0xFF)).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0xEE 退出Bootloader", command=lambda: self.send_bootloader_command(0xEE)).pack(side=tk.LEFT, padx=5, pady=5)
         
-        # 开发板进入升级模式指令
-        dev_boot_frame = ttk.LabelFrame(command_frame, style="OTA.TLabelframe", text="开发板进入升级模式指令")
-        dev_boot_frame.pack(fill=tk.X, padx=5, pady=5)
-        
-        ttk.Button(dev_boot_frame, style="OTA.TButton", text="刀库进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, style="OTA.TButton", text="右龙门接口板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, style="OTA.TButton", text="主轴末端板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, style="OTA.TButton", text="第四轴进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, style="OTA.TButton", text="电动虎钳进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
-        ttk.Button(dev_boot_frame, style="OTA.TButton", text="副控制器进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
-        
 
         
         # 3. Ymodem升级区
@@ -318,6 +307,16 @@ class OTAUpgradeModule:
         except tk.TclError:
             pass
         self.ota_paned.bind("<ButtonRelease-1>", self._on_ota_paned_release)
+
+        # 开发板进入升级模式指令（置于页面最底部）
+        dev_boot_frame = ttk.LabelFrame(ota_tab, style="OTA.TLabelframe", text="开发板进入升级模式指令")
+        dev_boot_frame.pack(fill=tk.X, padx=PAD_PAGE[0], pady=(0, PAD_PAGE[1]), side=tk.BOTTOM)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="刀库进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA', "刀库")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="右龙门接口板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA', "右龙门接口板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="主轴末端板进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA', "主轴末端板")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="第四轴进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA', "第四轴")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="电动虎钳进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳")).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(dev_boot_frame, style="OTA.TButton", text="副控制器进入升级模式", command=lambda: self.send_dev_boot_command(b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器")).pack(side=tk.LEFT, padx=5, pady=5)
 
         spos = prefs.get("sash_pos")
         if spos is not None:
