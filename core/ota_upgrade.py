@@ -7,6 +7,22 @@ from utils.grbl_errors import enrich_grbl_error_lines
 
 logger = logging.getLogger(__name__)
 
+# 串口监控主动上报中识别 OTA/Bootloader 相关载荷（用于镜像到 OTA 页日志）
+OTA_ACTIVE_REPORT_MARKERS = (
+    b"ENTER_OTA_MODE",
+    b"BEGIN_UPDATE",
+    b"UPDATE_SUCCESS",
+    b"UPDATE_FAIL",
+    b"UPDATE_TIMEOUT",
+)
+
+
+def serial_data_is_ota_active_report(data: bytes) -> bool:
+    """判断串口缓冲片段是否含 OTA 主动上报关键字。"""
+    if not data:
+        return False
+    return any(marker in data for marker in OTA_ACTIVE_REPORT_MARKERS)
+
 
 def _hex_spaced(raw: bytes) -> str:
     return " ".join(f"{b:02X}" for b in raw)

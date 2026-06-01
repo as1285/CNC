@@ -36,6 +36,7 @@ from core.cnc4_alarm_status import (
     explain_cnc4_alarm_status_payload,
 )
 from core.tool_data_format import format_tool_data_response
+from core.ota_upgrade import serial_data_is_ota_active_report
 from core.gui_diagnostic_log import attach_ui_watchdog
 from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
 from config.config_manager import ConfigManager
@@ -1170,6 +1171,12 @@ class MainWindow:
             return
         self._start_serial_realtime_log()
 
+    def _append_ota_monitor_log(self, message, level="INFO") -> None:
+        """将串口监控中的 OTA 主动上报镜像到 OTA 升级页日志区。"""
+        mod = getattr(self, "ota_upgrade_module", None)
+        if mod is not None:
+            mod.append_log_panel(message, level)
+
     def _start_serial_realtime_log(self) -> None:
         if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
             return
@@ -1224,13 +1231,21 @@ class MainWindow:
             hx = " ".join(f"{b:02X}" for b in data)
             if len(hx) > max_chars:
                 hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
+            ota_mirror = serial_data_is_ota_active_report(data)
             self.log(f"串口上报: {hx}", "MONITOR")
+            if ota_mirror:
+                self._append_ota_monitor_log(f"串口上报: {hx}", "MONITOR")
             # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
             if b"\xfe\xfe" in data:
                 self.log("协议解析: 开始解析串口上报…", "INFO")
-                _, monitor_fc = self._scan_fe_fe_buffer(data)
+                if ota_mirror:
+                    self._append_ota_monitor_log("协议解析: 开始解析串口上报…", "INFO")
+                _, monitor_fc = self._scan_fe_fe_buffer(data, ota_mirror=ota_mirror)
                 if monitor_fc > 0:
-                    self.log(f"协议解析: 完成解析，共找到{monitor_fc}个帧", "INFO")
+                    done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
+                    self.log(done_msg, "INFO")
+                    if ota_mirror:
+                        self._append_ota_monitor_log(done_msg, "INFO")
 
     def refresh_ports(self):
         """刷新串口列表"""
@@ -2726,8 +2741,14 @@ class MainWindow:
                 )
         return "".join(blocks) if blocks else None
 
-    def _scan_fe_fe_buffer(self, data: bytes):
+    def _scan_fe_fe_buffer(self, data: bytes, *, ota_mirror: bool = False):
         """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, frame_count)。"""
+
+        def _emit(msg, level="INFO"):
+            self.log(msg, level)
+            if ota_mirror:
+                self._append_ota_monitor_log(msg, level)
+
         frames_info = []
         index = 0
         frame_count = 0
@@ -2738,7 +2759,7 @@ class MainWindow:
                 
                 # 检查最小帧长度
                 if index + 8 >= len(data):
-                    self.log(f"协议解析: 帧长度不足，当前位置: {index}, 剩余数据长度: {len(data) - index}")
+                    _emit(f"协议解析: 帧长度不足，当前位置: {index}, 剩余数据长度: {len(data) - index}")
                     index += 2  # 跳过当前FE FE
                     continue
                 
@@ -2752,7 +2773,7 @@ class MainWindow:
                 
                 # 检查帧长度
                 if index + expected_length > len(data):
-                    self.log(f"协议解析: 帧长度不足，期望长度: {expected_length}, 剩余数据长度: {len(data) - index}")
+                    _emit(f"协议解析: 帧长度不足，期望长度: {expected_length}, 剩余数据长度: {len(data) - index}")
                     index += 2  # 跳过当前FE FE
                     continue
                 
@@ -2830,7 +2851,7 @@ class MainWindow:
                     
                     # 记录详细的解析结果到日志
                     if payload_content:
-                        self.log(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
+                        _emit(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
                     if (
                         payload_info.get("type") == "text"
                         and payload_info.get("content")
@@ -2839,13 +2860,13 @@ class MainWindow:
                             payload_info["content"]
                         )
                         if _aex:
-                            self.log(
+                            _emit(
                                 f"协议解析: 帧 {frame_count} - 报警/状态: {_aex}"
                             )
                     if not crc_valid:
-                        self.log(f"协议解析: 帧 {frame_count} - CRC验证: 失败")
+                        _emit(f"协议解析: 帧 {frame_count} - CRC验证: 失败")
                     if error_code and "一切正常" not in error_code:
-                        self.log(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
+                        _emit(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
                     
                     # 消息序号错误（载荷首字节 0x03）：响应帧序号字节为设备期望序号；同步对应输入框（队列 0x02/0x03，实时 0x05）
                     if (
@@ -2868,7 +2889,7 @@ class MainWindow:
                     # 移动到下一个帧
                     index += expected_length
                 else:
-                    self.log(f"协议解析: 帧尾错误，期望0xFA，实际0x{frame_tail:02X}")
+                    _emit(f"协议解析: 帧尾错误，期望0xFA，实际0x{frame_tail:02X}")
                     index += 2  # 跳过当前FE FE
             else:
                 index += 1  # 移动到下一个字节

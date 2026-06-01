@@ -40,6 +40,18 @@ class OTAUpgradeModule:
         except tk.TclError:
             pass
     
+    def append_log_panel(self, message, level="INFO"):
+        """仅写入 OTA 页日志区（不重复写入主日志，供串口监控镜像）。"""
+        if not hasattr(self, "log_text"):
+            return
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        log_message = f"[{timestamp}] [{level}] {message}\n"
+        root = getattr(self.parent, "root", None)
+        if root is not None:
+            root.after(0, lambda m=log_message: self._append_ota_log_text(m))
+        else:
+            self._append_ota_log_text(log_message)
+
     def log(self, message, level="INFO"):
         """记录日志到OTA升级标签页的日志显示区域"""
         # 调用主窗口的log_callback，确保日志也显示在主日志中
