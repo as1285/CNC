@@ -164,6 +164,19 @@ def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
     return True, ""
 
 
+# 快速调试 · 核心主控（不参与一键自检）
+QUICK_DEBUG_CORE_COL1 = [
+    ("系统", [("解锁", "@unlock"), ("回零", "$H"), ("版本", "$V")]),
+    ("手轮", [("开", "@handwheel_on"), ("关", "@handwheel_off")]),
+    ("虎钳", [("松开", "@vise_open"), ("加紧", "@vise_close"), ("停止", "@vise_stop")]),
+]
+
+QUICK_DEBUG_CORE_COL2 = [
+    ("运行", [("急停", "@estop"), ("暂停", "!"), ("恢复", "~"), ("信息", "?")]),
+    ("倍率", [("进给100%", "@feed100"), ("主轴100%", "@spindle100")]),
+    ("状态灯", [("红", "@led_red"), ("蓝", "@led_blue"), ("绿", "@led_green")]),
+]
+
 # 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令；探针为先下移后上移）
 QUICK_DEBUG_CONTROLS_COL1 = [
     ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
@@ -3752,10 +3765,20 @@ class MainWindow:
         # 左侧：控制按钮区域
         left_frame = ttk.Frame(main_frame)
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        core_frame = ttk.LabelFrame(left_frame, text="核心主控")
+        core_frame.pack(fill=tk.X, padx=10, pady=(10, 4))
+        core_grid = ttk.Frame(core_frame)
+        core_grid.pack(fill=tk.X, padx=10, pady=8)
+        self._quick_debug_light_by_key = {}
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL1):
+            self._quick_debug_place_control_buttons(core_grid, i, 0, label, buttons)
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL2):
+            self._quick_debug_place_control_buttons(core_grid, i, 3, label, buttons)
         
-        # 控制按钮
-        control_frame = ttk.LabelFrame(left_frame, text="控制按钮")
-        control_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        # 外设辅助控制
+        control_frame = ttk.LabelFrame(left_frame, text="外设辅助")
+        control_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 10))
         
         # 控制按钮网格
         control_grid = ttk.Frame(control_frame)
@@ -3778,7 +3801,6 @@ class MainWindow:
             2, 2, 20, 20, fill="#888888", outline=""
         )
 
-        self._quick_debug_light_by_key = {}
         for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL1):
             self._quick_debug_place_control_buttons(control_grid, i + 1, 0, label, buttons)
         for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL2):
@@ -3794,6 +3816,29 @@ class MainWindow:
         )
         _qd.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
+    def _quick_debug_dispatch(self, cmd):
+        """快速调试按钮：@ 前缀走专用动作，否则走串口发送。"""
+        actions = {
+            "@unlock": self.unlock_machine,
+            "@estop": self.send_main_control_emergency_stop,
+            "@handwheel_on": lambda: self._send_command_async(bytes([0x86])),
+            "@handwheel_off": lambda: self._send_command_async(bytes([0x87])),
+            "@vise_open": lambda: self._send_command_async(bytes([0xE4])),
+            "@vise_close": lambda: self._send_command_async(bytes([0xE5])),
+            "@vise_stop": lambda: self._send_command_async(bytes([0xE6])),
+            "@feed100": lambda: self._send_command_async(bytes([0xCA])),
+            "@spindle100": lambda: self._send_command_async(bytes([0xD7])),
+            "@led_red": lambda: self._send_command_async(bytes([0xE7])),
+            "@led_blue": lambda: self._send_command_async(bytes([0xE8])),
+            "@led_green": lambda: self._send_command_async(bytes([0xE9])),
+        }
+        if isinstance(cmd, str) and cmd.startswith("@"):
+            fn = actions.get(cmd)
+            if fn:
+                fn()
+                return
+        self._send_command_async(cmd)
+
     def _quick_debug_place_control_buttons(self, grid, row_idx, col_label, label, buttons):
         """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
         ttk.Label(grid, text=label).grid(row=row_idx, column=col_label, padx=5, pady=5, sticky=tk.W)
@@ -3801,11 +3846,12 @@ class MainWindow:
             key = f"{label}|{btn_text}"
             cell = ttk.Frame(grid)
             cell.grid(row=row_idx, column=col_label + 1 + j, padx=2, pady=5, sticky=tk.W)
+            btn_w = max(5, min(len(btn_text) + 1, 9))
             ttk.Button(
                 cell,
                 text=btn_text,
-                width=5,
-                command=lambda c=cmd: self._send_command_async(c),
+                width=btn_w,
+                command=lambda c=cmd: self._quick_debug_dispatch(c),
             ).pack(side=tk.LEFT)
             cv = tk.Canvas(cell, width=20, height=20, highlightthickness=0)
             cv.pack(side=tk.LEFT, padx=(6, 0))
