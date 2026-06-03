@@ -151,3 +151,4 @@ test_*.py
 ota_test.db
 gui_diagnostics.db
 config/ota_ui_prefs.json
+config/stability_ui_prefs.json

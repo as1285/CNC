@@ -6,6 +6,7 @@ import time
 import sys
 import os
 import csv
+import json
 import re
 from utils.crc_utils import calculate_crc
 from utils.grbl_errors import (
@@ -326,6 +327,12 @@ def build_stability_axis_move_commands(
     cmds.extend(_axis_pair("Y", step_y))
     cmds.extend(_axis_pair("Z", step_z))
     return cmds
+
+
+def _stability_ui_prefs_path() -> str:
+    return os.path.join(
+        os.path.dirname(__file__), "..", "config", "stability_ui_prefs.json"
+    )
 
 
 def build_stability_report_preset_catalog() -> tuple[list[dict], list[str]]:
@@ -3987,9 +3994,17 @@ class MainWindow:
 
         stability_tab = ttk.Frame(self.notebook)
         self.notebook.add(stability_tab, text="稳定性测试")
-        
+
+        paned = ttk.PanedWindow(stability_tab, orient=tk.VERTICAL)
+        paned.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        upper_pane = ttk.Frame(paned)
+        lower_pane = ttk.Frame(paned)
+        paned.add(upper_pane, weight=1)
+        paned.add(lower_pane, weight=2)
+
         # 测试配置区域
-        config_frame = ttk.LabelFrame(stability_tab, text="测试配置", style="Stability.TLabelframe")
+        config_frame = ttk.LabelFrame(upper_pane, text="测试配置", style="Stability.TLabelframe")
+        config_frame.pack(fill=tk.BOTH, expand=True)
         
         # 测试时间设置
         time_frame = ttk.Frame(config_frame)
@@ -4024,8 +4039,20 @@ class MainWindow:
         self.stability_firmware_combo.current(0)
         ttk.Button(
             fw_row,
-            text="加载预设命令",
+            text="追加预设",
             command=self.apply_stability_firmware_preset,
+            style="Stability.Accent.TButton",
+        ).pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(
+            fw_row,
+            text="覆盖预设",
+            command=lambda: self.apply_stability_firmware_preset(replace=True),
+            style="Stability.Accent.TButton",
+        ).pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Button(
+            fw_row,
+            text="清空命令",
+            command=self.clear_stability_test_commands,
             style="Stability.Accent.TButton",
         ).pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Label(
@@ -4051,9 +4078,8 @@ class MainWindow:
         _stc, self.stability_test_cmd_text = text_frame_vertical_scrollbar(
             cmd_frame, height=6, width=28, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
-        _stc.pack(side=tk.LEFT, padx=4, pady=2)
-        self.apply_stability_firmware_preset()
-        
+        _stc.pack(side=tk.LEFT, padx=4, pady=2, fill=tk.BOTH, expand=True)
+
         # 发送间隔设置
         interval_frame = ttk.Frame(config_frame)
         interval_frame.pack(padx=8, pady=3, fill=tk.X)
@@ -4061,6 +4087,12 @@ class MainWindow:
         self.stability_test_interval_var = tk.StringVar(value="1")
         ttk.Entry(interval_frame, textvariable=self.stability_test_interval_var, width=10, style="Stability.TEntry").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Label(interval_frame, text="秒", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        ttk.Label(
+            interval_frame,
+            text="（填 0 表示 0.5 秒）",
+            style="Stability.TLabel",
+            font=FONT_UI_SMALL,
+        ).pack(side=tk.LEFT, padx=4, pady=2)
 
         axis_frame = ttk.LabelFrame(config_frame, text="XYZ 轴移动", style="Stability.TLabelframe")
         axis_frame.pack(padx=8, pady=3, fill=tk.X)
@@ -4105,16 +4137,15 @@ class MainWindow:
             font=FONT_UI_SMALL,
         ).pack(side=tk.LEFT, padx=4, pady=(0, 4))
         
-        # 测试结果：固定行数高度，不占满剩余纵向空间，便于统计区与底部按钮上移
-        result_frame = ttk.LabelFrame(stability_tab, text="测试结果", style="Stability.TLabelframe")
-        
+        result_frame = ttk.LabelFrame(lower_pane, text="测试结果", style="Stability.TLabelframe")
+        result_frame.pack(fill=tk.BOTH, expand=True, padx=0, pady=(0, 2))
+
         _str, self.stability_test_text = text_frame_vertical_scrollbar(
-            result_frame, height=4, wrap=tk.WORD, font=FONT_MONO_SMALL
+            result_frame, height=10, wrap=tk.WORD, font=FONT_MONO_SMALL
         )
-        _str.pack(padx=6, pady=3, fill=tk.X, expand=False)
-        
-        # 统计数据显示区域
-        stats_frame = ttk.LabelFrame(stability_tab, text="统计数据", style="Stability.TLabelframe")
+        _str.pack(padx=6, pady=3, fill=tk.BOTH, expand=True)
+
+        stats_frame = ttk.LabelFrame(lower_pane, text="统计数据", style="Stability.TLabelframe")
         
         # 统计数据网格
         stats_grid = ttk.Frame(stats_frame)
@@ -4130,6 +4161,10 @@ class MainWindow:
         ttk.Label(stats_grid, text="成功次数:", style="Stability.TLabel").grid(row=0, column=2, sticky=tk.W, **sp)
         self.stability_test_success_var = tk.StringVar(value="0")
         ttk.Label(stats_grid, textvariable=self.stability_test_success_var, style="Stability.TLabel").grid(row=0, column=3, sticky=tk.W, **sp)
+
+        ttk.Label(stats_grid, text="失败次数:", style="Stability.TLabel").grid(row=0, column=4, sticky=tk.W, **sp)
+        self.stability_test_fail_var = tk.StringVar(value="0")
+        ttk.Label(stats_grid, textvariable=self.stability_test_fail_var, style="Stability.TLabel").grid(row=0, column=5, sticky=tk.W, **sp)
         
         # 成功率
         ttk.Label(stats_grid, text="成功率:", style="Stability.TLabel").grid(row=1, column=0, sticky=tk.W, **sp)
@@ -4156,8 +4191,18 @@ class MainWindow:
         self.stability_test_max_time_value_var = tk.StringVar(value="0ms")
         ttk.Label(stats_grid, textvariable=self.stability_test_max_time_value_var, style="Stability.TLabel").grid(row=3, column=3, sticky=tk.W, **sp)
         
-        # 操作按钮（与上方区域统一自上而下 pack，避免 BOTTOM+TOP 混用在中部留下大段空白）
-        button_frame = ttk.Frame(stability_tab)
+        status_frame = ttk.Frame(lower_pane)
+        status_frame.pack(fill=tk.X, padx=0, pady=(2, 0))
+        ttk.Label(status_frame, text="运行状态:", style="Stability.TLabel").pack(side=tk.LEFT, padx=4, pady=2)
+        self.stability_run_status_var = tk.StringVar(value="未运行")
+        ttk.Label(
+            status_frame,
+            textvariable=self.stability_run_status_var,
+            style="Stability.TLabel",
+            wraplength=900,
+        ).pack(side=tk.LEFT, padx=4, pady=2, fill=tk.X, expand=True)
+
+        button_frame = ttk.Frame(lower_pane)
         ttk.Button(button_frame, text="开始测试", command=self.start_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Button(button_frame, text="停止测试", command=self.stop_stability_test, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
         ttk.Button(button_frame, text="解锁", command=self.stability_test_unlock, style="Stability.Accent.TButton").pack(side=tk.LEFT, padx=4, pady=2)
@@ -4170,17 +4215,30 @@ class MainWindow:
             style="Stability.Accent.TButton",
         ).pack(side=tk.LEFT, padx=4, pady=2)
 
-        config_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(4, 2))
-        result_frame.pack(side=tk.TOP, fill=tk.X, expand=False, padx=8, pady=(2, 2))
-        stats_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 2))
-        button_frame.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 6))
-        
-        # 测试状态
+        stats_frame.pack(fill=tk.X, padx=0, pady=(2, 2))
+        button_frame.pack(fill=tk.X, padx=0, pady=(2, 6))
+
+        def _init_stability_paned_sash(_evt=None):
+            try:
+                h = max(paned.winfo_height(), 400)
+                paned.sashpos(0, int(h * 0.42))
+            except tk.TclError:
+                pass
+
+        paned.bind("<Map>", _init_stability_paned_sash, add="+")
+        stability_tab.bind("<Map>", _init_stability_paned_sash, add="+")
+
         self.stability_test_running = False
         self.stability_test_timer = None
+        self._stability_countdown_after_id = None
+        self._stability_step_in_flight = False
         self.stability_test_start_time = None
         self.stability_test_results = []
         self._stability_last_halt_reason: str | None = None
+
+        self._load_stability_ui_prefs()
+        if not self.stability_test_cmd_text.get(1.0, tk.END).strip():
+            self.apply_stability_firmware_preset()
 
     def _collect_stability_report_config(self) -> dict:
         """收集当前稳定性测试配置，供 Word 报告使用。"""
@@ -4285,8 +4343,76 @@ class MainWindow:
             ai += 1
         return merged
 
-    def apply_stability_firmware_preset(self):
-        """按当前「固件场景」将预设命令追加到命令列表末尾（不清空已有内容）。"""
+    def _load_stability_ui_prefs(self) -> None:
+        path = _stability_ui_prefs_path()
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        for key, var_name in (
+            ("hours", "stability_test_hours_var"),
+            ("minutes", "stability_test_minutes_var"),
+            ("max_count", "stability_test_max_count_var"),
+            ("interval", "stability_test_interval_var"),
+            ("axis_step_x", "stability_axis_step_x_var"),
+            ("axis_step_y", "stability_axis_step_y_var"),
+            ("axis_step_z", "stability_axis_step_z_var"),
+            ("axis_feed", "stability_axis_feed_var"),
+        ):
+            v = getattr(self, var_name, None)
+            if v is not None and key in data:
+                v.set(str(data[key]))
+        if "axis_enabled" in data and getattr(self, "stability_axis_move_var", None):
+            self.stability_axis_move_var.set(bool(data["axis_enabled"]))
+        fw_idx = data.get("firmware_index")
+        combo = getattr(self, "stability_firmware_combo", None)
+        if combo is not None and isinstance(fw_idx, int) and 0 <= fw_idx < len(STABILITY_FIRMWARE_OPTIONS):
+            combo.current(fw_idx)
+        cmds = data.get("commands_text")
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is not None and isinstance(cmds, str) and cmds.strip():
+            txt.delete(1.0, tk.END)
+            txt.insert(tk.END, cmds.strip())
+
+    def _save_stability_ui_prefs(self) -> None:
+        combo = getattr(self, "stability_firmware_combo", None)
+        txt = getattr(self, "stability_test_cmd_text", None)
+        data = {
+            "hours": self.stability_test_hours_var.get(),
+            "minutes": self.stability_test_minutes_var.get(),
+            "max_count": self.stability_test_max_count_var.get(),
+            "interval": self.stability_test_interval_var.get(),
+            "firmware_index": combo.current() if combo is not None else 0,
+            "axis_enabled": bool(
+                getattr(self, "stability_axis_move_var", None)
+                and self.stability_axis_move_var.get()
+            ),
+            "axis_step_x": getattr(self, "stability_axis_step_x_var", tk.StringVar()).get(),
+            "axis_step_y": getattr(self, "stability_axis_step_y_var", tk.StringVar()).get(),
+            "axis_step_z": getattr(self, "stability_axis_step_z_var", tk.StringVar()).get(),
+            "axis_feed": getattr(self, "stability_axis_feed_var", tk.StringVar()).get(),
+            "commands_text": txt.get(1.0, tk.END).strip() if txt else "",
+        }
+        path = _stability_ui_prefs_path()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    def clear_stability_test_commands(self) -> None:
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is not None:
+            txt.delete(1.0, tk.END)
+
+    def apply_stability_firmware_preset(self, *, replace: bool = False):
+        """按当前「固件场景」加载预设命令（replace=True 覆盖，否则追加）。"""
         combo = getattr(self, "stability_firmware_combo", None)
         txt = getattr(self, "stability_test_cmd_text", None)
         if combo is None or txt is None:
@@ -4297,62 +4423,88 @@ class MainWindow:
         key = STABILITY_FIRMWARE_OPTIONS[idx][0]
         lines = get_stability_preset_commands(key)
         block = "\n".join(lines)
+        if replace:
+            txt.delete(1.0, tk.END)
+            txt.insert(tk.END, block)
+            return
         existing = txt.get(1.0, tk.END).rstrip()
         if existing:
             txt.insert(tk.END, "\n" + block)
         else:
             txt.insert(tk.END, block)
 
+    def _cancel_stability_status_tick(self) -> None:
+        aid = getattr(self, "_stability_countdown_after_id", None)
+        if aid is not None:
+            try:
+                self.root.after_cancel(aid)
+            except tk.TclError:
+                pass
+            self._stability_countdown_after_id = None
+
+    def _format_stability_remaining_seconds(self, sec: float) -> str:
+        sec = max(0, int(sec))
+        h, rem = divmod(sec, 3600)
+        m, s = divmod(rem, 60)
+        if h:
+            return f"{h}小时{m}分{s}秒"
+        if m:
+            return f"{m}分{s}秒"
+        return f"{s}秒"
+
+    def _update_stability_run_status(self) -> None:
+        var = getattr(self, "stability_run_status_var", None)
+        if var is None:
+            return
+        if not getattr(self, "stability_test_running", False):
+            var.set("未运行")
+            return
+        total = len(getattr(self, "test_cmds", []) or [])
+        idx = getattr(self, "current_cmd_index", 0)
+        done = len(self.stability_test_results)
+        max_c = getattr(self, "stability_test_max_count", 0)
+        end_t = getattr(self, "stability_test_end_time", None)
+        remain = (end_t - time.time()) if end_t else 0
+        parts = [f"进行中 · 已完成 {done} 次"]
+        if max_c > 0:
+            parts.append(f"上限 {max_c}")
+        if total:
+            parts.append(f"下一条 [{idx % total + 1}/{total}]")
+        if getattr(self, "_stability_time_limit_enabled", False) and end_t:
+            parts.append(f"剩余 {self._format_stability_remaining_seconds(remain)}")
+        var.set(" · ".join(parts))
+
+    def _schedule_stability_status_tick(self) -> None:
+        self._cancel_stability_status_tick()
+        if not getattr(self, "stability_test_running", False):
+            return
+        self._update_stability_run_status()
+        self._stability_countdown_after_id = self.root.after(1000, self._schedule_stability_status_tick)
+
     def stability_test_unlock(self):
         """在稳定性测试页面发送解锁指令"""
+        if not self.serial_comm.is_connected():
+            messagebox.showwarning("提示", "请先连接串口")
+            return
         try:
             frame = _unlock_frame_bytes()
             fixed_command = " ".join(f"{b:02X}" for b in frame)
-            self.log(f"[DEBUG] 解锁指令: 十六进制={fixed_command}", "DEBUG")
             self.log(f"发送解锁指令: {fixed_command}")
-            
-            # 显示解锁操作
-            self.stability_test_text.insert(tk.END, f"正在发送解锁指令...\n")
+            self.stability_test_text.insert(tk.END, "正在发送解锁指令...\n")
             self.stability_test_text.see(tk.END)
-            self.root.update_idletasks()
-            
-            # 记录DEBUG日志
-            self.log(f"[DEBUG] 开始发送解锁指令", "DEBUG")
-            
-            # 发送命令
             success, response_info = self.serial_comm.send_command(frame)
-            
-            # 记录DEBUG日志
-            self.log(f"[DEBUG] 发送命令结果: success={success}, response_info={response_info}", "DEBUG")
-            
-            response = response_info.get('raw', b'') if success else b''
-            frames = response_info.get('frames', []) if success else []
-            
-            # 记录DEBUG日志
-            self.log(f"[DEBUG] 响应数据: response={response}, frames={frames}", "DEBUG")
-            
+            response = response_info.get("raw", b"") if success else b""
+            frames = response_info.get("frames", []) if success else []
             if response or frames:
-                # 计算一次十六进制字符串
-                hex_response = ' '.join(f'{b:02X}' for b in response)
-                # 显示响应
+                hex_response = " ".join(f"{b:02X}" for b in response)
                 self.stability_test_text.insert(tk.END, f"收到响应: {hex_response}\n")
-                self.stability_test_text.see(tk.END)
-                # 记录日志
                 self.log(f"解锁指令发送成功，收到响应: {hex_response}")
-                # 记录DEBUG日志
-                self.log(f"[DEBUG] 解锁指令执行成功", "DEBUG")
             else:
-                # 显示失败结果
-                self.stability_test_text.insert(tk.END, f"未收到响应\n")
-                self.stability_test_text.see(tk.END)
-                # 记录日志
+                self.stability_test_text.insert(tk.END, "未收到响应\n")
                 self.log("发送解锁指令失败，未收到响应")
-                # 记录DEBUG日志
-                self.log(f"[DEBUG] 解锁指令执行失败: 未收到响应", "DEBUG")
+            self.stability_test_text.see(tk.END)
         except Exception as e:
             self.log(f"发送解锁指令失败: {str(e)}")
-            # 记录DEBUG日志
-            self.log(f"[DEBUG] 解锁指令执行异常: {str(e)}", "DEBUG")
             messagebox.showerror("错误", f"发送解锁指令失败: {str(e)}")
 
     def start_stability_test(self):
@@ -4360,17 +4512,23 @@ class MainWindow:
         if self.stability_test_running:
             messagebox.showinfo("提示", "测试已经在运行中")
             return
-        
-        # 重置测试数据
+        if not self.serial_comm.is_connected():
+            messagebox.showwarning("提示", "请先连接串口后再开始稳定性测试")
+            return
+
+        self._save_stability_ui_prefs()
+
         self.stability_test_results = []
         self.stability_test_count_var.set("0")
         self.stability_test_success_var.set("0")
+        self.stability_test_fail_var.set("0")
         self.stability_test_success_rate_var.set("0%")
         self.stability_test_avg_time_var.set("0ms")
         self.stability_test_accuracy_var.set("0%")
         self.stability_test_max_time_cmd_var.set("无")
         self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.delete(1.0, tk.END)
+        self._stability_step_in_flight = False
         
         # 稳定性测试不再在 UI 线程预先获取机器信息，避免开始测试时等待串口超时导致界面卡顿。
         self.stability_test_text.insert(tk.END, "使用当前队列/实时序号开始测试；如需校验序号，请先在主控页手动获取机器信息。\n")
@@ -4403,35 +4561,58 @@ class MainWindow:
                     return
                 test_cmds = self._expand_stability_test_cmds_with_axis(test_cmds)
         except ValueError:
-            messagebox.showerror("错误", "测试配置参数无效")
+            messagebox.showerror("错误", "测试配置参数无效（时间、次数、间隔、XYZ 步距须为数字）")
             return
-        
+
+        if test_hours < 0 or test_minutes < 0:
+            messagebox.showerror("错误", "测试时间不能为负数")
+            return
+        if test_max_count < 0:
+            messagebox.showerror("错误", "测试次数不能为负数")
+            return
+        if test_interval < 0:
+            messagebox.showerror("错误", "发送间隔不能为负数")
+            return
+        duration_sec = test_hours * 3600 + test_minutes * 60
+        if duration_sec <= 0 and test_max_count <= 0:
+            messagebox.showerror("错误", "请设置测试时长（时/分）或测试次数上限（>0）")
+            return
+
         if not test_cmds:
             messagebox.showerror("错误", "请输入测试命令")
             return
-        
-        # 开始测试
+
         self._stability_safety_halt_armed = False
         self.stability_test_running = True
         self.stability_test_start_time = time.time()
-        self.stability_test_end_time = self.stability_test_start_time + test_hours * 3600 + test_minutes * 60
+        self._stability_time_limit_enabled = duration_sec > 0
+        self.stability_test_end_time = (
+            self.stability_test_start_time + duration_sec
+            if self._stability_time_limit_enabled
+            else None
+        )
         self.stability_test_max_count = test_max_count
-        
+
         if axis_enabled:
             self.stability_test_text.insert(
                 tk.END,
                 f"已启用 XYZ 轴移动（每条测试命令后插入一步 G91 移动，共 {len(test_cmds)} 条待发）\n",
             )
 
-        # 记录日志
+        interval_desc = "0.5" if test_interval == 0 else str(test_interval)
+        if len(test_cmds) <= 15:
+            cmd_summary = ", ".join(test_cmds)
+        else:
+            cmd_summary = f"{len(test_cmds)} 条（首条: {test_cmds[0][:60]}…）"
         self.log(
-            f"开始稳定性测试 [{fw_label}]，持续 {test_hours} 小时 {test_minutes} 分钟，"
-            f"测试命令: {', '.join(test_cmds)}"
+            f"开始稳定性测试 [{fw_label}]，时长 {test_hours}h{test_minutes}m，"
+            f"间隔 {interval_desc}s，命令 {cmd_summary}"
         )
-        
-        # 开始测试循环
+
         self.current_cmd_index = 0
         self.test_cmds = test_cmds
+        self._update_stability_run_status()
+        self._schedule_stability_status_tick()
         self.run_stability_test(test_interval)
 
     def _halt_stability_test_for_serial_disconnect(self) -> None:
@@ -4468,24 +4649,36 @@ class MainWindow:
         if not self.serial_comm.is_connected():
             self._halt_stability_test_for_serial_disconnect()
             return
-        
-        # 检查测试是否超时
-        if time.time() > self.stability_test_end_time:
-            self.stop_stability_test()
+        if getattr(self, "_stability_step_in_flight", False):
+            actual_interval = 0.5 if test_interval == 0 else test_interval
+            self.stability_test_timer = self.root.after(
+                200,
+                self.run_stability_test,
+                actual_interval,
+            )
             return
-        
-        # 检查测试次数是否达到上限
+
+        if getattr(self, "_stability_time_limit_enabled", False):
+            end_t = getattr(self, "stability_test_end_time", None)
+            if end_t and time.time() > end_t:
+                self.stop_stability_test()
+                return
+
         current_count = len(self.stability_test_results)
         if self.stability_test_max_count > 0 and current_count >= self.stability_test_max_count:
             self.stop_stability_test()
             return
-        
-        # 获取当前测试命令
+
         test_cmd = self.test_cmds[self.current_cmd_index]
+        self._stability_step_in_flight = True
 
         def worker():
             if not self.serial_comm.is_connected():
-                self.root.after(0, self._halt_stability_test_for_serial_disconnect)
+                def _on_disconnect():
+                    self._stability_step_in_flight = False
+                    self._halt_stability_test_for_serial_disconnect()
+
+                self.root.after(0, _on_disconnect)
                 return
             start_time = time.time()
             try:
@@ -4534,15 +4727,18 @@ class MainWindow:
                 }
 
             def apply_result():
+                self._stability_step_in_flight = False
                 if not self.stability_test_running:
                     return
                 if getattr(self, "_stability_safety_halt_armed", False):
+                    self._update_stability_run_status()
                     return
                 if not self.serial_comm.is_connected():
                     self._halt_stability_test_for_serial_disconnect()
                     return
                 self.stability_test_results.append(result)
                 self.update_stability_test_stats()
+                self._update_stability_run_status()
                 if result["success"]:
                     result_str = (
                         f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | "
@@ -4572,19 +4768,20 @@ class MainWindow:
             self.root.after(0, apply_result)
 
         threading.Thread(target=worker, daemon=True, name="StabilityTestStep").start()
-    
+
     def stop_stability_test(self, *, safety_reason: str | None = None):
         """停止稳定性测试"""
         if not self.stability_test_running:
             return
-        
-        # 取消定时器
+
+        self._cancel_stability_status_tick()
         if self.stability_test_timer:
             self.root.after_cancel(self.stability_test_timer)
             self.stability_test_timer = None
-        
-        # 停止测试
+
+        self._stability_step_in_flight = False
         self.stability_test_running = False
+        self._update_stability_run_status()
         halt_reason = safety_reason or getattr(self, "_stability_safety_halt_reason", None)
         self._stability_last_halt_reason = halt_reason
         self._stability_safety_halt_armed = False
@@ -4768,9 +4965,10 @@ class MainWindow:
             self.stability_test_max_time_cmd_var.set(max_time_cmd)
             self.stability_test_max_time_value_var.set(f"{max_time_value:.2f}ms")
         
-        # 更新UI
+        fail_count = total_tests - success_count
         self.stability_test_count_var.set(str(total_tests))
         self.stability_test_success_var.set(str(success_count))
+        self.stability_test_fail_var.set(str(fail_count))
         self.stability_test_success_rate_var.set(f"{success_rate:.2f}%")
         self.stability_test_avg_time_var.set(f"{avg_response_time:.2f}ms")
         self.stability_test_accuracy_var.set(f"{avg_accuracy:.2f}%")
