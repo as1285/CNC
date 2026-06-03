@@ -190,27 +190,21 @@ class OTAUpgradeModule:
             font=FONT_OTA,
         )
         self._ota_font_spin.pack(side=tk.LEFT, padx=4)
-        ttk.Label(
-            font_bar,
-            text="拖动中间分隔条可调整控制区/日志区高度；上方区域可滚动。",
-            style="OTA.TLabel",
-        ).pack(side=tk.LEFT, padx=10)
 
         self.ota_log_font_size.trace_add("write", lambda *a: self._apply_ota_log_font())
 
         # 2. 指令发送区
-        command_frame = ttk.LabelFrame(inner, style="OTA.TLabelframe", text="指令控制")
+        command_frame = ttk.Frame(inner)
         command_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # APP模式指令
-        app_frame = ttk.LabelFrame(command_frame, style="OTA.TLabelframe", text="APP模式指令")
+        app_frame = ttk.Frame(command_frame)
         app_frame.pack(fill=tk.X, padx=5, pady=5)
         
         ttk.Button(app_frame, style="OTA.TButton", text="$V 查询版本", command=lambda: self.send_app_command("$V")).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(app_frame, style="OTA.TButton", text="$REBOOT 进入Bootloader", command=lambda: self.send_app_command("$REBOOT")).pack(side=tk.LEFT, padx=5, pady=5)
         
-        # Bootloader模式指令
-        bootloader_frame = ttk.LabelFrame(command_frame, style="OTA.TLabelframe", text="Bootloader模式指令")
+        bootloader_frame = ttk.Frame(command_frame)
         bootloader_frame.pack(fill=tk.X, padx=5, pady=5)
         
         ttk.Button(bootloader_frame, style="OTA.TButton", text="0x01 主控升级", command=lambda: self.send_bootloader_command(0x01)).pack(side=tk.LEFT, padx=5, pady=5)
@@ -225,7 +219,7 @@ class OTAUpgradeModule:
 
         
         # 3. Ymodem升级区
-        ymodem_frame = ttk.LabelFrame(inner, style="OTA.TLabelframe", text="Ymodem升级")
+        ymodem_frame = ttk.Frame(inner)
         ymodem_frame.pack(fill=tk.X, padx=5, pady=5)
         ymodem_frame.columnconfigure(1, weight=1)
         ymodem_frame.columnconfigure(2, weight=1)
