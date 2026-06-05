@@ -168,14 +168,12 @@ def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
 # 快速调试 · 核心主控（不参与一键自检）
 QUICK_DEBUG_CORE_COL1 = [
     ("系统", [("解锁", "@unlock"), ("回零", "$H"), ("版本", "$V")]),
-    ("手轮", [("开", "@handwheel_on"), ("关", "@handwheel_off")]),
     ("虎钳", [("松开", "@vise_open"), ("加紧", "@vise_close"), ("停止", "@vise_stop")]),
 ]
 
 QUICK_DEBUG_CORE_COL2 = [
-    ("运行", [("急停", "@estop"), ("暂停", "!"), ("恢复", "~"), ("信息", "?")]),
+    ("运行", [("急停", "@estop"), ("暂停", "!"), ("信息", "?")]),
     ("倍率", [("进给100%", "@feed100"), ("主轴100%", "@spindle100")]),
-    ("状态灯", [("红", "@led_red"), ("蓝", "@led_blue"), ("绿", "@led_green")]),
 ]
 
 # 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令；探针为先下移后上移）
@@ -3828,16 +3826,11 @@ class MainWindow:
         actions = {
             "@unlock": self.unlock_machine,
             "@estop": self.send_main_control_emergency_stop,
-            "@handwheel_on": lambda: self._send_command_async(bytes([0x86])),
-            "@handwheel_off": lambda: self._send_command_async(bytes([0x87])),
             "@vise_open": lambda: self._send_command_async(bytes([0xE4])),
             "@vise_close": lambda: self._send_command_async(bytes([0xE5])),
             "@vise_stop": lambda: self._send_command_async(bytes([0xE6])),
             "@feed100": lambda: self._send_command_async(bytes([0xCA])),
             "@spindle100": lambda: self._send_command_async(bytes([0xD7])),
-            "@led_red": lambda: self._send_command_async(bytes([0xE7])),
-            "@led_blue": lambda: self._send_command_async(bytes([0xE8])),
-            "@led_green": lambda: self._send_command_async(bytes([0xE9])),
         }
         if isinstance(cmd, str) and cmd.startswith("@"):
             fn = actions.get(cmd)
