@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading
@@ -15,6 +16,33 @@ from ui.ui_style import (
     configure_ota_tab_styles,
     text_frame_vertical_scrollbar,
 )
+
+
+def parse_main_version_ab_zone(response: str) -> str | None:
+    """从 $V 响应中解析主控固件 AB 区：返回 'a' 或 'b'，无法识别则 None。"""
+    if not response:
+        return None
+    m = re.search(r"main-version:([^,\]|]+)", response, re.IGNORECASE)
+    if not m:
+        return None
+    ver = m.group(1).strip().lower()
+    for suffix in ("-a", "_a", "/a"):
+        if ver.endswith(suffix):
+            return "a"
+    for suffix in ("-b", "_b", "/b"):
+        if ver.endswith(suffix):
+            return "b"
+    if ver.endswith("a"):
+        return "a"
+    if ver.endswith("b"):
+        return "b"
+    return None
+
+
+def extract_main_version_text(response: str) -> str:
+    m = re.search(r"main-version:([^,\]|]+)", response, re.IGNORECASE)
+    return m.group(1).strip() if m else ""
+
 
 class OTAUpgradeModule:
     def __init__(self, parent, notebook, serial_comm, log_callback):
@@ -753,17 +781,19 @@ class OTAUpgradeModule:
                 self.log_callback("查询版本号失败", "ERROR")
                 return
             
-            # 分析当前版本
-            current_version = ""
-            if "main-version:control-1.1.3-alpha0-a" in response:
-                current_version = "a"
-                self.log_callback("当前版本: A区")
-            elif "main-version:control-1.1.3-alpha0-b" in response:
-                current_version = "b"
-                self.log_callback("当前版本: B区")
-            else:
-                self.log_callback("无法识别当前版本", "ERROR")
+            current_version = parse_main_version_ab_zone(response)
+            if not current_version:
+                ver_text = extract_main_version_text(response) or response[:120]
+                self.log_callback(
+                    f"无法识别当前 AB 区（main-version: {ver_text}），"
+                    "请确认版本号以 -a / -b 结尾",
+                    "ERROR",
+                )
                 return
+            self.log_callback(
+                f"当前版本: {'A' if current_version == 'a' else 'B'}区 "
+                f"({extract_main_version_text(response)})"
+            )
             
             # 确定要升级的固件
             if current_version == "a":
@@ -826,12 +856,18 @@ class OTAUpgradeModule:
                 self.log_callback("查询版本号失败", "ERROR")
                 return
             
-            # 验证升级是否成功
-            if (current_version == "a" and "main-version:control-1.1.3-alpha0-b" in response) or \
-               (current_version == "b" and "main-version:control-1.1.3-alpha0-a" in response):
-                self.log_callback(f"升级到{target_version}成功")
+            new_zone = parse_main_version_ab_zone(response)
+            expected_zone = "b" if current_version == "a" else "a"
+            if new_zone == expected_zone:
+                self.log_callback(
+                    f"升级到{target_version}成功 ({extract_main_version_text(response)})"
+                )
             else:
-                self.log_callback("升级失败，版本号未更新", "ERROR")
+                self.log_callback(
+                    f"升级失败，版本号未切换到预期 {expected_zone.upper()} 区 "
+                    f"(当前: {extract_main_version_text(response) or response[:120]})",
+                    "ERROR",
+                )
                 return
             
             # 记录结束时间，计算升级时间
