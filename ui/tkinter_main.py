@@ -3604,6 +3604,20 @@ class MainWindow:
         file_frame.pack(fill=tk.X, padx=10, pady=10)
         
         ttk.Button(file_frame, text="导入GCODE文件", command=self.import_gcode_file).pack(side=tk.LEFT, padx=5, pady=5)
+        from utils.sample_gcode import sample_display_names
+
+        self.sample_gcode_combo = ttk.Combobox(
+            file_frame,
+            values=sample_display_names(),
+            width=36,
+            state="readonly",
+        )
+        if self.sample_gcode_combo["values"]:
+            self.sample_gcode_combo.current(0)
+        self.sample_gcode_combo.pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(file_frame, text="加载样例", command=self.load_sample_gcode).pack(
+            side=tk.LEFT, padx=5, pady=5
+        )
         ttk.Label(file_frame, text="行数").pack(side=tk.LEFT, padx=(8, 2))
         self.simple_gcode_lines_var = tk.StringVar(value="200")
         ttk.Entry(file_frame, textvariable=self.simple_gcode_lines_var, width=7).pack(side=tk.LEFT, padx=2)
@@ -5051,6 +5065,44 @@ class MainWindow:
             config=self._collect_stability_report_config(),
             halt_reason=getattr(self, "_stability_last_halt_reason", None),
         )
+
+    def load_sample_gcode(self):
+        """从 samples/gcode 加载内置真实 G-code 样例。"""
+        combo = getattr(self, "sample_gcode_combo", None)
+        if combo is None:
+            messagebox.showinfo("提示", "无可用样例")
+            return
+        choice = combo.get().strip()
+        if not choice:
+            messagebox.showwarning("提示", "请先选择样例")
+            return
+        try:
+            from utils.sample_gcode import read_sample_gcode
+
+            content, path = read_sample_gcode(choice)
+            if self.gcode_strip_after_import_var.get():
+                from utils.gcode_strip import strip_tool_change_from_gcode
+
+                content, n_rem, n_mod = strip_tool_change_from_gcode(
+                    content,
+                    strip_m6=self.gcode_strip_m6_var.get(),
+                    strip_standalone_t=self.gcode_strip_tonly_var.get(),
+                )
+                if n_rem or n_mod:
+                    self.log(
+                        f"样例已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
+                        level="GCODE",
+                    )
+            self.gcode_text.delete(1.0, tk.END)
+            self.gcode_text.insert(tk.END, content)
+            self.gcode_text.edit_modified(True)
+            self.update_gcode_explanation()
+            self.log(f"已加载 GCODE 样例: {path.name}", level="GCODE")
+        except FileNotFoundError as e:
+            messagebox.showerror("错误", str(e))
+        except Exception as e:
+            messagebox.showerror("错误", str(e))
+            self.log(f"加载 GCODE 样例失败: {e}", level="ERROR")
 
     def import_gcode_file(self):
         """导入GCODE文件"""

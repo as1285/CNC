@@ -1,0 +1,44 @@
+[
+  {
+    "file": "grbl-sim-test-mm.gcode",
+    "title": "grbl-sim-test-mm",
+    "bounds": "X 0.0~30.0 | Y 0.0~25.0 | Z 0.0~0.0",
+    "lines": 29
+  },
+  {
+    "file": "grbl-sim-test.nc",
+    "title": "grbl-sim-test",
+    "bounds": "X 0.0~20.0 | Y 0.0~25.0 | Z 0.0~0.0",
+    "lines": 36
+  },
+  {
+    "file": "grbl-wiki-circle-20mm.gcode",
+    "title": "grbl-wiki-circle-20mm",
+    "bounds": "X 0.0~0.0 | Y 10.0~10.0 | Z -0.5~5.0",
+    "lines": 13
+  },
+  {
+    "file": "pcb-circle-top-etch-mm.gcode",
+    "title": "pcb-circle-top-etch-mm",
+    "bounds": "X 0.0~34.3179 | Y 0.0~29.2354 | Z -0.1778~12.7",
+    "lines": 1066
+  },
+  {
+    "file": "pcb-circle-top-etch.tap",
+    "title": "pcb-circle-top-etch",
+    "bounds": "X 0.0~1.3511 | Y 0.0~1.151 | Z -0.007~0.5",
+    "lines": 1066
+  },
+  {
+    "file": "small-rect-pocket-25mm.gcode",
+    "title": "small-rect-pocket-25mm",
+    "bounds": "X 0.0~25.0 | Y 0.0~20.0 | Z -0.5~5.0",
+    "lines": 12
+  },
+  {
+    "file": "small-star-30mm.gcode",
+    "title": "small-star-30mm",
+    "bounds": "X 0.0~35.0 | Y 0.0~39.0 | Z -0.3~5.0",
+    "lines": 19
+  }
+]

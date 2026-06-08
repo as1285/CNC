@@ -43,32 +43,71 @@ FOOTER = [
 ]
 
 
-def _random_body_line(rng: np.random.Generator) -> str:
-    """单条随机进给运动（G91，X/Y 在 [XY_LO, XY_HI]，含正负）。"""
-    mode = rng.integers(0, 12)
-    f = int(rng.integers(FEED_BODY_MIN, FEED_BODY_MAX + 1))
+def _clamp_delta(cur: float, delta: float, lo: float, hi: float) -> float:
+    """G91 增量：保证 cur + delta 落在 [lo, hi]。"""
+    if cur + delta < lo:
+        return lo - cur
+    if cur + delta > hi:
+        return hi - cur
+    return delta
 
-    if mode <= 3:
-        x = float(rng.uniform(XY_LO, XY_HI))
-        return f"G91 X{x:.3f} F{f}"
-    if mode <= 6:
-        y = float(rng.uniform(XY_LO, XY_HI))
-        return f"G91 Y{y:.3f} F{f}"
-    if mode <= 8:
-        z = float(rng.uniform(Z_MIN, Z_MAX))
-        return f"G91 Z{z:.3f} F{f}"
-    if mode == 9:
-        x = float(rng.uniform(XY_LO, XY_HI))
-        y = float(rng.uniform(XY_LO, XY_HI))
-        return f"G91 X{x:.3f} Y{y:.3f} F{f}"
-    if mode == 10:
-        x = float(rng.uniform(XY_LO, XY_HI))
-        y = float(rng.uniform(XY_LO, XY_HI))
-        z = float(rng.uniform(Z_MIN, Z_MAX))
-        return f"G91 X{x:.3f} Y{y:.3f} Z{z:.3f} F{f}"
-    # 偶尔抬刀（略高于工件表面），仍用 G91
-    z = float(rng.uniform(1.0, min(2.5, Z_CLEARANCE)))
-    return f"G91 Z{z:.3f} F{f}"
+
+def _random_body_line(
+    rng: np.random.Generator,
+    pos: dict[str, float],
+) -> str:
+    """单条随机进给运动（G91）；按当前累计位置限制增量，避免软限位/行程超限。"""
+    f = int(rng.integers(FEED_BODY_MIN, FEED_BODY_MAX + 1))
+    z_hi = min(Z_MAX, Z_CLEARANCE)
+
+    for _ in range(24):
+        mode = int(rng.integers(0, 12))
+        if mode <= 3:
+            dx = float(rng.uniform(XY_LO, XY_HI))
+            dx = _clamp_delta(pos["x"], dx, XY_LO, XY_HI)
+            if abs(dx) < 0.001:
+                continue
+            pos["x"] += dx
+            return f"G91 X{dx:.3f} F{f}"
+        if mode <= 6:
+            dy = float(rng.uniform(XY_LO, XY_HI))
+            dy = _clamp_delta(pos["y"], dy, XY_LO, XY_HI)
+            if abs(dy) < 0.001:
+                continue
+            pos["y"] += dy
+            return f"G91 Y{dy:.3f} F{f}"
+        if mode <= 8:
+            dz = float(rng.uniform(Z_MIN, z_hi))
+            dz = _clamp_delta(pos["z"], dz, Z_MIN, z_hi)
+            if abs(dz) < 0.001:
+                continue
+            pos["z"] += dz
+            return f"G91 Z{dz:.3f} F{f}"
+        if mode == 9:
+            dx = _clamp_delta(pos["x"], float(rng.uniform(XY_LO, XY_HI)), XY_LO, XY_HI)
+            dy = _clamp_delta(pos["y"], float(rng.uniform(XY_LO, XY_HI)), XY_LO, XY_HI)
+            if abs(dx) < 0.001 and abs(dy) < 0.001:
+                continue
+            pos["x"] += dx
+            pos["y"] += dy
+            return f"G91 X{dx:.3f} Y{dy:.3f} F{f}"
+        if mode == 10:
+            dx = _clamp_delta(pos["x"], float(rng.uniform(XY_LO, XY_HI)), XY_LO, XY_HI)
+            dy = _clamp_delta(pos["y"], float(rng.uniform(XY_LO, XY_HI)), XY_LO, XY_HI)
+            dz = _clamp_delta(pos["z"], float(rng.uniform(Z_MIN, z_hi)), Z_MIN, z_hi)
+            if abs(dx) < 0.001 and abs(dy) < 0.001 and abs(dz) < 0.001:
+                continue
+            pos["x"] += dx
+            pos["y"] += dy
+            pos["z"] += dz
+            return f"G91 X{dx:.3f} Y{dy:.3f} Z{dz:.3f} F{f}"
+        dz = float(rng.uniform(0.5, min(2.0, z_hi - pos["z"])))
+        if dz < 0.001:
+            continue
+        pos["z"] += dz
+        return f"G91 Z{dz:.3f} F{f}"
+
+    return f"G91 X0 Y0 F{f}"
 
 
 def generate_random_gcode_program(total_lines: int, seed: int | None = None) -> str:
@@ -97,7 +136,8 @@ def generate_random_gcode_program(total_lines: int, seed: int | None = None) -> 
         lines = HEADER + FOOTER[:rest]
     else:
         body_n = n - h - t
-        body = [_random_body_line(rng) for _ in range(body_n)]
+        pos = {"x": 0.0, "y": 0.0, "z": 0.0}
+        body = [_random_body_line(rng, pos) for _ in range(body_n)]
         lines = HEADER + body + FOOTER
 
     return "\n".join(lines) + "\n"

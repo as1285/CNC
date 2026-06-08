@@ -1,0 +1,12 @@
+; 来源: Grbl Wiki「Draw a Circle」，改为 G21，直径约 20mm（XY 约 ±10mm）
+G17 G21 G90 G94 G54
+G00 Z5
+X-10 Y0
+G01 Z-0.5 F200
+G02 X0 Y10 I10 J0 F300
+X10 Y0 I0 J-10
+X0 Y-10 I-10 J0
+X-10 Y0 I0 J10
+G00 Z5
+X0 Y0
+M30
