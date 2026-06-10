@@ -715,9 +715,15 @@ class MainWindow(QMainWindow):
         QLabel(button_frame, textvariable=self.estop_status_var, font=FONT_STATUS, foreground="red").pack(
             side='right', padx=(4, 0)
         )
-        QPushButton(button_frame, text="解锁", command=self.unlock_machine).pack(side='right', padx=(4, 0), pady=1)
-        QPushButton(button_frame, text="急停", command=self.send_main_control_emergency_stop).pack(side='right', padx=(4, 0), pady=1)
-        QPushButton(button_frame, text="机械回零", command=lambda: self._send_command_async("$H")).pack(side='right', padx=(4, 0), pady=1)
+        QPushButton(button_frame, text="解锁", command=self.unlock_machine, toolbar=True).pack(
+            side='right', padx=(4, 0), pady=1
+        )
+        QPushButton(button_frame, text="急停", command=self.send_main_control_emergency_stop, toolbar=True).pack(
+            side='right', padx=(4, 0), pady=1
+        )
+        QPushButton(button_frame, text="机械回零", command=lambda: self._send_command_async("$H"), toolbar=True).pack(
+            side='right', padx=(4, 0), pady=1
+        )
 
         self.notebook = QTabWidget(self._central)
         self._central_layout.addWidget(self.notebook, 1)
@@ -913,7 +919,8 @@ class MainWindow(QMainWindow):
         cg.addWidget(raw_cb, 4, 0, 1, 4)
 
         actions_frame = QGroupBox(left_pane, text="常用操作")
-        ag = compact_group_grid(QGridLayout(actions_frame))
+        actions_layout = QVBoxLayout(actions_frame)
+        apply_compact_layout(actions_layout, margins=(8, 14, 8, 8), spacing=4)
         action_specs = [
             ("生成协议指令", self.generate_main_control_protocol, True),
             ("批量发送", self.batch_send_payloads, True),
@@ -924,11 +931,21 @@ class MainWindow(QMainWindow):
             ("解锁", self.unlock_machine, True),
             ("急停", self.send_main_control_emergency_stop, True),
         ]
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
         for i, (label, handler, accent) in enumerate(action_specs):
-            r, c = divmod(i, 4)
             style = "Accent.TButton" if accent else ""
             btn = QPushButton(actions_frame, text=label, command=handler, style=style)
-            ag.addWidget(btn, r, c)
+            if i < 4:
+                row1.addWidget(btn)
+            else:
+                row2.addWidget(btn)
+        row1.addStretch(1)
+        row2.addStretch(1)
+        actions_layout.addLayout(row1)
+        actions_layout.addLayout(row2)
 
         result_frame = QGroupBox(left_pane, text="测试结果")
         result_l = QVBoxLayout(result_frame)
@@ -1139,9 +1156,7 @@ class MainWindow(QMainWindow):
 
         connect_row = QHBoxLayout()
         connect_row.addStretch(1)
-        self.connect_button = QPushButton(_inner, text="连接", command=self.toggle_connection)
-        self.connect_button.setMinimumWidth(140)
-        self.connect_button.setMinimumHeight(32)
+        self.connect_button = QPushButton(_inner, text="连接", command=self.toggle_connection, primary=True, width=18)
         connect_row.addWidget(self.connect_button)
         connect_row.addStretch(1)
         inner_layout.addLayout(connect_row)
@@ -1167,14 +1182,14 @@ class MainWindow(QMainWindow):
         self.search_var = QtStringVar()
         search_row.addWidget(QLabel(search_frame, text="搜索:"))
         search_row.addWidget(QLineEdit(search_frame, textvariable=self.search_var))
-        search_row.addWidget(QPushButton(search_frame, text="搜索", command=self.search_log))
+        search_row.addWidget(QPushButton(search_frame, text="搜索", command=self.search_log, compact=True))
 
         self.filter_var = QtStringVar(value="全部")
         search_row.addWidget(QLabel(search_frame, text="过滤:"))
         search_row.addWidget(
             QComboBox(search_frame, textvariable=self.filter_var, values=["全部", "错误", "成功", "警告"])
         )
-        search_row.addWidget(QPushButton(search_frame, text="应用过滤", command=self.apply_filter))
+        search_row.addWidget(QPushButton(search_frame, text="应用过滤", command=self.apply_filter, compact=True))
 
         self.log_realtime_save_var = QtBooleanVar(value=False)
         search_row.addWidget(
@@ -1196,8 +1211,10 @@ class MainWindow(QMainWindow):
                 width=10,
             )
         )
-        search_row.addWidget(QPushButton(search_frame, text="应用级别过滤", command=self.apply_level_filter))
-        search_row.addWidget(QPushButton(search_frame, text="重置", command=self.reset_log_filters))
+        search_row.addWidget(
+            QPushButton(search_frame, text="应用级别过滤", command=self.apply_level_filter, compact=True)
+        )
+        search_row.addWidget(QPushButton(search_frame, text="重置", command=self.reset_log_filters, compact=True))
         search_row.addStretch(1)
 
         log_frame = QGroupBox(inner, text="日志内容")
@@ -1210,8 +1227,8 @@ class MainWindow(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
-        self.clear_log_button = QPushButton(inner, text="清空日志", command=self.clear_log)
-        self.export_log_button = QPushButton(inner, text="导出日志", command=self.export_log)
+        self.clear_log_button = QPushButton(inner, text="清空日志", command=self.clear_log, compact=True)
+        self.export_log_button = QPushButton(inner, text="导出日志", command=self.export_log, compact=True)
         btn_row.addWidget(self.clear_log_button)
         btn_row.addWidget(self.export_log_button)
         btn_row.addStretch(1)
@@ -3500,8 +3517,8 @@ class MainWindow(QMainWindow):
                 text=text,
                 command=cmd,
                 style="Accent.TButton" if accent else "",
+                jog=True,
             )
-            btn.setMinimumSize(52, 30)
             jog_grid.addWidget(btn, row, col)
         jog_grid.setColumnStretch(0, 1)
         jog_grid.setColumnStretch(1, 1)

@@ -5,6 +5,8 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
+from ui.qt_style import BTN_CHAR_WIDTH, tune_push_button
+
 from PySide6.QtWidgets import (
     QCheckBox as _QCheckBox,
     QComboBox as _QComboBox,
@@ -340,6 +342,23 @@ def _make_button(parent, text="", command=None, **kw) -> _QPushButton:
         btn.clicked.connect(command)
     if kw.get("style", "").endswith("Accent") or "Accent" in str(kw.get("style", "")):
         btn.setObjectName("accent")
+    width = kw.get("width")
+    if kw.get("jog"):
+        tune_push_button(btn, role="jog")
+    elif kw.get("toolbar"):
+        tune_push_button(btn, role="toolbar")
+    elif kw.get("primary"):
+        tune_push_button(
+            btn,
+            role="primary",
+            min_width=int(width) * BTN_CHAR_WIDTH if width else None,
+        )
+    elif width and int(width) >= 10:
+        tune_push_button(btn, role="wide", min_width=int(width) * BTN_CHAR_WIDTH)
+    elif kw.get("compact"):
+        tune_push_button(btn, role="compact")
+    else:
+        tune_push_button(btn, role="default")
     return btn
 
 

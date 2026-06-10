@@ -10,10 +10,17 @@ from PySide6.QtWidgets import (
     QApplication,
     QGridLayout,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
+
+BTN_HEIGHT = 26
+BTN_HEIGHT_TOOLBAR = 28
+BTN_HEIGHT_PRIMARY = 32
+BTN_CHAR_WIDTH = 8
 
 
 def _default_ui_family() -> str:
@@ -69,6 +76,50 @@ def compact_group_grid(grid: QGridLayout) -> QGridLayout:
     grid.setHorizontalSpacing(8)
     grid.setVerticalSpacing(SPACING_COMPACT)
     return grid
+
+
+def tune_push_button(
+    btn: QPushButton,
+    *,
+    role: str = "default",
+    min_width: int | None = None,
+) -> QPushButton:
+    """统一按钮高度与宽度策略，避免网格/布局把按钮拉得过宽。"""
+    if role == "toolbar":
+        height = BTN_HEIGHT_TOOLBAR
+        hp = QSizePolicy.Policy.Fixed
+        default_min = 84
+    elif role == "primary":
+        height = BTN_HEIGHT_PRIMARY
+        hp = QSizePolicy.Policy.Preferred
+        default_min = 120
+    elif role == "wide":
+        height = BTN_HEIGHT
+        hp = QSizePolicy.Policy.Preferred
+        default_min = 96
+    elif role == "compact":
+        height = 24
+        hp = QSizePolicy.Policy.Maximum
+        default_min = 64
+    elif role == "jog":
+        height = 30
+        hp = QSizePolicy.Policy.Fixed
+        default_min = 52
+        btn.setMinimumWidth(min_width or default_min)
+        btn.setFixedHeight(height)
+        btn.setSizePolicy(hp, QSizePolicy.Policy.Fixed)
+        return btn
+    else:
+        height = BTN_HEIGHT
+        hp = QSizePolicy.Policy.Maximum
+        default_min = 0
+
+    btn.setFixedHeight(height)
+    width = min_width if min_width is not None else default_min
+    if width > 0:
+        btn.setMinimumWidth(width)
+    btn.setSizePolicy(hp, QSizePolicy.Policy.Fixed)
+    return btn
 
 
 def mono_font(size: int = 10, *, bold: bool = False) -> QFont:

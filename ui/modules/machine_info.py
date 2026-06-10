@@ -7,13 +7,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QPushButton,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+from ui.qt_widget_shims import QPushButton
 
 from core.cnc4_protocol import (
     decode_ms_status_field_for_ui,
@@ -52,18 +52,14 @@ class MachineInfoModule:
         tab = QWidget()
         self.notebook.addTab(tab, "机器信息")
         tab_layout = QVBoxLayout(tab)
-        apply_compact_layout(tab_layout, margins=PAD_PAGE, spacing=4)
+        apply_compact_layout(
+            tab_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
-        btn_get = QPushButton("获取机器信息")
-        btn_get.setMinimumWidth(120)
-        btn_get.setMinimumHeight(28)
-        btn_get.clicked.connect(self._on_get_machine_info)
-        btn_clear = QPushButton("清空结果")
-        btn_clear.setMinimumWidth(88)
-        btn_clear.setMinimumHeight(28)
-        btn_clear.clicked.connect(self._clear_result)
+        btn_get = QPushButton(tab, text="获取机器信息", command=self._on_get_machine_info)
+        btn_clear = QPushButton(tab, text="清空结果", command=self._clear_result, compact=True)
         btn_row.addWidget(btn_get)
         btn_row.addWidget(btn_clear)
         btn_row.addStretch()
