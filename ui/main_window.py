@@ -1098,15 +1098,12 @@ class MainWindow(QMainWindow):
         """创建串口配置标签页"""
         serial_tab = QWidget()
         self.notebook.add(serial_tab, text="串口配置")
-        tab_layout = QVBoxLayout(serial_tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        scroll, _inner, inner_layout = make_scroll_page(serial_tab)
-        tab_layout.addWidget(scroll)
-        serial_frame = QGroupBox(_inner, text="串口设置")
-        sg = compact_group_grid(QGridLayout(serial_frame))
-        sg.setColumnMinimumWidth(0, 52)
-        sg.setColumnMinimumWidth(2, 52)
-        sg.setHorizontalSpacing(6)
+        inner_layout = QVBoxLayout(serial_tab)
+        apply_compact_layout(inner_layout, spacing=6)
+
+        serial_frame = QGroupBox(serial_tab, text="串口设置")
+        serial_l = QVBoxLayout(serial_frame)
+        apply_compact_layout(serial_l, margins=(6, 12, 6, 6), spacing=4)
 
         self.port_var = QtStringVar()
         self.port_combo = QComboBox(serial_frame, textvariable=self.port_var)
@@ -1136,30 +1133,35 @@ class MainWindow(QMainWindow):
         self.refresh_button = QPushButton(
             serial_frame, text="刷新串口", command=self.refresh_ports, compact=True
         )
-        refresh_host = QWidget(serial_frame)
-        refresh_row = QHBoxLayout(refresh_host)
-        refresh_row.setContentsMargins(0, 0, 0, 0)
-        refresh_row.addStretch(1)
-        refresh_row.addWidget(self.refresh_button)
 
-        align_l = Qt.AlignmentFlag.AlignLeft
-        sg.addWidget(QLabel(serial_frame, text="串口:"), 0, 0, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.port_combo, 0, 1, align_l)
-        sg.addWidget(QLabel(serial_frame, text="波特率:"), 0, 2, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.baudrate_combo, 0, 3, align_l)
-        sg.addWidget(QLabel(serial_frame, text="数据位:"), 1, 0, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.data_bits_combo, 1, 1, align_l)
-        sg.addWidget(QLabel(serial_frame, text="停止位:"), 1, 2, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.stop_bits_combo, 1, 3, align_l)
-        sg.addWidget(QLabel(serial_frame, text="校验位:"), 2, 0, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.parity_combo, 2, 1, align_l)
-        sg.addWidget(refresh_host, 2, 2, 1, 2)
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+        row1.addWidget(QLabel(serial_frame, text="串口:"))
+        row1.addWidget(self.port_combo)
+        row1.addSpacing(4)
+        row1.addWidget(QLabel(serial_frame, text="波特率:"))
+        row1.addWidget(self.baudrate_combo)
+        row1.addSpacing(4)
+        row1.addWidget(self.refresh_button)
+        row1.addStretch(1)
 
-        advanced_frame = QGroupBox(_inner, text="高级设置")
-        ag = compact_group_grid(QGridLayout(advanced_frame))
-        ag.setColumnMinimumWidth(0, 52)
-        ag.setColumnMinimumWidth(2, 72)
-        ag.setHorizontalSpacing(6)
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        row2.addWidget(QLabel(serial_frame, text="数据位:"))
+        row2.addWidget(self.data_bits_combo)
+        row2.addSpacing(4)
+        row2.addWidget(QLabel(serial_frame, text="停止位:"))
+        row2.addWidget(self.stop_bits_combo)
+        row2.addSpacing(4)
+        row2.addWidget(QLabel(serial_frame, text="校验位:"))
+        row2.addWidget(self.parity_combo)
+        row2.addStretch(1)
+        serial_l.addLayout(row1)
+        serial_l.addLayout(row2)
+
+        advanced_frame = QGroupBox(serial_tab, text="高级设置")
+        adv_row = QHBoxLayout(advanced_frame)
+        apply_compact_layout(adv_row, margins=(6, 12, 6, 6), spacing=6)
 
         self.flow_control_var = QtStringVar(value="None")
         flow_control_combo = QComboBox(
@@ -1173,20 +1175,21 @@ class MainWindow(QMainWindow):
         timeout_entry = QLineEdit(advanced_frame, textvariable=self.timeout_var)
         tune_form_control(timeout_entry, chars=3, fixed=True)
 
-        ag.addWidget(QLabel(advanced_frame, text="流控制:"), 0, 0, Qt.AlignmentFlag.AlignRight)
-        ag.addWidget(flow_control_combo, 0, 1, align_l)
-        ag.addWidget(QLabel(advanced_frame, text="超时 (秒):"), 0, 2, Qt.AlignmentFlag.AlignRight)
-        ag.addWidget(timeout_entry, 0, 3, align_l)
+        self.connect_button = QPushButton(
+            advanced_frame, text="连接", command=self.toggle_connection, primary=True, width=10
+        )
+
+        adv_row.addWidget(QLabel(advanced_frame, text="流控制:"))
+        adv_row.addWidget(flow_control_combo)
+        adv_row.addSpacing(8)
+        adv_row.addWidget(QLabel(advanced_frame, text="超时(秒):"))
+        adv_row.addWidget(timeout_entry)
+        adv_row.addSpacing(12)
+        adv_row.addWidget(self.connect_button)
+        adv_row.addStretch(1)
 
         inner_layout.addWidget(serial_frame)
         inner_layout.addWidget(advanced_frame)
-
-        connect_row = QHBoxLayout()
-        connect_row.addStretch(1)
-        self.connect_button = QPushButton(_inner, text="连接", command=self.toggle_connection, primary=True, width=12)
-        connect_row.addWidget(self.connect_button)
-        connect_row.addStretch(1)
-        inner_layout.addLayout(connect_row)
     
 
     

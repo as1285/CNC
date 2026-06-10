@@ -30,7 +30,20 @@ from PySide6.QtWidgets import (
 
 from core.database import DatabaseManager
 from core.ota_upgrade import OTAUpgrade
-from ui.qt_style import FONT_MONO, FONT_OTA, FONT_OTA_HEADING, PAD_PAGE, make_scroll_page, make_scroll_text, mono_font, scroll_text_to_end, ui_font
+from ui.qt_style import (
+    FONT_MONO,
+    FONT_OTA,
+    FONT_OTA_HEADING,
+    PAD_PAGE,
+    make_scroll_page,
+    make_scroll_text,
+    mono_font,
+    scroll_text_to_end,
+    tune_form_control,
+    tune_push_button,
+    tune_spin_box,
+    ui_font,
+)
 
 
 def parse_main_version_ab_zone(response: str) -> str | None:
@@ -192,6 +205,7 @@ class OTAUpgradeModule:
         self.ota_log_font_spin.setRange(8, 20)
         self.ota_log_font_spin.setValue(fs)
         self.ota_log_font_spin.setFont(ui_font(8))
+        tune_spin_box(self.ota_log_font_spin, chars=3)
         self.ota_log_font_spin.valueChanged.connect(self._apply_ota_log_font)
         font_bar.addWidget(font_lbl)
         font_bar.addWidget(self.ota_log_font_spin)
@@ -201,6 +215,7 @@ class OTAUpgradeModule:
         def _ota_btn(text, slot):
             b = QPushButton(text)
             b.setFont(ui_font(8))
+            tune_push_button(b, role="compact")
             b.clicked.connect(slot)
             return b
 
@@ -222,6 +237,7 @@ class OTAUpgradeModule:
         command_frame.addLayout(boot_row)
         inner_layout.addLayout(command_frame)
 
+        align_l = Qt.AlignmentFlag.AlignLeft
         ymodem_frame = QGridLayout()
         ymodem_frame.addWidget(QLabel("固件文件A:"), 0, 0)
         self.bin_path_edit = QLineEdit()
@@ -246,9 +262,12 @@ class OTAUpgradeModule:
         ymodem_frame.addWidget(QLabel("传输进度:"), 2, 1)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
-        ymodem_frame.addWidget(self.progress_bar, 2, 2)
+        self.progress_bar.setFixedHeight(14)
+        self.progress_bar.setMaximumWidth(280)
+        ymodem_frame.addWidget(self.progress_bar, 2, 2, align_l)
         ymodem_frame.setColumnStretch(1, 1)
-        ymodem_frame.setColumnStretch(2, 1)
+        tune_form_control(self.bin_path_edit, chars=20, max_chars=48)
+        tune_form_control(self.bin_path_edit_b, chars=20, max_chars=48)
         inner_layout.addLayout(ymodem_frame)
 
         test_frame = QGroupBox("自动化测试")
@@ -257,18 +276,20 @@ class OTAUpgradeModule:
         self.test_item_combo = QComboBox()
         self.test_item_combo.setFont(ui_font(8))
         self.test_item_combo.addItems(["2. AB区反复升级"])
-        test_grid.addWidget(self.test_item_combo, 0, 1)
-        test_grid.addWidget(_ota_btn("执行测试", self.execute_test), 0, 2)
+        tune_form_control(self.test_item_combo, chars=14, fixed=True)
+        test_grid.addWidget(self.test_item_combo, 0, 1, align_l)
+        test_grid.addWidget(_ota_btn("执行测试", self.execute_test), 0, 2, align_l)
         self.stop_test_btn = _ota_btn("停止测试", self.stop_test)
         self.stop_test_btn.setEnabled(False)
-        test_grid.addWidget(self.stop_test_btn, 0, 3)
+        test_grid.addWidget(self.stop_test_btn, 0, 3, align_l)
         test_grid.addWidget(QLabel("循环次数:"), 0, 4)
         self.loop_count_edit = QLineEdit("1")
         self.loop_count_edit.setFont(ui_font(8))
-        self.loop_count_edit.setMaximumWidth(60)
-        test_grid.addWidget(self.loop_count_edit, 0, 5)
-        test_grid.addWidget(_ota_btn("历史记录", self.show_history), 0, 6)
-        test_grid.addWidget(_ota_btn("导出Excel", self.export_excel), 0, 7)
+        tune_form_control(self.loop_count_edit, chars=3, fixed=True)
+        test_grid.addWidget(self.loop_count_edit, 0, 5, align_l)
+        test_grid.addWidget(_ota_btn("历史记录", self.show_history), 0, 6, align_l)
+        test_grid.addWidget(_ota_btn("导出Excel", self.export_excel), 0, 7, align_l)
+        test_grid.setColumnStretch(8, 1)
         inner_layout.addWidget(test_frame)
 
         self.mode_label = QLabel("当前模式: APP")

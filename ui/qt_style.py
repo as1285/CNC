@@ -23,10 +23,10 @@ from PySide6.QtWidgets import (
 FORM_CHAR_PX = 7
 FORM_COMBO_ARROW_PX = 22
 
-BTN_HEIGHT = 26
-BTN_HEIGHT_TOOLBAR = 28
-BTN_HEIGHT_PRIMARY = 32
-BTN_CHAR_WIDTH = 8
+BTN_HEIGHT = 24
+BTN_HEIGHT_TOOLBAR = 24
+BTN_HEIGHT_PRIMARY = 26
+BTN_CHAR_WIDTH = 7
 
 
 def _default_ui_family() -> str:
@@ -94,19 +94,19 @@ def tune_push_button(
     if role == "toolbar":
         height = BTN_HEIGHT_TOOLBAR
         hp = QSizePolicy.Policy.Fixed
-        default_min = 84
+        default_min = 72
     elif role == "primary":
         height = BTN_HEIGHT_PRIMARY
-        hp = QSizePolicy.Policy.Preferred
-        default_min = 120
+        hp = QSizePolicy.Policy.Fixed
+        default_min = 88
     elif role == "wide":
         height = BTN_HEIGHT
-        hp = QSizePolicy.Policy.Preferred
-        default_min = 96
-    elif role == "compact":
-        height = 24
         hp = QSizePolicy.Policy.Maximum
-        default_min = 64
+        default_min = 80
+    elif role == "compact":
+        height = 22
+        hp = QSizePolicy.Policy.Maximum
+        default_min = 0
     elif role == "jog":
         height = 30
         hp = QSizePolicy.Policy.Fixed
@@ -258,9 +258,10 @@ def apply_app_style(
         background-color: {button_bg};
         color: {button_fg};
         border: 1px solid #b8b8b8;
-        border-radius: 3px;
-        padding: 3px 8px;
-        min-height: 20px;
+        border-radius: 2px;
+        padding: 2px 6px;
+        min-height: 16px;
+        font-size: 9pt;
     }}
     QPushButton:hover {{
         background-color: #dcdcdc;
