@@ -5,7 +5,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
-from ui.qt_style import BTN_CHAR_WIDTH, tune_push_button
+from ui.qt_style import BTN_CHAR_WIDTH, tune_form_control, tune_push_button
 
 from PySide6.QtWidgets import (
     QCheckBox as _QCheckBox,
@@ -276,7 +276,7 @@ def _make_line_edit(parent, textvariable=None, width=0, font=None, **kw) -> _QLi
     initial = textvariable.get() if textvariable else ""
     edit = _QLineEdit(initial, parent)
     if width:
-        edit.setMaximumWidth(int(width) * 8)
+        tune_form_control(edit, chars=int(width), fixed=True)
     if textvariable:
         textvariable._bind_widget(edit)
     if font:
@@ -319,7 +319,7 @@ def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **k
     if textvariable:
         textvariable._bind_widget(combo)
     if width:
-        combo.setMinimumWidth(int(width) * 8)
+        tune_form_control(combo, chars=min(int(width), 12), max_chars=int(width), fixed=int(width) <= 6)
     if state == "readonly":
         combo.setEditable(False)
 

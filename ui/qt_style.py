@@ -8,14 +8,20 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QGridLayout,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
+
+FORM_CHAR_PX = 7
+FORM_COMBO_ARROW_PX = 22
 
 BTN_HEIGHT = 26
 BTN_HEIGHT_TOOLBAR = 28
@@ -122,6 +128,37 @@ def tune_push_button(
     return btn
 
 
+def tune_form_control(
+    widget: QWidget,
+    *,
+    chars: int = 6,
+    max_chars: int | None = None,
+    fixed: bool = False,
+) -> QWidget:
+    """按字符数收紧 QComboBox / QLineEdit 宽度，避免表单控件被布局拉得过宽。"""
+    is_combo = isinstance(widget, QComboBox)
+    extra = FORM_COMBO_ARROW_PX if is_combo else 4
+    min_w = max(36, int(chars) * FORM_CHAR_PX + extra)
+    if fixed or max_chars is None:
+        widget.setFixedWidth(min_w)
+    else:
+        max_w = max(min_w, int(max_chars) * FORM_CHAR_PX + extra)
+        widget.setMinimumWidth(min_w)
+        widget.setMaximumWidth(max_w)
+    if isinstance(widget, (QLineEdit, QComboBox)):
+        widget.setFixedHeight(22)
+    return widget
+
+
+def tune_spin_box(spin: QSpinBox, *, chars: int = 5) -> QSpinBox:
+    """收紧 QSpinBox 宽度（含步进按钮区域）。"""
+    extra = 26
+    w = max(44, int(chars) * FORM_CHAR_PX + extra)
+    spin.setFixedWidth(w)
+    spin.setFixedHeight(22)
+    return spin
+
+
 def mono_font(size: int = 10, *, bold: bool = False) -> QFont:
     f = QFont(FONT_MONO)
     f.setPointSize(size)
@@ -142,9 +179,12 @@ def make_scroll_text(
     height_lines: int = 12,
     read_only: bool = True,
     mono_size: int = 10,
+    max_width: int = 0,
 ) -> tuple[QWidget, QPlainTextEdit]:
     """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。"""
     wrap = QWidget(parent)
+    if max_width > 0:
+        wrap.setMaximumWidth(int(max_width))
     layout = QVBoxLayout(wrap)
     layout.setContentsMargins(0, 0, 0, 0)
     txt = QPlainTextEdit(wrap)
@@ -241,8 +281,9 @@ def apply_app_style(
         color: {text_fg};
         border: 1px solid #c0c0c0;
         border-radius: 2px;
-        padding: 2px 5px;
-        min-height: 18px;
+        padding: 1px 4px;
+        min-height: 16px;
+        font-size: 9pt;
     }}
     QPlainTextEdit {{
         background-color: {text_bg};

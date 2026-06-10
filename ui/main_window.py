@@ -108,6 +108,7 @@ from ui.qt_style import (
     mono_font,
     scroll_text_to_end,
     test_result_timestamp_line,
+    tune_form_control,
     ui_font,
 )
 
@@ -855,10 +856,10 @@ class MainWindow(QMainWindow):
 
         config_frame = QGroupBox(left_pane, text="测试配置")
         cg = compact_group_grid(QGridLayout(config_frame))
-        cg.setColumnMinimumWidth(0, 88)
-        cg.setColumnMinimumWidth(2, 88)
-        cg.setColumnStretch(1, 1)
-        cg.setColumnStretch(3, 1)
+        cg.setColumnMinimumWidth(0, 64)
+        cg.setColumnMinimumWidth(2, 64)
+        cg.setHorizontalSpacing(6)
+        align_l = Qt.AlignmentFlag.AlignLeft
 
         self.main_control_message_type_var = QtStringVar(value="队列消息")
         msg_host = QWidget(config_frame)
@@ -873,20 +874,23 @@ class MainWindow(QMainWindow):
         )
         msg_row.addStretch(1)
 
-        payload_wrap, payload_text = make_scroll_text(config_frame, height_lines=2, mono_size=9)
+        payload_wrap, payload_text = make_scroll_text(
+            config_frame, height_lines=2, mono_size=9, max_width=300
+        )
         payload_text.appendPlainText("$X")
         self.main_control_payload_text = payload_text
 
         self.main_control_sequence_var = QtStringVar(value="0")
-        queue_seq_edit = QLineEdit(config_frame, textvariable=self.main_control_sequence_var)
-        queue_seq_edit.setMaximumWidth(72)
+        queue_seq_edit = QLineEdit(config_frame, textvariable=self.main_control_sequence_var, width=3)
+        tune_form_control(queue_seq_edit, chars=3, fixed=True)
 
         self.real_time_sequence_var = QtStringVar(value="0")
-        rt_seq_edit = QLineEdit(config_frame, textvariable=self.real_time_sequence_var)
-        rt_seq_edit.setMaximumWidth(72)
+        rt_seq_edit = QLineEdit(config_frame, textvariable=self.real_time_sequence_var, width=3)
+        tune_form_control(rt_seq_edit, chars=3, fixed=True)
 
         self.main_control_input_var = QtStringVar(value="FE FE 01 00 02 24 58 28 2F FA")
         input_entry = QLineEdit(config_frame, textvariable=self.main_control_input_var, mono_size=9)
+        tune_form_control(input_entry, chars=28, max_chars=36)
 
         btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command)
         btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc)
@@ -906,17 +910,22 @@ class MainWindow(QMainWindow):
         )
 
         cg.addWidget(QLabel(config_frame, text="消息类型:"), 0, 0, Qt.AlignmentFlag.AlignRight)
-        cg.addWidget(msg_host, 0, 1, 1, 3)
-        cg.addWidget(QLabel(config_frame, text="载荷数据:"), 1, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        cg.addWidget(payload_wrap, 1, 1, 1, 3)
+        cg.addWidget(msg_host, 0, 1, 1, 3, align_l)
+        cg.addWidget(
+            QLabel(config_frame, text="载荷数据:"),
+            1,
+            0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+        )
+        cg.addWidget(payload_wrap, 1, 1, 1, 2, align_l)
         cg.addWidget(QLabel(config_frame, text="队列序号:"), 2, 0, Qt.AlignmentFlag.AlignRight)
-        cg.addWidget(queue_seq_edit, 2, 1, Qt.AlignmentFlag.AlignLeft)
+        cg.addWidget(queue_seq_edit, 2, 1, align_l)
         cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, Qt.AlignmentFlag.AlignRight)
-        cg.addWidget(rt_seq_edit, 2, 3, Qt.AlignmentFlag.AlignLeft)
+        cg.addWidget(rt_seq_edit, 2, 3, align_l)
         cg.addWidget(QLabel(config_frame, text="输入指令:"), 3, 0, Qt.AlignmentFlag.AlignRight)
-        cg.addWidget(input_entry, 3, 1, 1, 2)
-        cg.addWidget(btn_host, 3, 3)
-        cg.addWidget(raw_cb, 4, 0, 1, 4)
+        cg.addWidget(input_entry, 3, 1, 1, 2, align_l)
+        cg.addWidget(btn_host, 3, 3, align_l)
+        cg.addWidget(raw_cb, 4, 0, 1, 3, align_l)
 
         actions_frame = QGroupBox(left_pane, text="常用操作")
         actions_layout = QVBoxLayout(actions_frame)
@@ -958,7 +967,7 @@ class MainWindow(QMainWindow):
         left_l.addWidget(result_frame, 1)
 
         right_pane = QGroupBox(paned, text="协议定义")
-        right_pane.setMinimumWidth(320)
+        right_pane.setMinimumWidth(260)
         right_l = QVBoxLayout(right_pane)
         apply_compact_layout(right_l, margins=(6, 12, 6, 6), spacing=2)
 
@@ -969,13 +978,25 @@ class MainWindow(QMainWindow):
         tree.header().setStretchLastSection(True)
         tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        tree.setMinimumWidth(280)
+        tree.setMinimumWidth(240)
         right_l.addWidget(tree, 1)
 
+        left_pane.setMaximumWidth(520)
         paned.addWidget(left_pane)
         paned.addWidget(right_pane)
-        paned.setStretchFactor(0, 3)
+        paned.setStretchFactor(0, 1)
         paned.setStretchFactor(1, 2)
+
+        def _init_main_control_sash(retry: int = 0) -> None:
+            if paned.width() < 200:
+                if retry < 8:
+                    self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
+                return
+            total = paned.width()
+            left_w = min(480, int(total * 0.42))
+            paned.setSizes([left_w, max(260, total - left_w)])
+
+        self.schedule_ui(200, _init_main_control_sash)
         
         # 协议定义数据
         protocol_data = [
@@ -1083,56 +1104,62 @@ class MainWindow(QMainWindow):
         tab_layout.addWidget(scroll)
         serial_frame = QGroupBox(_inner, text="串口设置")
         sg = compact_group_grid(QGridLayout(serial_frame))
-        sg.setColumnMinimumWidth(0, 72)
-        sg.setColumnMinimumWidth(2, 72)
-        sg.setColumnStretch(1, 1)
-        sg.setColumnStretch(3, 1)
+        sg.setColumnMinimumWidth(0, 52)
+        sg.setColumnMinimumWidth(2, 52)
+        sg.setHorizontalSpacing(6)
 
         self.port_var = QtStringVar()
         self.port_combo = QComboBox(serial_frame, textvariable=self.port_var)
         self.port_combo["values"] = self.serial_comm.get_available_ports()
-        self.port_combo.setMinimumWidth(160)
+        tune_form_control(self.port_combo, chars=6, max_chars=12)
 
         self.baudrate_var = QtStringVar(value=str(DEFAULT_BAUDRATE))
         self.baudrate_combo = QComboBox(serial_frame, textvariable=self.baudrate_var)
         self.baudrate_combo["values"] = ["9600", "19200", "38400", "57600", "115200"]
-        self.baudrate_combo.setMinimumWidth(120)
+        tune_form_control(self.baudrate_combo, chars=7, fixed=True)
 
         self.data_bits_var = QtStringVar(value=str(DEFAULT_DATA_BITS))
         self.data_bits_combo = QComboBox(serial_frame, textvariable=self.data_bits_var)
         self.data_bits_combo["values"] = ["5", "6", "7", "8"]
-        self.data_bits_combo.setMinimumWidth(80)
+        tune_form_control(self.data_bits_combo, chars=2, fixed=True)
 
         self.stop_bits_var = QtStringVar(value="1")
         self.stop_bits_combo = QComboBox(serial_frame, textvariable=self.stop_bits_var)
         self.stop_bits_combo["values"] = ["1", "1.5", "2"]
-        self.stop_bits_combo.setMinimumWidth(80)
+        tune_form_control(self.stop_bits_combo, chars=3, fixed=True)
 
         self.parity_var = QtStringVar(value="None")
         self.parity_combo = QComboBox(serial_frame, textvariable=self.parity_var)
         self.parity_combo["values"] = ["None", "Even", "Odd", "Mark", "Space"]
-        self.parity_combo.setMinimumWidth(120)
+        tune_form_control(self.parity_combo, chars=5, fixed=True)
 
-        self.refresh_button = QPushButton(serial_frame, text="刷新串口", command=self.refresh_ports)
+        self.refresh_button = QPushButton(
+            serial_frame, text="刷新串口", command=self.refresh_ports, compact=True
+        )
+        refresh_host = QWidget(serial_frame)
+        refresh_row = QHBoxLayout(refresh_host)
+        refresh_row.setContentsMargins(0, 0, 0, 0)
+        refresh_row.addStretch(1)
+        refresh_row.addWidget(self.refresh_button)
 
+        align_l = Qt.AlignmentFlag.AlignLeft
         sg.addWidget(QLabel(serial_frame, text="串口:"), 0, 0, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.port_combo, 0, 1)
+        sg.addWidget(self.port_combo, 0, 1, align_l)
         sg.addWidget(QLabel(serial_frame, text="波特率:"), 0, 2, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.baudrate_combo, 0, 3)
+        sg.addWidget(self.baudrate_combo, 0, 3, align_l)
         sg.addWidget(QLabel(serial_frame, text="数据位:"), 1, 0, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.data_bits_combo, 1, 1)
+        sg.addWidget(self.data_bits_combo, 1, 1, align_l)
         sg.addWidget(QLabel(serial_frame, text="停止位:"), 1, 2, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.stop_bits_combo, 1, 3)
+        sg.addWidget(self.stop_bits_combo, 1, 3, align_l)
         sg.addWidget(QLabel(serial_frame, text="校验位:"), 2, 0, Qt.AlignmentFlag.AlignRight)
-        sg.addWidget(self.parity_combo, 2, 1)
-        sg.addWidget(self.refresh_button, 2, 3, Qt.AlignmentFlag.AlignRight)
+        sg.addWidget(self.parity_combo, 2, 1, align_l)
+        sg.addWidget(refresh_host, 2, 2, 1, 2)
 
         advanced_frame = QGroupBox(_inner, text="高级设置")
         ag = compact_group_grid(QGridLayout(advanced_frame))
-        ag.setColumnMinimumWidth(0, 72)
+        ag.setColumnMinimumWidth(0, 52)
         ag.setColumnMinimumWidth(2, 72)
-        ag.setColumnStretch(1, 1)
-        ag.setColumnStretch(3, 1)
+        ag.setHorizontalSpacing(6)
 
         self.flow_control_var = QtStringVar(value="None")
         flow_control_combo = QComboBox(
@@ -1140,27 +1167,26 @@ class MainWindow(QMainWindow):
             textvariable=self.flow_control_var,
             values=["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"],
         )
-        flow_control_combo.setMinimumWidth(120)
+        tune_form_control(flow_control_combo, chars=8, fixed=True)
 
         self.timeout_var = QtStringVar(value="3")
         timeout_entry = QLineEdit(advanced_frame, textvariable=self.timeout_var)
-        timeout_entry.setMaximumWidth(80)
+        tune_form_control(timeout_entry, chars=3, fixed=True)
 
         ag.addWidget(QLabel(advanced_frame, text="流控制:"), 0, 0, Qt.AlignmentFlag.AlignRight)
-        ag.addWidget(flow_control_combo, 0, 1)
+        ag.addWidget(flow_control_combo, 0, 1, align_l)
         ag.addWidget(QLabel(advanced_frame, text="超时 (秒):"), 0, 2, Qt.AlignmentFlag.AlignRight)
-        ag.addWidget(timeout_entry, 0, 3, Qt.AlignmentFlag.AlignLeft)
+        ag.addWidget(timeout_entry, 0, 3, align_l)
 
         inner_layout.addWidget(serial_frame)
         inner_layout.addWidget(advanced_frame)
 
         connect_row = QHBoxLayout()
         connect_row.addStretch(1)
-        self.connect_button = QPushButton(_inner, text="连接", command=self.toggle_connection, primary=True, width=18)
+        self.connect_button = QPushButton(_inner, text="连接", command=self.toggle_connection, primary=True, width=12)
         connect_row.addWidget(self.connect_button)
         connect_row.addStretch(1)
         inner_layout.addLayout(connect_row)
-        inner_layout.addStretch(1)
     
 
     
@@ -3957,255 +3983,238 @@ class MainWindow(QMainWindow):
         stability_tab = QWidget()
         self.notebook.addTab(stability_tab, "稳定性测试")
         root = QVBoxLayout(stability_tab)
-        apply_compact_layout(root)
+        apply_compact_layout(root, spacing=4)
 
         paned = QSplitter(Qt.Orientation.Vertical)
-        root.addWidget(paned)
+        root.addWidget(paned, 1)
 
         upper_pane = QWidget()
         upper_l = QVBoxLayout(upper_pane)
         upper_l.setContentsMargins(0, 0, 0, 0)
+        upper_l.setSpacing(4)
         paned.addWidget(upper_pane)
 
         config_group = QGroupBox(upper_pane, text="测试配置")
         config_l = QVBoxLayout(config_group)
-        config_l.setSpacing(6)
+        apply_compact_layout(config_l, margins=(6, 12, 6, 6), spacing=4)
 
-        time_row = QHBoxLayout()
-        time_row.addWidget(QLabel(config_group, text="测试时间:"))
+        param_grid = QGridLayout()
+        compact_group_grid(param_grid)
+        param_grid.setColumnStretch(7, 1)
+
+        param_grid.addWidget(QLabel(config_group, text="测试时间:"), 0, 0, Qt.AlignmentFlag.AlignRight)
         self.stability_test_hours_var = QtStringVar(value="0")
-        time_row.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_hours_var, width=5)
+        param_grid.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_hours_var, width=4), 0, 1
         )
-        time_row.addWidget(QLabel(config_group, text="小时"))
+        param_grid.addWidget(QLabel(config_group, text="小时"), 0, 2)
         self.stability_test_minutes_var = QtStringVar(value="1")
-        time_row.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_minutes_var, width=5)
+        param_grid.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_minutes_var, width=4), 0, 3
         )
-        time_row.addWidget(QLabel(config_group, text="分钟"))
-        time_row.addStretch(1)
-        config_l.addLayout(time_row)
+        param_grid.addWidget(QLabel(config_group, text="分钟"), 0, 4)
 
-        count_row = QHBoxLayout()
-        count_row.addWidget(QLabel(config_group, text="测试次数:"))
+        param_grid.addWidget(QLabel(config_group, text="测试次数:"), 0, 5, Qt.AlignmentFlag.AlignRight)
         self.stability_test_max_count_var = QtStringVar(value="0")
-        count_row.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_max_count_var, width=10)
+        param_grid.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_max_count_var, width=6), 0, 6
         )
-        count_row.addWidget(QLabel(config_group, text="（0表示无限次）"))
-        count_row.addStretch(1)
-        config_l.addLayout(count_row)
+        param_grid.addWidget(QLabel(config_group, text="(0=无限)"), 0, 7)
+
+        param_grid.addWidget(
+            QLabel(config_group, text="发送间隔:"), 1, 0, Qt.AlignmentFlag.AlignRight
+        )
+        self.stability_test_interval_var = QtStringVar(value="1")
+        param_grid.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_interval_var, width=6), 1, 1
+        )
+        param_grid.addWidget(QLabel(config_group, text="秒 (0=0.5s)"), 1, 2, 1, 2)
+        config_l.addLayout(param_grid)
 
         fw_row = QHBoxLayout()
+        fw_row.setSpacing(4)
         fw_row.addWidget(QLabel(config_group, text="固件场景:"))
         self.stability_firmware_combo = QComboBox(
             config_group,
             values=[lbl for _, lbl in STABILITY_FIRMWARE_OPTIONS],
             state="readonly",
-            width=42,
+            width=28,
         )
         fw_row.addWidget(self.stability_firmware_combo)
         self.stability_firmware_combo.current(0)
-        fw_row.addWidget(
-            QPushButton(
-                config_group,
-                text="追加预设",
-                command=self.apply_stability_firmware_preset,
-                style="Stability.Accent.TButton",
+        for label, cmd in (
+            ("追加预设", self.apply_stability_firmware_preset),
+            ("覆盖预设", lambda: self.apply_stability_firmware_preset(replace=True)),
+            ("清空命令", self.clear_stability_test_commands),
+        ):
+            fw_row.addWidget(
+                QPushButton(
+                    config_group,
+                    text=label,
+                    command=cmd,
+                    style="Stability.Accent.TButton",
+                    compact=True,
+                )
             )
-        )
-        fw_row.addWidget(
-            QPushButton(
-                config_group,
-                text="覆盖预设",
-                command=lambda: self.apply_stability_firmware_preset(replace=True),
-                style="Stability.Accent.TButton",
-            )
-        )
-        fw_row.addWidget(
-            QPushButton(
-                config_group,
-                text="清空命令",
-                command=self.clear_stability_test_commands,
-                style="Stability.Accent.TButton",
-            )
-        )
-        hint = QLabel(
-            config_group,
-            text="主控用文本行；单板类用整帧 HEX（与单板测试一致）",
-            font=ui_font(9),
-        )
-        hint.setWordWrap(True)
-        fw_row.addWidget(hint, stretch=1)
+        fw_row.addStretch(1)
         config_l.addLayout(fw_row)
+        config_l.addWidget(
+            QLabel(
+                config_group,
+                text="主控文本行；单板整帧 HEX",
+                font=ui_font(8),
+            )
+        )
 
         cmd_head = QHBoxLayout()
-        cmd_head.addWidget(QLabel(config_group, text="测试命令:"))
-        cmd_head.addWidget(QLabel(config_group, text="（每行一个命令）"))
+        cmd_head.setSpacing(4)
+        cmd_head.addWidget(QLabel(config_group, text="测试命令 (每行一条):"))
         cmd_head.addStretch(1)
         cmd_head.addWidget(
             QPushButton(
                 config_group,
-                text="随机打乱指令",
+                text="随机打乱",
                 command=self.shuffle_stability_test_commands,
                 style="Stability.Accent.TButton",
+                compact=True,
             )
         )
         config_l.addLayout(cmd_head)
         stc_wrap, self.stability_test_cmd_text = make_scroll_text(
-            config_group, height_lines=6, mono_size=9
+            config_group, height_lines=4, mono_size=9
         )
         config_l.addWidget(stc_wrap)
 
-        interval_row = QHBoxLayout()
-        interval_row.addWidget(QLabel(config_group, text="发送间隔（秒）:"))
-        self.stability_test_interval_var = QtStringVar(value="1")
-        interval_row.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_interval_var, width=10)
-        )
-        interval_row.addWidget(QLabel(config_group, text="秒"))
-        interval_row.addWidget(
-            QLabel(config_group, text="（填 0 表示 0.5 秒）", font=ui_font(9))
-        )
-        interval_row.addStretch(1)
-        config_l.addLayout(interval_row)
-
         axis_group = QGroupBox(config_group, text="XYZ 轴移动")
         axis_l = QVBoxLayout(axis_group)
+        apply_compact_layout(axis_l, margins=(6, 10, 6, 4), spacing=2)
         self.stability_axis_move_var = QtBooleanVar(value=False)
-        axis_l.addWidget(
+        axis_row = QHBoxLayout()
+        axis_row.setSpacing(6)
+        axis_row.addWidget(
             QCheckBox(
                 axis_group,
-                text="启用（每条测试命令后插入一步轴移动，与下方步距/F 一致）",
+                text="每条命令后插入轴移动",
                 variable=self.stability_axis_move_var,
             )
         )
-        axis_params = QGridLayout()
-        compact_group_grid(axis_params)
-        axis_params.addWidget(QLabel(axis_group, text="X步距(mm):"), 0, 0)
+        axis_row.addWidget(QLabel(axis_group, text="X:"))
         self.stability_axis_step_x_var = QtStringVar(value="5")
-        axis_params.addWidget(
-            QLineEdit(axis_group, textvariable=self.stability_axis_step_x_var, width=8), 0, 1
-        )
-        axis_params.addWidget(QLabel(axis_group, text="Y步距(mm):"), 0, 2)
+        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_step_x_var, width=5))
+        axis_row.addWidget(QLabel(axis_group, text="Y:"))
         self.stability_axis_step_y_var = QtStringVar(value="5")
-        axis_params.addWidget(
-            QLineEdit(axis_group, textvariable=self.stability_axis_step_y_var, width=8), 0, 3
-        )
-        axis_params.addWidget(QLabel(axis_group, text="Z步距(mm):"), 0, 4)
+        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_step_y_var, width=5))
+        axis_row.addWidget(QLabel(axis_group, text="Z:"))
         self.stability_axis_step_z_var = QtStringVar(value="5")
-        axis_params.addWidget(
-            QLineEdit(axis_group, textvariable=self.stability_axis_step_z_var, width=8), 0, 5
-        )
-        axis_params.addWidget(QLabel(axis_group, text="F(mm/min):"), 0, 6)
+        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_step_z_var, width=5))
+        axis_row.addWidget(QLabel(axis_group, text="F:"))
         self.stability_axis_feed_var = QtStringVar(value="2000")
-        axis_params.addWidget(
-            QLineEdit(axis_group, textvariable=self.stability_axis_feed_var, width=8), 0, 7
-        )
-        axis_l.addLayout(axis_params)
-        axis_btn_row = QHBoxLayout()
-        axis_btn_row.addWidget(
+        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_feed_var, width=6))
+        axis_row.addWidget(
             QPushButton(
                 axis_group,
-                text="追加 XYZ 往返到命令列表",
+                text="追加 XYZ 往返",
                 command=self.append_stability_axis_moves_to_cmd_list,
                 style="Stability.Accent.TButton",
+                compact=True,
             )
         )
-        axis_btn_row.addWidget(
-            QLabel(
-                axis_group,
-                text="G21 G91 G1 增量；步距为 0 的轴不生成；顺序 X± → Y± → Z±",
-                font=ui_font(9),
-            )
-        )
-        axis_btn_row.addStretch(1)
-        axis_l.addLayout(axis_btn_row)
+        axis_row.addStretch(1)
+        axis_l.addLayout(axis_row)
         config_l.addWidget(axis_group)
         upper_l.addWidget(config_group)
 
         lower_pane = QWidget()
         lower_l = QVBoxLayout(lower_pane)
         lower_l.setContentsMargins(0, 0, 0, 0)
-        lower_l.setSpacing(6)
+        lower_l.setSpacing(4)
         paned.addWidget(lower_pane)
-        paned.setStretchFactor(0, 1)
-        paned.setStretchFactor(1, 2)
+        paned.setStretchFactor(0, 2)
+        paned.setStretchFactor(1, 3)
 
         result_group = QGroupBox(lower_pane, text="测试结果")
         result_l = QVBoxLayout(result_group)
+        apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
         str_wrap, self.stability_test_text = make_scroll_text(
-            result_group, height_lines=10, mono_size=9
+            result_group, height_lines=6, mono_size=9
         )
-        result_l.addWidget(str_wrap)
-        lower_l.addWidget(result_group, stretch=2)
+        result_l.addWidget(str_wrap, 1)
+        lower_l.addWidget(result_group, stretch=1)
 
-        status_row = QHBoxLayout()
-        status_row.addWidget(QLabel(lower_pane, text="运行状态:"))
+        bottom_bar = QHBoxLayout()
+        bottom_bar.setSpacing(8)
+        bottom_bar.addWidget(QLabel(lower_pane, text="运行状态:"))
         self.stability_run_status_var = QtStringVar(value="未运行")
         status_label = QLabel(lower_pane, textvariable=self.stability_run_status_var)
         status_label.setWordWrap(True)
-        status_row.addWidget(status_label, stretch=1)
-        lower_l.addLayout(status_row)
+        bottom_bar.addWidget(status_label, stretch=1)
+        lower_l.addLayout(bottom_bar)
 
         stats_group = QGroupBox(lower_pane, text="统计数据")
         stats_grid = QGridLayout(stats_group)
         compact_group_grid(stats_grid)
-        sp = 6
+        stats_grid.setHorizontalSpacing(10)
+        stats_grid.setVerticalSpacing(2)
 
         def _stat_label(text: str, row: int, col: int) -> None:
-            lbl = QLabel(stats_group, text=text)
-            stats_grid.addWidget(lbl, row, col, Qt.AlignmentFlag.AlignLeft)
+            stats_grid.addWidget(QLabel(stats_group, text=text), row, col, Qt.AlignmentFlag.AlignRight)
 
         def _stat_value(var: QtStringVar, row: int, col: int) -> None:
-            stats_grid.addWidget(QLabel(stats_group, textvariable=var), row, col)
+            stats_grid.addWidget(QLabel(stats_group, textvariable=var), row, col, Qt.AlignmentFlag.AlignLeft)
 
         _stat_label("测试次数:", 0, 0)
         self.stability_test_count_var = QtStringVar(value="0")
         _stat_value(self.stability_test_count_var, 0, 1)
-        _stat_label("成功次数:", 0, 2)
+        _stat_label("成功:", 0, 2)
         self.stability_test_success_var = QtStringVar(value="0")
         _stat_value(self.stability_test_success_var, 0, 3)
-        _stat_label("失败次数:", 0, 4)
+        _stat_label("失败:", 0, 4)
         self.stability_test_fail_var = QtStringVar(value="0")
         _stat_value(self.stability_test_fail_var, 0, 5)
-        _stat_label("成功率:", 1, 0)
+        _stat_label("成功率:", 0, 6)
         self.stability_test_success_rate_var = QtStringVar(value="0%")
-        _stat_value(self.stability_test_success_rate_var, 1, 1)
-        _stat_label("平均响应时间:", 1, 2)
+        _stat_value(self.stability_test_success_rate_var, 0, 7)
+
+        _stat_label("平均响应:", 1, 0)
         self.stability_test_avg_time_var = QtStringVar(value="0ms")
-        _stat_value(self.stability_test_avg_time_var, 1, 3)
-        _stat_label("响应数据正确率:", 2, 0)
+        _stat_value(self.stability_test_avg_time_var, 1, 1)
+        _stat_label("正确率:", 1, 2)
         self.stability_test_accuracy_var = QtStringVar(value="0%")
-        _stat_value(self.stability_test_accuracy_var, 2, 1)
-        _stat_label("最长响应时间指令:", 3, 0)
+        _stat_value(self.stability_test_accuracy_var, 1, 3)
+        _stat_label("最长指令:", 1, 4)
         self.stability_test_max_time_cmd_var = QtStringVar(value="无")
-        _stat_value(self.stability_test_max_time_cmd_var, 3, 1)
-        _stat_label("最长响应时间:", 3, 2)
+        _stat_value(self.stability_test_max_time_cmd_var, 1, 5)
+        _stat_label("最长耗时:", 1, 6)
         self.stability_test_max_time_value_var = QtStringVar(value="0ms")
-        _stat_value(self.stability_test_max_time_value_var, 3, 3)
-        stats_grid.setColumnMinimumWidth(1, sp * 8)
+        _stat_value(self.stability_test_max_time_value_var, 1, 7)
         lower_l.addWidget(stats_group)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(4)
         for text, cmd in (
             ("开始测试", self.start_stability_test),
             ("停止测试", self.stop_stability_test),
             ("解锁", self.stability_test_unlock),
-            ("获取机器信息", self.get_machine_info),
+            ("机器信息", self.get_machine_info),
             ("导出 CSV", self.export_stability_test),
-            ("导出 Word 报告", self.export_stability_test_word),
+            ("Word 报告", self.export_stability_test_word),
         ):
             btn_row.addWidget(
-                QPushButton(lower_pane, text=text, command=cmd, style="Stability.Accent.TButton")
+                QPushButton(
+                    lower_pane,
+                    text=text,
+                    command=cmd,
+                    style="Stability.Accent.TButton",
+                    compact=True,
+                )
             )
         btn_row.addStretch(1)
         lower_l.addLayout(btn_row)
 
         def _init_stability_paned_sash(_evt=None):
             try:
-                h = max(paned.height(), 400)
-                paned.setSizes([int(h * 0.42), int(h * 0.58)])
+                h = max(paned.height(), 360)
+                paned.setSizes([int(h * 0.38), int(h * 0.62)])
             except RuntimeError:
                 pass
 

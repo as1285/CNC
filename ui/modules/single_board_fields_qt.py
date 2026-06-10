@@ -15,12 +15,38 @@ from PySide6.QtWidgets import (
 )
 
 from core.single_board_protocol import SUB_CTRL_SOLENOID_BIT_NAMES
+from ui.qt_style import tune_form_control, tune_spin_box
 
 
 def _combo_labels(pairs: list[tuple[str, int]]) -> tuple[list[str], dict[int, str]]:
     labels = [f"{v} {t}" for t, v in pairs]
     val_to_label = {v: f"{v} {t}" for t, v in pairs}
     return labels, val_to_label
+
+
+def _tune_combo(cb: QComboBox, pairs: list[tuple[str, int]]) -> None:
+    labels, _ = _combo_labels(pairs)
+    max_len = max(len(label) for label in labels)
+    tune_form_control(
+        cb,
+        chars=min(max_len, 12),
+        max_chars=min(max_len + 1, 14),
+        fixed=max_len <= 10,
+    )
+
+
+def _tune_spin_widget(
+    w: QSpinBox | QLineEdit,
+    *,
+    min_v: int,
+    max_v: int,
+    wide: bool = False,
+) -> None:
+    if isinstance(w, QSpinBox):
+        digits = len(str(max(max_v, abs(min_v))))
+        tune_spin_box(w, chars=max(3, min(digits, 6)))
+    else:
+        tune_form_control(w, chars=10 if wide else 5, max_chars=12 if wide else 7, fixed=not wide)
 
 
 def combo_int(cb: QComboBox) -> int:
@@ -61,13 +87,16 @@ def add_combo_row(
     row = QWidget()
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
+    hl.setSpacing(4)
     hl.addWidget(QLabel(label))
     labels, val_to_label = _combo_labels(pairs)
     cb = QComboBox()
     cb.addItems(labels)
     cb.setCurrentText(val_to_label.get(default_val, labels[0]))
+    _tune_combo(cb, pairs)
     store[key] = cb
-    hl.addWidget(cb, 1)
+    hl.addWidget(cb)
+    hl.addStretch(1)
     if hbox is not None:
         hbox.addWidget(row)
     else:
@@ -89,18 +118,19 @@ def add_spin_row(
     row = QWidget()
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
+    hl.setSpacing(4)
     hl.addWidget(QLabel(label))
     if max_v > 2147483647:
         w: QSpinBox | QLineEdit = QLineEdit(str(default))
-        if wide:
-            w.setMinimumWidth(120)
     else:
         sp = QSpinBox()
         sp.setRange(min_v, max_v)
         sp.setValue(default)
         w = sp
+    _tune_spin_widget(w, min_v=min_v, max_v=max_v, wide=wide)
     store[key] = w
     hl.addWidget(w)
+    hl.addStretch(1)
     if hbox is not None:
         hbox.addWidget(row)
     else:
@@ -111,33 +141,40 @@ def add_spin_row(
 def build_poll_fields(mod, lay: QVBoxLayout) -> None:
     outer = QWidget()
     outer_v = QVBoxLayout(outer)
+    outer_v.setSpacing(4)
     row1 = QHBoxLayout()
+    row1.setSpacing(6)
     row2 = QGridLayout()
+    row2.setHorizontalSpacing(8)
 
     g1 = QGroupBox("运动 / 门 / 速度")
     g1l = QVBoxLayout(g1)
+    g1l.setSpacing(2)
     mod._tc_reset_pairs = [("不校准", 0), ("校准", 1)]
     mod._tc_door_pairs = [("关", 0), ("开", 1), ("不控制", 2)]
     add_combo_row(g1l, mod._poll_combos, "reset", "重置舵机零位", mod._tc_reset_pairs, 0)
     add_combo_row(g1l, mod._poll_combos, "door", "刀库门开关", mod._tc_door_pairs, 2)
     add_spin_row(g1l, mod._poll_spinboxes, "sp_speed", "舵机速度(十进制)", 0, 65535, 100)
-    row1.addWidget(g1)
+    row1.addWidget(g1, 0)
 
     g2 = QGroupBox("灯1～灯5 颜色")
     g2l = QVBoxLayout(g2)
+    g2l.setSpacing(2)
     mod._tc_light_pairs = [
         ("不亮", 0), ("1-绿", 1), ("2-红", 2), ("3-蓝", 3), ("4-白", 4),
     ]
     for i in range(1, 6):
         add_combo_row(g2l, mod._poll_combos, f"light{i}", f"灯{i}", mod._tc_light_pairs, 4)
-    row1.addWidget(g2)
+    row1.addWidget(g2, 0)
 
     g3 = QGroupBox("RFID / 刀位")
     g3l = QVBoxLayout(g3)
+    g3l.setSpacing(2)
     add_spin_row(g3l, mod._poll_spinboxes, "rfid_pose", "角度", 0, 180, 0)
     add_spin_row(g3l, mod._poll_spinboxes, "rfid_power", "亮度RFID功率", 0, 255, 0)
     add_spin_row(g3l, mod._poll_spinboxes, "tool_slot", "写入刀号", 0, 20, 0)
-    row1.addWidget(g3)
+    row1.addWidget(g3, 0)
+    row1.addStretch(1)
     outer_v.addLayout(row1)
 
     g4 = QGroupBox("刀型")
@@ -154,10 +191,12 @@ def build_poll_fields(mod, lay: QVBoxLayout) -> None:
     g6 = QGroupBox("刃数 / 刃长 / 柄径 / 总长 → 使用时间")
     g6l = QVBoxLayout(g6)
     h6a = QHBoxLayout()
+    h6a.setSpacing(6)
     add_spin_row(g6l, mod._poll_spinboxes, "blade_count", "刃数", 0, 255, 0, hbox=h6a)
     add_spin_row(g6l, mod._poll_spinboxes, "blade_length", "刃长", 0, 255, 0, hbox=h6a)
     g6l.addLayout(h6a)
     h6b = QHBoxLayout()
+    h6b.setSpacing(6)
     add_spin_row(g6l, mod._poll_spinboxes, "handle_diameter", "柄径", 0, 255, 0, hbox=h6b)
     add_spin_row(g6l, mod._poll_spinboxes, "total_length", "总长", 0, 255, 0, hbox=h6b)
     g6l.addLayout(h6b)
@@ -165,6 +204,9 @@ def build_poll_fields(mod, lay: QVBoxLayout) -> None:
     add_spin_row(g6l, mod._poll_spinboxes, "time_used", "使用时间", 0, 65535, 0, hbox=h6c)
     g6l.addLayout(h6c)
     row2.addWidget(g6, 0, 2, 4, 1)
+    row2.setColumnStretch(0, 0)
+    row2.setColumnStretch(1, 0)
+    row2.setColumnStretch(2, 1)
     outer_v.addLayout(row2)
     lay.addWidget(outer)
 
@@ -182,29 +224,37 @@ def build_spindle_end_poll_fields(mod, lay: QVBoxLayout) -> None:
 
     outer = QWidget()
     ov = QVBoxLayout(outer)
+    ov.setSpacing(4)
     row1 = QHBoxLayout()
+    row1.setSpacing(6)
     row2 = QHBoxLayout()
+    row2.setSpacing(6)
 
     g1 = QGroupBox("探针 / 拉刀")
     g1l = QVBoxLayout(g1)
+    g1l.setSpacing(2)
     add_combo_row(g1l, mod._se_combos, "se_probe", "探针步进运动", mod._se_probe_pairs, 0)
     add_combo_row(g1l, mod._se_combos, "se_pull", "拉刀步进运动", mod._se_pull_pairs, 0)
-    row1.addWidget(g1)
+    row1.addWidget(g1, 0)
 
     g2 = QGroupBox("灯光 / 测距")
     g2l = QVBoxLayout(g2)
+    g2l.setSpacing(2)
     add_combo_row(g2l, mod._se_combos, "se_light", "主轴灯光", mod._se_onoff_pairs, 0)
     add_combo_row(g2l, mod._se_combos, "se_laser_sw", "激光测距开关", mod._se_onoff_pairs, 0)
-    row1.addWidget(g2)
+    row1.addWidget(g2, 0)
+    row1.addStretch(1)
     ov.addLayout(row1)
 
     g3 = QGroupBox("步数与速度（大端）")
     g3l = QVBoxLayout(g3)
     h1 = QHBoxLayout()
+    h1.setSpacing(6)
     add_spin_row(g3l, mod._se_spinboxes, "se_probe_steps", "探针步进步数", 0, 65535, 0, hbox=h1)
     add_spin_row(g3l, mod._se_spinboxes, "se_probe_spd", "探针步进速度", 0, 65535, 0, hbox=h1)
     g3l.addLayout(h1)
     h2 = QHBoxLayout()
+    h2.setSpacing(6)
     add_spin_row(g3l, mod._se_spinboxes, "se_pull_steps", "拉刀步进步数", 0, 65535, 0, hbox=h2)
     add_spin_row(g3l, mod._se_spinboxes, "se_pull_spd", "拉刀步进速度", 0, 65535, 0, hbox=h2)
     g3l.addLayout(h2)
@@ -214,7 +264,8 @@ def build_spindle_end_poll_fields(mod, lay: QVBoxLayout) -> None:
     g4l = QVBoxLayout(g4)
     add_spin_row(g4l, mod._se_spinboxes, "se_fan", "风扇调速", 0, 100, 0)
     add_spin_row(g4l, mod._se_spinboxes, "se_laser_pwm", "激光器 PWM", 0, 255, 0)
-    row2.addWidget(g4)
+    row2.addWidget(g4, 0)
+    row2.addStretch(1)
     ov.addLayout(row2)
     lay.addWidget(outer)
 
@@ -227,15 +278,18 @@ def build_sub_controller_poll_fields(mod, lay: QVBoxLayout) -> None:
 
     outer = QWidget()
     ov = QVBoxLayout(outer)
+    ov.setSpacing(4)
 
     g1 = QGroupBox("照明（灯1+灯2 数量之和须为 160）")
     g1l = QVBoxLayout(g1)
     h_lamp = QHBoxLayout()
+    h_lamp.setSpacing(6)
     add_spin_row(g1l, mod._sc_spinboxes, "sc_l1n", "第一种灯数量", 0, 160, 80, hbox=h_lamp)
     add_combo_row(g1l, mod._sc_combos, "sc_l1c", "第一种灯颜色", mod._sc_color_pairs, 0, hbox=h_lamp)
     add_spin_row(g1l, mod._sc_spinboxes, "sc_l2n", "第二种灯数量", 0, 160, 80, hbox=h_lamp)
     add_combo_row(g1l, mod._sc_combos, "sc_l2c", "第二种灯颜色", mod._sc_color_pairs, 0, hbox=h_lamp)
     add_spin_row(g1l, mod._sc_spinboxes, "sc_bright", "亮度", 0, 255, 0, hbox=h_lamp)
+    h_lamp.addStretch(1)
     g1l.addLayout(h_lamp)
     ov.addWidget(g1)
 
@@ -243,6 +297,7 @@ def build_sub_controller_poll_fields(mod, lay: QVBoxLayout) -> None:
     g2l = QVBoxLayout(g2)
     sol_w = QWidget()
     sol_grid = QGridLayout(sol_w)
+    sol_grid.setHorizontalSpacing(8)
     for i, name in enumerate(SUB_CTRL_SOLENOID_BIT_NAMES):
         cb = QCheckBox(name)
         mod._sc_sol_vars[name] = cb
@@ -254,14 +309,18 @@ def build_sub_controller_poll_fields(mod, lay: QVBoxLayout) -> None:
     g3 = QGroupBox("螺杆 / 转速")
     g3l = QVBoxLayout(g3)
     h1 = QHBoxLayout()
+    h1.setSpacing(6)
     add_combo_row(g3l, mod._sc_combos, "sc_sf", "前螺杆", mod._sc_screw_pairs, 0, hbox=h1)
     add_combo_row(g3l, mod._sc_combos, "sc_sl", "左螺杆", mod._sc_screw_pairs, 0, hbox=h1)
     add_combo_row(g3l, mod._sc_combos, "sc_sr", "右螺杆", mod._sc_screw_pairs, 0, hbox=h1)
+    h1.addStretch(1)
     g3l.addLayout(h1)
     h2 = QHBoxLayout()
+    h2.setSpacing(6)
     add_spin_row(g3l, mod._sc_spinboxes, "sc_rpm_f", "前螺杆转速", 0, 100, 0, hbox=h2)
     add_spin_row(g3l, mod._sc_spinboxes, "sc_rpm_l", "左螺杆转速", 0, 100, 0, hbox=h2)
     add_spin_row(g3l, mod._sc_spinboxes, "sc_rpm_r", "右螺杆转速", 0, 100, 0, hbox=h2)
+    h2.addStretch(1)
     g3l.addLayout(h2)
     ov.addWidget(g3)
     lay.addWidget(outer)
