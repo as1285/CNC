@@ -1,6 +1,6 @@
 # CNC4.0 串口 GUI 测试工具
 
-基于 **Python 3**、**Tkinter** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、快速调试、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
+基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、快速调试、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
 
 ---
 
@@ -11,7 +11,7 @@
 ```mermaid
 flowchart TB
     subgraph ui [ui 层]
-        MW[MainWindow / tkinter_main]
+        MW[MainWindow PySide6]
         Q[SerialCommandWorker]
         PT[PeripheralTestModule]
         MI[MachineInfoModule]
@@ -49,10 +49,12 @@ flowchart TB
 
 | 层级 | 职责 |
 |------|------|
-| **main.py** | 创建根窗口，启动 `MainWindow`。 |
-| **ui/tkinter_main.py** | 主窗口、多数标签页（串口/日志/主控/控制台/快速调试/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
+| **main.py** | 创建 `QApplication`，启动 `MainWindow`。 |
+| **ui/main_window.py** | 主窗口、多数标签页（串口/日志/主控/控制台/快速调试/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
 | **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
-| **ui/ui_style.py** | 布局与控件样式（主题、字体、间距等）。 |
+| **ui/qt_style.py** | Qt 全局 QSS、字体与滚动文本控件工厂。 |
+| **ui/qt_widget_shims.py** | 兼容层：`QtStringVar` / `QtBooleanVar`、部分工厂方法与 `pack`/`grid` shim（新页面优先原生 `QVBoxLayout` 等）。 |
+| **ui/tkinter_main.py** | 历史 Tkinter 主窗口（保留对照，**默认入口为 `main.py` → PySide6**）。 |
 | **core/serial_communication.py** | 串口连接、队列/实时双序号、读响应缓冲、发送后静默判帧与超时。 |
 | **core/ota_upgrade.py** | OTA 流程与 Ymodem 传输。 |
 | **core/database.py** | `ota_test.db`：OTA 测试记录与界面保存的串口/固件路径等。 |
@@ -79,10 +81,10 @@ flowchart TB
 | 5 | **实时指令测试** | 按协议表集中测试**主控实时消息（0x04）单字节载荷**；左侧分组按钮、右侧「测试结果」；与队列 M 字（0x01）不同通道，序号使用「实时消息序号」。 |
 | 6 | **机器信息** | 独立页发送 `0x3F` 获取机器信息；Grbl 风格状态行分解、**MS 状态位**表格。 |
 | 7 | **机器参数** | 独立页 `$$` 查询与协议表（`$0`～`245`）；与机器信息页职责分离。 |
-| 8 | **单板测试** | 外设固件直连协议（字段顺序与 CRC 规则与主控不同，见 `core/single_board_protocol.py`）。 |
+| 8 | **单板测试** | 刀库/主轴末端/副控/第四轴/电动虎钳等子页：轮询组帧、自动测试、解析与右侧「测试结果」（`single_board_protocol.py` + `ui/modules/single_board_fields_qt.py`）。 |
 | 9 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；Bootloader `0x05` 为**虎钳**升级（非 RFID）；配置与记录见 **`ota_test.db`**。 |
-| 10 | **控制台** | 子标签 **控制台**（回零、主轴、`G91 G1` 增量轴移动等快捷指令，按钮发送走后台队列）与 **Gcode**（文件导入、编辑、校验、执行与进度）。 |
-| 11 | **快速调试** | 常用控制按钮矩阵、一键自检、指示灯与日志区；探针自检按先下移再上移执行，单步收发在后台执行。 |
+| 10 | **控制台** | 子标签 **控制台**（回零、主轴、`G91 G1` 点动网格等）与 **Gcode**（样例/导入、编辑与解释分栏、校验、执行与右侧进度）；布局为原生 Qt。 |
+| 11 | **快速调试** | **核心主控** + **外设辅助** 分组按钮与指示灯、一键自检、右侧「日志结果」；布局为原生 Qt 网格。 |
 | 12 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
 | 13 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
 
@@ -141,13 +143,13 @@ flowchart TB
 
 - 普通字符串：按主控队列/实时协议封装后发送；队列字符串会自动补行结束符，便于 GRBL 侧按行解析。
 - 已封装的 `FE FE ... FA` 十六进制完整帧：识别后原帧直发，不再二次封装（用于单板/稳定性测试等场景）。
-- **实时载荷编码**：消息 ID `0x04` 的载荷按 **Latin-1**（或 `bytes`）写入，保证 `0xE4`/`0xE5`/`0x85`/`0xC0`～`0xD7` 等为**单字节**；若用 UTF-8 编码 `chr(0xE4)` 会变成 `C3 A4` 两字节导致设备拒收。实现见 `_encode_main_ctrl_payload_bytes`（`ui/tkinter_main.py`）与 `SerialCommunication.send_command`。
+- **实时载荷编码**：消息 ID `0x04` 的载荷按 **Latin-1**（或 `bytes`）写入，保证 `0xE4`/`0xE5`/`0x85`/`0xC0`～`0xD7` 等为**单字节**；若用 UTF-8 编码 `chr(0xE4)` 会变成 `C3 A4` 两字节导致设备拒收。实现见 `_encode_main_ctrl_payload_bytes`（`ui/main_window.py`）与 `SerialCommunication.send_command`。
 
 ### 串口性能与防卡死
 
 - 外设测试、单板测试、控制台快捷按钮、快速调试按钮等交互式发送会提交到 `SerialCommandWorker` 单工作队列，由后台线程串行执行，避免 UI 主线程等待串口响应或超时。
 - 所有实际串口读写仍共用 `SerialCommunication.port_lock`，防止 Windows 上并发 `WriteFile` 导致拒绝访问。
-- 需要更新界面的后台任务统一通过 `root.after(...)` 回到 Tk 主线程；不要在后台线程直接操作 `Text`、`StringVar` 等 Tk 控件。
+- 需要更新界面的后台任务统一通过 `schedule_ui` / `QTimer` 回到 Qt 主线程；不要在后台线程直接操作 `QPlainTextEdit`、`QtStringVar` 等 UI 对象。
 - 快速调试一键自检与稳定性测试的单轮收发均在后台执行，主线程只负责刷新结果、统计和指示灯。
 - 串口发送后的固定等待已压缩为短暂让出后轮询，收到数据后以线路静默时间判断响应结束，以减少快速命令的固定延迟。
 - 实时控制类单字节命令（如 `0x85`、`0x18`、`0xE4`/`0xE5` 虎钳、**进给倍率 `0xC0`～`0xCF`、主轴倍率 `0xD0`～`0xD7`**、`!`、`~`、`?`）按实时消息封装，避免被队列消息阻塞。
@@ -198,7 +200,7 @@ flowchart TB
 
 | 用途 | 依赖 |
 |------|------|
-| GUI | Tkinter（标准库） |
+| GUI | PySide6（Qt 6） |
 | 串口 | pyserial |
 | OTA 传输 | ymodem |
 | 图表（稳定性等） | matplotlib |
@@ -224,7 +226,7 @@ py -3 -m pip install -r requirements.txt
 py -3 main.py
 ```
 
-**入口**：`main.py` 创建根窗口并启动 `ui.tkinter_main.MainWindow`。
+**入口**：`main.py` 创建 `QApplication` 并启动 `ui.main_window.MainWindow`。
 
 ---
 
@@ -282,7 +284,10 @@ cnc4_test_tool/
 │
 ├── ui/                          # 界面层
 │   ├── __init__.py
-│   ├── tkinter_main.py          # 主窗口与大部分标签页逻辑
+│   ├── main_window.py           # 主窗口与大部分标签页逻辑（PySide6）
+│   ├── qt_style.py              # QSS 与文本控件
+│   ├── qt_widget_shims.py       # Tk 兼容 shim
+│   ├── tkinter_main.py          # 历史 Tkinter 主窗口（参考）
 │   ├── ui_style.py              # 样式与布局辅助
 │   └── modules/                 # 大块功能拆出的子模块
 │       ├── peripheral_test.py   # 外设测试各子页（含虎钳、对刀测试）
@@ -290,7 +295,8 @@ cnc4_test_tool/
 │       ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
 │       ├── machine_params.py    # 机器参数（$$）
 │       ├── ota_upgrade.py       # OTA 界面
-│       └── single_board_test.py # 单板测试（如刀库轮询等）
+│       ├── single_board_test.py # 单板测试逻辑与标签页
+│       └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
 │
 └── utils/                       # 与界面弱耦合的工具函数
     ├── crc_utils.py             # 主控侧 CRC16
@@ -324,7 +330,7 @@ cnc4_test_tool/
 
 | 区域 | 说明 |
 |------|------|
-| `ui/tkinter_main.py` | ~6000 行，主界面、串口发送队列与业务编排 |
+| `ui/main_window.py` | ~6000 行，主界面、串口发送队列与业务编排 |
 | `ui/modules/*.py` | 外设 / OTA / 单板界面 |
 | `core/*.py` | 串口、OTA、数据库、单板协议、自动更新 |
 | `config/`、`utils/` | 配置与工具函数 |
@@ -346,15 +352,24 @@ cnc4_test_tool/
 1. 串口参数须与设备一致；OTA 流程中会设置串口日志回调，日志可能同时出现在主日志与 OTA 区域。  
 2. Excel 用例格式须与加载逻辑一致；缺失文件时请「加载用例」或导入本地 xlsx。  
 3. 长时间压测请注意设备负载与散热。  
-4. 维护 `ui/tkinter_main.py` 时，请保持 **`MainWindow` 仅有一个 `__init__`**，避免重复定义导致标签页或逻辑被覆盖。  
+4. 维护 `ui/main_window.py` 时，请保持 **`MainWindow` 仅有一个 `__init__`**，避免重复定义导致标签页或逻辑被覆盖。  
 5. 主控协议与单板协议 CRC/帧规则不同，请勿混用两套解析函数。  
 6. 使用进给倍率测试时，请优先使用 `G1/G2/G3` 等带 `F` 的进给运动；`$J` 点动不作为 Feed Override 验证路径。  
 7. UI 按钮类串口发送优先走 `_send_command_async` / `SerialCommandWorker`；只有 GCODE 执行线程、稳定性测试工作线程等明确在后台运行的流程才直接调用同步 `send_command`。  
-8. 后台线程不得直接更新 Tk 控件，需用 `root.after(...)` 或现有安全辅助方法回主线程。  
-9. 新增界面功能时优先放在 **`ui/modules/`**，避免 `tkinter_main.py` 无限膨胀。
+8. 后台线程不得直接更新 Qt 控件，需用 `schedule_ui(...)` 或现有安全辅助方法回主线程。  
+9. 新增界面功能时优先放在 **`ui/modules/`**，避免 `main_window.py` 无限膨胀。
 10. 稳定性测试与日志实时监控共用串口锁；长测时建议关注设备锁定/急停提示，必要时在主控或稳定性页 **解锁** 后再继续。
 11. 主控虎钳实时指令（`0xE4`/`0xE5`）与队列 M 字（`M241`/`M242`）为不同通道；联调时对照「测试结果」十六进制确认消息 ID 与载荷长度。
 12. 进给/主轴倍率同样分队列（`M200`～`M215`、`M225`～`M232`）与实时（`0xC0`～`0xCF`、`0xD0`～`0xD7`）；倍率联调优先用实时单字节，避免长队列延迟。
+
+---
+
+## PySide6 界面迁移说明
+
+- **默认入口**：`main.py` → `ui.main_window.MainWindow`（窗口标题默认「串口工具」，见 `config.json` → `ui.window_title`）。
+- **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令** 等已迁至 `ui/modules/*.py` + PySide6；历史 Tk 版见 `ui/tkinter_main.py`。
+- **控制台、快速调试、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位。
+- 遗留 `pack`/`grid` 调用仍可通过 `ui/qt_widget_shims.py` 桥接，新增界面请优先原生 Qt 布局。
 
 ---
 

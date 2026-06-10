@@ -58,7 +58,7 @@ class ConfigManager:
             },
             "common_commands": COMMON_COMMANDS,
             "ui": {
-                "window_title": "CNC4.0 串口测试工具",
+                "window_title": "串口工具",
                 "window_geometry": "1200x800",
                 "log_height": 20,
                 "theme": "light"

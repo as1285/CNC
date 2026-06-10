@@ -1,0 +1,233 @@
+"""PySide6 全局样式与字体常量。"""
+from __future__ import annotations
+
+import sys
+from datetime import datetime
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtWidgets import (
+    QApplication,
+    QGridLayout,
+    QPlainTextEdit,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+def _default_ui_family() -> str:
+    if sys.platform == "win32":
+        return "Microsoft YaHei UI"
+    if sys.platform == "darwin":
+        return "PingFang SC"
+    return "Segoe UI"
+
+
+UI_FAMILY = _default_ui_family()
+
+FONT_UI = UI_FAMILY
+FONT_UI_SMALL = UI_FAMILY
+FONT_HEADING = UI_FAMILY
+FONT_STATUS = UI_FAMILY
+FONT_MONO = "Consolas"
+FONT_MONO_SMALL = "Consolas"
+FONT_MONO_HEADING = "Consolas"
+
+FONT_OTA = UI_FAMILY
+FONT_OTA_HEADING = UI_FAMILY
+FONT_STABILITY = UI_FAMILY
+FONT_STABILITY_HEADING = UI_FAMILY
+FONT_SPINDLE = UI_FAMILY
+FONT_SPINDLE_HEADING = UI_FAMILY
+FONT_SPINDLE_TOP = UI_FAMILY
+FONT_SPINDLE_TOP_HEADING = UI_FAMILY
+
+PAD_PAGE = (6, 4)
+PAD_SECTION = (4, 3)
+SPACING_COMPACT = 4
+SPACING_SECTION = 6
+
+
+def apply_compact_layout(
+    layout,
+    *,
+    margins: tuple[int, int, int, int] | None = None,
+    spacing: int | None = None,
+) -> None:
+    """统一紧凑页边距与控件间距。"""
+    if margins is not None:
+        layout.setContentsMargins(*margins)
+    else:
+        layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
+    layout.setSpacing(spacing if spacing is not None else SPACING_SECTION)
+
+
+def compact_group_grid(grid: QGridLayout) -> QGridLayout:
+    """分组框内网格：小边距、对齐列宽。"""
+    grid.setContentsMargins(8, 14, 8, 8)
+    grid.setHorizontalSpacing(8)
+    grid.setVerticalSpacing(SPACING_COMPACT)
+    return grid
+
+
+def mono_font(size: int = 10, *, bold: bool = False) -> QFont:
+    f = QFont(FONT_MONO)
+    f.setPointSize(size)
+    f.setBold(bold)
+    return f
+
+
+def ui_font(size: int = 10, *, bold: bool = False) -> QFont:
+    f = QFont(FONT_UI)
+    f.setPointSize(size)
+    f.setBold(bold)
+    return f
+
+
+def make_scroll_text(
+    parent: QWidget,
+    *,
+    height_lines: int = 12,
+    read_only: bool = True,
+    mono_size: int = 10,
+) -> tuple[QWidget, QPlainTextEdit]:
+    """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。"""
+    wrap = QWidget(parent)
+    layout = QVBoxLayout(wrap)
+    layout.setContentsMargins(0, 0, 0, 0)
+    txt = QPlainTextEdit(wrap)
+    txt.setFont(mono_font(mono_size))
+    txt.setReadOnly(read_only)
+    txt.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+    if height_lines > 0:
+        fm = txt.fontMetrics()
+        txt.setMinimumHeight(fm.lineSpacing() * height_lines + 12)
+    layout.addWidget(txt)
+    return wrap, txt
+
+
+def make_scroll_page(parent: QWidget) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
+    """可滚动页：返回 (QScrollArea, inner, inner_layout)。"""
+    scroll = QScrollArea(parent)
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    inner = QWidget()
+    inner_layout = QVBoxLayout(inner)
+    apply_compact_layout(inner_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]))
+    inner._qt_vlayout = inner_layout  # 供 pack shim 复用，避免重复创建布局
+    scroll.setWidget(inner)
+    return scroll, inner, inner_layout
+
+
+def scroll_text_to_end(edit: QPlainTextEdit) -> None:
+    edit.moveCursor(QTextCursor.MoveOperation.End)
+    edit.ensureCursorVisible()
+
+
+def test_result_timestamp_line() -> str:
+    return datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3] + "]\n"
+
+
+def apply_app_style(
+    app: QApplication,
+    *,
+    bg: str = "#f5f5f5",
+    fg: str = "#222222",
+    text_bg: str = "#ffffff",
+    text_fg: str = "#1a1a1a",
+    button_bg: str = "#e8e8e8",
+    button_fg: str = "#222222",
+    accent: str = "#0066cc",
+) -> None:
+    """Fusion + 浅色主题 QSS（对齐 tkinter configure_global_style）。"""
+    app.setStyle("Fusion")
+    qss = f"""
+    QMainWindow, QWidget {{
+        background-color: {bg};
+        color: {fg};
+        font-family: "{UI_FAMILY}";
+        font-size: 10pt;
+    }}
+    QGroupBox {{
+        font-weight: bold;
+        font-size: 9pt;
+        border: 1px solid #c8c8c8;
+        border-radius: 3px;
+        margin-top: 4px;
+        padding-top: 4px;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin;
+        left: 6px;
+        padding: 0 3px;
+    }}
+    QPushButton {{
+        background-color: {button_bg};
+        color: {button_fg};
+        border: 1px solid #b8b8b8;
+        border-radius: 3px;
+        padding: 3px 8px;
+        min-height: 20px;
+    }}
+    QPushButton:hover {{
+        background-color: #dcdcdc;
+    }}
+    QPushButton:disabled {{
+        color: #888888;
+    }}
+    QPushButton#accent {{
+        background-color: {accent};
+        color: white;
+        border: none;
+    }}
+    QPushButton#accent:hover {{
+        background-color: #0055aa;
+    }}
+    QLineEdit, QSpinBox, QComboBox {{
+        background-color: {text_bg};
+        color: {text_fg};
+        border: 1px solid #c0c0c0;
+        border-radius: 2px;
+        padding: 2px 5px;
+        min-height: 18px;
+    }}
+    QPlainTextEdit {{
+        background-color: {text_bg};
+        color: {text_fg};
+        font-family: "{FONT_MONO}";
+        font-size: 9pt;
+        border: 1px solid #c0c0c0;
+    }}
+    QTabWidget::pane {{
+        border: 1px solid #c0c0c0;
+        background: {bg};
+    }}
+    QTabBar::tab {{
+        padding: 4px 10px;
+        margin-right: 1px;
+    }}
+    QTreeWidget {{
+        font-family: "{FONT_MONO}";
+        font-size: 9pt;
+    }}
+    QHeaderView::section {{
+        background-color: #ececec;
+        padding: 4px;
+        border: 1px solid #c8c8c8;
+    }}
+    QProgressBar {{
+        border: 1px solid #c0c0c0;
+        border-radius: 3px;
+        text-align: center;
+        min-height: 10px;
+    }}
+    QProgressBar::chunk {{
+        background-color: {accent};
+    }}
+    QStatusBar {{
+        font-size: 9pt;
+    }}
+    """
+    app.setStyleSheet(qss)

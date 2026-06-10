@@ -1,7 +1,18 @@
 """主控「获取机器信息」独立页：实时消息 0x3F，展示状态行与 MS 状态位。"""
 
-import tkinter as tk
-from tkinter import ttk
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from core.cnc4_protocol import (
     decode_ms_status_field_for_ui,
@@ -9,7 +20,7 @@ from core.cnc4_protocol import (
     extract_ms_digit_run_from_rx,
     format_cnc4_status_full,
 )
-from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, text_frame_vertical_scrollbar
+from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_text
 from utils.crc_utils import calculate_crc
 
 
@@ -35,80 +46,61 @@ class MachineInfoModule:
         self._ms_note_label = None
 
     def create_tab(self) -> None:
-        tab = ttk.Frame(self.notebook)
-        self.notebook.add(tab, text="机器信息")
-        tab.grid_rowconfigure(0, weight=1)
-        tab.grid_columnconfigure(0, weight=1)
+        tab = QWidget()
+        self.notebook.addTab(tab, "机器信息")
+        tab_layout = QVBoxLayout(tab)
+        tab_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
+        tab_layout.setSpacing(4)
 
-        outer = ttk.Frame(tab)
-        outer.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
-        outer.grid_rowconfigure(3, weight=1)
-        outer.grid_columnconfigure(0, weight=1)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(4)
+        btn_get = QPushButton("获取机器信息")
+        btn_get.clicked.connect(self._on_get_machine_info)
+        btn_clear = QPushButton("清空结果")
+        btn_clear.clicked.connect(self._clear_result)
+        btn_row.addWidget(btn_get)
+        btn_row.addWidget(btn_clear)
+        btn_row.addStretch()
+        tab_layout.addLayout(btn_row)
 
-        btn_row = ttk.Frame(outer)
-        btn_row.grid(row=0, column=0, sticky=tk.W, pady=(0, 8))
-        ttk.Button(btn_row, text="获取机器信息", command=self._on_get_machine_info).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
-        ttk.Button(btn_row, text="清空结果", command=self._clear_result).pack(side=tk.LEFT)
+        st_lf = QGroupBox("状态行字段分解 (Grbl / 协议)")
+        st_layout = QVBoxLayout(st_lf)
+        st_outer, self._status_fields_text = make_scroll_text(st_lf, height_lines=12, read_only=True)
+        self._status_fields_text.setFont(QFont(FONT_UI_SMALL, 9))
+        st_layout.addWidget(st_outer)
+        tab_layout.addWidget(st_lf)
 
-        st_lf = ttk.LabelFrame(outer, text="状态行字段分解 (Grbl / 协议)")
-        st_lf.grid(row=1, column=0, sticky=tk.NSEW, pady=(0, 8))
-        st_lf.grid_columnconfigure(0, weight=1)
-        st_lf.grid_rowconfigure(0, weight=1)
-        st_outer, self._status_fields_text = text_frame_vertical_scrollbar(
-            st_lf, height=12, font=FONT_UI_SMALL, wrap=tk.WORD
-        )
-        st_outer.grid(row=0, column=0, sticky=tk.NSEW, padx=8, pady=8)
-        try:
-            self._status_fields_text.configure(state=tk.DISABLED)
-        except tk.TclError:
-            pass
+        ms_lf = QGroupBox("机器状态位 (MS)")
+        ms_layout = QVBoxLayout(ms_lf)
+        self._ms_raw_label = QLabel("原始 MS: —")
+        self._ms_raw_label.setFont(QFont(FONT_UI_SMALL, 9))
+        ms_layout.addWidget(self._ms_raw_label)
 
-        ms_lf = ttk.LabelFrame(outer, text="机器状态位 (MS)")
-        ms_lf.grid(row=2, column=0, sticky=tk.NSEW, pady=(0, 8))
-        ms_lf.grid_columnconfigure(0, weight=1)
-        ms_lf.grid_rowconfigure(1, weight=1)
+        self._ms_tree = QTreeWidget()
+        self._ms_tree.setColumnCount(4)
+        self._ms_tree.setHeaderLabels(["位", "名称", "值", "含义"])
+        self._ms_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self._ms_tree.setColumnWidth(0, 52)
+        self._ms_tree.setColumnWidth(1, 200)
+        self._ms_tree.setColumnWidth(2, 48)
+        self._ms_tree.setColumnWidth(3, 280)
+        self._ms_tree.setMinimumHeight(200)
+        ms_layout.addWidget(self._ms_tree)
 
-        self._ms_raw_label = ttk.Label(ms_lf, text="原始 MS: —", font=FONT_UI_SMALL, anchor=tk.W)
-        self._ms_raw_label.grid(row=0, column=0, sticky=tk.W, padx=8, pady=(6, 2))
+        self._ms_note_label = QLabel("")
+        self._ms_note_label.setFont(QFont(FONT_UI_SMALL, 9))
+        self._ms_note_label.setStyleSheet("color: #555555;")
+        ms_layout.addWidget(self._ms_note_label)
+        tab_layout.addWidget(ms_lf)
 
-        tree_wrap = ttk.Frame(ms_lf)
-        tree_wrap.grid(row=1, column=0, sticky=tk.NSEW, padx=6, pady=(0, 6))
-        tree_wrap.grid_columnconfigure(0, weight=1)
-        tree_wrap.grid_rowconfigure(0, weight=1)
-        ms_vsb = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL)
-        self._ms_tree = ttk.Treeview(
-            tree_wrap,
-            columns=("name", "val", "mean"),
-            show="tree headings",
-            height=12,
-            yscrollcommand=ms_vsb.set,
-        )
-        ms_vsb.config(command=self._ms_tree.yview)
-        self._ms_tree.grid(row=0, column=0, sticky=tk.NSEW)
-        ms_vsb.grid(row=0, column=1, sticky=tk.NS)
-        self._ms_tree.heading("#0", text="位")
-        self._ms_tree.column("#0", width=52, anchor=tk.CENTER, stretch=False)
-        self._ms_tree.heading("name", text="名称")
-        self._ms_tree.column("name", width=200, anchor=tk.W)
-        self._ms_tree.heading("val", text="值")
-        self._ms_tree.column("val", width=48, anchor=tk.CENTER, stretch=False)
-        self._ms_tree.heading("mean", text="含义")
-        self._ms_tree.column("mean", width=280, anchor=tk.W)
-
-        self._ms_note_label = ttk.Label(ms_lf, text="", font=FONT_UI_SMALL, foreground="#555", anchor=tk.W)
-        self._ms_note_label.grid(row=2, column=0, sticky=tk.W, padx=8, pady=(0, 6))
-
-        lf = ttk.LabelFrame(outer, text="协议解析 / 收发")
-        lf.grid(row=3, column=0, sticky=tk.NSEW)
-        lf.grid_columnconfigure(0, weight=1)
-        lf.grid_rowconfigure(0, weight=1)
-        rt_outer, self.result_text = text_frame_vertical_scrollbar(lf, font=FONT_MONO)
-        rt_outer.grid(row=0, column=0, sticky=tk.NSEW, padx=8, pady=8)
+        lf = QGroupBox("协议解析 / 收发")
+        lf_layout = QVBoxLayout(lf)
+        rt_outer, self.result_text = make_scroll_text(lf, read_only=False)
+        lf_layout.addWidget(rt_outer)
+        tab_layout.addWidget(lf, 1)
 
     def schedule_ms_update_from_rx(self, rx: bytes) -> None:
-        """可在串口工作线程调用；内部经 after 回主线程刷新状态行文案与 MS 表。"""
+        """可在串口工作线程调用；内部经 UI 线程刷新状态行文案与 MS 表。"""
         ms = extract_ms_digit_run_from_rx(rx)
         rows, note = decode_ms_status_field_for_ui(ms)
         bracket = extract_cnc4_bracket_status_line_from_rx(rx)
@@ -120,72 +112,50 @@ class MachineInfoModule:
             self._apply_ms_table(ms, rows, note)
             self._apply_status_fields_block(status_block)
 
-        try:
-            self.parent.root.after(0, apply)
-        except tk.TclError:
-            pass
+        self.parent.run_on_ui(apply)
 
     def _apply_status_fields_block(self, block: str) -> None:
         tw = self._status_fields_text
         if tw is None:
             return
-        try:
-            tw.configure(state=tk.NORMAL)
-            tw.delete(1.0, tk.END)
-            if block.strip():
-                tw.insert(tk.END, block.rstrip() + "\n")
-            else:
-                tw.insert(tk.END, "（本批响应中未解析到 <…> 状态行，或内容非 ASCII 尖括号格式）\n")
-            tw.configure(state=tk.DISABLED)
-        except tk.TclError:
-            pass
+        if block.strip():
+            tw.setPlainText(block.rstrip() + "\n")
+        else:
+            tw.setPlainText("（本批响应中未解析到 <…> 状态行，或内容非 ASCII 尖括号格式）\n")
+        tw.setReadOnly(True)
 
     def _apply_ms_table(self, ms_raw: str | None, rows, note: str | None) -> None:
         if self._ms_tree is None:
             return
-        for iid in self._ms_tree.get_children():
-            self._ms_tree.delete(iid)
+        self._ms_tree.clear()
         if self._ms_raw_label is not None:
             if ms_raw:
-                self._ms_raw_label.config(text=f"原始 MS: {ms_raw}")
+                self._ms_raw_label.setText(f"原始 MS: {ms_raw}")
             elif note:
-                self._ms_raw_label.config(text="原始 MS: —")
+                self._ms_raw_label.setText("原始 MS: —")
             else:
-                self._ms_raw_label.config(text="原始 MS: （本批响应中未解析到 MS: 数字段）")
+                self._ms_raw_label.setText("原始 MS: （本批响应中未解析到 MS: 数字段）")
         if not rows:
             if self._ms_note_label is not None:
-                self._ms_note_label.config(text=note or "")
+                self._ms_note_label.setText(note or "")
             return
         for bit_no, name, val, mean in rows:
-            self._ms_tree.insert(
-                "",
-                tk.END,
-                text=f"[{bit_no:02d}]",
-                values=(name, str(val), mean),
-            )
+            QTreeWidgetItem(self._ms_tree, [f"[{bit_no:02d}]", name, str(val), mean])
         if self._ms_note_label is not None:
-            self._ms_note_label.config(text=note or "")
+            self._ms_note_label.setText(note or "")
 
     def _clear_result(self) -> None:
         if self.result_text is not None:
-            try:
-                self.result_text.delete(1.0, tk.END)
-            except tk.TclError:
-                pass
+            self.result_text.clear()
         if self._status_fields_text is not None:
-            try:
-                self._status_fields_text.configure(state=tk.NORMAL)
-                self._status_fields_text.delete(1.0, tk.END)
-                self._status_fields_text.configure(state=tk.DISABLED)
-            except tk.TclError:
-                pass
+            self._status_fields_text.clear()
+            self._status_fields_text.setReadOnly(True)
         if self._ms_tree is not None:
-            for iid in self._ms_tree.get_children():
-                self._ms_tree.delete(iid)
+            self._ms_tree.clear()
         if self._ms_raw_label is not None:
-            self._ms_raw_label.config(text="原始 MS: —")
+            self._ms_raw_label.setText("原始 MS: —")
         if self._ms_note_label is not None:
-            self._ms_note_label.config(text="")
+            self._ms_note_label.setText("")
 
     def _on_get_machine_info(self) -> None:
         try:

@@ -1,5 +1,5 @@
 """
-GUI 异常与卡顿诊断：未捕获异常写入本地 SQLite；主线程 Tk 心跳超时则记录疑似卡死及全线程栈快照。
+GUI 异常与卡顿诊断：未捕获异常写入本地 SQLite；主线程 Qt 心跳超时则记录疑似卡死及全线程栈快照。
 
 数据库默认路径：当前工作目录下的 gui_diagnostics.db（与 ota_test.db 分开，避免耦合）。
 """
@@ -113,44 +113,60 @@ def _dump_thread_stacks() -> str:
 
 
 def attach_ui_watchdog(
-    root,
+    widget,
     db_path: str | None = None,
     *,
     pulse_ms: int = 400,
     stall_seconds: float = 18.0,
 ) -> None:
     """
-    主线程通过 Tk ``after`` 周期性 ping；若超过 stall_seconds 未 ping，认为事件循环可能被阻塞，
+    主线程通过 Qt ``QTimer`` 周期性 ping；若超过 stall_seconds 未 ping，认为事件循环可能被阻塞，
     写入一条 ui_stall_suspected 记录（含各线程栈）。同一次卡顿只记一条，直到主线程恢复 ping。
-    """
-    import tkinter as tk
 
+    ``widget`` 可为 ``QWidget`` / ``QMainWindow``；仍兼容旧版 Tk ``root``（若传入且含 ``after``）。
+    """
     _resolve_db_file(db_path)
 
     state = {"last": time.monotonic(), "latched": False}
+    stop = threading.Event()
 
     def pulse():
         state["last"] = time.monotonic()
         state["latched"] = False
         try:
-            root.after(pulse_ms, pulse)
-        except tk.TclError:
-            # 窗口已销毁
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(pulse_ms, pulse)
+        except Exception:
+            # 兼容 Tk root.after
+            try:
+                widget.after(pulse_ms, pulse)
+            except Exception:
+                pass
+
+    # 启动心跳
+    try:
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(pulse_ms, pulse)
+    except Exception:
+        try:
+            widget.after(pulse_ms, pulse)
+        except Exception:
             pass
 
-    root.after(pulse_ms, pulse)
-
-    stop = threading.Event()
-
     def on_destroy(event=None):
-        if event is not None and getattr(event, "widget", None) is not root:
+        if event is not None and getattr(event, "widget", None) not in (widget, getattr(widget, "root", widget)):
             return
         stop.set()
 
     try:
-        root.bind("<Destroy>", on_destroy, add="+")
+        widget.bind("<Destroy>", on_destroy, add="+")
     except Exception:
-        pass
+        try:
+            widget.destroyed.connect(lambda: stop.set())  # type: ignore[attr-defined]
+        except Exception:
+            pass
 
     def worker():
         while not stop.wait(1.0):
@@ -161,7 +177,7 @@ def attach_ui_watchdog(
             try:
                 stacks = _dump_thread_stacks()
                 summary = (
-                    f"主线程逾 {stall_seconds:.1f}s 未执行 Tk 心跳（可能卡死在耗时 UI 回调、同步 IO 或死锁）"
+                    f"主线程逾 {stall_seconds:.1f}s 未执行 UI 心跳（可能卡死在耗时 UI 回调、同步 IO 或死锁）"
                 )
                 record_gui_incident("ui_stall_suspected", summary, stacks)
             except Exception:

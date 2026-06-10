@@ -1,0 +1,6058 @@
+"""CNC4.0 串口测试工具主窗口（PySide6）。"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QFont, QIcon, QKeySequence, QShortcut, QTextCharFormat, QTextCursor, QColor
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QDialog,
+    QFileDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QScrollArea,
+    QScrollBar,
+    QTabWidget,
+    QTextEdit,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+from ui.qt_widget_shims import (
+    QCheckBox,
+    QComboBox,
+    QGroupBox,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QRadioButton,
+    QProgressBar,
+    QSplitter,
+    QtBooleanVar,
+    QtDoubleVar,
+    QtStringVar,
+)
+
+from utils.crc_utils import calculate_crc
+from utils.grbl_errors import (
+    enrich_grbl_error_lines,
+    get_grbl_error_explanation,
+    response_hex_contains_grbl_error,
+)
+
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from core.serial_communication import SerialCommunication
+from core.single_board_protocol import (
+    build_spindle_end_example_feedback,
+    build_sub_controller_example_frame,
+    default_poll_send_frame,
+)
+from core.cnc4_protocol import (
+    main_ctrl_message_id_brief,
+    main_ctrl_frame_error_string_for_test_result,
+    format_cnc4_status_full,
+    format_hex_payload_as_section34,
+)
+from core.cnc4_alarm_status import (
+    detect_device_safety_halt,
+    detect_device_safety_halt_from_log_message,
+    detect_device_safety_halt_in_bytes,
+    explain_cnc4_alarm_status_payload,
+)
+from core.tool_data_format import format_tool_data_response
+from core.ota_upgrade import serial_data_is_ota_active_report
+from core.gui_diagnostic_log import attach_ui_watchdog
+from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
+from config.config_manager import ConfigManager
+from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
+from ui.modules.machine_params import MachineParamsModule
+from ui.modules.peripheral_test import PeripheralTestModule
+from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
+from ui.qt_style import (
+    FONT_HEADING,
+    FONT_MONO,
+    FONT_MONO_HEADING,
+    FONT_MONO_SMALL,
+    FONT_STATUS,
+    FONT_UI,
+    FONT_UI_SMALL,
+    PAD_PAGE,
+    PAD_SECTION,
+    apply_app_style,
+    apply_compact_layout,
+    compact_group_grid,
+    make_scroll_page,
+    make_scroll_text,
+    mono_font,
+    scroll_text_to_end,
+    test_result_timestamp_line,
+    ui_font,
+)
+
+_LOG_LEVEL_COLORS = {
+    "INFO": "#000000",
+    "ERROR": "#ff0000",
+    "WARNING": "#ff8c00",
+    "DEBUG": "#0066cc",
+    "GCODE": "#008000",
+    "MONITOR": "#006064",
+}
+
+
+def _widget_alive(w) -> bool:
+    if w is None:
+        return False
+    try:
+        from shiboken6 import isValid
+
+        return isValid(w)
+    except RuntimeError:
+        return False
+
+
+def _plain_text_line_count(text_widget: QPlainTextEdit) -> int:
+    try:
+        return text_widget.document().blockCount()
+    except RuntimeError:
+        return 0
+
+
+def _unlock_frame_bytes() -> bytes:
+    return bytes(int(b, 16) for b in COMMON_COMMANDS["解锁"].split())
+
+
+def _payload_is_printable_ascii(payload: bytes) -> bool:
+    """状态上报等文本流载荷：可打印 ASCII 时不应按队列协议解释首字节为错误码。"""
+    if not payload:
+        return False
+    try:
+        s = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return bool(s) and all(32 <= ord(c) <= 126 or c in "\r\n\t" for c in s)
+
+
+def _try_parse_raw_hex_protocol_frame(command) -> bytes | None:
+    """若整段为已封装的 FE FE … FA 十六进制帧，返回原始字节；否则 None（交给 send_command 按载荷再封装）。"""
+    if not isinstance(command, str):
+        return None
+    compact = "".join(command.strip().split())
+    if len(compact) < 18 or len(compact) % 2:  # 至少 9 字节 = 18 个 hex 字符
+        return None
+    if not re.fullmatch(r"[0-9A-Fa-f]+", compact):
+        return None
+    try:
+        raw = bytes.fromhex(compact)
+    except ValueError:
+        return None
+    if len(raw) < 9 or raw[0:2] != b"\xFE\xFE" or raw[-1] != 0xFA:
+        return None
+    return raw
+
+
+def _raw_frame_with_sequence_byte(frame: bytes, seq: int) -> bytes:
+    """将 FE FE … FA 完整帧的第 4 字节（序号）改为 seq，并按协议重算 CRC（与主控组帧一致）。"""
+    if len(frame) < 9 or frame[0:2] != b"\xFE\xFE" or frame[-1] != 0xFA:
+        return frame
+    plen = frame[4]
+    if len(frame) != 8 + plen:
+        return frame
+    buf = bytearray(frame)
+    buf[3] = seq & 0xFF
+    prefix = bytes(buf[: 5 + plen])
+    crc = calculate_crc(prefix)
+    buf[5 + plen] = (crc >> 8) & 0xFF
+    buf[5 + plen + 1] = crc & 0xFF
+    return bytes(buf)
+
+
+def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
+    """校验快速调试单条指令的响应：各 FE FE 帧 CRC 通过；0x02 协议错误码为 0x00；0x03 失败；0x06 文本含 error: 时需为 error:0。"""
+    if not frame_data:
+        return False, "无响应数据"
+    index = 0
+    found_valid = False
+    while index < len(frame_data):
+        if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
+            if index + 8 > len(frame_data):
+                return False, "帧头后数据不足"
+            message_id = frame_data[index + 2]
+            payload_length = frame_data[index + 4]
+            expected_length = 8 + payload_length
+            if index + expected_length > len(frame_data):
+                return False, "帧长度不足"
+            frame = frame_data[index : index + expected_length]
+            payload = frame[5 : 5 + payload_length]
+            crc_received = (frame[5 + payload_length] << 8) | frame[5 + payload_length + 1]
+            frame_tail = frame[5 + payload_length + 2]
+            if frame_tail != 0xFA:
+                return False, f"帧尾错误 0x{frame_tail:02X}"
+            crc_calculated = calculate_crc(frame[0 : 5 + payload_length])
+            if crc_received != crc_calculated:
+                return False, "CRC校验失败"
+            found_valid = True
+            if message_id == 0x03:
+                ec = payload[0] if payload_length > 0 else 0xFF
+                return False, f"队列失败响应 错误码 0x{ec:02X}"
+            if message_id == 0x02 and payload_length > 0:
+                if payload[0] != 0x00:
+                    return False, f"错误码 0x{payload[0]:02X}"
+            if message_id == 0x06 and payload_length > 0 and _payload_is_printable_ascii(payload):
+                s = payload.decode("utf-8", errors="replace")
+                for line in s.replace("\r\n", "\n").split("\n"):
+                    line = line.strip()
+                    if line.lower().startswith("error:"):
+                        part = line.split(":", 1)[1].strip().split()
+                        if not part:
+                            return False, line
+                        try:
+                            num = int(part[0])
+                            if num != 0:
+                                return False, f"Grbl error:{num}"
+                        except ValueError:
+                            return False, line
+            index += expected_length
+        else:
+            index += 1
+    if not found_valid:
+        return False, "未解析到有效帧"
+    return True, ""
+
+
+# 快速调试 · 核心主控（不参与一键自检）
+QUICK_DEBUG_CORE_COL1 = [
+    ("系统", [("解锁", "@unlock"), ("回零", "$H"), ("版本", "$V")]),
+    ("虎钳", [("松开", "@vise_open"), ("加紧", "@vise_close"), ("停止", "@vise_stop")]),
+]
+
+QUICK_DEBUG_CORE_COL2 = [
+    ("运行", [("急停", "@estop"), ("暂停", "!"), ("信息", "?")]),
+    ("倍率", [("进给100%", "@feed100"), ("主轴100%", "@spindle100")]),
+]
+
+# 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令；探针为先下移后上移）
+QUICK_DEBUG_CONTROLS_COL1 = [
+    ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
+    ("加工除屑（右）", [("开", "M106"), ("关", "M107")]),
+    ("台面吹洁", [("开", "M105"), ("关", "M107")]),
+    ("摄像头磁铁", [("开", "M125"), ("关", "M126")]),
+    ("照明灯", [("开", "M138"), ("关", "M139")]),
+    ("真空吸盘", [("开", "M125"), ("关", "M126")]),
+    ("喷笔电磁阀", [("开", "M7"), ("关", "M9")]),
+]
+
+QUICK_DEBUG_CONTROLS_COL2 = [
+    ("刀库门", [("开", "M117"), ("关", "M118")]),
+    ("探针", [("下移", "M122"), ("上移", "M121")]),
+    ("冷却", [("开01", "M7"), ("开02", "M8"), ("关", "M9")]),
+    ("水箱电磁阀（左）", [("开", "M7"), ("关", "M9")]),
+    ("水箱电磁阀（右）", [("开", "M8"), ("关", "M9")]),
+]
+
+
+def _build_quick_debug_selftest_steps():
+    """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。
+
+    执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上移 等），
+    再执行全部「关」侧（含 下移）。探针例外：与其它行相反，为先下移(M122)再上移(M121)。"""
+    raw = []
+    for label, buttons in QUICK_DEBUG_CONTROLS_COL1:
+        for btn_text, cmd in buttons:
+            key = f"{label}|{btn_text}"
+            raw.append((key, f"{label} {btn_text}", cmd, btn_text))
+    for label, buttons in QUICK_DEBUG_CONTROLS_COL2:
+        for btn_text, cmd in buttons:
+            key = f"{label}|{btn_text}"
+            raw.append((key, f"{label} {btn_text}", cmd, btn_text))
+
+    def _is_open_phase(btn: str, row_label: str) -> bool:
+        if row_label == "探针":
+            return btn == "下移"
+        if btn == "开" or btn.startswith("开"):
+            return True
+        if btn == "上移":
+            return True
+        return False
+
+    def _is_close_phase(btn: str, row_label: str) -> bool:
+        if row_label == "探针":
+            return btn == "上移"
+        if btn == "关":
+            return True
+        if btn == "下移":
+            return True
+        return False
+
+    open_steps = [
+        (a, b, c)
+        for a, b, c, btn in raw
+        if _is_open_phase(btn, a.split("|", 1)[0])
+    ]
+    close_steps = [
+        (a, b, c)
+        for a, b, c, btn in raw
+        if _is_close_phase(btn, a.split("|", 1)[0])
+    ]
+    rest = [
+        (a, b, c)
+        for a, b, c, btn in raw
+        if not _is_open_phase(btn, a.split("|", 1)[0])
+        and not _is_close_phase(btn, a.split("|", 1)[0])
+    ]
+    steps = open_steps + close_steps + rest
+    return steps, len(open_steps)
+
+
+# 一键自检：全部「开」类步骤完成后，暂停多久再执行「关」类（毫秒）
+QUICK_DEBUG_SELFTEST_PHASE_GAP_MS = 4000
+
+QUICK_DEBUG_SELFTEST_STEPS, QUICK_DEBUG_SELFTEST_OPEN_COUNT = _build_quick_debug_selftest_steps()
+
+# 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本 M/G 载荷，单板为完整 FE FE … FA 十六进制帧）
+_STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
+
+# 主控队列：按外设部件拆分，M 字与「外设测试」各子页一致
+_STABILITY_MAIN_M_PRESETS: dict[str, list[str]] = {
+    "main_queue": ["$X"],
+    "peripheral_tool_door": ["M117", "M118"],
+    "peripheral_probe": ["M122", "M121"],
+    "peripheral_spindle": ["M108.100", "M109", "M110", "M233", "M234"],
+    "peripheral_spray": ["M7", "M8", "M9"],
+    "peripheral_chip_blow": ["M104", "M105", "M106", "M107"],
+    "peripheral_aux": ["M125", "M126", "M138", "M139"],
+    "peripheral_sub_screw": [
+        "M128.100",
+        "M129",
+        "M130.100",
+        "M131",
+        "M132.100",
+        "M133",
+    ],
+    "peripheral_sub_dir": ["M235", "M236", "M237", "M238", "M239", "M240"],
+}
+
+STABILITY_FIRMWARE_OPTIONS: list[tuple[str, str]] = [
+    ("main_queue", "主控 · 解锁/复位 ($X)"),
+    ("peripheral_tool_door", "主控 · 刀库门 (M117/M118)"),
+    ("peripheral_probe", "主控 · 探针 (M122/M121)"),
+    ("peripheral_spindle", "主控 · 主轴风扇/刀柄 (M108–M110/M233/M234)"),
+    ("peripheral_spray", "主控 · 喷淋 (M7/M8/M9)"),
+    ("peripheral_chip_blow", "主控 · 吹渣 (M104–M107)"),
+    ("peripheral_aux", "主控 · 照明/真空吸盘 (M125/M126/M138/M139)"),
+    ("peripheral_sub_screw", "主控 · 排渣螺杆启停 (M128–M133)"),
+    ("peripheral_sub_dir", "主控 · 排渣螺杆方向 (M235–M240)"),
+    ("tool_magazine", "单板 · 刀库轮询 (HEX)"),
+    ("spindle_end", "单板 · 主轴末端板 (HEX)"),
+    ("sub_controller", "单板 · 副控制器板 (HEX)"),
+]
+
+
+def _bytes_to_hex_cmd_line(frame: bytes) -> str:
+    return " ".join(f"{b:02X}" for b in frame)
+
+
+def _build_stability_preset_cache() -> dict[str, list[str]]:
+    presets = dict(_STABILITY_MAIN_M_PRESETS)
+    presets["tool_magazine"] = [_bytes_to_hex_cmd_line(default_poll_send_frame())]
+    presets["spindle_end"] = [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())]
+    presets["sub_controller"] = [_bytes_to_hex_cmd_line(build_sub_controller_example_frame())]
+    return presets
+
+
+def build_stability_axis_move_commands(
+    step_x: float, step_y: float, step_z: float, feed: float
+) -> list[str]:
+    """稳定性测试：按步距生成 G91 增量直线移动（每轴正负各一条）。"""
+    f_str = str(int(feed)) if feed == int(feed) else f"{feed:g}"
+
+    def _axis_pair(axis: str, step: float) -> list[str]:
+        if step == 0:
+            return []
+        s = f"{step:g}"
+        return [
+            f"G21 G91 G1 {axis}{s} F{f_str}",
+            f"G21 G91 G1 {axis}{-step:g} F{f_str}",
+        ]
+
+    cmds: list[str] = []
+    cmds.extend(_axis_pair("X", step_x))
+    cmds.extend(_axis_pair("Y", step_y))
+    cmds.extend(_axis_pair("Z", step_z))
+    return cmds
+
+
+def _stability_ui_prefs_path() -> str:
+    return os.path.join(
+        os.path.dirname(__file__), "..", "config", "stability_ui_prefs.json"
+    )
+
+
+def build_stability_report_preset_catalog() -> tuple[list[dict], list[str]]:
+    """Word 报告：全部固件场景预设 + 主控 M/G 指令去重列表。"""
+    catalog = [
+        {"label": label, "commands": list(get_stability_preset_commands(key))}
+        for key, label in STABILITY_FIRMWARE_OPTIONS
+    ]
+    return catalog, list(_collect_stability_main_m_commands())
+
+
+def _collect_stability_main_m_commands() -> list[str]:
+    """稳定性/报告：合并全部主控预设场景中的 M/G 文本指令（去重、保持预设顺序）。"""
+    seen: set[str] = set()
+    all_main: list[str] = []
+    for cmds in _STABILITY_MAIN_M_PRESETS.values():
+        for c in cmds:
+            if c not in seen:
+                seen.add(c)
+                all_main.append(c)
+    return all_main
+
+
+def build_stability_all_main_planned_commands(
+    *,
+    include_axis: bool = False,
+    step_x: float = 0,
+    step_y: float = 0,
+    step_z: float = 0,
+    feed: float = 2000,
+) -> list[str]:
+    """本次轮询命令列表：全部主控 M/G，可选追加 G91 轴往返。"""
+    planned = _collect_stability_main_m_commands()
+    if include_axis and (step_x or step_y or step_z):
+        planned = planned + build_stability_axis_move_commands(step_x, step_y, step_z, feed)
+    return planned
+
+
+def get_stability_preset_commands(preset_key: str) -> list[str]:
+    """返回指定场景下一组预设命令行（副本）。"""
+    global _STABILITY_PRESET_CACHE
+    if _STABILITY_PRESET_CACHE is None:
+        _STABILITY_PRESET_CACHE = _build_stability_preset_cache()
+    lines = _STABILITY_PRESET_CACHE.get(preset_key)
+    if not lines:
+        lines = _STABILITY_PRESET_CACHE["main_queue"]
+    return list(lines)
+
+
+# 控制台「执行GCODE」：行间发送间隔；全部行发出后再等待一段时间再置「完成」（设备运动常滞后于上位机）
+GCODE_EXEC_LINE_DELAY_SEC = 0.5
+GCODE_EXEC_FINISH_SETTLE_SEC = 3.0
+
+
+def _gcode_format_hms(total_seconds: float) -> str:
+    """界面显示用 时:分:秒（加工进度预计/剩余）。"""
+    s = max(0, int(round(total_seconds)))
+    h, r = divmod(s, 3600)
+    m, sec = divmod(r, 60)
+    return f"{h:02d}:{m:02d}:{sec:02d}"
+
+
+def _append_grbl_line_terminator_if_needed(line: str) -> str:
+    """Grbl 侧常按「一行」解析；队列载荷末尾若无 \\n/\\r，部分固件会误解析并报 error:1（Letter expected）。"""
+    if not line:
+        return line
+    if line.endswith("\n") or line.endswith("\r"):
+        return line
+    return line + "\n"
+
+
+def _encode_main_ctrl_payload_bytes(payload: str | bytes, message_type: str) -> bytes:
+    """主控载荷字节：实时消息须 Latin-1（0xE4/0xE5/0x85 等），否则 UTF-8 会编成多字节（如 C3 A4）。"""
+    if isinstance(payload, bytes):
+        return payload
+    if message_type == "实时消息":
+        return payload.encode("latin-1")
+    return payload.encode("utf-8")
+
+
+def _is_realtime_control_command(command) -> bool:
+    """单字节实时控制（0x04 消息），不进队列。"""
+    if isinstance(command, bytes):
+        return len(command) == 1
+    if isinstance(command, str):
+        if command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), chr(0xE6), "!", "~", "?"):
+            return True
+        if len(command) == 1:
+            o = ord(command)
+            return 0xC0 <= o <= 0xCF or 0xD0 <= o <= 0xD7
+    return False
+
+
+def _exception_indicates_serial_write_access_denied(exc: BaseException) -> bool:
+    """串口 WriteFile 拒绝访问：PermissionError、含「拒绝访问」的 SerialException 等。"""
+    if isinstance(exc, PermissionError):
+        return True
+    s = str(exc)
+    if "拒绝访问" in s or "Access is denied" in s:
+        return True
+    low = s.lower()
+    if "access is denied" in low:
+        return True
+    if "writefile" in low and "permission" in low:
+        return True
+    for attr in ("__cause__", "__context__"):
+        c = getattr(exc, attr, None)
+        if c is not None and c is not exc:
+            if _exception_indicates_serial_write_access_denied(c):
+                return True
+    return False
+
+
+def _exception_indicates_serial_io_failure(exc: BaseException) -> bool:
+    """串口读写不可恢复：拒绝访问、ClearCommError、句柄无效等（宜主动断开）。"""
+    if _exception_indicates_serial_write_access_denied(exc):
+        return True
+    s = str(exc)
+    low = s.lower()
+    if "clearcommerror" in low:
+        return True
+    if isinstance(exc, OSError):
+        winerr = getattr(exc, "winerror", None)
+        if winerr in (5, 13, 22, 995):
+            return True
+    try:
+        import serial
+        if isinstance(exc, serial.SerialException):
+            return True
+    except ImportError:
+        pass
+    for attr in ("__cause__", "__context__"):
+        c = getattr(exc, attr, None)
+        if c is not None and c is not exc and _exception_indicates_serial_io_failure(c):
+            return True
+    return False
+
+
+class MainWindow(QMainWindow):
+    """PySide6 主窗口。"""
+
+    def run_on_ui(self, func, *args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            try:
+                return func(*args, **kwargs) if not kwargs else func(*args, **kwargs)
+            except RuntimeError:
+                return None
+        def apply():
+            try:
+                func(*args, **kwargs) if kwargs else (func(*args) if args else func())
+            except RuntimeError:
+                pass
+        QTimer.singleShot(0, apply)
+
+    def schedule_ui(self, ms, func, *args, **kwargs):
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        tid = id(timer)
+        self._ui_timers = getattr(self, "_ui_timers", {})
+        self._ui_timers[tid] = timer
+        def wrapped():
+            self._ui_timers.pop(tid, None)
+            try:
+                func(*args, **kwargs) if kwargs else (func(*args) if args else func())
+            except RuntimeError:
+                pass
+        timer.timeout.connect(wrapped)
+        timer.start(int(ms))
+        return tid
+
+    def cancel_scheduled_ui(self, timer_id) -> None:
+        t = getattr(self, "_ui_timers", {}).pop(timer_id, None)
+        if t:
+            t.stop()
+            t.deleteLater()
+
+    def after(self, ms, func, *args):
+        """兼容原 Tk ``after`` 调用。"""
+        return self.schedule_ui(ms, func, *args)
+
+    def update_idletasks(self) -> None:
+        QApplication.processEvents()
+
+    def _run_on_ui_thread(self, func, *args, **kwargs):
+        return self.run_on_ui(func, *args, **kwargs)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.on_close()
+        event.accept()
+
+    def __init__(self):
+        super().__init__()
+        # 初始化配置管理器
+        self.config_manager = ConfigManager()
+        
+        # 获取UI配置
+        ui_config = self.config_manager.get_ui_config()
+        self.setWindowTitle(ui_config.get("window_title", "串口工具"))
+        geo = ui_config.get("window_geometry", "1200x800")
+        try:
+            w, h = geo.split("x")
+            self.resize(int(w), int(h))
+        except (ValueError, AttributeError):
+            self.resize(1200, 800)
+        
+        # 设置窗口图标（如果有）
+        try:
+            icon_path = os.path.join(os.path.dirname(__file__), "..", "icon.ico")
+            if os.path.exists(icon_path):
+                self.setWindowIcon(QIcon(icon_path))
+        except Exception:
+            pass
+        
+                
+        # 主题相关
+        self.current_theme = ui_config.get("theme", "light")
+        self.theme_config = self.config_manager.get_theme_config(self.current_theme)
+        self.setup_theme()
+        
+        # 绑定窗口大小变化事件
+                
+        # 绑定窗口关闭事件
+                
+        # 绑定快捷键
+        self.bind_shortcuts()
+        
+        # 初始化串口通信
+        self.serial_comm = SerialCommunication()
+        # 设置日志回调函数
+        self.serial_comm.set_log_callback(self.log)
+        self.serial_comm.set_io_failure_callback(self._on_serial_comm_io_failure)
+        self._serial_io_disconnect_pending = False
+        
+        # 日志队列，用于异步处理日志更新
+        self.log_queue = queue.Queue()
+        self.log_max_length = 1000
+        # 日志批处理参数
+        self.log_batch_size = 20  # 每批处理的日志数量
+        self.log_batch_interval = 0.05  # 批处理间隔（秒）
+        # 启动日志处理线程
+        self.log_thread = threading.Thread(target=self._process_log_queue)
+        self.log_thread.daemon = True
+        self.log_thread.start()
+
+        # 日志页「实时监控」后台读串口（与 send_command 共用 port_lock）
+        self._serial_realtime_stop = threading.Event()
+        self._serial_realtime_stop.set()
+        self._serial_realtime_thread = None
+
+        # 实时日志保存：项目根目录 log/，每满 50 行追加写入 txt
+        self._project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        self._log_realtime_save_dir = os.path.join(self._project_root, "log")
+        self._log_realtime_save_lock = threading.Lock()
+        self._log_realtime_save_pending: list[str] = []
+        self._log_realtime_save_path: str | None = None
+        self._log_realtime_save_batch = 50
+
+        self._gcode_stop_event = threading.Event()
+        # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
+        self._send_command_lock = threading.RLock()
+        # 串口按钮类操作统一进入单工作队列，避免 UI 线程等待串口超时或瞬时创建大量线程
+        self._serial_cmd_queue: queue.Queue = queue.Queue(maxsize=200)
+        self._serial_cmd_stop = threading.Event()
+        self._serial_cmd_thread = threading.Thread(
+            target=self._serial_command_worker_loop,
+            daemon=True,
+            name="SerialCommandWorker",
+        )
+        self._serial_cmd_thread.start()
+        # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
+        self._last_send_command_failure = None
+        # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
+        self._last_send_command_frame_bytes: bytes | None = None
+        # 中央布局
+        self._central = QWidget()
+        self.setCentralWidget(self._central)
+        self._central_layout = QVBoxLayout(self._central)
+        self._central_layout.setContentsMargins(PAD_PAGE[0], 2, PAD_PAGE[0], PAD_PAGE[1])
+
+        top_frame = QWidget(self._central)
+        self._central_layout.addWidget(top_frame)
+        top_frame.pack(side='top', fill='x', padx=PAD_PAGE[0], pady=(4, 2))
+
+        right_frame = QWidget(top_frame)
+        right_frame.pack(side='right')
+
+        button_frame = QWidget(right_frame)
+        button_frame.pack(fill='x', padx=(4, 0), pady=1)
+
+        self.unlock_status_var = QtStringVar("")
+        self.estop_status_var = QtStringVar("")
+        QLabel(button_frame, textvariable=self.unlock_status_var, font=FONT_STATUS, foreground="green").pack(
+            side='right', padx=(8, 4)
+        )
+        QLabel(button_frame, textvariable=self.estop_status_var, font=FONT_STATUS, foreground="red").pack(
+            side='right', padx=(4, 0)
+        )
+        QPushButton(button_frame, text="解锁", command=self.unlock_machine).pack(side='right', padx=(4, 0), pady=1)
+        QPushButton(button_frame, text="急停", command=self.send_main_control_emergency_stop).pack(side='right', padx=(4, 0), pady=1)
+        QPushButton(button_frame, text="机械回零", command=lambda: self._send_command_async("$H")).pack(side='right', padx=(4, 0), pady=1)
+
+        self.notebook = QTabWidget(self._central)
+        self._central_layout.addWidget(self.notebook, 1)
+        
+        # 创建串口配置标签页
+        self.create_serial_tab()
+        
+
+        
+
+        
+
+        
+        # 创建日志标签页
+        self.create_log_tab()
+        
+        self.create_main_control_test_tab()
+        
+        # 外设测试、OTA、效率、稳定性测试
+        self.init_test_modules()
+        
+        self.load_config()
+        
+        # 创建菜单栏
+        menubar = self.menuBar()
+        tool_menu = menubar.addMenu("工具")
+        tool_menu.addAction("切换主题", self.switch_theme)
+        tool_menu.addSeparator()
+        tool_menu.addAction("退出", self.close)
+        
+        # 创建状态栏
+        self.status_var = QtStringVar("未连接")
+        self.status_bar = self.statusBar()
+        self.status_bar.showMessage("未连接")
+        
+        # 主线程心跳：异常卡死时写入 gui_diagnostics.db（见 core/gui_diagnostic_log.py）
+        attach_ui_watchdog(self)
+        
+        # 自动搜索并连接串口
+        self.auto_connect_serial()
+
+    def _apply_serial_disconnected_ui(self, log_message: str) -> None:
+        """主线程：串口断开后的统一 UI 与伴生逻辑。"""
+        self._stop_serial_realtime_log()
+        if hasattr(self, "connect_button"):
+            self.connect_button.setText("连接")
+        if hasattr(self, "status_var"):
+            self.status_bar.showMessage("未连接")
+        self.log(log_message)
+        self._halt_stability_test_for_serial_disconnect()
+
+    def _request_serial_disconnect_on_io_error(self, reason: str, source: str = "") -> None:
+        """后台/串口层检测到读写失败时，回主线程主动断开（防重复触发）。"""
+        if getattr(self, "_serial_io_disconnect_pending", False):
+            return
+        self._serial_io_disconnect_pending = True
+        detail = reason if not source else f"{reason} ({source})"
+
+        def _do() -> None:
+            self._serial_io_disconnect_pending = False
+            if not self.serial_comm.is_connected():
+                return
+            try:
+                success, message = self.serial_comm.disconnect()
+            except Exception as e:
+                self.log(f"主动断开串口失败: {e}", "ERROR")
+                return
+            suffix = message if success else detail
+            self._apply_serial_disconnected_ui(f"串口异常，主动断开: {detail} — {suffix}")
+
+        if threading.current_thread() is threading.main_thread():
+            _do()
+        else:
+            self.run_on_ui(_do)
+
+    def _on_serial_comm_io_failure(self, exc: BaseException, source: str) -> None:
+        if _exception_indicates_serial_io_failure(exc):
+            self._request_serial_disconnect_on_io_error(str(exc), source)
+
+    def auto_connect_serial(self):
+        """自动搜索并连接串口"""
+        try:
+            # 刷新串口列表
+            ports = self.serial_comm.get_available_ports()
+            self.port_combo['values'] = ports
+            
+            # 检查是否有可用串口
+            if ports:
+                # 选择第一个串口
+                port = ports[0]
+                self.port_var.set(port)
+                
+                # 获取当前配置
+                baudrate = int(self.baudrate_var.get())
+                data_bits = int(self.data_bits_var.get())
+                stop_bits = float(self.stop_bits_var.get())
+                parity = self.parity_var.get()[0]
+                flow_control = self.flow_control_var.get()
+                timeout = float(self.timeout_var.get())
+                
+                # 尝试连接
+                success, message = self.serial_comm.connect(port, baudrate, data_bits, stop_bits, parity, flow_control, timeout)
+                if success:
+                    self.connect_button.setText("断开")
+                    self.status_bar.showMessage(f"已连接到 {port}")
+                    self.log(f"自动连接串口: {message}")
+                    self._try_start_log_realtime_monitor_if_enabled()
+                else:
+                    self.log(f"自动连接串口失败: {message}")
+            else:
+                self.log("未找到可用串口")
+        except Exception as e:
+            self.log(f"自动连接串口异常: {str(e)}")
+
+    def create_main_control_test_tab(self):
+        """创建主控测试标签页"""
+        main_control_tab = QWidget(self.notebook)
+        self.notebook.add(main_control_tab, text="主控测试")
+
+        root = QVBoxLayout(main_control_tab)
+        apply_compact_layout(root, margins=(4, 4, 4, 4))
+
+        paned = QSplitter(main_control_tab, orient="horizontal")
+        root.addWidget(paned, 1)
+
+        left_pane = QWidget()
+        left_l = QVBoxLayout(left_pane)
+        apply_compact_layout(left_l, margins=(0, 0, 0, 0), spacing=4)
+
+        config_frame = QGroupBox(left_pane, text="测试配置")
+        cg = compact_group_grid(QGridLayout(config_frame))
+        cg.setColumnMinimumWidth(0, 88)
+        cg.setColumnMinimumWidth(2, 88)
+        cg.setColumnStretch(1, 1)
+        cg.setColumnStretch(3, 1)
+
+        self.main_control_message_type_var = QtStringVar(value="队列消息")
+        msg_host = QWidget(config_frame)
+        msg_row = QHBoxLayout(msg_host)
+        msg_row.setContentsMargins(0, 0, 0, 0)
+        msg_row.setSpacing(12)
+        msg_row.addWidget(
+            QRadioButton(msg_host, text="队列消息", variable=self.main_control_message_type_var, value="队列消息")
+        )
+        msg_row.addWidget(
+            QRadioButton(msg_host, text="实时消息", variable=self.main_control_message_type_var, value="实时消息")
+        )
+        msg_row.addStretch(1)
+
+        payload_wrap, payload_text = make_scroll_text(config_frame, height_lines=2, mono_size=9)
+        payload_text.appendPlainText("$X")
+        self.main_control_payload_text = payload_text
+
+        self.main_control_sequence_var = QtStringVar(value="0")
+        queue_seq_edit = QLineEdit(config_frame, textvariable=self.main_control_sequence_var)
+        queue_seq_edit.setMaximumWidth(72)
+
+        self.real_time_sequence_var = QtStringVar(value="0")
+        rt_seq_edit = QLineEdit(config_frame, textvariable=self.real_time_sequence_var)
+        rt_seq_edit.setMaximumWidth(72)
+
+        self.main_control_input_var = QtStringVar(value="FE FE 01 00 02 24 58 28 2F FA")
+        input_entry = QLineEdit(config_frame, textvariable=self.main_control_input_var, mono_size=9)
+
+        btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command)
+        btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc)
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(4)
+        btn_row.addWidget(btn_send)
+        btn_row.addWidget(btn_crc)
+        btn_row.addStretch(1)
+        btn_host = QWidget(config_frame)
+        btn_host.setLayout(btn_row)
+
+        self.main_control_send_raw_var = QtBooleanVar(value=True)
+        raw_cb = QCheckBox(
+            config_frame,
+            text="原样发送（不自动改序号/CRC，发送后不自增序号）",
+            variable=self.main_control_send_raw_var,
+        )
+
+        cg.addWidget(QLabel(config_frame, text="消息类型:"), 0, 0, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(msg_host, 0, 1, 1, 3)
+        cg.addWidget(QLabel(config_frame, text="载荷数据:"), 1, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        cg.addWidget(payload_wrap, 1, 1, 1, 3)
+        cg.addWidget(QLabel(config_frame, text="队列序号:"), 2, 0, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(queue_seq_edit, 2, 1, Qt.AlignmentFlag.AlignLeft)
+        cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(rt_seq_edit, 2, 3, Qt.AlignmentFlag.AlignLeft)
+        cg.addWidget(QLabel(config_frame, text="输入指令:"), 3, 0, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(input_entry, 3, 1, 1, 2)
+        cg.addWidget(btn_host, 3, 3)
+        cg.addWidget(raw_cb, 4, 0, 1, 4)
+
+        actions_frame = QGroupBox(left_pane, text="常用操作")
+        ag = compact_group_grid(QGridLayout(actions_frame))
+        action_specs = [
+            ("生成协议指令", self.generate_main_control_protocol, True),
+            ("批量发送", self.batch_send_payloads, True),
+            ("解析输入指令", self.parse_main_control_input, False),
+            ("测试CRC校验", self.test_main_control_crc, False),
+            ("获取机器信息", self.get_machine_info, False),
+            ("机器参数查询", self.query_machine_parameters, False),
+            ("解锁", self.unlock_machine, True),
+            ("急停", self.send_main_control_emergency_stop, True),
+        ]
+        for i, (label, handler, accent) in enumerate(action_specs):
+            r, c = divmod(i, 4)
+            style = "Accent.TButton" if accent else ""
+            btn = QPushButton(actions_frame, text=label, command=handler, style=style)
+            ag.addWidget(btn, r, c)
+
+        result_frame = QGroupBox(left_pane, text="测试结果")
+        result_l = QVBoxLayout(result_frame)
+        apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
+        _mr, self.main_control_result_text = make_scroll_text(result_frame, height_lines=10, mono_size=9)
+        result_l.addWidget(_mr, 1)
+
+        left_l.addWidget(config_frame)
+        left_l.addWidget(actions_frame)
+        left_l.addWidget(result_frame, 1)
+
+        right_pane = QGroupBox(paned, text="协议定义")
+        right_pane.setMinimumWidth(320)
+        right_l = QVBoxLayout(right_pane)
+        apply_compact_layout(right_l, margins=(6, 12, 6, 6), spacing=2)
+
+        tree = QTreeWidget()
+        tree.setHeaderLabels(["发送指令", "功能"])
+        tree.setAlternatingRowColors(True)
+        tree.setRootIsDecorated(False)
+        tree.header().setStretchLastSection(True)
+        tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        tree.setMinimumWidth(280)
+        right_l.addWidget(tree, 1)
+
+        paned.addWidget(left_pane)
+        paned.addWidget(right_pane)
+        paned.setStretchFactor(0, 3)
+        paned.setStretchFactor(1, 2)
+        
+        # 协议定义数据
+        protocol_data = [
+            ("G1 X10", "移动", ""),
+            ("T+刀号", "换刀", ""),
+            ("M124", "对刀", "beforeTool:换刀前刀号    nowTool：换刀后刀号"),
+            ("(0x18)", "急停", "[MSG:Please unlock]"),
+            ("$X", "解锁", "[MSG:Caution: Unlocked]"),
+            ("$H", "回零", ""),
+            ("M03 S+转速", "主轴旋转+转速", ""),
+            ("M05", "主轴停止转动", ""),
+            ("$J=G21G91X{移动位置}Y{移动位置}Z{移动位置}F{移动速度}", "点动(增量，单位mm)", ""),
+            ("G21 G91 G1 X{增量} F{进给}", "增量直线切削 G1(受进给倍率影响)", ""),
+            ("(0x85)", "点动停止", ""),
+            ("G10 L20 P1 X0", "设置工件坐标x零点", "0"),
+            ("G10 L20 P1 Y0", "设置工件坐标y零点", ""),
+            ("G10 L20 P1 Z0", "设置工件坐标z零点", ""),
+            ("G10 L2 P1 X0", "手轮x分中", ""),
+            ("G10 L2 P1 Y0", "手轮y分中", ""),
+            ("G10 L2 P1 Z0", "手轮z分中", ""),
+            ("!(0x21)", "加工中暂停", ""),
+            ("~(0x7E)", "加工暂停后开始", ""),
+            ("?(0x3F)", "获取机器信息", "<Ready|MPos:-162.000,-109.500,-95.000,0.000|WPos:0.000,0.000,0.000,0.000|LD:12.22|T:1|F:30|ST:0|LFT:0|RFT:0|LW:0|RW:0|R:0|TD:0|D:0|DR:0|C:0|L:0|AF:0|H:1|SF:0|FB:0|S:3000|M:5|G:54|Bf:35,255|FS:0,0| Ln: 111>"),
+            ("G53 G90 G0 Z-10\nG54 G90 G0 X0 Y0\nG54 G90 G0 Z10", "工件回零", ""),
+            ("$T", "获取刀库信息", "[14:12:21.073]收←◆$210=2.000\n$211=0.000\n$212=0.000\n$213=-1.000\n$214=10.000\n$215=10.000\n$216=-1.000\n$217=20.000\n$218=20.000\n$219=-1.000\n$220=30.000\n$221=30.000\n$222=-1.000\n$223=40.000\n$224=40.000\n$225=-1.000\n$226=50.000\n$227=50.000\n$228=-1.000\n$229=60.000\n$230=60.000\n$231=-1.000\n$232=70.000\n$233=70.000\n$234=-1.000\n$235=80.000\n$236=80.000\nok"),
+            ("（案例，210对应获取刀库信息的数值）$210=新坐标", "更新刀具坐标", ""),
+            ("G38.2 G91 Z-50 F100", "探针使用", "[探针:x值,y值,z值,A值:是否探测成功,对刀高度]"),
+            ("$200=1", "更改刀号", ""),
+            ("M102(0xA2)", "空气净化风扇开启", ""),
+            ("M103(0xA3)", "空气净化风扇关闭", ""),
+            ("M138(0xA4)", "照明灯开启", ""),
+            ("M139(0xA5)", "照明灯关闭", ""),
+            ("M117", "刀库门开启", ""),
+            ("M118", "刀库门开启关", ""),
+            ("M7(0xB8)", "左喷洒1开", ""),
+            ("M8(0xB9)", "右喷洒2开", ""),
+            ("M9(0xBA)", "喷洒关", ""),
+            ("$BS", "gcode开始", ""),
+            ("$BE", "gcode结束", ""),
+            ("$LE", "激光扫描结束", ""),
+            (
+                "$A",
+                "读取全部刀信息",
+                "格式：{toolData:[[刀类型,涂层,角度,刀刃直径,刀柄直径,刀肩直径,螺距,刃长,刀肩长度,刀具总长,刀刃数,刀具使用时间(min)]，…]}",
+            ),
+            ("$V", "获取版本号", "[version:1.0.1]"),
+            ("M108(0xA8)", "主轴左风扇开启", ""),
+            ("M109(0xAA)", "主轴右风扇开启", ""),
+            ("M110(0xA9)", "主轴风扇关闭", ""),
+            ("M200–M215", "进给倍率0%–150%步进10%", "协议载荷字节约0xC0–0xCF"),
+            ("M225–M232", "主轴转速倍率50%–120%步进10%", "协议载荷字节约0xD0–0xD7"),
+            ("M104(0xB0)", "前吹渣开", ""),
+            ("M105(0xB1)", "中吹渣开", ""),
+            ("M106(0xB2)", "后吹渣开", ""),
+            ("M107(0xB3)", "吹渣关", ""),
+            ("M125(0xAB)", "真空吸盘开启", ""),
+            ("M126(0xAC)", "真空吸盘关闭", ""),
+            ("M241(0xE4)", "虎钳松开", ""),
+            ("M242(0xE5)", "虎钳加紧", ""),
+            ("0xB6", "开始手轮", ""),
+            ("0xB7", "关闭手轮", ""),
+            ("M121", "探针上移", ""),
+            ("M122", "探针下移", ""),
+            ("$#", "获取工件坐标系和刀具偏移参数、探针参数", ""),
+            ("$W", "重置对刀零点", ""),
+            ("$RST=*", "系统参数重置", ""),
+            ("M123", "重置刀库舵机零位", ""),
+            ("$$", "机器参数", ""),
+        ]
+        
+        # 填充数据
+        for item in protocol_data:
+            QTreeWidgetItem(tree, [item[0], item[1]])
+
+        def copy_selected():
+            try:
+                items = tree.selectedItems()
+                if not items:
+                    return
+                text = items[0].text(0) or ""
+                QApplication.clipboard().setText(text)
+                self.log("已复制选中的指令到剪贴板")
+            except Exception as e:
+                self.log(f"复制失败: {str(e)}", "ERROR")
+
+        tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        def show_menu(pos):
+            item = tree.itemAt(pos)
+            if item:
+                tree.setCurrentItem(item)
+                menu = QMenu(tree)
+                menu.addAction("复制指令", copy_selected)
+                menu.exec(tree.mapToGlobal(pos))
+
+        tree.customContextMenuRequested.connect(show_menu)
+    
+    def create_serial_tab(self):
+        """创建串口配置标签页"""
+        serial_tab = QWidget()
+        self.notebook.add(serial_tab, text="串口配置")
+        tab_layout = QVBoxLayout(serial_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        scroll, _inner, inner_layout = make_scroll_page(serial_tab)
+        tab_layout.addWidget(scroll)
+        serial_frame = QGroupBox(_inner, text="串口设置")
+        sg = compact_group_grid(QGridLayout(serial_frame))
+        sg.setColumnMinimumWidth(0, 72)
+        sg.setColumnMinimumWidth(2, 72)
+        sg.setColumnStretch(1, 1)
+        sg.setColumnStretch(3, 1)
+
+        self.port_var = QtStringVar()
+        self.port_combo = QComboBox(serial_frame, textvariable=self.port_var)
+        self.port_combo["values"] = self.serial_comm.get_available_ports()
+        self.port_combo.setMinimumWidth(160)
+
+        self.baudrate_var = QtStringVar(value=str(DEFAULT_BAUDRATE))
+        self.baudrate_combo = QComboBox(serial_frame, textvariable=self.baudrate_var)
+        self.baudrate_combo["values"] = ["9600", "19200", "38400", "57600", "115200"]
+        self.baudrate_combo.setMinimumWidth(120)
+
+        self.data_bits_var = QtStringVar(value="8")
+        self.data_bits_combo = QComboBox(serial_frame, textvariable=self.data_bits_var)
+        self.data_bits_combo["values"] = ["5", "6", "7", "8"]
+        self.data_bits_combo.setMinimumWidth(80)
+
+        self.stop_bits_var = QtStringVar(value="1")
+        self.stop_bits_combo = QComboBox(serial_frame, textvariable=self.stop_bits_var)
+        self.stop_bits_combo["values"] = ["1", "1.5", "2"]
+        self.stop_bits_combo.setMinimumWidth(80)
+
+        self.parity_var = QtStringVar(value="None")
+        self.parity_combo = QComboBox(serial_frame, textvariable=self.parity_var)
+        self.parity_combo["values"] = ["None", "Even", "Odd", "Mark", "Space"]
+        self.parity_combo.setMinimumWidth(120)
+
+        self.refresh_button = QPushButton(serial_frame, text="刷新串口", command=self.refresh_ports)
+
+        sg.addWidget(QLabel(serial_frame, text="串口:"), 0, 0, Qt.AlignmentFlag.AlignRight)
+        sg.addWidget(self.port_combo, 0, 1)
+        sg.addWidget(QLabel(serial_frame, text="波特率:"), 0, 2, Qt.AlignmentFlag.AlignRight)
+        sg.addWidget(self.baudrate_combo, 0, 3)
+        sg.addWidget(QLabel(serial_frame, text="数据位:"), 1, 0, Qt.AlignmentFlag.AlignRight)
+        sg.addWidget(self.data_bits_combo, 1, 1)
+        sg.addWidget(QLabel(serial_frame, text="停止位:"), 1, 2, Qt.AlignmentFlag.AlignRight)
+        sg.addWidget(self.stop_bits_combo, 1, 3)
+        sg.addWidget(QLabel(serial_frame, text="校验位:"), 2, 0, Qt.AlignmentFlag.AlignRight)
+        sg.addWidget(self.parity_combo, 2, 1)
+        sg.addWidget(self.refresh_button, 2, 3, Qt.AlignmentFlag.AlignRight)
+
+        advanced_frame = QGroupBox(_inner, text="高级设置")
+        ag = compact_group_grid(QGridLayout(advanced_frame))
+        ag.setColumnMinimumWidth(0, 72)
+        ag.setColumnMinimumWidth(2, 72)
+        ag.setColumnStretch(1, 1)
+        ag.setColumnStretch(3, 1)
+
+        self.flow_control_var = QtStringVar(value="None")
+        flow_control_combo = QComboBox(
+            advanced_frame,
+            textvariable=self.flow_control_var,
+            values=["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"],
+        )
+        flow_control_combo.setMinimumWidth(120)
+
+        self.timeout_var = QtStringVar(value="3")
+        timeout_entry = QLineEdit(advanced_frame, textvariable=self.timeout_var)
+        timeout_entry.setMaximumWidth(80)
+
+        ag.addWidget(QLabel(advanced_frame, text="流控制:"), 0, 0, Qt.AlignmentFlag.AlignRight)
+        ag.addWidget(flow_control_combo, 0, 1)
+        ag.addWidget(QLabel(advanced_frame, text="超时 (秒):"), 0, 2, Qt.AlignmentFlag.AlignRight)
+        ag.addWidget(timeout_entry, 0, 3, Qt.AlignmentFlag.AlignLeft)
+
+        inner_layout.addWidget(serial_frame)
+        inner_layout.addWidget(advanced_frame)
+
+        connect_row = QHBoxLayout()
+        connect_row.addStretch(1)
+        self.connect_button = QPushButton(_inner, text="连接", command=self.toggle_connection)
+        self.connect_button.setMinimumWidth(140)
+        self.connect_button.setMinimumHeight(32)
+        connect_row.addWidget(self.connect_button)
+        connect_row.addStretch(1)
+        inner_layout.addLayout(connect_row)
+        inner_layout.addStretch(1)
+    
+
+    
+
+    
+    def create_log_tab(self):
+        """创建日志标签页"""
+        log_tab = QWidget()
+        self.notebook.add(log_tab, text="日志")
+        tab_layout = QVBoxLayout(log_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        scroll, inner, inner_layout = make_scroll_page(log_tab)
+        tab_layout.addWidget(scroll)
+
+        search_frame = QGroupBox(inner, text="搜索和过滤")
+        search_row = QHBoxLayout(search_frame)
+        apply_compact_layout(search_row, margins=(8, 14, 8, 8), spacing=4)
+
+        self.search_var = QtStringVar()
+        search_row.addWidget(QLabel(search_frame, text="搜索:"))
+        search_row.addWidget(QLineEdit(search_frame, textvariable=self.search_var))
+        search_row.addWidget(QPushButton(search_frame, text="搜索", command=self.search_log))
+
+        self.filter_var = QtStringVar(value="全部")
+        search_row.addWidget(QLabel(search_frame, text="过滤:"))
+        search_row.addWidget(
+            QComboBox(search_frame, textvariable=self.filter_var, values=["全部", "错误", "成功", "警告"])
+        )
+        search_row.addWidget(QPushButton(search_frame, text="应用过滤", command=self.apply_filter))
+
+        self.log_realtime_save_var = QtBooleanVar(value=False)
+        search_row.addWidget(
+            QCheckBox(
+                search_frame,
+                text="实时日志保存",
+                variable=self.log_realtime_save_var,
+                command=self._on_log_realtime_save_toggle,
+            )
+        )
+
+        self.log_level_var = QtStringVar(value="全部")
+        search_row.addWidget(QLabel(search_frame, text="日志级别:"))
+        search_row.addWidget(
+            QComboBox(
+                search_frame,
+                textvariable=self.log_level_var,
+                values=["全部", "INFO", "ERROR", "WARNING", "DEBUG", "GCODE", "MONITOR"],
+                width=10,
+            )
+        )
+        search_row.addWidget(QPushButton(search_frame, text="应用级别过滤", command=self.apply_level_filter))
+        search_row.addWidget(QPushButton(search_frame, text="重置", command=self.reset_log_filters))
+        search_row.addStretch(1)
+
+        log_frame = QGroupBox(inner, text="日志内容")
+        log_frame_l = QVBoxLayout(log_frame)
+        apply_compact_layout(log_frame_l, margins=(8, 14, 8, 8), spacing=4)
+        _lg, self.log_text = make_scroll_text(log_frame, mono_size=9, height_lines=18)
+        log_frame_l.addWidget(_lg, 1)
+        self.log_text.setEnabled(False)
+        self.original_log_content = []
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+        self.clear_log_button = QPushButton(inner, text="清空日志", command=self.clear_log)
+        self.export_log_button = QPushButton(inner, text="导出日志", command=self.export_log)
+        btn_row.addWidget(self.clear_log_button)
+        btn_row.addWidget(self.export_log_button)
+        btn_row.addStretch(1)
+
+        inner_layout.addWidget(search_frame)
+        inner_layout.addWidget(log_frame, 1)
+        inner_layout.addLayout(btn_row)
+
+    def _try_start_log_realtime_monitor_if_enabled(self) -> None:
+        """串口已连接时默认启动实时监控。"""
+        if not self.serial_comm.is_connected():
+            return
+        self._start_serial_realtime_log()
+
+    def _append_ota_monitor_log(self, message, level="INFO") -> None:
+        """将串口监控中的 OTA 主动上报镜像到 OTA 升级页日志区。"""
+        mod = getattr(self, "ota_upgrade_module", None)
+        if mod is not None:
+            mod.append_log_panel(message, level)
+
+    def _start_serial_realtime_log(self) -> None:
+        if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
+            return
+        self._serial_realtime_stop.clear()
+        self._serial_realtime_thread = threading.Thread(
+            target=self._serial_realtime_log_loop, daemon=True, name="SerialRealtimeLog"
+        )
+        self._serial_realtime_thread.start()
+        self.log("实时监控: 已开启（与指令收发共用串口锁，空闲时轮询上报数据）", "INFO")
+
+    def _stop_serial_realtime_log(self) -> None:
+        t = getattr(self, "_serial_realtime_thread", None)
+        was_running = t is not None and t.is_alive()
+        self._serial_realtime_stop.set()
+        if t is not None:
+            t.join(timeout=2.0)
+        self._serial_realtime_thread = None
+        if was_running:
+            self.log("实时监控: 已关闭", "INFO")
+
+    def _serial_realtime_log_loop(self) -> None:
+        """后台线程：短周期读串口缓冲区，避免与 send_command 并发裸读。"""
+        while not self._serial_realtime_stop.is_set():
+            if self._serial_realtime_stop.wait(0.05):
+                break
+            if not self.serial_comm.is_connected():
+                continue
+            data = b""
+            try:
+                with self.serial_comm.port_lock:
+                    sp = self.serial_comm.serial_port
+                    if not (sp and sp.is_open):
+                        continue
+                    n = sp.in_waiting
+                    if n > 0:
+                        n = min(n, 4096)
+                        data = sp.read(n)
+            except Exception as e:
+                if self._serial_realtime_stop.is_set():
+                    break
+                if _exception_indicates_serial_io_failure(e):
+                    self._request_serial_disconnect_on_io_error(str(e), "实时监控")
+                    break
+                self.log(f"[实时监控] 读取串口失败: {e}", "WARNING")
+                continue
+            if not data:
+                continue
+            safety_reason = detect_device_safety_halt_in_bytes(data)
+            if safety_reason:
+                self._request_stability_halt_for_safety(safety_reason)
+            max_chars = 4000
+            hx = " ".join(f"{b:02X}" for b in data)
+            if len(hx) > max_chars:
+                hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
+            ota_mirror = serial_data_is_ota_active_report(data)
+            self.log(f"串口上报: {hx}", "MONITOR")
+            if ota_mirror:
+                self._append_ota_monitor_log(f"串口上报: {hx}", "MONITOR")
+            # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
+            if b"\xfe\xfe" in data:
+                self.log("协议解析: 开始解析串口上报…", "INFO")
+                if ota_mirror:
+                    self._append_ota_monitor_log("协议解析: 开始解析串口上报…", "INFO")
+                _, monitor_fc = self._scan_fe_fe_buffer(data, ota_mirror=ota_mirror)
+                if monitor_fc > 0:
+                    done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
+                    self.log(done_msg, "INFO")
+                    if ota_mirror:
+                        self._append_ota_monitor_log(done_msg, "INFO")
+
+    def refresh_ports(self):
+        """刷新串口列表"""
+        self.port_combo['values'] = self.serial_comm.get_available_ports()
+        self.log("已刷新串口列表")
+    
+    def toggle_connection(self):
+        """切换连接状态"""
+        if self.serial_comm.is_connected():
+            # 断开连接
+            success, message = self.serial_comm.disconnect()
+            if success:
+                self._apply_serial_disconnected_ui(f"串口断开: {message}")
+            else:
+                QMessageBox.critical(self, "错误", message)
+        else:
+            # 连接串口
+            port = self.port_var.get()
+            if not port:
+                QMessageBox.critical(self, "错误", "请选择串口")
+                return
+            
+            baudrate = int(self.baudrate_var.get())
+            data_bits = int(self.data_bits_var.get())
+            stop_bits = float(self.stop_bits_var.get())
+            parity = self.parity_var.get()[0]
+            flow_control = self.flow_control_var.get()
+            timeout = float(self.timeout_var.get())
+            
+            success, message = self.serial_comm.connect(port, baudrate, data_bits, stop_bits, parity, flow_control, timeout)
+            if success:
+                self.connect_button.setText("断开")
+                self.status_bar.showMessage(f"已连接到 {port}")
+                self.log(f"串口连接: {message}")
+                self._try_start_log_realtime_monitor_if_enabled()
+            else:
+                QMessageBox.critical(self, "错误", message)
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+    def bind_shortcuts(self):
+        """绑定快捷键"""
+        # 全局快捷键
+        self.bind('<Control-q>', lambda event: self.quit())  # Ctrl+Q 退出
+        self.bind('<Control-t>', lambda event: self.switch_theme())  # Ctrl+T 切换主题
+        
+
+
+        
+        # 串口配置标签页快捷键
+        self.bind('<Control-7>', lambda event: self.toggle_connection())  # Ctrl+7 连接/断开串口
+        self.bind('<Control-8>', lambda event: self.refresh_ports())  # Ctrl+8 刷新串口列表
+        
+
+
+    
+    def load_config(self):
+        """加载配置"""
+        try:
+            # 从配置管理器加载配置
+            # 这里可以添加具体的配置加载逻辑
+            pass
+        except Exception as e:
+            self.log(f"加载配置失败: {str(e)}", "ERROR")
+    
+    def log(self, message, level="INFO"):
+        """记录日志"""
+        from datetime import datetime
+        safety_reason = detect_device_safety_halt_from_log_message(message)
+        if safety_reason:
+            self._request_stability_halt_for_safety(safety_reason)
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+        log_message = f"[{timestamp}] [{level}] {message}\n"
+        
+        # 添加到日志队列
+        self.log_queue.put((log_message, level))
+    
+    def _process_log_queue(self):
+        """处理日志队列"""
+        import queue
+        import time
+        
+        while True:
+            try:
+                # 批量处理日志
+                batch_logs = []
+                batch_start = time.time()
+                
+                # 收集一批日志
+                while len(batch_logs) < self.log_batch_size and time.time() - batch_start < self.log_batch_interval:
+                    try:
+                        # 尝试从队列中获取日志消息，使用更短的超时时间
+                        log_message, level = self.log_queue.get(timeout=0.001)
+                        batch_logs.append((log_message, level))
+                    except queue.Empty:
+                        break
+                
+                # 如果有日志需要处理
+                if batch_logs:
+                    # 保存到原始日志内容，包含级别信息
+                    self.original_log_content.extend(batch_logs)
+                    self._accumulate_log_realtime_save(batch_logs)
+                    
+                    # 限制日志长度
+                    if len(self.original_log_content) > self.log_max_length:
+                        self.original_log_content = self.original_log_content[-self.log_max_length:]
+                    
+                    # 根据当前显示级别过滤，批量更新UI
+                    if hasattr(self, 'log_level_var') and hasattr(self, 'log_text'):
+                        current_level = self.log_level_var.get()
+                        filtered_logs = [(msg, lvl) for msg, lvl in batch_logs if current_level == "全部" or lvl == current_level]
+                        
+                        if filtered_logs:
+                            # 使用after方法在主线程更新UI
+                            def update_ui(logs):
+                                # 添加安全检查，确保log_text组件仍然存在
+                                if hasattr(self, 'log_text') and _widget_alive(self.log_text):
+                                    try:
+                                        self.log_text.setEnabled(True)
+                                        # 批量插入日志
+                                        for log_message, _level in logs:
+                                            self.log_text.appendPlainText(log_message.rstrip("\n"))
+                                        # 限制日志文本框行数
+                                        if _plain_text_line_count(self.log_text) > self.log_max_length:
+                                            self.log_text.clear()
+                                        scroll_text_to_end(self.log_text) 
+                                        self.log_text.setEnabled(False)
+                                    except Exception as e:
+                                        # 忽略UI更新错误，避免线程崩溃
+                                        pass
+                            
+                            self.run_on_ui(update_ui, filtered_logs)
+                    
+                    # 标记所有任务完成
+                    for _ in batch_logs:
+                        self.log_queue.task_done()
+                else:
+                    # 没有日志，短暂休眠
+                    time.sleep(0.001)
+            except Exception as e:
+                # 避免日志处理线程崩溃
+                pass
+    
+    def _on_log_realtime_save_toggle(self) -> None:
+        """开启/关闭实时日志保存（每 50 行写入项目 log/ 目录）。"""
+        if self.log_realtime_save_var.get():
+            try:
+                os.makedirs(self._log_realtime_save_dir, exist_ok=True)
+                fname = f"cnc4_realtime_{self.get_current_time()}.txt"
+                path = os.path.join(self._log_realtime_save_dir, fname)
+                with self._log_realtime_save_lock:
+                    self._log_realtime_save_pending.clear()
+                    self._log_realtime_save_path = path
+                from datetime import datetime
+
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"# CNC4.0 实时日志 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    )
+                self.log(f"实时日志保存已开启，文件: log/{fname}")
+            except OSError as e:
+                self.log_realtime_save_var.set(False)
+                self._log_realtime_save_path = None
+                QMessageBox.critical(self, "错误", f"无法创建日志目录或文件: {e}")
+        else:
+            saved = self._flush_log_realtime_save(force=True)
+            path = self._log_realtime_save_path
+            self._log_realtime_save_path = None
+            if path:
+                hint = f"log/{os.path.basename(path)}"
+                if saved:
+                    self.log(f"实时日志保存已关闭，剩余已写入: {hint}")
+                else:
+                    self.log(f"实时日志保存已关闭: {hint}")
+
+    def _write_log_realtime_save_chunk(self, lines: list[str]) -> None:
+        path = self._log_realtime_save_path
+        if not path or not lines:
+            return
+        with open(path, "a", encoding="utf-8") as f:
+            f.writelines(lines)
+
+    def _accumulate_log_realtime_save(self, batch_logs: list) -> None:
+        if not getattr(self, "log_realtime_save_var", None):
+            return
+        if not self.log_realtime_save_var.get() or not self._log_realtime_save_path:
+            return
+        try:
+            with self._log_realtime_save_lock:
+                for log_message, _level in batch_logs:
+                    self._log_realtime_save_pending.append(log_message)
+                while len(self._log_realtime_save_pending) >= self._log_realtime_save_batch:
+                    chunk = self._log_realtime_save_pending[: self._log_realtime_save_batch]
+                    del self._log_realtime_save_pending[: self._log_realtime_save_batch]
+                    self._write_log_realtime_save_chunk(chunk)
+        except OSError as e:
+            self.log_realtime_save_var.set(False)
+            self._log_realtime_save_path = None
+            with self._log_realtime_save_lock:
+                self._log_realtime_save_pending.clear()
+            self.after(
+                0,
+                lambda: QMessageBox.critical(self, "错误", f"实时日志写入失败，已关闭保存: {e}"),
+            )
+
+    def _flush_log_realtime_save(self, *, force: bool = False) -> bool:
+        """将未满 50 行的剩余日志写入文件；force 为 True 时关闭保存也会刷盘。"""
+        if not self._log_realtime_save_path:
+            return False
+        wrote = False
+        try:
+            with self._log_realtime_save_lock:
+                if self._log_realtime_save_pending:
+                    self._write_log_realtime_save_chunk(self._log_realtime_save_pending)
+                    self._log_realtime_save_pending.clear()
+                    wrote = True
+        except OSError:
+            if force:
+                raise
+        return wrote
+
+    def clear_log(self):
+        """清空日志"""
+        # 添加安全检查，确保log_text组件仍然存在
+        if hasattr(self, 'log_text') and _widget_alive(self.log_text):
+            try:
+                self.log_text.setEnabled(True)
+                self.log_text.clear()
+                self.log_text.setEnabled(False)
+                self.original_log_content = []
+            except Exception as e:
+                # 忽略UI更新错误，避免线程崩溃
+                pass
+    
+    def _filter_logs(self):
+        """通用日志过滤方法"""
+        # 添加安全检查，确保相关组件仍然存在
+        if not (hasattr(self, 'search_var') and hasattr(self, 'filter_var') and hasattr(self, 'log_level_var') and hasattr(self, 'log_text') and _widget_alive(self.log_text)):
+            return
+        
+        search_text = self.search_var.get().lower()
+        filter_type = self.filter_var.get()
+        log_level = self.log_level_var.get()
+        
+        filtered_logs = []
+        for log_message, level in self.original_log_content:
+            # 应用内容搜索过滤
+            if search_text and search_text not in log_message.lower():
+                continue
+            
+            # 应用类型过滤
+            if filter_type != "全部":
+                if filter_type == "错误" and "错误" not in log_message:
+                    continue
+                elif filter_type == "成功" and "成功" not in log_message:
+                    continue
+                elif filter_type == "警告" and "警告" not in log_message:
+                    continue
+            
+            # 应用日志级别过滤
+            if log_level != "全部" and level != log_level:
+                continue
+            
+            filtered_logs.append((log_message, level))
+        
+        return filtered_logs
+    
+    def _update_log_display(self, filtered_logs):
+        """更新日志显示"""
+        # 添加安全检查，确保log_text组件仍然存在
+        if not (hasattr(self, 'log_text') and _widget_alive(self.log_text)):
+            return 0
+        
+        try:
+            # 清空日志显示
+            self.log_text.setEnabled(True)
+            self.log_text.clear()
+            
+            # 批量插入过滤后的日志
+            for log_message, _level in filtered_logs:
+                self.log_text.appendPlainText(log_message.rstrip("\n"))
+            
+            self.log_text.setEnabled(False)
+            return len(filtered_logs)
+        except Exception as e:
+            # 忽略UI更新错误，避免线程崩溃
+            return 0
+    
+    def search_log(self):
+        """搜索日志"""
+        # 添加安全检查，确保相关组件仍然存在
+        if not (hasattr(self, 'search_var') and hasattr(self, 'log_text') and _widget_alive(self.log_text)):
+            return
+        
+        search_text = self.search_var.get().lower()
+        if not search_text:
+            QMessageBox.information(self, "提示", "请输入搜索内容")
+            return
+        
+        # 过滤日志
+        filtered_logs = self._filter_logs()
+        # 更新显示
+        filtered_count = self._update_log_display(filtered_logs)
+        
+        self.log(f"搜索完成，找到 {filtered_count} 条匹配的日志")
+    
+    def apply_filter(self):
+        """应用过滤"""
+        # 过滤日志
+        filtered_logs = self._filter_logs()
+        # 更新显示
+        filtered_count = self._update_log_display(filtered_logs)
+        
+        self.log(f"应用过滤完成，显示 {filtered_count} 条日志")
+    
+    def apply_level_filter(self):
+        """应用日志级别过滤"""
+        # 过滤日志
+        filtered_logs = self._filter_logs()
+        # 更新显示
+        filtered_count = self._update_log_display(filtered_logs)
+        
+        self.log(f"应用日志级别过滤完成，显示 {filtered_count} 条日志")
+    
+    def reset_log_filters(self):
+        """重置日志过滤"""
+        # 清空搜索框和过滤选项
+        self.search_var.set("")
+        self.filter_var.set("全部")
+        self.log_level_var.set("全部")
+        
+        # 显示所有原始日志
+        filtered_count = self._update_log_display(self.original_log_content)
+        
+        self.log("日志过滤已重置")
+
+    def export_log(self):
+        """导出日志"""
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出日志",
+            f"cnc4_test_log_{self.get_current_time()}.txt",
+            "文本文件 (*.txt);;所有文件 (*)",
+        )
+
+        if file_path:
+            try:
+                # 获取日志内容
+                self.log_text.setEnabled(True)
+                log_content = self.log_text.toPlainText()
+                self.log_text.setEnabled(False)
+                
+                # 写入文件
+                with open(file_path, "w", encoding="utf-8") as f:
+                    f.write(log_content)
+                
+                self.log(f"日志已导出到: {os.path.basename(file_path)}")
+            except Exception as e:
+                self.log(f"导出日志失败: {str(e)}")
+    
+
+
+    def get_current_time(self):
+        """获取当前时间字符串"""
+        from datetime import datetime
+        return datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+    def setup_theme(self):
+        """设置主题（QSS 由 apply_app_style 统一处理）。"""
+        app = QApplication.instance()
+        if app is not None:
+            bg = self.theme_config.get("bg", "#f5f5f5")
+            fg = self.theme_config.get("fg", "#222222")
+            apply_app_style(
+                app,
+                bg=bg,
+                fg=fg,
+                text_bg=self.theme_config.get("text_bg", "#ffffff"),
+                text_fg=self.theme_config.get("text_fg", "#1a1a1a"),
+                button_bg=self.theme_config.get("button_bg", "#e8e8e8"),
+                button_fg=self.theme_config.get("button_fg", "#222222"),
+                accent=self.theme_config.get("accent", "#0066cc"),
+            )
+    
+    def switch_theme(self):
+        """切换主题"""
+        # 切换主题
+        new_theme = 'dark' if self.current_theme == 'light' else 'light'
+        self.current_theme = new_theme
+        self.theme_config = self.config_manager.get_theme_config(new_theme)
+        self.config_manager.set_theme(new_theme)
+        
+        # 重新设置主题
+        self.setup_theme()
+        
+        # 刷新界面
+        QApplication.processEvents()
+        
+        # 记录日志
+        self.log(f"主题已切换为: {new_theme}")
+    
+
+    
+    def batch_send_payloads(self):
+        """批量发送载荷数据"""
+        try:
+            # 清空结果文本框
+            self.main_control_result_text.clear()
+
+            # 获取当前消息序列号
+            ch = self._main_control_sequence_channel_label()
+            seq_var = self._get_main_control_sequence_var()
+            current_seq = self.get_current_sequence()
+            if current_seq is None:
+                try:
+                    current_seq = int(seq_var.get(), 16) % 256
+                except ValueError:
+                    try:
+                        current_seq = int(seq_var.get()) % 256
+                    except ValueError:
+                        current_seq = 0
+                        seq_var.set(f"{current_seq:X}")
+                self.main_control_result_text.appendPlainText(f"从{ch}序号输入框获取: 0x{current_seq:02X}\n\n")
+            else:
+                self.main_control_result_text.appendPlainText(f"当前{ch}消息序列号: 0x{current_seq:02X} ({current_seq})\n\n",)
+            # 获取测试配置
+            message_type = self.main_control_message_type_var.get()
+            
+            # 确定消息ID
+            if message_type == "队列消息":
+                message_id = 0x01
+            else:
+                message_id = 0x04
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            # 获取多行载荷数据
+            payloads = self.main_control_payload_text.toPlainText().strip().split('\n')
+            # 过滤空行
+            payloads = [p.strip() for p in payloads if p.strip()]
+            
+            if not payloads:
+                self.main_control_result_text.appendPlainText( "没有有效的载荷数据\n")
+                return
+            
+            # 生成所有协议帧并拼接
+            combined_frame = b''
+            sequence = current_seq
+            
+            for i, payload in enumerate(payloads):
+                # 处理载荷（队列消息：缺换行则补 \\n，与 send_command 一致）
+                if message_type == "队列消息":
+                    payload = _append_grbl_line_terminator_if_needed(payload)
+                payload_bytes = payload.encode('utf-8')
+                payload_length = len(payload_bytes)
+                
+                # 构建帧内容
+                frame = frame_header
+                frame += message_id.to_bytes(1, byteorder='big')
+                frame += sequence.to_bytes(1, byteorder='big')
+                frame += payload_length.to_bytes(1, byteorder='big')
+                frame += payload_bytes
+                
+                # 计算CRC
+                crc = calculate_crc(frame)
+                frame += crc.to_bytes(2, byteorder='big')
+                frame += frame_tail
+                
+                # 拼接帧
+                combined_frame += frame
+                
+                # 显示当前帧信息
+                hex_frame = ' '.join(f'{b:02X}' for b in frame)
+                self.main_control_result_text.appendPlainText( f"帧 {i+1} (十六进制):\n{hex_frame}\n")
+                self.main_control_result_text.appendPlainText( f"  消息序号: 0x{sequence:02X}\n")
+                self.main_control_result_text.appendPlainText( f"  载荷: {payload!r}\n\n")
+                
+                # 序列号自增
+                sequence = (sequence + 1) % 256
+            
+            # 显示组合帧
+            hex_combined = ' '.join(f'{b:02X}' for b in combined_frame)
+            self.main_control_result_text.appendPlainText( f"组合帧 (十六进制):\n{hex_combined}\n\n")
+            
+            # 发送帧
+            success, response_info = self.serial_comm.send_command(combined_frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            # 记录接收到的响应数据
+            if response:
+                self.log(f"从send_command读取到批量发送响应数据: {response.hex().upper()}")
+            else:
+                self.log("未接收到批量发送响应数据")
+
+            # 显示响应信息
+            if response:
+                # 显示原始响应数据
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                self.main_control_result_text.appendPlainText( f"\n接收数据 (十六进制):\n{hex_response}\n\n")
+                
+                # 解析响应帧
+                self._parse_frame(response, "批量发送响应")
+            else:
+                self.main_control_result_text.appendPlainText( f"\n未收到响应\n")
+            
+            self._set_main_control_sequence_value(sequence)
+            self.main_control_result_text.appendPlainText(f"\n下次使用的{ch}序号: 0x{sequence:02X}\n",)
+        except Exception as e:
+            self.log(f"批量发送失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"批量发送失败: {str(e)}")
+    
+    def test_main_control_crc(self):
+        """测试CRC校验"""
+        try:
+            # 获取测试配置
+            message_type = self.main_control_message_type_var.get()
+            # 从多行文本框获取第一行作为载荷
+            payload = self.main_control_payload_text.toPlainText().strip().split('\n')[0].strip()
+            sequence = self._get_main_control_sequence_value()
+            
+            # 确定消息ID
+            if message_type == "队列消息":
+                message_id = 0x01
+            else:
+                message_id = 0x04
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            # 处理载荷（队列消息：缺换行则补 \\n）
+            if message_type == "队列消息":
+                payload = _append_grbl_line_terminator_if_needed(payload)
+            payload_bytes = payload.encode('utf-8')
+            payload_length = len(payload_bytes)
+            
+            # 构建帧内容
+            frame = frame_header
+            frame += message_id.to_bytes(1, byteorder='big')
+            frame += sequence.to_bytes(1, byteorder='big')
+            frame += payload_length.to_bytes(1, byteorder='big')
+            frame += payload_bytes
+            
+            # 计算正确CRC
+            correct_crc = calculate_crc(frame)
+            
+            # 构建正确帧
+            correct_frame = frame + correct_crc.to_bytes(2, byteorder='big') + frame_tail
+            
+            # 构建错误CRC帧
+            wrong_crc = (correct_crc + 1) % 0xFFFF
+            wrong_frame = frame + wrong_crc.to_bytes(2, byteorder='big') + frame_tail
+            
+            # 显示测试结果
+
+            self.main_control_result_text.clear()
+            
+            # 显示正确帧
+            correct_hex = ' '.join(f'{b:02X}' for b in correct_frame)
+            self.main_control_result_text.appendPlainText( f"正确CRC帧 (十六进制):\n{correct_hex}\n\n")
+            
+            # 显示错误帧
+            wrong_hex = ' '.join(f'{b:02X}' for b in wrong_frame)
+            self.main_control_result_text.appendPlainText( f"错误CRC帧 (十六进制):\n{wrong_hex}\n\n")
+            
+            # 显示CRC信息
+            self.main_control_result_text.appendPlainText( f"正确CRC: 0x{correct_crc:04X}\n")
+            self.main_control_result_text.appendPlainText( f"错误CRC: 0x{wrong_crc:04X}\n")
+            
+
+            
+        except Exception as e:
+            self.log(f"测试CRC校验失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"测试CRC校验失败: {str(e)}")
+    
+    def generate_main_control_protocol(self):
+        """生成协议指令"""
+        try:
+            # 获取测试配置
+            message_type = self.main_control_message_type_var.get()
+            # 从多行文本框获取所有载荷行
+            payloads = self.main_control_payload_text.toPlainText().strip().split('\n')
+            # 过滤空行
+            payloads = [p.strip() for p in payloads if p.strip()]
+            sequence = self._get_main_control_sequence_value()
+            ch = self._main_control_sequence_channel_label()
+            
+            # 确定消息ID
+            if message_type == "队列消息":
+                message_id = 0x01
+            else:
+                message_id = 0x04
+            
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+            
+            # 生成所有帧
+            frames = []
+            for i, payload in enumerate(payloads):
+                # 处理载荷（队列消息：缺换行则补 \\n）
+                if message_type == "队列消息":
+                    payload = _append_grbl_line_terminator_if_needed(payload)
+                payload_bytes = payload.encode('utf-8')
+                payload_length = len(payload_bytes)
+                
+                # 构建帧内容
+                frame = frame_header
+                frame += message_id.to_bytes(1, byteorder='big')
+                current_sequence = (sequence + i) % 256
+                frame += current_sequence.to_bytes(1, byteorder='big')
+                frame += payload_length.to_bytes(1, byteorder='big')
+                frame += payload_bytes
+                
+                # 计算CRC
+                crc = calculate_crc(frame)
+                frame += crc.to_bytes(2, byteorder='big')
+                frame += frame_tail
+                
+                frames.append(frame)
+            
+            # 拼接所有帧
+            combined_frame = b''.join(frames)
+            
+            # 显示测试结果
+            self.main_control_result_text.clear()
+            
+            # 显示完整的拼接后的帧
+            hex_combined = ' '.join(f'{b:02X}' for b in combined_frame)
+            self.main_control_result_text.appendPlainText( f"生成的协议指令 (十六进制):\n{hex_combined}\n\n")
+            
+            # 显示每个帧的详细信息
+            for i, frame in enumerate(frames):
+                current_sequence = (sequence + i) % 256
+                # 解析帧信息
+                payload_length = frame[4]
+                payload = frame[5:5+payload_length].decode('utf-8')
+                crc = (frame[-3] << 8) | frame[-2]
+                
+                self.main_control_result_text.appendPlainText( f"帧 {i+1}:\n")
+                self.main_control_result_text.appendPlainText( f"  帧头: FE FE\n")
+                self.main_control_result_text.appendPlainText( f"  消息ID: 0x{message_id:02X}\n")
+                self.main_control_result_text.appendPlainText( f"  消息序号: 0x{current_sequence:02X}\n")
+                self.main_control_result_text.appendPlainText( f"  载荷长度: {payload_length}\n")
+                self.main_control_result_text.appendPlainText( f"  载荷: {payload}\n")
+                self.main_control_result_text.appendPlainText( f"  CRC: 0x{crc:04X}\n")
+                self.main_control_result_text.appendPlainText( f"  帧尾: FA\n\n")
+            
+            next_seq = (sequence + len(frames)) % 256
+            self.main_control_result_text.appendPlainText(f"\n协议指令生成成功（{ch}序号起 0x{sequence:02X}，下一序号 0x{next_seq:02X}），未发送\n",)
+        except Exception as e:
+            self.log(f"生成协议指令失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"生成协议指令失败: {str(e)}")
+    
+    def parse_main_control_input(self):
+        """解析输入指令"""
+        try:
+            # 获取输入的十六进制字符串
+            input_hex = self.main_control_input_var.get().strip()
+            
+            # 转换为字节数据
+            hex_bytes = input_hex.split()
+            try:
+                if len(hex_bytes) == 1 and len(hex_bytes[0]) % 2 == 0:
+                    # 处理连续的十六进制字符串
+                    hex_str = hex_bytes[0]
+                    frame_data = bytes.fromhex(hex_str)
+                else:
+                    # 处理空格分隔的十六进制字符串
+                    frame_data = bytes([int(b, 16) for b in hex_bytes])
+            except ValueError:
+
+                self.main_control_result_text.clear()
+                self.main_control_result_text.appendPlainText( "解析失败: 输入的十六进制格式错误\n")
+
+                return
+            
+            # 显示原始输入数据
+
+            self.main_control_result_text.clear()
+            
+            hex_frame = ' '.join(f'{b:02X}' for b in frame_data)
+            self.main_control_result_text.appendPlainText( f"输入指令 (十六进制):\n{hex_frame}\n\n")
+            
+            # 解析帧
+            self._parse_frame(frame_data, "输入指令")
+            
+
+            
+        except Exception as e:
+            self.log(f"解析输入指令失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"解析输入指令失败: {str(e)}")
+    
+    def send_main_control_input_command(self):
+        """发送输入指令"""
+        try:
+            # 清空结果文本框
+            self.main_control_result_text.clear()
+
+            raw_send = bool(self.main_control_send_raw_var.get())
+
+            # 自动模式：不再用界面「队列消息序号」覆盖输入帧第 4 字节；序号以输入十六进制为准，仅校验/修正 CRC。
+            if raw_send:
+                self.main_control_result_text.appendPlainText("原样发送：按输入框十六进制直接下发，不修改序号与CRC，发送后不自增界面序号。\n\n",)
+            else:
+                self.main_control_result_text.appendPlainText("自动模式：保留输入帧内序号字节，仅按载荷重算 CRC（错误则修正）；发送后按本帧序号自增界面序号。\n\n",)
+            last_next_seq = None  # 非原样发送时，最后一条帧的「下一序号」用于刷新界面
+            
+            # 获取输入的十六进制字符串
+            input_hex = self.main_control_input_var.get().strip()
+            
+            # 拆分多条指令（每条指令以FE FE开头，FA结尾）
+            import re
+            # 匹配完整的帧：FE FE 开头，FA 结尾
+            frame_pattern = re.compile(r'(FE\s+FE.*?\s+FA)', re.DOTALL)
+            frames = frame_pattern.findall(input_hex)
+            
+            if not frames:
+                # 如果没有匹配到完整的帧，尝试作为单条指令处理
+                hex_bytes = input_hex.split()
+                try:
+                    frame_data = bytes([int(b, 16) for b in hex_bytes])
+                    frames = [input_hex]
+                except ValueError:
+                    self.main_control_result_text.clear()
+                    self.main_control_result_text.appendPlainText( "发送失败: 输入的十六进制格式错误\n")
+                    return
+            
+            # 处理每条指令
+            processed_frames = []
+            responses = []
+            
+            # 清空串口缓冲区
+            if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
+                while self.serial_comm.serial_port.in_waiting > 0:
+                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+            
+            for i, frame_str in enumerate(frames):
+                # 转换为字节数据
+                hex_bytes = frame_str.split()
+                try:
+                    frame_data = bytes([int(b, 16) for b in hex_bytes])
+                except ValueError:
+                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令格式错误，跳过\n")
+                    continue
+                
+                # 检查帧头和帧尾
+                if not (len(frame_data) >= 9 and frame_data[0] == 0xFE and frame_data[1] == 0xFE and frame_data[-1] == 0xFA):
+                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令格式错误，跳过\n")
+                    continue
+                
+                # 提取载荷长度
+                payload_length = frame_data[4]
+                
+                # 计算期望的帧长度
+                expected_length = 8 + payload_length
+                
+                # 检查帧长度
+                if len(frame_data) != expected_length:
+                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令长度错误，跳过\n")
+                    continue
+
+                if raw_send:
+                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令（原样发送）:\n")
+                    if len(frame_data) > 3:
+                        self.main_control_result_text.appendPlainText(f"帧内序号字节: 0x{frame_data[3]:02X}\n")
+                    hex_frame = " ".join(f"{b:02X}" for b in frame_data)
+                    self.main_control_result_text.appendPlainText( f"已发送指令: {hex_frame}\n")
+                    success, response_info = self.serial_comm.send_command(frame_data)
+                    response = response_info.get("raw", b"") if success else b""
+                    if response:
+                        hex_response = " ".join(f"{b:02X}" for b in response)
+                        self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                        self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                        responses.append(response)
+                    else:
+                        self.main_control_result_text.appendPlainText( "未收到响应\n")
+                    processed_frames.append(frame_data)
+                    continue
+                
+                # 自动：不改写帧内序号字节，仅校验并必要时修正 CRC
+
+                seq_in_frame = frame_data[3]
+                frame_to_crc = frame_data[0:-3]
+                crc_calculated = calculate_crc(frame_to_crc)
+                crc_received = (frame_data[-3] << 8) | frame_data[-2]
+                self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令:\n")
+                self.main_control_result_text.appendPlainText(f"帧内序号字节: 0x{seq_in_frame:02X} ({seq_in_frame})\n",)
+                if crc_received != crc_calculated:
+                    frame_data = (
+                        frame_data[0:-3]
+                        + crc_calculated.to_bytes(2, byteorder="big")
+                        + frame_data[-1:]
+                    )
+                    self.main_control_result_text.appendPlainText( f"CRC已修正: 0x{crc_received:04X} → 0x{crc_calculated:04X}\n")
+                else:
+                    self.main_control_result_text.appendPlainText( f"CRC与载荷一致: 0x{crc_calculated:04X}\n")
+
+                # 发送指令
+                hex_frame = " ".join(f"{b:02X}" for b in frame_data)
+                self.main_control_result_text.appendPlainText( f"已发送指令: {hex_frame}\n")
+
+                if len(frame_data) >= 9:
+                    success, response_info = self.serial_comm.send_command(frame_data)
+                    response = response_info.get("raw", b"") if success else b""
+
+                    if response:
+                        hex_response = " ".join(f"{b:02X}" for b in response)
+                        self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                        self._parse_frame(response, f"第 {i+1} 条指令的响应")
+                        responses.append(response)
+                    else:
+                        self.main_control_result_text.appendPlainText( "未收到响应\n")
+
+                processed_frames.append(frame_data)
+                last_next_seq = (frame_data[3] + 1) % 256
+
+            if not raw_send and processed_frames and last_next_seq is not None:
+                last_mid = processed_frames[-1][2]
+                ch = self._update_main_control_sequence_after_send(
+                    last_next_seq, message_id=last_mid
+                )
+                self.main_control_result_text.appendPlainText(f"\n界面{ch}序号已更新为下一序号: 0x{last_next_seq:02X}\n",)
+            # 如果没有有效的帧，返回
+            if not processed_frames:
+                self.main_control_result_text.appendPlainText( "没有有效的指令可以发送\n")
+                return
+            
+            # 显示发送总结
+            self.main_control_result_text.appendPlainText( f"\n共发送 {len(processed_frames)} 条指令\n")
+            if responses:
+                self.main_control_result_text.appendPlainText( f"收到 {len(responses)} 条响应\n")
+        except Exception as e:
+            self.log(f"发送输入指令失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"发送输入指令失败: {str(e)}")
+
+    def _is_main_control_realtime_message(self) -> bool:
+        return (self.main_control_message_type_var.get() or "").strip() == "实时消息"
+
+    def _main_control_sequence_channel_label(self) -> str:
+        return "实时" if self._is_main_control_realtime_message() else "队列"
+
+    def _get_main_control_sequence_var(self) -> QtStringVar:
+        if self._is_main_control_realtime_message():
+            return self.real_time_sequence_var
+        return self.main_control_sequence_var
+
+    def _get_main_control_sequence_value(self) -> int:
+        if self._is_main_control_realtime_message():
+            return self._get_realtime_sequence_value()
+        return self._get_queue_sequence_value()
+
+    def _set_main_control_sequence_value(self, seq: int) -> None:
+        if self._is_main_control_realtime_message():
+            self._set_realtime_sequence_value(seq)
+        else:
+            self._set_queue_sequence_value(seq)
+
+    def _update_main_control_sequence_after_send(
+        self, next_seq: int, *, message_id: int | None = None
+    ) -> str:
+        """按消息 ID 或当前单选类型，将「下一序号」写回对应输入框与 serial_comm。"""
+        use_realtime = (
+            (int(message_id) & 0xFF) in (0x04, 0x05)
+            if message_id is not None
+            else self._is_main_control_realtime_message()
+        )
+        if use_realtime:
+            self._set_realtime_sequence_value(next_seq)
+            return "实时"
+        self._set_queue_sequence_value(next_seq)
+        return "队列"
+
+    def get_current_sequence(self):
+        """获取当前消息类型对应的序列号（队列 / 实时）。"""
+        try:
+            return self._get_main_control_sequence_value()
+        except Exception as e:
+            self.log(f"获取序列号失败: {str(e)}")
+            return None
+    
+    def _extract_sequence_error_expected_seq(self, response_data):
+        """若响应中含「消息序号错误」(载荷首字节 0x03)，返回设备帧中的期望序号（帧内序号字节）。
+        队列响应 0x02/0x03 与实时响应 0x05 均可能携带协议错误码 0x03。"""
+        if not response_data:
+            return None
+        index = 0
+        while index < len(response_data):
+            if index + 1 < len(response_data) and response_data[index] == 0xFE and response_data[index + 1] == 0xFE:
+                if index + 8 > len(response_data):
+                    index += 2
+                    continue
+                payload_length = response_data[index + 4]
+                expected_length = 8 + payload_length
+                if index + expected_length > len(response_data):
+                    index += 2
+                    continue
+                frame = response_data[index : index + expected_length]
+                if frame[-1] != 0xFA:
+                    index += 2
+                    continue
+                payload = frame[5 : 5 + payload_length]
+                msg_id = frame[2]
+                if payload_length > 0 and payload[0] == 0x03 and msg_id in (0x02, 0x03, 0x05):
+                    return frame[3]
+                index += expected_length
+            else:
+                index += 1
+        return None
+
+    def send_main_control_emergency_stop(self):
+        """急停：实时消息 0x04，载荷 0x18；序号与「实时消息序号」一致，CRC 按帧重算。若响应含序号错误(0x05/载荷0x03)则按帧内序号改正并重发。"""
+        try:
+            # 清空状态标签
+            self.estop_status_var.set("")
+            self.unlock_status_var.set("")
+
+
+            def build_estop_frame(seq_byte):
+                seq_byte &= 0xFF
+                head = bytes([0xFE, 0xFE, 0x04, seq_byte, 0x01, 0x18])
+                crc = calculate_crc(head)
+                return head + bytes([(crc >> 8) & 0xFF, crc & 0xFF, 0xFA])
+
+            self.main_control_result_text.clear()
+            try:
+                seq = int(self.real_time_sequence_var.get(), 16) & 0xFF
+            except ValueError:
+                seq = 0
+            self.serial_comm.realtime_sequence = seq
+            self.main_control_result_text.appendPlainText(f"急停：实时消息，载荷 0x18；当前实时序号 0x{seq:02X}\n\n",)
+            max_attempts = 5
+
+            for attempt in range(1, max_attempts + 1):
+                frame = build_estop_frame(seq)
+                hex_frame = " ".join(f"{b:02X}" for b in frame)
+                self.main_control_result_text.appendPlainText( f"第 {attempt} 次发送: {hex_frame}\n")
+
+                success, response_info = self.serial_comm.send_command(frame)
+                response = response_info.get("raw", b"") if success else b""
+                err = (
+                    response_info.get("error_code")
+                    if success and isinstance(response_info, dict)
+                    else None
+                )
+
+                if not response:
+                    self.main_control_result_text.appendPlainText( "未收到响应\n")
+                    self.estop_status_var.set("急停失败（无响应）")
+                    break
+
+                hex_response = " ".join(f"{b:02X}" for b in response)
+                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+
+                expected_seq = self._extract_sequence_error_expected_seq(response)
+                if expected_seq is not None:
+                    self.main_control_result_text.appendPlainText(f"消息序号错误，已按设备提示将序号改为 0x{expected_seq:02X} 并重发\n\n",)
+                    self.real_time_sequence_var.set(f"{expected_seq:X}")
+                    self.serial_comm.realtime_sequence = expected_seq
+                    seq = expected_seq
+                    continue
+
+                if err == 0x03:
+                    self.main_control_result_text.appendPlainText( "设备仍报告消息序号错误，无法解析期望序号\n")
+                    self.estop_status_var.set("急停失败（序号错误）")
+                    break
+
+                self.main_control_result_text.appendPlainText( "\n")
+                self._parse_frame(response, "急停响应")
+                next_seq = (seq + 1) % 256
+                self.real_time_sequence_var.set(f"{next_seq:X}")
+                self.serial_comm.realtime_sequence = next_seq
+                self.estop_status_var.set("急停成功")
+                break
+            else:
+                self.main_control_result_text.appendPlainText( f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n")
+                self.estop_status_var.set("急停失败（重试超限）")
+
+        except Exception as e:
+            self.log(f"急停发送失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"急停发送失败: {str(e)}")
+
+    def get_machine_info(self):
+        """获取机器信息"""
+        try:
+            # 清空测试结果文本框
+            self.main_control_result_text.clear()
+            
+            # 获取当前实时消息序列号
+            try:
+                sequence = int(self.real_time_sequence_var.get(), 16)
+            except ValueError:
+                sequence = 0
+            
+            # 构建获取机器信息指令（与「机器信息」标签页、协议文档一致）
+            frame = build_get_machine_info_frame(sequence)
+            
+            # 转换为十六进制字符串
+            command_hex = ' '.join(f'{b:02X}' for b in frame)
+            
+            # 显示发送的指令
+            self.main_control_result_text.appendPlainText( f"发送获取机器信息指令: {command_hex}\n")
+            
+            # 发送命令
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get('raw', b'') if success else b''
+            
+            if response:
+                # 显示原始响应数据
+                hex_response = ' '.join(f'{b:02X}' for b in response)
+                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                # 与急停/解锁等一致：解析 FE/FE…FA 帧并写入本页「测试结果」
+                self._parse_frame(response, "获取机器信息响应")
+                
+                # 解析响应帧，寻找正确的序列号
+                index = 0
+                while index < len(response):
+                    # 寻找FE FE帧头
+                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
+                        # 提取帧数据
+                        if index + 8 >= len(response):
+                            index += 2
+                            continue
+                        
+                        message_id = response[index + 2]
+                        response_sequence = response[index + 3]
+                        payload_length = response[index + 4]
+                        expected_length = 8 + payload_length
+                        
+                        if index + expected_length > len(response):
+                            index += 2
+                            continue
+                        
+                        payload = response[index + 5:index + 5 + payload_length]
+                        frame_tail = response[index + 7 + payload_length]
+                        
+                        # 检查帧尾是否正确
+                        if frame_tail != 0xFA:
+                            index += 2
+                            continue
+                        
+                        # 检查是否是消息序号错误
+                        if payload_length > 0 and payload[0] == 0x03:
+                            # 提取正确的序列号
+                            correct_sequence = response_sequence
+                            self.real_time_sequence_var.set(f"{correct_sequence:X}")
+                            self.main_control_result_text.appendPlainText( f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n")
+                            
+                            # 使用正确的序列号重新构建指令
+                            frame = build_get_machine_info_frame(correct_sequence)
+                            
+                            # 转换为十六进制字符串
+                            corrected_command_hex = ' '.join(f'{b:02X}' for b in frame)
+                            
+                            # 重新发送指令
+                            self.main_control_result_text.appendPlainText( f"重新发送指令: {corrected_command_hex}\n")
+                            success, response_info = self.serial_comm.send_command(frame)
+                            response = response_info.get('raw', b'') if success else b''
+                            
+                            if response:
+                                hex_response = ' '.join(f'{b:02X}' for b in response)
+                                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                                self._parse_frame(response, "获取机器信息响应(重发后)")
+                        
+                        index += expected_length
+                    else:
+                        index += 1
+            else:
+                self.main_control_result_text.appendPlainText( "未收到响应\n")
+                
+        except Exception as e:
+            self.log(f"获取机器信息失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"获取机器信息失败: {str(e)}")
+
+    def query_machine_parameters(self):
+        """发送 ``$$`` 查询机器参数；按 ``core.machine_param_settings`` 协议表解析各 ``$N=`` 行。"""
+        from core.machine_param_settings import (
+            format_machine_param_lines,
+            iter_fe_fe_payload_text_lines,
+        )
+
+        try:
+            self.main_control_result_text.clear()
+
+            msg_name = (self.main_control_message_type_var.get() or "").strip()
+            if msg_name == "实时消息":
+                mid = MESSAGE_TYPE_REALTIME
+                seq_var = self.real_time_sequence_var
+            else:
+                mid = MESSAGE_TYPE_QUEUE
+                seq_var = self.main_control_sequence_var
+
+            payload = b"$$"
+
+            if self.serial_comm.serial_port and self.serial_comm.serial_port.is_open:
+                while self.serial_comm.serial_port.in_waiting > 0:
+                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
+
+            max_attempts = 6
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    seq = int(seq_var.get(), 16) & 0xFF
+                except ValueError:
+                    seq = 0
+                    seq_var.set("0")
+
+                if mid == MESSAGE_TYPE_QUEUE:
+                    self.serial_comm.queue_sequence = seq
+                else:
+                    self.serial_comm.realtime_sequence = seq
+
+                frame = bytearray([0xFE, 0xFE, mid & 0xFF, seq & 0xFF, len(payload)])
+                frame.extend(payload)
+                crc = calculate_crc(bytes(frame))
+                frame.extend(crc.to_bytes(2, "big"))
+                frame.append(0xFA)
+                frame_b = bytes(frame)
+
+                hx = " ".join(f"{b:02X}" for b in frame_b)
+                self.main_control_result_text.appendPlainText(f"机器参数查询（消息类型：{msg_name}，载荷 $$）\n"
+                    f"第 {attempt} 次发送: {hx}\n\n",)
+                success, response_info = self.serial_comm.send_command(frame_b)
+                response = response_info.get("raw", b"") if success else b""
+
+                if not response:
+                    self.main_control_result_text.appendPlainText( "未收到响应\n")
+                    return
+
+                exp = self._extract_sequence_error_expected_seq(response)
+                if exp is not None:
+                    self.main_control_result_text.appendPlainText(f"消息序号错误，按设备期望将序号改为 0x{exp:02X} 后重试\n\n",)
+                    seq_var.set(f"{exp:X}")
+                    if mid == MESSAGE_TYPE_QUEUE:
+                        self.serial_comm.queue_sequence = exp
+                    else:
+                        self.serial_comm.realtime_sequence = exp
+                    continue
+
+                hex_resp = " ".join(f"{b:02X}" for b in response)
+                self.main_control_result_text.appendPlainText( f"收到响应: {hex_resp}\n\n")
+                self._parse_frame(response, "机器参数($$)响应")
+                self.main_control_result_text.appendPlainText( "\n")
+
+                text_lines = iter_fe_fe_payload_text_lines(response)
+                self.main_control_result_text.appendPlainText( format_machine_param_lines(text_lines))
+
+                # 队列/实时应答载荷常以可打印文本开头，send_command 内未必自增序号；与发送前序号对齐后 +1
+                if mid == MESSAGE_TYPE_QUEUE:
+                    if self.serial_comm.queue_sequence == seq:
+                        self.serial_comm.queue_sequence = (seq + 1) % 256
+                    self.main_control_sequence_var.set(f"{self.serial_comm.queue_sequence:X}")
+                else:
+                    if self.serial_comm.realtime_sequence == seq:
+                        self.serial_comm.realtime_sequence = (seq + 1) % 256
+                    self.real_time_sequence_var.set(f"{self.serial_comm.realtime_sequence:X}")
+                # 同步追加的说明在 _parse_frame 的 after(0) 之后可能再滚到底，延迟再顶一次
+                self._yview_text_top_safe(self.main_control_result_text)
+                self.schedule_ui(1, lambda: self._yview_text_top_safe(self.main_control_result_text))
+                return
+
+            self.main_control_result_text.appendPlainText(f"\n已达最大重试次数 ({max_attempts})，请检查「队列/实时消息序号」或串口。\n",)
+            self._yview_text_top_safe(self.main_control_result_text)
+        except Exception as e:
+            self.log(f"机器参数查询失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"机器参数查询失败: {str(e)}")
+
+    def unlock_machine(self):
+        """发送固定解锁帧（与 config 中 COMMON_COMMANDS['解锁'] 一致，默认 FE FE 01 00 02 24 58 28 2F FA）。"""
+        try:
+            self.estop_status_var.set("")
+            self.unlock_status_var.set("")
+
+            frame = _unlock_frame_bytes()
+            fixed_command = " ".join(f"{b:02X}" for b in frame)
+
+            self.main_control_result_text.clear()
+            retried_after_estop = False
+            while True:
+                # 与固定帧中队列序号 0x00 对齐，成功后递增至 0x01
+                self.main_control_sequence_var.set("0")
+                self.serial_comm.queue_sequence = 0
+                self.main_control_result_text.appendPlainText(f"解锁：固定帧\n发送: {fixed_command}\n\n",)
+                success, response_info = self.serial_comm.send_command(frame)
+                response = response_info.get("raw", b"") if success else b""
+                err = (
+                    response_info.get("error_code")
+                    if success and isinstance(response_info, dict)
+                    else None
+                )
+
+                if not response:
+                    self.main_control_result_text.appendPlainText( "未收到响应\n")
+                    self.unlock_status_var.set("解锁失败（无响应）")
+                    self.log("发送解锁指令失败，未收到响应")
+                    return
+
+                hex_response = " ".join(f"{b:02X}" for b in response)
+                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                if err == 0x03:
+                    if not retried_after_estop:
+                        retried_after_estop = True
+                        self.main_control_result_text.appendPlainText("设备报告消息序号错误，先发送急停，再重发解锁\n")
+                        self.log("解锁失败：序号错误，执行「急停 -> 解锁」自动恢复")
+                        self.send_main_control_emergency_stop()
+                        self.main_control_result_text.appendPlainText("\n急停已发送，开始重发解锁...\n\n")
+                        continue
+                    self.main_control_result_text.appendPlainText( "设备仍报告消息序号错误\n")
+                    self.unlock_status_var.set("解锁失败（序号错误）")
+                    self.log("解锁失败：序号错误（急停后重试仍失败）")
+                    return
+
+                self._parse_frame(response, "解锁响应")
+                self.main_control_sequence_var.set("1")
+                self.serial_comm.queue_sequence = 1
+                self.unlock_status_var.set("解锁成功")
+                self.log("发送解锁指令成功")
+                return
+
+        except Exception as e:
+            self.log(f"发送解锁指令失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+    
+    def check_input_crc(self):
+        """校验输入指令的CRC值"""
+        try:
+            # 获取输入的十六进制字符串
+            input_hex = self.main_control_input_var.get().strip()
+            
+            # 转换为字节数据
+            hex_bytes = input_hex.split()
+            try:
+                frame_data = bytes([int(b, 16) for b in hex_bytes])
+            except ValueError:
+                self.main_control_result_text.clear()
+                self.main_control_result_text.appendPlainText( "CRC校验失败: 输入的十六进制格式错误\n")
+                return
+            
+            # 检查帧头和帧尾
+            if not (len(frame_data) >= 9 and frame_data[0] == 0xFE and frame_data[1] == 0xFE and frame_data[-1] == 0xFA):
+                self.main_control_result_text.clear()
+                self.main_control_result_text.appendPlainText( "CRC校验失败: 帧格式错误，需要FE FE开头和FA结尾\n")
+                return
+            
+            # 提取载荷长度
+            payload_length = frame_data[4]
+            
+            # 计算期望的帧长度
+            expected_length = 8 + payload_length
+            
+            # 检查帧长度
+            if len(frame_data) != expected_length:
+                self.main_control_result_text.clear()
+                self.main_control_result_text.appendPlainText( f"CRC校验失败: 帧长度错误，期望 {expected_length} 字节，实际 {len(frame_data)} 字节\n")
+                return
+            
+            # 提取CRC值（大端字节序）
+            crc_received = (frame_data[-3] << 8) | frame_data[-2]
+            
+            # 计算CRC
+            frame_to_crc = frame_data[0:-3]  # 不包括CRC和帧尾
+            crc_calculated = calculate_crc(frame_to_crc)
+            
+            # 显示校验结果
+            self.main_control_result_text.clear()
+            self.main_control_result_text.appendPlainText( f"输入指令 (十六进制):\n{input_hex}\n\n")
+            self.main_control_result_text.appendPlainText( f"CRC接收值: 0x{crc_received:04X}\n")
+            self.main_control_result_text.appendPlainText( f"CRC计算值: 0x{crc_calculated:04X}\n")
+            
+            if crc_received == crc_calculated:
+                self.main_control_result_text.appendPlainText( "CRC校验: 通过\n")
+                self.main_control_result_text.appendPlainText( "\nCRC校验成功！\n")
+            else:
+                self.main_control_result_text.appendPlainText( "CRC校验: 失败\n")
+                self.main_control_result_text.appendPlainText( "\nCRC校验失败，计算值与接收值不匹配\n")
+                
+                # 使用正确的CRC值重新构建帧
+                corrected_frame = frame_data[:-3] + crc_calculated.to_bytes(2, byteorder='big') + frame_data[-1:]
+                # 转换为十六进制字符串，每个字节之间有空格
+                corrected_hex = ' '.join(f'{b:02X}' for b in corrected_frame)
+                # 更新输入指令输入框
+                self.main_control_input_var.set(corrected_hex)
+                self.main_control_result_text.appendPlainText( f"\n已更新输入指令为正确的CRC值: {corrected_hex}\n")
+                
+            # 记录日志
+            self.log(f"CRC校验输入指令: {input_hex}, 接收值: 0x{crc_received:04X}, 计算值: 0x{crc_calculated:04X}, 结果: {'通过' if crc_received == crc_calculated else '失败'}")
+        except Exception as e:
+            self.log(f"CRC校验失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"CRC校验失败: {str(e)}")
+    
+
+    def _trim_result_text_widget(self, text_widget, max_lines=1000):
+        """限制多行 Text 行数，避免无限增长"""
+        try:
+            if not text_widget or not _widget_alive(text_widget):
+                return
+            if _plain_text_line_count(text_widget) > max_lines:
+                text_widget.clear()
+        except RuntimeError:
+            pass
+
+    def _yview_text_top_safe(self, text_widget) -> None:
+        """将 ``QPlainTextEdit`` 垂直滚动条置于顶部（无则忽略）。"""
+        try:
+            if text_widget is not None and _widget_alive(text_widget):
+                sb = text_widget.verticalScrollBar()
+                if sb is not None:
+                    sb.setValue(0)
+        except RuntimeError:
+            pass
+
+    def insert_test_result_block(self, text_widget, body: str) -> None:
+        """向「测试结果」类 ``QPlainTextEdit`` 追加一块正文，块首自动加毫秒时间戳。"""
+        if not body:
+            return
+        try:
+            if not text_widget or not _widget_alive(text_widget):
+                return
+            text_widget.appendPlainText( test_result_timestamp_line() + body)
+        except RuntimeError:
+            pass
+
+    def _sent_sequence_for_response(self, p_frames: list | None, response_message_id: int):
+        """根据响应消息类型，在已发送帧中查找与本次响应配对的序号（队列 0x02/0x03→已发 0x01，实时 0x05→已发 0x04）。"""
+        if not p_frames:
+            return None
+        if response_message_id in (0x02, 0x03):
+            want = 0x01
+        elif response_message_id == 0x05:
+            want = 0x04
+        else:
+            return None
+        for pf in reversed(p_frames):
+            if pf.get("message_id") == want:
+                return pf.get("sequence")
+        return None
+
+    def _compose_sequence_error_notice(self, r_frames: list, p_frames: list | None) -> str | None:
+        """接收帧含「消息序号错误」(载荷首字节 0x03) 时，生成测试结果说明：本次发送序号与设备期望序号。"""
+        if not r_frames:
+            return None
+        blocks: list[str] = []
+        pf = p_frames or []
+        for fi in r_frames:
+            mid = fi.get("message_id")
+            plen = fi.get("payload_length", 0)
+            payload = fi.get("payload") or b""
+            if plen <= 0 or len(payload) < 1 or payload[0] != 0x03:
+                continue
+            if mid not in (0x02, 0x03, 0x05):
+                continue
+            correct = fi.get("sequence", 0) & 0xFF
+            wrong = self._sent_sequence_for_response(pf, mid)
+            if wrong is not None:
+                wrong &= 0xFF
+                self.log(
+                    f"协议解析: 消息序号错误 — 本次发送序号 0x{wrong:02X}，设备期望序号 0x{correct:02X}"
+                )
+                blocks.append(
+                    f"\n【序列号】消息序号错误：本次发送序号 0x{wrong:02X}，设备期望序号 0x{correct:02X}。"
+                    f"已将对应「队列消息序号」或「实时消息序号」同步为设备期望值。"
+                    f"若下一条仍失败，请确认固件期望的是「下一包序号」还是「本包重试同一序号」。\n"
+                )
+            else:
+                self.log(
+                    f"协议解析: 消息序号错误 — 设备期望序号 0x{correct:02X}（解析结果中无已发送帧对照）"
+                )
+                blocks.append(
+                    f"\n【序列号】消息序号错误：设备期望序号 0x{correct:02X}。"
+                    f"（当前解析批次未包含「已发送指令」，无法对照本次发送序号；若界面有单独展示已发帧，请与之核对。）"
+                    f"若下一条仍失败，请确认固件期望的是「下一包序号」还是「本包重试同一序号」。\n"
+                )
+        return "".join(blocks) if blocks else None
+
+    def _scan_fe_fe_buffer(self, data: bytes, *, ota_mirror: bool = False):
+        """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, frame_count)。"""
+
+        def _emit(msg, level="INFO"):
+            self.log(msg, level)
+            if ota_mirror:
+                self._append_ota_monitor_log(msg, level)
+
+        frames_info = []
+        index = 0
+        frame_count = 0
+        while index < len(data):
+            # 寻找FE FE帧头
+            if index + 1 < len(data) and data[index] == 0xFE and data[index + 1] == 0xFE:
+                frame_count += 1
+                
+                # 检查最小帧长度
+                if index + 8 >= len(data):
+                    _emit(f"协议解析: 帧长度不足，当前位置: {index}, 剩余数据长度: {len(data) - index}")
+                    index += 2  # 跳过当前FE FE
+                    continue
+                
+                # 提取各个字段
+                message_id = data[index + 2]
+                sequence = data[index + 3]
+                payload_length = data[index + 4]
+                
+                # 计算期望的帧长度
+                expected_length = 8 + payload_length
+                
+                # 检查帧长度
+                if index + expected_length > len(data):
+                    _emit(f"协议解析: 帧长度不足，期望长度: {expected_length}, 剩余数据长度: {len(data) - index}")
+                    index += 2  # 跳过当前FE FE
+                    continue
+                
+                # 提取完整帧
+                frame = data[index:index+expected_length]
+                payload = frame[5:5+payload_length]
+                # 大端字节序处理CRC（与发送时保持一致）
+                crc_received = (frame[5+payload_length] << 8) | frame[5+payload_length+1]
+                frame_tail = frame[5+payload_length+2]
+                
+                # 验证帧尾
+                if frame_tail == 0xFA:
+                    # 计算CRC
+                    frame_to_crc = frame[0:5+payload_length]
+                    crc_calculated = calculate_crc(frame_to_crc)
+                    
+                    # 验证CRC
+                    crc_valid = (crc_received == crc_calculated)
+                    
+                    # 消息ID 与 节3.4 错码：与《CNC4.0 主控协议》3.2~3.4 一致（非单板外设协议）
+                    message_type = main_ctrl_message_id_brief(message_id)
+                    error_code = ""
+                    if payload_length > 0:
+                        pl_is_print = _payload_is_printable_ascii(payload)
+                        el = main_ctrl_frame_error_string_for_test_result(
+                            message_id, payload, pl_is_print
+                        )
+                        if el:
+                            error_code = el
+                    
+                    # 解析载荷内容
+                    payload_info = {}
+                    payload_content = ""
+                    if payload_length > 0:
+                        try:
+                            payload_str = payload.decode('utf-8')
+                            # 检查是否为可打印字符
+                            if all(32 <= ord(c) <= 126 or c in '\r\n\t' for c in payload_str):
+                                payload_info['type'] = 'text'
+                                payload_info['content'] = payload_str
+                                payload_info['message_type'] = message_type
+                                payload_content = payload_str
+                                # 解析错误码、报警码、状态信息等...
+                            else:
+                                # 不可打印字符，显示为十六进制
+                                hex_str = ' '.join(f'{b:02X}' for b in payload)
+                                payload_info['type'] = 'hex'
+                                payload_info['content'] = hex_str
+                                payload_info['message_type'] = message_type
+                                payload_content = f"[十六进制] {hex_str}"
+                        except:
+                            # 解码失败，显示为十六进制
+                            hex_str = ' '.join(f'{b:02X}' for b in payload)
+                            payload_info['type'] = 'hex'
+                            payload_info['content'] = hex_str
+                            payload_info['message_type'] = message_type
+                            payload_content = f"[十六进制] {hex_str}"
+                    
+                    # 存储帧信息
+                    frames_info.append({
+                        'frame_count': frame_count,
+                        'raw_frame': frame,
+                        'message_id': message_id,
+                        'message_type': message_type,
+                        'sequence': sequence,
+                        'payload_length': payload_length,
+                        'payload': payload,
+                        'payload_info': payload_info,
+                        'crc_received': crc_received,
+                        'crc_calculated': crc_calculated,
+                        'crc_valid': crc_valid,
+                        'frame_tail': frame_tail,
+                        'error_code': error_code
+                    })
+                    
+                    # 记录详细的解析结果到日志
+                    if payload_content:
+                        _emit(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
+                    if (
+                        payload_info.get("type") == "text"
+                        and payload_info.get("content")
+                    ):
+                        _aex = explain_cnc4_alarm_status_payload(
+                            payload_info["content"]
+                        )
+                        if _aex:
+                            _emit(
+                                f"协议解析: 帧 {frame_count} - 报警/状态: {_aex}"
+                            )
+                    if not crc_valid:
+                        _emit(f"协议解析: 帧 {frame_count} - CRC验证: 失败")
+                    if error_code and "一切正常" not in error_code:
+                        _emit(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
+                    
+                    # 消息序号错误（载荷首字节 0x03）：响应帧序号字节为设备期望序号；同步对应输入框（队列 0x02/0x03，实时 0x05）
+                    if (
+                        payload_length > 0
+                        and payload[0] == 0x03
+                        and message_id in (0x02, 0x03, 0x05)
+                    ):
+                        correct_sequence = sequence & 0xFF
+
+                        def update_sequence(seq=correct_sequence, mid=message_id):
+                            if mid == 0x05:
+                                self.real_time_sequence_var.set(f"{seq:X}")
+                                self.serial_comm.realtime_sequence = seq
+                            else:
+                                self.main_control_sequence_var.set(f"{seq:X}")
+                                self.serial_comm.queue_sequence = seq
+
+                        self.run_on_ui(update_sequence)
+                    
+                    # 移动到下一个帧
+                    index += expected_length
+                else:
+                    _emit(f"协议解析: 帧尾错误，期望0xFA，实际0x{frame_tail:02X}")
+                    index += 2  # 跳过当前FE FE
+            else:
+                index += 1  # 移动到下一个字节
+        return frames_info, frame_count
+
+    def _build_payload_summary_ui_block(self, *sections: tuple[str, list]) -> str | None:
+        """从多段帧列表抽取可展示载荷，生成顶部「载荷汇总」文本；无载荷时返回 None。
+
+        sections: (区域标签, frames_info)，如 (\"已发送\", p_frames), (\"接收\", r_frames)。
+        """
+        lines: list[str] = []
+        for label, frames_info in sections:
+            if not frames_info:
+                continue
+            for i, frame_info in enumerate(frames_info):
+                if frame_info.get("payload_length", 0) <= 0:
+                    continue
+                mid = int(frame_info.get("message_id", 0)) & 0xFF
+                pl_raw = frame_info.get("payload") or b""
+                payload_info = frame_info.get("payload_info") or {}
+                typ = payload_info.get("type")
+                if typ == "text":
+                    raw = payload_info.get("content", "")
+                    pl_disp = enrich_grbl_error_lines(raw).rstrip("\n")
+                    if raw.strip().startswith("<") and raw.strip().endswith(">"):
+                        # 0x06 等状态行：协议表扩展字段
+                        decomp = format_cnc4_status_full(raw)
+                        if decomp:
+                            lines.append(
+                                f"【{label}·帧{i + 1}】 消息ID 0x{mid:02X} 状态上报(尖括号行)\n{decomp.rstrip()}"
+                            )
+                        else:
+                            lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                    else:
+                        _aex = explain_cnc4_alarm_status_payload(raw)
+                        if _aex:
+                            lines.append(
+                                f"【{label}·帧{i + 1}】 {pl_disp}\n  说明: {_aex}"
+                            )
+                        else:
+                            lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
+                    _tdd = format_tool_data_response(raw)
+                    if _tdd:
+                        lines.append(_tdd.rstrip("\n"))
+                elif typ == "hex":
+                    s34 = (
+                        format_hex_payload_as_section34(mid, pl_raw)
+                        if pl_raw
+                        else None
+                    )
+                    if s34:
+                        _tip = "应答载荷首字节(与整帧CRC行不同层)"
+                        lines.append(
+                            f"【{label}·帧{i + 1}】 {_tip}: {s34}  (原HEX: {payload_info.get('content', '')})"
+                        )
+                    else:
+                        lines.append(
+                            f"【{label}·帧{i + 1}】 [十六进制] {payload_info.get('content', '')}"
+                        )
+        if not lines:
+            return None
+        return "=== 载荷汇总 ===\n" + "\n".join(lines) + "\n\n"
+
+    def _append_frame_infos_to_ui(
+        self,
+        ui_updates,
+        frames_info,
+        sequence_error_notice,
+        section_title,
+        *,
+        omit_payload_inline: bool = False,
+    ):
+        """将解析后的帧列表格式化为「测试结果」文本并追加到 ui_updates。
+
+        omit_payload_inline: 为 True 时表示已有顶部「载荷汇总」，不再输出本节逐帧明细
+        （含「帧 N …」「CRC验证」「载荷/错误码」等），仅在有需要时追加序列号异常说明。"""
+        if not frames_info:
+            return
+        if omit_payload_inline:
+            if sequence_error_notice:
+                ui_updates.append(sequence_error_notice)
+            return
+        # 显示帧的详细信息
+        ui_updates.append(section_title)
+        for i, frame_info in enumerate(frames_info):
+            mid = frame_info.get("message_id", 0) & 0xFF
+            plen = frame_info.get("payload_length", 0)
+            seq = frame_info.get("sequence", 0) & 0xFF
+            raw = frame_info.get("raw_frame")
+            if raw is not None:
+                _hex = " ".join(f"{b:02X}" for b in raw)
+                ui_updates.append(
+                    f"帧 {i + 1}  消息ID: 0x{mid:02X}  说明: {frame_info['message_type']}"
+                    f"  序号: 0x{seq:02X}  载荷长: {plen}  帧尾: 0x{frame_info.get('frame_tail', 0):02X}\n"
+                )
+                ui_updates.append(f"  完整帧(HEX): {_hex}\n")
+            else:
+                ui_updates.append(
+                    f"帧 {i + 1} (消息类型: {frame_info['message_type']}, 序列号: 0x{seq:02X})\n"
+                )
+            cr = int(frame_info.get("crc_received", 0)) & 0xFFFF
+            cc = int(frame_info.get("crc_calculated", 0)) & 0xFFFF
+            ui_updates.append(
+                f"  CRC(收到): 0x{cr:04X}  CRC(本工具计算): 0x{cc:04X}  "
+                f"验证: {'通过' if frame_info.get('crc_valid') else '失败'}\n"
+            )
+            
+            # 显示载荷内容
+            if frame_info['payload_length'] > 0:
+                payload_info = frame_info['payload_info']
+                ptype = payload_info.get('type')
+                if ptype == 'text':
+                    payload_str = payload_info['content']
+                    pl_disp = enrich_grbl_error_lines(payload_str).rstrip('\n')
+                    ui_updates.append(f"  载荷: {pl_disp}\n")
+                else:
+                    ui_updates.append(f"  载荷: {payload_info['content']}\n")
+                # 文本载荷：报警 / Grbl error / 状态行（载荷正文在汇总时仍可在此显示解释）
+                if ptype == 'text' and payload_info.get('content'):
+                    payload_str = payload_info['content']
+                    aex = explain_cnc4_alarm_status_payload(payload_str)
+                    if aex:
+                        ui_updates.append(f"  报警/状态说明: {aex}\n")
+                    elif re.search(r"(?i)error:\s*\d+", payload_str):
+                        # Grbl 文本 error:N，勿与队列协议首字节错误码(0x00–0x07)混用
+                        m_err = re.search(r"(?i)error:\s*(\d+)", payload_str)
+                        if m_err:
+                            error_num = m_err.group(1)
+                            error_explanation = get_grbl_error_explanation(error_num)
+                            if error_explanation:
+                                ui_updates.append(f"  错误解释: {error_explanation}\n")
+                                self.log(f"协议解析: 帧 {i+1} - 错误解释: {error_explanation}")
+                    elif payload_str.startswith('<') and payload_str.endswith('>'):
+                        status_decomp = format_cnc4_status_full(payload_str)
+                        if status_decomp:
+                            ui_updates.append("  载荷(0x06 等): 设备状态/心跳报告(尖括号格式)\n")
+                            ui_updates.append(status_decomp)
+                        else:
+                            status_info = payload_str.strip("<>")
+                            ui_updates.append(f"  状态信息: {status_info}\n")
+                    _td = format_tool_data_response(payload_str)
+                    if _td:
+                        ui_updates.append(_td)
+            else:
+                ui_updates.append(f"  无载荷\n")
+            
+            # 节3.4：队列 0x02/0x03、实时 0x05 的载荷首字节为错码；0x06 可打印状态行不按此解释
+            if frame_info.get("error_code"):
+                ui_updates.append(f"  节3.4(应答载荷第1字节, 与「整帧CRC行」是两层): {frame_info['error_code']}\n")
+            
+            # 空行
+            ui_updates.append("\n")
+        
+        if sequence_error_notice:
+            ui_updates.append(sequence_error_notice)
+
+    def _parse_frame(
+        self,
+        frame_data,
+        frame_type,
+        result_widget=None,
+        *,
+        prepend_frame_data=None,
+        outer_preamble=None,
+        between_prepend_and_response=None,
+        tail_after_response=None,
+    ):
+        """主控 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
+
+        帧含义与节3.4 错码见 `core.cnc4_protocol`（CNC4.0 主控协议测试文档 3.2~3.4，与单板外设 `single_board_protocol` 独立）。
+
+        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如外设右侧栏、快速调试）。
+        外设发送时可传 `prepend_frame_data` 为已发送完整帧字节，并配合 `outer_preamble` / `between_prepend_and_response`
+        在响应解析前展示「=== 已发送指令 ===」载荷分解。"""
+        out = result_widget if result_widget is not None else self.main_control_result_text
+        fd = frame_data if frame_data else b""
+        prep = prepend_frame_data if prepend_frame_data else b""
+        if not fd and not prep:
+            self.log("协议解析: 数据为空")
+
+            def _empty_msg():
+                try:
+                    if out and _widget_alive(out):
+                        self.insert_test_result_block(out, "解析失败: 数据为空\n")
+                except RuntimeError:
+                    pass
+
+            self.run_on_ui(_empty_msg)
+            return
+
+        def parse_task():
+            parts = []
+            if prep:
+                parts.append(" ".join(f"{b:02X}" for b in prep))
+            if fd:
+                parts.append(" ".join(f"{b:02X}" for b in fd))
+            raw_data_hex = " | ".join(parts) if parts else ""
+            self.log(f"协议解析: 开始解析{frame_type}，原始数据: {raw_data_hex}")
+
+            p_frames: list = []
+            p_fc = 0
+            r_frames: list = []
+            r_fc = 0
+            if prep:
+                p_frames, p_fc = self._scan_fe_fe_buffer(prep)
+            if fd:
+                r_frames, r_fc = self._scan_fe_fe_buffer(fd)
+
+            r_seq = self._compose_sequence_error_notice(r_frames, p_frames)
+
+            payload_summary = self._build_payload_summary_ui_block(
+                ("已发送", p_frames),
+                ("接收", r_frames),
+            )
+            # 须保留「=== 所有帧 ===」逐帧字段（含 CRC、完整 HEX 等）；
+            # 勿因有「载荷汇总」就省略，否则仅见简短一行易误以为未解析
+            omit_inline = False
+
+            ui_updates = []
+            if payload_summary:
+                ui_updates.append(payload_summary)
+
+            if outer_preamble:
+                ui_updates.append(outer_preamble)
+
+            total_fc = p_fc + r_fc
+            if prep:
+                self._append_frame_infos_to_ui(
+                    ui_updates,
+                    p_frames,
+                    None,
+                    "=== 已发送指令 ===\n",
+                    omit_payload_inline=omit_inline,
+                )
+
+            if between_prepend_and_response:
+                ui_updates.append(between_prepend_and_response)
+
+            if fd:
+                self._append_frame_infos_to_ui(
+                    ui_updates,
+                    r_frames,
+                    r_seq,
+                    "=== 所有帧 ===\n",
+                    omit_payload_inline=omit_inline,
+                )
+
+            if tail_after_response:
+                ui_updates.append(tail_after_response)
+
+            if ui_updates:
+                def update_ui():
+                    try:
+                        if not out or not _widget_alive(out):
+                            return
+                        self.insert_test_result_block(out, "".join(ui_updates))
+                        self._trim_result_text_widget(out, 1000)
+                        # 长响应（如 $$ 多帧）勿滚到底部，便于从块首阅读
+                        pass  # scroll top
+                    except RuntimeError:
+                        pass
+
+                self.run_on_ui(update_ui)
+
+            if total_fc == 0:
+                self.log("协议解析: 未找到FE FE开头的指令")
+            else:
+                self.log(f"协议解析: 完成解析，共找到{total_fc}个帧")
+
+        import threading
+
+        parse_thread = threading.Thread(target=parse_task)
+        parse_thread.daemon = True
+        parse_thread.start()
+
+    def on_window_resize(self, event):
+        """窗口大小变化事件处理"""
+        # 获取新的窗口尺寸
+        width = event.width
+        height = event.height
+        
+        # 保存窗口尺寸到配置
+        self.config_manager.set("ui.window_geometry", f"{width}x{height}")
+        
+        # 可以在这里添加其他响应式布局调整逻辑
+        # 例如根据窗口尺寸调整控件大小、位置等
+    
+
+
+    def create_tool_tab(self):
+        """创建效率标签页"""
+        from ui.qt_style import make_scroll_page
+
+        tool_tab = QWidget(self.notebook)
+        self.notebook.add(tool_tab, text="效率")
+        tab_layout = QVBoxLayout(tool_tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        scroll, scrollable_frame, _scroll_inner_layout = make_scroll_page(tool_tab)
+        tab_layout.addWidget(scroll)
+
+        hex_ascii_frame = QGroupBox(scrollable_frame, text="16进制、10进制与ASCII码转换")
+        hex_ascii_frame.pack(padx=2, pady=2, fill='x')
+        hg = compact_group_grid(QGridLayout(hex_ascii_frame))
+        hex_ascii_frame._qt_grid = hg
+
+        QLabel(hex_ascii_frame, text="16进制转ASCII:").grid(row=0, column=0, padx=2, pady=2, sticky='w')
+        self.hex_to_ascii_var = QtStringVar()
+        hex_to_ascii_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_ascii_var)
+        hex_to_ascii_entry.grid(row=0, column=1, padx=4, pady=3, sticky='w')
+        
+        QPushButton(hex_ascii_frame, text="转换", command=self.hex_to_ascii).grid(row=0, column=2, padx=3, pady=2, sticky='w')
+        
+        QLabel(hex_ascii_frame, text="结果:").grid(row=1, column=0, padx=4, pady=3, sticky='w')
+        self.hex_to_ascii_result_var = QtStringVar()
+        hex_to_ascii_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_ascii_result_var, state='readonly')
+        hex_to_ascii_result_entry.grid(row=1, column=1, padx=4, pady=3, sticky='w')
+        
+        # ASCII转16进制
+        QLabel(hex_ascii_frame, text="ASCII转16进制:").grid(row=2, column=0, padx=4, pady=3, sticky='w')
+        self.ascii_to_hex_var = QtStringVar()
+        ascii_to_hex_entry = QLineEdit(hex_ascii_frame, textvariable=self.ascii_to_hex_var)
+        ascii_to_hex_entry.grid(row=2, column=1, padx=4, pady=3, sticky='w')
+        
+        QPushButton(hex_ascii_frame, text="转换", command=self.ascii_to_hex).grid(row=2, column=2, padx=3, pady=2, sticky='w')
+        
+        QLabel(hex_ascii_frame, text="结果:").grid(row=3, column=0, padx=4, pady=3, sticky='w')
+        self.ascii_to_hex_result_var = QtStringVar()
+        ascii_to_hex_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.ascii_to_hex_result_var, state='readonly')
+        ascii_to_hex_result_entry.grid(row=3, column=1, padx=4, pady=3, sticky='w')
+
+        # 16进制转10进制（支持空格/逗号分隔多段，或 0x 前缀）
+        QLabel(hex_ascii_frame, text="16进制转10进制:").grid(row=4, column=0, padx=4, pady=3, sticky='w')
+        self.hex_to_dec_var = QtStringVar()
+        hex_to_dec_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_dec_var)
+        hex_to_dec_entry.grid(row=4, column=1, padx=4, pady=3, sticky='w')
+        QPushButton(hex_ascii_frame, text="转换", command=self.hex_to_decimal).grid(row=4, column=2, padx=3, pady=2, sticky='w')
+        QLabel(hex_ascii_frame, text="结果:").grid(row=5, column=0, padx=4, pady=3, sticky='w')
+        self.hex_to_dec_result_var = QtStringVar()
+        hex_to_dec_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_dec_result_var, state="readonly")
+        hex_to_dec_result_entry.grid(row=5, column=1, padx=4, pady=3, sticky='w')
+        
+        # 10进制转16进制（支持空格/逗号分隔多段）
+        QLabel(hex_ascii_frame, text="10进制转16进制:").grid(row=6, column=0, padx=4, pady=3, sticky='w')
+        self.dec_to_hex_var = QtStringVar()
+        dec_to_hex_entry = QLineEdit(hex_ascii_frame, textvariable=self.dec_to_hex_var)
+        dec_to_hex_entry.grid(row=6, column=1, padx=4, pady=3, sticky='w')
+        QPushButton(hex_ascii_frame, text="转换", command=self.decimal_to_hex).grid(row=6, column=2, padx=3, pady=2, sticky='w')
+        QLabel(hex_ascii_frame, text="结果:").grid(row=7, column=0, padx=4, pady=3, sticky='w')
+        self.dec_to_hex_result_var = QtStringVar()
+        dec_to_hex_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.dec_to_hex_result_var, state="readonly")
+        dec_to_hex_result_entry.grid(row=7, column=1, padx=4, pady=3, sticky='w')
+
+    
+    def hex_to_ascii(self):
+        """16进制转ASCII"""
+        try:
+            # 获取输入的16进制数据
+            input_data = self.hex_to_ascii_var.get().strip()
+            if not input_data:
+                self.hex_to_ascii_result_var.set("请输入16进制数据")
+                return
+            
+            # 解析16进制数据
+            data = bytearray()
+            if ' ' in input_data:
+                # 有空格分隔的情况
+                hex_bytes = input_data.split()
+                for hex_byte in hex_bytes:
+                    data.append(int(hex_byte, 16))
+            else:
+                # 没有空格分隔的情况，每两个字符分割
+                if len(input_data) % 2 != 0:
+                    self.hex_to_ascii_result_var.set("16进制数据长度必须为偶数")
+                    return
+                for i in range(0, len(input_data), 2):
+                    hex_byte = input_data[i:i+2]
+                    data.append(int(hex_byte, 16))
+            
+            # 尝试识别和去除帧头、帧尾、CRC等信息
+            processed_data = bytearray()
+            index = 0
+            while index < len(data):
+                # 寻找FE FE帧头
+                if index + 1 < len(data) and data[index] == 0xFE and data[index + 1] == 0xFE:
+                    # 检查最小帧长度
+                    if index + 8 >= len(data):
+                        index += 2  # 跳过当前FE FE
+                        continue
+                    
+                    # 提取各个字段
+                    message_id = data[index + 2]
+                    sequence = data[index + 3]
+                    payload_length = data[index + 4]
+                    
+                    # 计算期望的帧长度
+                    expected_length = 8 + payload_length
+                    
+                    # 检查帧长度
+                    if index + expected_length > len(data):
+                        index += 2  # 跳过当前FE FE
+                        continue
+                    
+                    # 提取载荷
+                    payload = data[index + 5:index + 5 + payload_length]
+                    frame_tail = data[index + 5 + payload_length + 2]
+                    
+                    # 验证帧尾
+                    if frame_tail == 0xFA:
+                        # 添加载荷到处理后的数据
+                        processed_data.extend(payload)
+                        # 移动到下一个帧
+                        index += expected_length
+                    else:
+                        index += 2  # 跳过当前FE FE
+                else:
+                    # 不是帧头，直接添加到处理后的数据
+                    processed_data.append(data[index])
+                    index += 1
+            
+            # 如果没有找到帧结构，使用原始数据
+            if not processed_data:
+                processed_data = data
+            
+            # 转换为ASCII
+            ascii_str = processed_data.decode('utf-8', errors='replace')
+            
+            # 显示结果
+            self.hex_to_ascii_result_var.set(ascii_str)
+            self.log(f"16进制转ASCII成功: 输入={input_data}, 结果={ascii_str}")
+        except Exception as e:
+            self.hex_to_ascii_result_var.set(f"转换失败: {str(e)}")
+            self.log(f"16进制转ASCII失败: {str(e)}")
+    
+    def ascii_to_hex(self):
+        """ASCII转16进制"""
+        try:
+            # 获取输入的ASCII数据
+            input_data = self.ascii_to_hex_var.get().strip()
+            if not input_data:
+                self.ascii_to_hex_result_var.set("请输入ASCII数据")
+                return
+            
+            # 转换为16进制
+            hex_str = ' '.join(f'{ord(c):02X}' for c in input_data)
+            
+            # 显示结果
+            self.ascii_to_hex_result_var.set(hex_str)
+            self.log(f"ASCII转16进制成功: 输入={input_data}, 结果={hex_str}")
+        except Exception as e:
+            self.ascii_to_hex_result_var.set(f"转换失败: {str(e)}")
+            self.log(f"ASCII转16进制失败: {str(e)}")
+
+    def hex_to_decimal(self):
+        """16进制转10进制：空格或逗号分隔多段；单段可为连续十六进制（含 0x 前缀）。"""
+        try:
+            raw = self.hex_to_dec_var.get().strip()
+            if not raw:
+                self.hex_to_dec_result_var.set("请输入16进制")
+                return
+            parts = [p for p in re.split(r"[\s,]+", raw.replace("，", ",")) if p.strip()]
+            if not parts:
+                self.hex_to_dec_result_var.set("请输入16进制")
+                return
+            decimals = []
+            for p in parts:
+                token = p.strip()
+                if token.lower().startswith("0x"):
+                    token = token[2:]
+                if not re.fullmatch(r"[0-9A-Fa-f]+", token):
+                    self.hex_to_dec_result_var.set(f"非法十六进制: {p!r}")
+                    return
+                decimals.append(str(int(token, 16)))
+            out = " ".join(decimals)
+            self.hex_to_dec_result_var.set(out)
+            self.log(f"16进制转10进制: 输入={raw}, 结果={out}")
+        except Exception as e:
+            self.hex_to_dec_result_var.set(f"转换失败: {str(e)}")
+            self.log(f"16进制转10进制失败: {str(e)}")
+    
+    def decimal_to_hex(self):
+        """10进制转16进制：空格或逗号分隔多段。"""
+        try:
+            raw = self.dec_to_hex_var.get().strip()
+            if not raw:
+                self.dec_to_hex_result_var.set("请输入10进制")
+                return
+            parts = [p for p in re.split(r"[\s,]+", raw.replace("，", ",")) if p.strip()]
+            if not parts:
+                self.dec_to_hex_result_var.set("请输入10进制")
+                return
+            hex_values = []
+            for p in parts:
+                token = p.strip()
+                if not re.fullmatch(r"[0-9]+", token):
+                    self.dec_to_hex_result_var.set(f"非法十进制: {p!r}")
+                    return
+                hex_values.append(f"{int(token):02X}")
+            out = " ".join(hex_values)
+            self.dec_to_hex_result_var.set(out)
+            self.log(f"10进制转16进制: 输入={raw}, 结果={out}")
+        except Exception as e:
+            self.dec_to_hex_result_var.set(f"转换失败: {str(e)}")
+            self.log(f"10进制转16进制失败: {str(e)}")
+
+    def init_test_modules(self):
+        """初始化测试模块"""
+        # 外设/单板按钮类发送走串口工作队列，避免 UI 主线程等待串口响应
+        self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self._send_command_async, self.log)
+        self.peripheral_test_module.create_peripheral_tab()
+
+        self.realtime_cmd_test_module = RealtimeCmdTestModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
+        self.realtime_cmd_test_module.create_tab()
+
+        self.machine_info_module = MachineInfoModule(self, self.notebook, self._send_command_async, self.log)
+        self.machine_info_module.create_tab()
+
+        self.machine_params_module = MachineParamsModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
+        self.machine_params_module.create_tab()
+        
+        # 单板直连外设固件测试（协议字段顺序与主控不同，见 core/single_board_protocol）
+        from ui.modules.single_board_test import SingleBoardTestModule
+        self.single_board_module = SingleBoardTestModule(self, self.notebook, self._send_command_async, self.log)
+        self.single_board_module.create_tab()
+        
+        # 创建OTA升级标签页
+        from ui.modules.ota_upgrade import OTAUpgradeModule
+        self.ota_upgrade_module = OTAUpgradeModule(self, self.notebook, self.serial_comm, self.log)
+        
+        # 创建控制台标签页
+        self.create_console_tab()
+        
+        # 创建快速调试标签页
+        self.create_quick_debug_tab()
+        
+        # 创建效率标签页（放在外设测试后面）
+        self.create_tool_tab()
+        
+        # 创建稳定性测试标签页
+        self.create_stability_test_tab()
+
+
+    
+    def create_console_tab(self):
+        """创建控制台标签页"""
+        from PySide6.QtWidgets import QSizePolicy
+
+        from utils.sample_gcode import sample_display_names
+
+        console_tab = QWidget()
+        self.notebook.addTab(console_tab, "控制台")
+        root = QVBoxLayout(console_tab)
+        apply_compact_layout(root)
+
+        main_row = QHBoxLayout()
+        root.addLayout(main_row, stretch=1)
+
+        # 左侧：控制台 / Gcode 子页
+        left = QWidget()
+        left_l = QVBoxLayout(left)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        sub_notebook = QTabWidget()
+        left_l.addWidget(sub_notebook)
+        main_row.addWidget(left, stretch=3)
+
+        # —— 控制台子页：点动与主轴 ——
+        control_tab = QWidget()
+        sub_notebook.addTab(control_tab, "控制台")
+        control_l = QVBoxLayout(control_tab)
+        apply_compact_layout(control_l)
+
+        zero_row = QHBoxLayout()
+        zero_row.addWidget(
+            QPushButton(
+                control_tab,
+                text="检查工件零位",
+                command=lambda: self._send_command_async("G54 G90 G0 X0 Y0 Z10"),
+            )
+        )
+        zero_row.addWidget(
+            QPushButton(
+                control_tab,
+                text="分中指令",
+                command=lambda: self._send_command_async("G53 G90 G0 X-115 Y-70"),
+            )
+        )
+        zero_row.addStretch(1)
+        control_l.addLayout(zero_row)
+
+        spindle_row = QHBoxLayout()
+        spindle_row.addWidget(QLabel(control_tab, text="主轴转速:"))
+        self.spindle_speed_var = QtStringVar(value="2000")
+        spindle_row.addWidget(QLineEdit(control_tab, textvariable=self.spindle_speed_var, width=10))
+        spindle_row.addWidget(
+            QPushButton(
+                control_tab,
+                text="启动主轴",
+                command=lambda: self._send_command_async(f"M03 S{self.spindle_speed_var.get()}"),
+            )
+        )
+        spindle_row.addWidget(
+            QPushButton(control_tab, text="停止主轴", command=lambda: self._send_command_async("M05"))
+        )
+        spindle_row.addStretch(1)
+        control_l.addLayout(spindle_row)
+
+        speed_row = QHBoxLayout()
+        speed_row.addWidget(QLabel(control_tab, text="步距(mm):"))
+        self.feed_rate_var = QtStringVar(value="5")
+        speed_row.addWidget(
+            QComboBox(
+                control_tab,
+                textvariable=self.feed_rate_var,
+                values=["1", "5", "10", "20", "50"],
+                width=5,
+            )
+        )
+        speed_row.addSpacing(12)
+        speed_row.addWidget(QLabel(control_tab, text="F(mm/min):"))
+        self.speed_var = QtStringVar(value="2000")
+        speed_row.addWidget(QLineEdit(control_tab, textvariable=self.speed_var, width=10))
+        speed_row.addStretch(1)
+        control_l.addLayout(speed_row)
+
+        _step = lambda: self.feed_rate_var.get()
+        _f = lambda: self.speed_var.get()
+        jog_host = QWidget(control_tab)
+        jog_grid = QGridLayout(jog_host)
+        jog_grid.setHorizontalSpacing(6)
+        jog_grid.setVerticalSpacing(6)
+        jog_btns = [
+            ("Y+", 0, 1, lambda: self._send_command_async(f"G21 G91 G1 Y{_step()} F{_f()}")),
+            ("Z+", 0, 2, lambda: self._send_command_async(f"G21 G91 G1 Z{_step()} F{_f()}")),
+            ("A+", 0, 3, lambda: self._send_command_async(f"G21 G91 G1 A{_step()} F{_f()}")),
+            ("X-", 1, 0, lambda: self._send_command_async(f"G21 G91 G1 X-{_step()} F{_f()}")),
+            ("||", 1, 1, self.on_gcode_pause_during_machining),
+            ("X+", 1, 2, lambda: self._send_command_async(f"G21 G91 G1 X{_step()} F{_f()}")),
+            ("Y-", 2, 1, lambda: self._send_command_async(f"G21 G91 G1 Y-{_step()} F{_f()}")),
+            ("Z-", 2, 2, lambda: self._send_command_async(f"G21 G91 G1 Z-{_step()} F{_f()}")),
+            ("A-", 2, 3, lambda: self._send_command_async(f"G21 G91 G1 A-{_step()} F{_f()}")),
+        ]
+        for text, row, col, cmd in jog_btns:
+            accent = text == "||"
+            btn = QPushButton(
+                jog_host,
+                text=text,
+                command=cmd,
+                style="Accent.TButton" if accent else "",
+            )
+            btn.setMinimumSize(52, 30)
+            jog_grid.addWidget(btn, row, col)
+        jog_grid.setColumnStretch(0, 1)
+        jog_grid.setColumnStretch(1, 1)
+        jog_grid.setColumnStretch(2, 1)
+        jog_grid.setColumnStretch(3, 1)
+        control_l.addWidget(jog_host, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close_row.addWidget(
+            QPushButton(control_tab, text="关闭", command=lambda: self._send_command_async("M05"))
+        )
+        close_row.addStretch(1)
+        control_l.addLayout(close_row)
+        control_l.addStretch(1)
+
+        # —— Gcode 子页 ——
+        gcode_tab = QWidget()
+        sub_notebook.addTab(gcode_tab, "Gcode")
+        gcode_l = QVBoxLayout(gcode_tab)
+        apply_compact_layout(gcode_l)
+
+        file_row = QHBoxLayout()
+        file_row.addWidget(QPushButton(gcode_tab, text="导入GCODE文件", command=self.import_gcode_file))
+        self.sample_gcode_combo = QComboBox(
+            gcode_tab,
+            values=sample_display_names(),
+            width=36,
+            state="readonly",
+        )
+        if self.sample_gcode_combo["values"]:
+            self.sample_gcode_combo.current(0)
+        file_row.addWidget(self.sample_gcode_combo)
+        file_row.addWidget(QPushButton(gcode_tab, text="加载样例", command=self.load_sample_gcode))
+        file_row.addWidget(QLabel(gcode_tab, text="行数"))
+        self.simple_gcode_lines_var = QtStringVar(value="200")
+        file_row.addWidget(QLineEdit(gcode_tab, textvariable=self.simple_gcode_lines_var, width=7))
+        self.generate_simple_gcode_btn = QPushButton(
+            gcode_tab, text="生成简单GCODE", command=self.generate_simple_gcode
+        )
+        file_row.addWidget(self.generate_simple_gcode_btn)
+        file_row.addWidget(QPushButton(gcode_tab, text="校验GCODE", command=self.validate_gcode_in_editor))
+        file_row.addWidget(QPushButton(gcode_tab, text="检测分析", command=self.analyze_gcode_in_editor))
+        file_row.addStretch(1)
+        gcode_l.addLayout(file_row)
+
+        option_row = QHBoxLayout()
+        option_row.addWidget(QCheckBox(gcode_tab, text="圆弧拟合"))
+        option_row.addWidget(QCheckBox(gcode_tab, text="曲面拟合"))
+        option_row.addWidget(QCheckBox(gcode_tab, text="角度补偿"))
+        option_row.addStretch(1)
+        gcode_l.addLayout(option_row)
+
+        strip_row = QHBoxLayout()
+        self.gcode_strip_m6_var = QtBooleanVar(value=True)
+        strip_row.addWidget(
+            QCheckBox(
+                gcode_tab,
+                text="清理：删除 M6/M06 换刀",
+                variable=self.gcode_strip_m6_var,
+            )
+        )
+        self.gcode_strip_tonly_var = QtBooleanVar(value=True)
+        strip_row.addWidget(
+            QCheckBox(
+                gcode_tab,
+                text="清理：删除仅含 T 刀号的行",
+                variable=self.gcode_strip_tonly_var,
+            )
+        )
+        self.gcode_strip_after_import_var = QtBooleanVar(value=False)
+        strip_row.addWidget(
+            QCheckBox(
+                gcode_tab,
+                text="导入后自动清理",
+                variable=self.gcode_strip_after_import_var,
+            )
+        )
+        strip_row.addWidget(
+            QPushButton(gcode_tab, text="立即清理换刀相关", command=self.strip_tool_change_in_editor)
+        )
+        strip_row.addStretch(1)
+        gcode_l.addLayout(strip_row)
+
+        gcode_content = QGroupBox(gcode_tab, text="GCODE内容")
+        gcode_content_l = QVBoxLayout(gcode_content)
+        gcode_split = QSplitter(Qt.Orientation.Horizontal)
+        gcode_left = QWidget()
+        gcode_left_l = QVBoxLayout(gcode_left)
+        gcode_left_l.setContentsMargins(0, 0, 0, 0)
+        gt_wrap, self.gcode_text = make_scroll_text(gcode_left, height_lines=20, mono_size=10)
+        gcode_left_l.addWidget(gt_wrap)
+        gcode_right = QWidget()
+        gcode_right_l = QVBoxLayout(gcode_right)
+        gcode_right_l.setContentsMargins(0, 0, 0, 0)
+        gcode_right_l.addWidget(QLabel(gcode_right, text="GCODE解释", font=ui_font(10, bold=True)))
+        ge_wrap, self.gcode_explanation_text = make_scroll_text(gcode_right, height_lines=18, mono_size=10)
+        gcode_right_l.addWidget(ge_wrap)
+        gcode_split.addWidget(gcode_left)
+        gcode_split.addWidget(gcode_right)
+        gcode_split.setStretchFactor(0, 1)
+        gcode_split.setStretchFactor(1, 1)
+        gcode_content_l.addWidget(gcode_split)
+        gcode_l.addWidget(gcode_content, stretch=1)
+
+        self.gcode_text.textChanged.connect(self.update_gcode_explanation)
+
+        debug_row = QHBoxLayout()
+        self.debug_input_var = QtStringVar()
+        debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var, width=50)
+        debug_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        debug_row.addWidget(debug_edit, stretch=1)
+        debug_row.addWidget(
+            QPushButton(
+                gcode_tab,
+                text="发送",
+                command=lambda: self._send_command_async(self.debug_input_var.get()),
+            )
+        )
+        debug_row.addWidget(
+            QPushButton(gcode_tab, text="清除", command=lambda: self.debug_input_var.set(""))
+        )
+        gcode_l.addLayout(debug_row)
+
+        # 右侧：加工进度与控制
+        right = QWidget()
+        right_l = QVBoxLayout(right)
+        right_l.setContentsMargins(0, 0, 0, 0)
+        main_row.addWidget(right, stretch=2)
+
+        progress_group = QGroupBox(right, text="加工进度")
+        progress_l = QVBoxLayout(progress_group)
+        self.progress_var = QtDoubleVar(value=0)
+        progress_bar = QProgressBar(progress_group, variable=self.progress_var, maximum=100)
+        progress_l.addWidget(progress_bar)
+
+        progress_info = QHBoxLayout()
+        self.progress_percent_var = QtStringVar(value="0%")
+        progress_info.addWidget(QLabel(progress_group, textvariable=self.progress_percent_var))
+        progress_info.addStretch(1)
+        self.gcode_estimated_time_var = QtStringVar(value="预计时间: 00:00:00")
+        self.gcode_remaining_time_var = QtStringVar(value="剩余: 00:00:00")
+        progress_info.addWidget(QLabel(progress_group, textvariable=self.gcode_remaining_time_var))
+        progress_info.addWidget(QLabel(progress_group, textvariable=self.gcode_estimated_time_var))
+        progress_l.addLayout(progress_info)
+
+        self.gcode_stop_reason_var = QtStringVar(value="停止原因: —")
+        progress_l.addWidget(
+            QLabel(
+                progress_group,
+                textvariable=self.gcode_stop_reason_var,
+                foreground="#555555",
+            )
+        )
+
+        gx_wrap, self.gcode_execution_text = make_scroll_text(
+            progress_group, height_lines=10, mono_size=10
+        )
+        progress_l.addWidget(gx_wrap, stretch=1)
+        right_l.addWidget(progress_group, stretch=1)
+
+        run_row1 = QHBoxLayout()
+        run_row1.addWidget(
+            QPushButton(
+                right,
+                text="运行程序",
+                command=lambda: self._send_command_async("$BS"),
+                style="Accent.TButton",
+            )
+        )
+        run_row1.addWidget(
+            QPushButton(right, text="执行GCODE", command=self.execute_gcode, style="Accent.TButton")
+        )
+        run_row1.addWidget(
+            QPushButton(right, text="停止GCODE", command=self.stop_gcode_execution, width=14)
+        )
+        run_row1.addStretch(1)
+        right_l.addLayout(run_row1)
+
+        run_row2 = QHBoxLayout()
+        run_row2.addWidget(
+            QPushButton(
+                right,
+                text="加工中暂停",
+                command=self.on_gcode_pause_during_machining,
+                width=14,
+            )
+        )
+        run_row2.addWidget(
+            QPushButton(
+                right,
+                text="加工暂停后开始",
+                command=lambda: self._send_command_async("FE FE 04 00 01 7E 89 68 FA"),
+                width=14,
+            )
+        )
+        run_row2.addWidget(QPushButton(right, text="gcode结束", command=self.on_gcode_end_button))
+        run_row2.addStretch(1)
+        right_l.addLayout(run_row2)
+
+    def create_quick_debug_tab(self):
+        """创建快速调试标签页"""
+        quick_debug_tab = QWidget()
+        self.notebook.addTab(quick_debug_tab, "快速调试")
+        root = QHBoxLayout(quick_debug_tab)
+        apply_compact_layout(root)
+
+        left = QWidget()
+        left_l = QVBoxLayout(left)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        left_l.setSpacing(6)
+        root.addWidget(left, stretch=2)
+
+        self._quick_debug_light_by_key = {}
+
+        core_group = QGroupBox(left, text="核心主控")
+        core_group_l = QVBoxLayout(core_group)
+        core_grid_host = QWidget()
+        core_grid = QGridLayout(core_grid_host)
+        compact_group_grid(core_grid)
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL1):
+            self._quick_debug_place_control_buttons(core_grid, i, 0, label, buttons)
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL2):
+            self._quick_debug_place_control_buttons(core_grid, i, 3, label, buttons)
+        core_group_l.addWidget(core_grid_host)
+        left_l.addWidget(core_group)
+
+        aux_group = QGroupBox(left, text="外设辅助")
+        aux_group_l = QVBoxLayout(aux_group)
+        control_grid_host = QWidget()
+        control_grid = QGridLayout(control_grid_host)
+        compact_group_grid(control_grid)
+
+        self._quick_debug_selftest_busy = False
+        selftest_row = QWidget()
+        selftest_h = QHBoxLayout(selftest_row)
+        selftest_h.setContentsMargins(0, 0, 0, 0)
+        selftest_h.addWidget(QLabel(selftest_row, text="一键自检:"))
+        selftest_h.addWidget(
+            QPushButton(selftest_row, text="开始自检", command=self.start_quick_debug_selftest)
+        )
+        self.quick_debug_selftest_indicator = QLabel(selftest_row)
+        self.quick_debug_selftest_indicator.setFixedSize(22, 22)
+        self.quick_debug_selftest_indicator.setStyleSheet(
+            "background-color: #888888; border-radius: 11px;"
+        )
+        selftest_h.addWidget(self.quick_debug_selftest_indicator)
+        selftest_h.addStretch(1)
+        control_grid.addWidget(selftest_row, 0, 0, 1, 8)
+
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL1):
+            self._quick_debug_place_control_buttons(control_grid, i + 1, 0, label, buttons)
+        for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL2):
+            self._quick_debug_place_control_buttons(control_grid, i + 1, 3, label, buttons)
+        aux_group_l.addWidget(control_grid_host)
+        left_l.addWidget(aux_group, stretch=1)
+
+        right_group = QGroupBox(quick_debug_tab, text="日志结果")
+        right_l = QVBoxLayout(right_group)
+        qd_wrap, self.quick_debug_result_text = make_scroll_text(
+            right_group, height_lines=20, mono_size=10
+        )
+        right_l.addWidget(qd_wrap)
+        root.addWidget(right_group, stretch=1)
+
+    def _quick_debug_dispatch(self, cmd):
+        """快速调试按钮：@ 前缀走专用动作，否则走串口发送。"""
+        actions = {
+            "@unlock": self.unlock_machine,
+            "@estop": self.send_main_control_emergency_stop,
+            "@vise_open": lambda: self._send_command_async(bytes([0xE4])),
+            "@vise_close": lambda: self._send_command_async(bytes([0xE5])),
+            "@vise_stop": lambda: self._send_command_async(bytes([0xE6])),
+            "@feed100": lambda: self._send_command_async(bytes([0xCA])),
+            "@spindle100": lambda: self._send_command_async(bytes([0xD7])),
+        }
+        if isinstance(cmd, str) and cmd.startswith("@"):
+            fn = actions.get(cmd)
+            if fn:
+                fn()
+                return
+        self._send_command_async(cmd)
+
+    def _quick_debug_place_control_buttons(
+        self, grid: QGridLayout, row_idx: int, col_label: int, label: str, buttons
+    ):
+        """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
+        lbl = QLabel(label)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        grid.addWidget(lbl, row_idx, col_label)
+        for j, (btn_text, cmd) in enumerate(buttons):
+            key = f"{label}|{btn_text}"
+            cell = QWidget()
+            cell_h = QHBoxLayout(cell)
+            cell_h.setContentsMargins(0, 0, 0, 0)
+            cell_h.setSpacing(4)
+            cell_h.addWidget(
+                QPushButton(
+                    cell,
+                    text=btn_text,
+                    command=lambda c=cmd: self._quick_debug_dispatch(c),
+                )
+            )
+            ind = QLabel(cell)
+            ind.setFixedSize(18, 18)
+            ind.setStyleSheet("background-color: #888888; border-radius: 9px;")
+            cell_h.addWidget(ind)
+            self._quick_debug_light_by_key[key] = ind
+            grid.addWidget(cell, row_idx, col_label + 1 + j)
+
+    def _set_quick_debug_button_light(self, key: str, state: str):
+        """单个控制按钮旁指示灯：idle 灰 / ok 绿 / fail 红。"""
+        colors = {"idle": "#888888", "ok": "#22c55e", "fail": "#ef4444"}
+        c = colors.get(state, colors["idle"])
+        ind = self._quick_debug_light_by_key.get(key)
+        if ind is None:
+            return
+        try:
+            ind.setStyleSheet(f"background-color: {c}; border-radius: 9px;")
+        except RuntimeError:
+            pass
+
+    def _reset_all_quick_debug_button_lights(self):
+        for key in self._quick_debug_light_by_key:
+            self._set_quick_debug_button_light(key, "idle")
+
+    def _set_quick_debug_selftest_light(self, state: str):
+        """state: 'idle' | 'ok' | 'fail'"""
+        colors = {"idle": "#888888", "ok": "#22c55e", "fail": "#ef4444"}
+        c = colors.get(state, colors["idle"])
+        try:
+            self.quick_debug_selftest_indicator.setStyleSheet(
+                f"background-color: {c}; border-radius: 11px;"
+            )
+        except RuntimeError:
+            pass
+
+    def start_quick_debug_selftest(self):
+        """快速调试：顺序发送核心指令并校验响应，全部通过亮绿灯，否则红灯。"""
+        if getattr(self, "_quick_debug_selftest_busy", False):
+            return
+        self._quick_debug_selftest_busy = True
+        self._set_quick_debug_selftest_light("idle")
+        if getattr(self, "_quick_debug_light_by_key", None):
+            self._reset_all_quick_debug_button_lights()
+        self._quick_debug_selftest_idx = 0
+        self._quick_debug_selftest_results = []
+        rt = self.quick_debug_result_text
+        rt.clear()
+        gap_s = QUICK_DEBUG_SELFTEST_PHASE_GAP_MS / 1000.0
+        self.insert_test_result_block(
+            rt,
+            "=== 一键自检开始 ===\n"
+            f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，间隔约 {gap_s:g} 秒后再全部「关」类；探针为先下移后上移）\n\n",
+        )
+        self._quick_debug_selftest_run_next()
+
+    def _quick_debug_selftest_run_next(self):
+        if not getattr(self, "_quick_debug_selftest_busy", False):
+            return
+        steps = QUICK_DEBUG_SELFTEST_STEPS
+        idx = self._quick_debug_selftest_idx
+        if idx >= len(steps):
+            self._quick_debug_selftest_finish()
+            return
+        key, name, cmd = steps[idx]
+
+        def worker():
+            ret = self.send_command(cmd, quick_debug_ui=False)
+            ok = False
+            reason = ""
+            if ret is None:
+                reason = "未收到响应或发送失败"
+            else:
+                try:
+                    resp = bytes.fromhex(ret)
+                except ValueError:
+                    reason = "响应格式异常"
+                else:
+                    ok, reason = validate_quick_debug_response(resp)
+
+            def apply_result():
+                if not getattr(self, "_quick_debug_selftest_busy", False):
+                    return
+                rt = self.quick_debug_result_text
+                line_tail = "通过\n" if ok else f"失败 — {reason}\n"
+                self.insert_test_result_block(
+                    rt,
+                    f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... " + line_tail,
+                )
+                scroll_text_to_end(rt) 
+                self._quick_debug_selftest_results.append((name, cmd, ok, reason))
+                if getattr(self, "_quick_debug_light_by_key", None):
+                    self._set_quick_debug_button_light(key, "ok" if ok else "fail")
+                next_idx = idx + 1
+                self._quick_debug_selftest_idx = next_idx
+                gap_after_open = (
+                    next_idx == QUICK_DEBUG_SELFTEST_OPEN_COUNT
+                    and next_idx < len(steps)
+                )
+                if gap_after_open:
+                    self.insert_test_result_block(
+                        rt,
+                        f"「开」阶段已完成，等待 {QUICK_DEBUG_SELFTEST_PHASE_GAP_MS // 1000} 秒后执行「关」阶段...\n",
+                    )
+                    scroll_text_to_end(rt) 
+                delay_ms = (
+                    QUICK_DEBUG_SELFTEST_PHASE_GAP_MS if gap_after_open else 30
+                )
+                self.after(delay_ms, self._quick_debug_selftest_run_next)
+
+            self.run_on_ui(apply_result)
+
+        threading.Thread(target=worker, daemon=True, name="QuickDebugSelftestStep").start()
+
+    def _quick_debug_selftest_finish(self):
+        self._quick_debug_selftest_busy = False
+        results = getattr(self, "_quick_debug_selftest_results", [])
+        all_ok = bool(results) and all(r[2] for r in results)
+        self._set_quick_debug_selftest_light("ok" if all_ok else "fail")
+        rt = self.quick_debug_result_text
+        n_ok = sum(1 for r in results if r[2])
+        self.insert_test_result_block(
+            rt,
+            "\n=== 自检结束 ===\n"
+            + (
+                f"通过 {n_ok}/{len(results)} 项，通信校验正常。\n"
+                if all_ok
+                else f"通过 {n_ok}/{len(results)} 项，存在失败项（红灯已标于对应按钮）。\n"
+            ),
+        )
+        scroll_text_to_end(rt) 
+
+    def create_stability_test_tab(self):
+        """创建稳定性测试标签页"""
+        stability_tab = QWidget()
+        self.notebook.addTab(stability_tab, "稳定性测试")
+        root = QVBoxLayout(stability_tab)
+        apply_compact_layout(root)
+
+        paned = QSplitter(Qt.Orientation.Vertical)
+        root.addWidget(paned)
+
+        upper_pane = QWidget()
+        upper_l = QVBoxLayout(upper_pane)
+        upper_l.setContentsMargins(0, 0, 0, 0)
+        paned.addWidget(upper_pane)
+
+        config_group = QGroupBox(upper_pane, text="测试配置")
+        config_l = QVBoxLayout(config_group)
+        config_l.setSpacing(6)
+
+        time_row = QHBoxLayout()
+        time_row.addWidget(QLabel(config_group, text="测试时间:"))
+        self.stability_test_hours_var = QtStringVar(value="0")
+        time_row.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_hours_var, width=5)
+        )
+        time_row.addWidget(QLabel(config_group, text="小时"))
+        self.stability_test_minutes_var = QtStringVar(value="1")
+        time_row.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_minutes_var, width=5)
+        )
+        time_row.addWidget(QLabel(config_group, text="分钟"))
+        time_row.addStretch(1)
+        config_l.addLayout(time_row)
+
+        count_row = QHBoxLayout()
+        count_row.addWidget(QLabel(config_group, text="测试次数:"))
+        self.stability_test_max_count_var = QtStringVar(value="0")
+        count_row.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_max_count_var, width=10)
+        )
+        count_row.addWidget(QLabel(config_group, text="（0表示无限次）"))
+        count_row.addStretch(1)
+        config_l.addLayout(count_row)
+
+        fw_row = QHBoxLayout()
+        fw_row.addWidget(QLabel(config_group, text="固件场景:"))
+        self.stability_firmware_combo = QComboBox(
+            config_group,
+            values=[lbl for _, lbl in STABILITY_FIRMWARE_OPTIONS],
+            state="readonly",
+            width=42,
+        )
+        fw_row.addWidget(self.stability_firmware_combo)
+        self.stability_firmware_combo.current(0)
+        fw_row.addWidget(
+            QPushButton(
+                config_group,
+                text="追加预设",
+                command=self.apply_stability_firmware_preset,
+                style="Stability.Accent.TButton",
+            )
+        )
+        fw_row.addWidget(
+            QPushButton(
+                config_group,
+                text="覆盖预设",
+                command=lambda: self.apply_stability_firmware_preset(replace=True),
+                style="Stability.Accent.TButton",
+            )
+        )
+        fw_row.addWidget(
+            QPushButton(
+                config_group,
+                text="清空命令",
+                command=self.clear_stability_test_commands,
+                style="Stability.Accent.TButton",
+            )
+        )
+        hint = QLabel(
+            config_group,
+            text="主控用文本行；单板类用整帧 HEX（与单板测试一致）",
+            font=ui_font(9),
+        )
+        hint.setWordWrap(True)
+        fw_row.addWidget(hint, stretch=1)
+        config_l.addLayout(fw_row)
+
+        cmd_head = QHBoxLayout()
+        cmd_head.addWidget(QLabel(config_group, text="测试命令:"))
+        cmd_head.addWidget(QLabel(config_group, text="（每行一个命令）"))
+        cmd_head.addStretch(1)
+        cmd_head.addWidget(
+            QPushButton(
+                config_group,
+                text="随机打乱指令",
+                command=self.shuffle_stability_test_commands,
+                style="Stability.Accent.TButton",
+            )
+        )
+        config_l.addLayout(cmd_head)
+        stc_wrap, self.stability_test_cmd_text = make_scroll_text(
+            config_group, height_lines=6, mono_size=9
+        )
+        config_l.addWidget(stc_wrap)
+
+        interval_row = QHBoxLayout()
+        interval_row.addWidget(QLabel(config_group, text="发送间隔（秒）:"))
+        self.stability_test_interval_var = QtStringVar(value="1")
+        interval_row.addWidget(
+            QLineEdit(config_group, textvariable=self.stability_test_interval_var, width=10)
+        )
+        interval_row.addWidget(QLabel(config_group, text="秒"))
+        interval_row.addWidget(
+            QLabel(config_group, text="（填 0 表示 0.5 秒）", font=ui_font(9))
+        )
+        interval_row.addStretch(1)
+        config_l.addLayout(interval_row)
+
+        axis_group = QGroupBox(config_group, text="XYZ 轴移动")
+        axis_l = QVBoxLayout(axis_group)
+        self.stability_axis_move_var = QtBooleanVar(value=False)
+        axis_l.addWidget(
+            QCheckBox(
+                axis_group,
+                text="启用（每条测试命令后插入一步轴移动，与下方步距/F 一致）",
+                variable=self.stability_axis_move_var,
+            )
+        )
+        axis_params = QGridLayout()
+        compact_group_grid(axis_params)
+        axis_params.addWidget(QLabel(axis_group, text="X步距(mm):"), 0, 0)
+        self.stability_axis_step_x_var = QtStringVar(value="5")
+        axis_params.addWidget(
+            QLineEdit(axis_group, textvariable=self.stability_axis_step_x_var, width=8), 0, 1
+        )
+        axis_params.addWidget(QLabel(axis_group, text="Y步距(mm):"), 0, 2)
+        self.stability_axis_step_y_var = QtStringVar(value="5")
+        axis_params.addWidget(
+            QLineEdit(axis_group, textvariable=self.stability_axis_step_y_var, width=8), 0, 3
+        )
+        axis_params.addWidget(QLabel(axis_group, text="Z步距(mm):"), 0, 4)
+        self.stability_axis_step_z_var = QtStringVar(value="5")
+        axis_params.addWidget(
+            QLineEdit(axis_group, textvariable=self.stability_axis_step_z_var, width=8), 0, 5
+        )
+        axis_params.addWidget(QLabel(axis_group, text="F(mm/min):"), 0, 6)
+        self.stability_axis_feed_var = QtStringVar(value="2000")
+        axis_params.addWidget(
+            QLineEdit(axis_group, textvariable=self.stability_axis_feed_var, width=8), 0, 7
+        )
+        axis_l.addLayout(axis_params)
+        axis_btn_row = QHBoxLayout()
+        axis_btn_row.addWidget(
+            QPushButton(
+                axis_group,
+                text="追加 XYZ 往返到命令列表",
+                command=self.append_stability_axis_moves_to_cmd_list,
+                style="Stability.Accent.TButton",
+            )
+        )
+        axis_btn_row.addWidget(
+            QLabel(
+                axis_group,
+                text="G21 G91 G1 增量；步距为 0 的轴不生成；顺序 X± → Y± → Z±",
+                font=ui_font(9),
+            )
+        )
+        axis_btn_row.addStretch(1)
+        axis_l.addLayout(axis_btn_row)
+        config_l.addWidget(axis_group)
+        upper_l.addWidget(config_group)
+
+        lower_pane = QWidget()
+        lower_l = QVBoxLayout(lower_pane)
+        lower_l.setContentsMargins(0, 0, 0, 0)
+        lower_l.setSpacing(6)
+        paned.addWidget(lower_pane)
+        paned.setStretchFactor(0, 1)
+        paned.setStretchFactor(1, 2)
+
+        result_group = QGroupBox(lower_pane, text="测试结果")
+        result_l = QVBoxLayout(result_group)
+        str_wrap, self.stability_test_text = make_scroll_text(
+            result_group, height_lines=10, mono_size=9
+        )
+        result_l.addWidget(str_wrap)
+        lower_l.addWidget(result_group, stretch=2)
+
+        status_row = QHBoxLayout()
+        status_row.addWidget(QLabel(lower_pane, text="运行状态:"))
+        self.stability_run_status_var = QtStringVar(value="未运行")
+        status_label = QLabel(lower_pane, textvariable=self.stability_run_status_var)
+        status_label.setWordWrap(True)
+        status_row.addWidget(status_label, stretch=1)
+        lower_l.addLayout(status_row)
+
+        stats_group = QGroupBox(lower_pane, text="统计数据")
+        stats_grid = QGridLayout(stats_group)
+        compact_group_grid(stats_grid)
+        sp = 6
+
+        def _stat_label(text: str, row: int, col: int) -> None:
+            lbl = QLabel(stats_group, text=text)
+            stats_grid.addWidget(lbl, row, col, Qt.AlignmentFlag.AlignLeft)
+
+        def _stat_value(var: QtStringVar, row: int, col: int) -> None:
+            stats_grid.addWidget(QLabel(stats_group, textvariable=var), row, col)
+
+        _stat_label("测试次数:", 0, 0)
+        self.stability_test_count_var = QtStringVar(value="0")
+        _stat_value(self.stability_test_count_var, 0, 1)
+        _stat_label("成功次数:", 0, 2)
+        self.stability_test_success_var = QtStringVar(value="0")
+        _stat_value(self.stability_test_success_var, 0, 3)
+        _stat_label("失败次数:", 0, 4)
+        self.stability_test_fail_var = QtStringVar(value="0")
+        _stat_value(self.stability_test_fail_var, 0, 5)
+        _stat_label("成功率:", 1, 0)
+        self.stability_test_success_rate_var = QtStringVar(value="0%")
+        _stat_value(self.stability_test_success_rate_var, 1, 1)
+        _stat_label("平均响应时间:", 1, 2)
+        self.stability_test_avg_time_var = QtStringVar(value="0ms")
+        _stat_value(self.stability_test_avg_time_var, 1, 3)
+        _stat_label("响应数据正确率:", 2, 0)
+        self.stability_test_accuracy_var = QtStringVar(value="0%")
+        _stat_value(self.stability_test_accuracy_var, 2, 1)
+        _stat_label("最长响应时间指令:", 3, 0)
+        self.stability_test_max_time_cmd_var = QtStringVar(value="无")
+        _stat_value(self.stability_test_max_time_cmd_var, 3, 1)
+        _stat_label("最长响应时间:", 3, 2)
+        self.stability_test_max_time_value_var = QtStringVar(value="0ms")
+        _stat_value(self.stability_test_max_time_value_var, 3, 3)
+        stats_grid.setColumnMinimumWidth(1, sp * 8)
+        lower_l.addWidget(stats_group)
+
+        btn_row = QHBoxLayout()
+        for text, cmd in (
+            ("开始测试", self.start_stability_test),
+            ("停止测试", self.stop_stability_test),
+            ("解锁", self.stability_test_unlock),
+            ("获取机器信息", self.get_machine_info),
+            ("导出 CSV", self.export_stability_test),
+            ("导出 Word 报告", self.export_stability_test_word),
+        ):
+            btn_row.addWidget(
+                QPushButton(lower_pane, text=text, command=cmd, style="Stability.Accent.TButton")
+            )
+        btn_row.addStretch(1)
+        lower_l.addLayout(btn_row)
+
+        def _init_stability_paned_sash(_evt=None):
+            try:
+                h = max(paned.height(), 400)
+                paned.setSizes([int(h * 0.42), int(h * 0.58)])
+            except RuntimeError:
+                pass
+
+        self.schedule_ui(200, _init_stability_paned_sash)
+
+        self.stability_test_running = False
+        self.stability_test_timer = None
+        self._stability_countdown_after_id = None
+        self._stability_step_in_flight = False
+        self.stability_test_start_time = None
+        self.stability_test_results = []
+        self._stability_last_halt_reason: str | None = None
+
+        self._load_stability_ui_prefs()
+        if not self.stability_test_cmd_text.toPlainText().strip():
+            self.apply_stability_firmware_preset()
+
+    def _collect_stability_report_config(self) -> dict:
+        """收集当前稳定性测试配置，供 Word 报告使用。"""
+        from datetime import datetime
+
+        fw_idx = self.stability_firmware_combo.current()
+        fw_label = (
+            STABILITY_FIRMWARE_OPTIONS[fw_idx][1]
+            if 0 <= fw_idx < len(STABILITY_FIRMWARE_OPTIONS)
+            else ""
+        )
+        duration_text = "—"
+        if getattr(self, "stability_test_start_time", None):
+            elapsed = time.time() - self.stability_test_start_time
+            if not getattr(self, "stability_test_running", False):
+                h, rem = divmod(max(0, elapsed), 3600)
+                m, s = divmod(rem, 60)
+                duration_text = f"{int(h)} 小时 {int(m)} 分钟 {int(s)} 秒"
+        port = getattr(self, "port_var", None)
+        baud = getattr(self, "baudrate_var", None)
+        preset_catalog, all_main_m = build_stability_report_preset_catalog()
+        return {
+            "firmware_label": fw_label,
+            "test_hours": self.stability_test_hours_var.get(),
+            "test_minutes": self.stability_test_minutes_var.get(),
+            "max_count": self.stability_test_max_count_var.get(),
+            "interval_sec": self.stability_test_interval_var.get(),
+            "commands_text": self.stability_test_cmd_text.toPlainText().strip(),
+            "axis_enabled": bool(
+                getattr(self, "stability_axis_move_var", None)
+                and self.stability_axis_move_var.get()
+            ),
+            "axis_step_x": getattr(self, "stability_axis_step_x_var", QtStringVar()).get(),
+            "axis_step_y": getattr(self, "stability_axis_step_y_var", QtStringVar()).get(),
+            "axis_step_z": getattr(self, "stability_axis_step_z_var", QtStringVar()).get(),
+            "axis_feed": getattr(self, "stability_axis_feed_var", QtStringVar()).get(),
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "duration_text": getattr(self, "_stability_last_duration_text", None) or duration_text,
+            "port": port.get() if port else "",
+            "baudrate": baud.get() if baud else "",
+            "preset_catalog": preset_catalog,
+            "all_main_m_commands": all_main_m,
+        }
+
+    def _parse_stability_axis_move_params(self) -> tuple[float, float, float, float]:
+        return (
+            float(self.stability_axis_step_x_var.get()),
+            float(self.stability_axis_step_y_var.get()),
+            float(self.stability_axis_step_z_var.get()),
+            float(self.stability_axis_feed_var.get()),
+        )
+
+    def _build_stability_axis_move_commands(self) -> list[str]:
+        sx, sy, sz, feed = self._parse_stability_axis_move_params()
+        return build_stability_axis_move_commands(sx, sy, sz, feed)
+
+    def shuffle_stability_test_commands(self) -> None:
+        """将测试命令列表随机打乱（每行一条，保留非空行）。"""
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is None:
+            return
+        lines = [ln.strip() for ln in txt.toPlainText().splitlines() if ln.strip()]
+        if len(lines) < 2:
+            QMessageBox.information(self, "提示", "至少需要 2 条命令才能打乱顺序")
+            return
+        import random
+
+        random.shuffle(lines)
+        txt.clear()
+        txt.appendPlainText( "\n".join(lines))
+
+    def append_stability_axis_moves_to_cmd_list(self) -> None:
+        """将 XYZ 往返 G 代码追加到测试命令列表末尾。"""
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is None:
+            return
+        try:
+            lines = self._build_stability_axis_move_commands()
+        except ValueError:
+            QMessageBox.critical(self, "错误", "XYZ 步距或进给 F 请输入有效数字")
+            return
+        if not lines:
+            QMessageBox.information(self, "提示", "X/Y/Z 步距均为 0，未生成移动指令")
+            return
+        block = "\n".join(lines)
+        existing = txt.toPlainText().rstrip()
+        if existing:
+            txt.appendPlainText( "\n" + block)
+        else:
+            txt.appendPlainText( block)
+
+    def _expand_stability_test_cmds_with_axis(self, test_cmds: list[str]) -> list[str]:
+        """启用 XYZ 时，在每条测试命令后轮流插入一步轴移动。"""
+        axis_cmds = self._build_stability_axis_move_commands()
+        if not axis_cmds:
+            return list(test_cmds)
+        merged: list[str] = []
+        ai = 0
+        for cmd in test_cmds:
+            merged.append(cmd)
+            merged.append(axis_cmds[ai % len(axis_cmds)])
+            ai += 1
+        return merged
+
+    def _load_stability_ui_prefs(self) -> None:
+        path = _stability_ui_prefs_path()
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        for key, var_name in (
+            ("hours", "stability_test_hours_var"),
+            ("minutes", "stability_test_minutes_var"),
+            ("max_count", "stability_test_max_count_var"),
+            ("interval", "stability_test_interval_var"),
+            ("axis_step_x", "stability_axis_step_x_var"),
+            ("axis_step_y", "stability_axis_step_y_var"),
+            ("axis_step_z", "stability_axis_step_z_var"),
+            ("axis_feed", "stability_axis_feed_var"),
+        ):
+            v = getattr(self, var_name, None)
+            if v is not None and key in data:
+                v.set(str(data[key]))
+        if "axis_enabled" in data and getattr(self, "stability_axis_move_var", None):
+            self.stability_axis_move_var.set(bool(data["axis_enabled"]))
+        fw_idx = data.get("firmware_index")
+        combo = getattr(self, "stability_firmware_combo", None)
+        if combo is not None and isinstance(fw_idx, int) and 0 <= fw_idx < len(STABILITY_FIRMWARE_OPTIONS):
+            combo.current(fw_idx)
+        cmds = data.get("commands_text")
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is not None and isinstance(cmds, str) and cmds.strip():
+            txt.clear()
+            txt.appendPlainText( cmds.strip())
+
+    def _save_stability_ui_prefs(self) -> None:
+        combo = getattr(self, "stability_firmware_combo", None)
+        txt = getattr(self, "stability_test_cmd_text", None)
+        data = {
+            "hours": self.stability_test_hours_var.get(),
+            "minutes": self.stability_test_minutes_var.get(),
+            "max_count": self.stability_test_max_count_var.get(),
+            "interval": self.stability_test_interval_var.get(),
+            "firmware_index": combo.current() if combo is not None else 0,
+            "axis_enabled": bool(
+                getattr(self, "stability_axis_move_var", None)
+                and self.stability_axis_move_var.get()
+            ),
+            "axis_step_x": getattr(self, "stability_axis_step_x_var", QtStringVar()).get(),
+            "axis_step_y": getattr(self, "stability_axis_step_y_var", QtStringVar()).get(),
+            "axis_step_z": getattr(self, "stability_axis_step_z_var", QtStringVar()).get(),
+            "axis_feed": getattr(self, "stability_axis_feed_var", QtStringVar()).get(),
+            "commands_text": txt.toPlainText().strip() if txt else "",
+        }
+        path = _stability_ui_prefs_path()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+    def clear_stability_test_commands(self) -> None:
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if txt is not None:
+            txt.clear()
+
+    def apply_stability_firmware_preset(self, *, replace: bool = False):
+        """按当前「固件场景」加载预设命令（replace=True 覆盖，否则追加）。"""
+        combo = getattr(self, "stability_firmware_combo", None)
+        txt = getattr(self, "stability_test_cmd_text", None)
+        if combo is None or txt is None:
+            return
+        idx = combo.current()
+        if idx < 0 or idx >= len(STABILITY_FIRMWARE_OPTIONS):
+            idx = 0
+        key = STABILITY_FIRMWARE_OPTIONS[idx][0]
+        lines = get_stability_preset_commands(key)
+        block = "\n".join(lines)
+        if replace:
+            txt.clear()
+            txt.appendPlainText( block)
+            return
+        existing = txt.toPlainText().rstrip()
+        if existing:
+            txt.appendPlainText( "\n" + block)
+        else:
+            txt.appendPlainText( block)
+
+    def _cancel_stability_status_tick(self) -> None:
+        aid = getattr(self, "_stability_countdown_after_id", None)
+        if aid is not None:
+            try:
+                self.cancel_scheduled_ui(aid)
+            except RuntimeError:
+                pass
+            self._stability_countdown_after_id = None
+
+    def _format_stability_remaining_seconds(self, sec: float) -> str:
+        sec = max(0, int(sec))
+        h, rem = divmod(sec, 3600)
+        m, s = divmod(rem, 60)
+        if h:
+            return f"{h}小时{m}分{s}秒"
+        if m:
+            return f"{m}分{s}秒"
+        return f"{s}秒"
+
+    def _update_stability_run_status(self) -> None:
+        var = getattr(self, "stability_run_status_var", None)
+        if var is None:
+            return
+        if not getattr(self, "stability_test_running", False):
+            var.set("未运行")
+            return
+        total = len(getattr(self, "test_cmds", []) or [])
+        idx = getattr(self, "current_cmd_index", 0)
+        done = len(self.stability_test_results)
+        max_c = getattr(self, "stability_test_max_count", 0)
+        end_t = getattr(self, "stability_test_end_time", None)
+        remain = (end_t - time.time()) if end_t else 0
+        parts = [f"进行中 · 已完成 {done} 次"]
+        if max_c > 0:
+            parts.append(f"上限 {max_c}")
+        if total:
+            parts.append(f"下一条 [{idx % total + 1}/{total}]")
+        if getattr(self, "_stability_time_limit_enabled", False) and end_t:
+            parts.append(f"剩余 {self._format_stability_remaining_seconds(remain)}")
+        var.set(" · ".join(parts))
+
+    def _schedule_stability_status_tick(self) -> None:
+        self._cancel_stability_status_tick()
+        if not getattr(self, "stability_test_running", False):
+            return
+        self._update_stability_run_status()
+        self._stability_countdown_after_id = self.schedule_ui(1000, self._schedule_stability_status_tick)
+
+    def stability_test_unlock(self):
+        """在稳定性测试页面发送解锁指令"""
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接串口")
+            return
+        try:
+            frame = _unlock_frame_bytes()
+            fixed_command = " ".join(f"{b:02X}" for b in frame)
+            self.log(f"发送解锁指令: {fixed_command}")
+            self.stability_test_text.appendPlainText("正在发送解锁指令...\n")
+            from ui.qt_style import scroll_text_to_end
+
+            scroll_text_to_end(self.stability_test_text)
+            success, response_info = self.serial_comm.send_command(frame)
+            response = response_info.get("raw", b"") if success else b""
+            frames = response_info.get("frames", []) if success else []
+            if response or frames:
+                hex_response = " ".join(f"{b:02X}" for b in response)
+                self.stability_test_text.appendPlainText( f"收到响应: {hex_response}\n")
+                self.log(f"解锁指令发送成功，收到响应: {hex_response}")
+            else:
+                self.stability_test_text.appendPlainText( "未收到响应\n")
+                self.log("发送解锁指令失败，未收到响应")
+            scroll_text_to_end(self.stability_test_text)
+        except Exception as e:
+            self.log(f"发送解锁指令失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+
+    def start_stability_test(self):
+        """开始稳定性测试"""
+        if self.stability_test_running:
+            QMessageBox.information(self, "提示", "测试已经在运行中")
+            return
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接串口后再开始稳定性测试")
+            return
+
+        self._save_stability_ui_prefs()
+
+        self.stability_test_results = []
+        self.stability_test_count_var.set("0")
+        self.stability_test_success_var.set("0")
+        self.stability_test_fail_var.set("0")
+        self.stability_test_success_rate_var.set("0%")
+        self.stability_test_avg_time_var.set("0ms")
+        self.stability_test_accuracy_var.set("0%")
+        self.stability_test_max_time_cmd_var.set("无")
+        self.stability_test_max_time_value_var.set("0ms")
+        self.stability_test_text.clear()
+        self._stability_step_in_flight = False
+        
+        # 稳定性测试不再在 UI 线程预先获取机器信息，避免开始测试时等待串口超时导致界面卡顿。
+        self.stability_test_text.appendPlainText( "使用当前队列/实时序号开始测试；如需校验序号，请先在主控页手动获取机器信息。\n")
+        
+        fw_idx = self.stability_firmware_combo.current()
+        fw_label = (
+            STABILITY_FIRMWARE_OPTIONS[fw_idx][1]
+            if 0 <= fw_idx < len(STABILITY_FIRMWARE_OPTIONS)
+            else ""
+        )
+        self.stability_test_text.appendPlainText( f"固件场景: {fw_label}\n")
+
+        axis_enabled = bool(
+            getattr(self, "stability_axis_move_var", None)
+            and self.stability_axis_move_var.get()
+        )
+
+        # 获取测试配置
+        try:
+            test_hours = int(self.stability_test_hours_var.get())
+            test_minutes = int(self.stability_test_minutes_var.get())
+            test_max_count = int(self.stability_test_max_count_var.get())
+            test_cmds = self.stability_test_cmd_text.toPlainText().strip().split('\n')
+            # 过滤空命令
+            test_cmds = [cmd.strip() for cmd in test_cmds if cmd.strip()]
+            test_interval = float(self.stability_test_interval_var.get())
+            if axis_enabled:
+                if not self._build_stability_axis_move_commands():
+                    QMessageBox.critical(self, "错误", "已启用 XYZ 移动，但 X/Y/Z 步距均为 0")
+                    return
+                test_cmds = self._expand_stability_test_cmds_with_axis(test_cmds)
+        except ValueError:
+            QMessageBox.critical(self, "错误", "测试配置参数无效（时间、次数、间隔、XYZ 步距须为数字）")
+            return
+
+        if test_hours < 0 or test_minutes < 0:
+            QMessageBox.critical(self, "错误", "测试时间不能为负数")
+            return
+        if test_max_count < 0:
+            QMessageBox.critical(self, "错误", "测试次数不能为负数")
+            return
+        if test_interval < 0:
+            QMessageBox.critical(self, "错误", "发送间隔不能为负数")
+            return
+        duration_sec = test_hours * 3600 + test_minutes * 60
+        if duration_sec <= 0 and test_max_count <= 0:
+            QMessageBox.critical(self, "错误", "请设置测试时长（时/分）或测试次数上限（>0）")
+            return
+
+        if not test_cmds:
+            QMessageBox.critical(self, "错误", "请输入测试命令")
+            return
+
+        self._stability_safety_halt_armed = False
+        self.stability_test_running = True
+        self.stability_test_start_time = time.time()
+        self._stability_time_limit_enabled = duration_sec > 0
+        self.stability_test_end_time = (
+            self.stability_test_start_time + duration_sec
+            if self._stability_time_limit_enabled
+            else None
+        )
+        self.stability_test_max_count = test_max_count
+
+        if axis_enabled:
+            self.stability_test_text.appendPlainText(f"已启用 XYZ 轴移动（每条测试命令后插入一步 G91 移动，共 {len(test_cmds)} 条待发）\n",)
+        interval_desc = "0.5" if test_interval == 0 else str(test_interval)
+        if len(test_cmds) <= 15:
+            cmd_summary = ", ".join(test_cmds)
+        else:
+            cmd_summary = f"{len(test_cmds)} 条（首条: {test_cmds[0][:60]}…）"
+        self.log(
+            f"开始稳定性测试 [{fw_label}]，时长 {test_hours}h{test_minutes}m，"
+            f"间隔 {interval_desc}s，命令 {cmd_summary}"
+        )
+
+        self.current_cmd_index = 0
+        self.test_cmds = test_cmds
+        self._update_stability_run_status()
+        self._schedule_stability_status_tick()
+        self.run_stability_test(test_interval)
+
+    def _halt_stability_test_for_serial_disconnect(self) -> None:
+        """串口未连接时停止稳定性测试（用户断开、关闭窗口或发送前检测到）。"""
+        if getattr(self, "stability_test_running", False) and not self.serial_comm.is_connected():
+            self._request_stability_halt_for_safety("串口已断开")
+
+    def _request_stability_halt_for_safety(self, reason: str) -> None:
+        """日志/串口上报检测到锁定或急停时，停止稳定性测试后续发令。"""
+        if not getattr(self, "stability_test_running", False):
+            return
+        if getattr(self, "_stability_safety_halt_armed", False):
+            return
+        self._stability_safety_halt_armed = True
+        self._stability_safety_halt_reason = reason
+
+        def _do_stop() -> None:
+            if not getattr(self, "stability_test_running", False):
+                self._stability_safety_halt_armed = False
+                return
+            msg = getattr(self, "_stability_safety_halt_reason", reason)
+            self.log(f"稳定性测试: 检测到 {msg}，已停止发送指令", "WARNING")
+            self.stop_stability_test(safety_reason=msg)
+
+        if threading.current_thread() is threading.main_thread():
+            _do_stop()
+        else:
+            self.run_on_ui(_do_stop)
+    
+    def run_stability_test(self, test_interval):
+        """运行稳定性测试"""
+        if not self.stability_test_running:
+            return
+        if not self.serial_comm.is_connected():
+            self._halt_stability_test_for_serial_disconnect()
+            return
+        if getattr(self, "_stability_step_in_flight", False):
+            actual_interval = 0.5 if test_interval == 0 else test_interval
+            self.stability_test_timer = self.after(
+                200,
+                self.run_stability_test,
+                actual_interval,
+            )
+            return
+
+        if getattr(self, "_stability_time_limit_enabled", False):
+            end_t = getattr(self, "stability_test_end_time", None)
+            if end_t and time.time() > end_t:
+                self.stop_stability_test()
+                return
+
+        current_count = len(self.stability_test_results)
+        if self.stability_test_max_count > 0 and current_count >= self.stability_test_max_count:
+            self.stop_stability_test()
+            return
+
+        test_cmd = self.test_cmds[self.current_cmd_index]
+        self._stability_step_in_flight = True
+
+        def worker():
+            if not self.serial_comm.is_connected():
+                def _on_disconnect():
+                    self._stability_step_in_flight = False
+                    self._halt_stability_test_for_serial_disconnect()
+
+                self.run_on_ui(_on_disconnect)
+                return
+            start_time = time.time()
+            try:
+                ret = self.send_command(test_cmd, log_level="INFO", quick_debug_ui=False)
+                response_time = (time.time() - start_time) * 1000
+                sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
+                send_data = " ".join(f"{b:02X}" for b in sent) if sent else ""
+                raw = bytes.fromhex(ret) if ret else b""
+                response_hex = " ".join(f"{b:02X}" for b in raw) if raw else "无"
+                fail_reason = getattr(self, "_last_send_command_failure", None)
+                safety_hit = detect_device_safety_halt_in_bytes(raw) if raw else None
+                if not safety_hit and fail_reason:
+                    safety_hit = detect_device_safety_halt(fail_reason)
+                if safety_hit:
+                    self._request_stability_halt_for_safety(safety_hit)
+                success = bool(ret) and fail_reason is None
+                if not success and fail_reason is None and not ret:
+                    fail_reason = "无响应或发送失败"
+                err_detail = None if success else fail_reason
+                result = {
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "command": test_cmd,
+                    "success": success,
+                    "response_time": response_time,
+                    "accuracy": 100 if success else 0,
+                    "response": ret if ret else err_detail,
+                    "send_data": send_data,
+                    "response_data": response_hex,
+                    "error": err_detail,
+                }
+            except Exception as e:
+                response_time = (time.time() - start_time) * 1000
+                sent = getattr(self, "_last_send_command_frame_bytes", None) or b""
+                send_data = " ".join(f"{b:02X}" for b in sent) if sent else "(未知)"
+                error = str(e)
+                result = {
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "command": test_cmd,
+                    "success": False,
+                    "response_time": response_time,
+                    "accuracy": 0,
+                    "response": f"错误: {error}",
+                    "send_data": send_data,
+                    "response_data": "无",
+                    "error": error,
+                }
+
+            def apply_result():
+                self._stability_step_in_flight = False
+                if not self.stability_test_running:
+                    return
+                if getattr(self, "_stability_safety_halt_armed", False):
+                    self._update_stability_run_status()
+                    return
+                if not self.serial_comm.is_connected():
+                    self._halt_stability_test_for_serial_disconnect()
+                    return
+                self.stability_test_results.append(result)
+                self.update_stability_test_stats()
+                self._update_stability_run_status()
+                if result["success"]:
+                    result_str = (
+                        f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 成功 | "
+                        f"响应时间: {result['response_time']:.2f}ms\n"
+                        f"发送数据: {result['send_data']}\n"
+                        f"响应数据: {result['response_data']}\n"
+                    )
+                else:
+                    result_str = (
+                        f"[{time.strftime('%H:%M:%S')}] 发送: {test_cmd} | 响应: 失败 | "
+                        f"响应时间: {result['response_time']:.2f}ms\n"
+                        f"发送数据: {result['send_data']}\n"
+                        f"响应数据: {result['response_data']}\n"
+                        f"失败原因: {result['error']}\n"
+                    )
+                self.stability_test_text.appendPlainText(result_str)
+                from ui.qt_style import scroll_text_to_end
+
+                scroll_text_to_end(self.stability_test_text)
+
+                self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
+                actual_interval = 0.5 if test_interval == 0 else test_interval
+                self.stability_test_timer = self.schedule_ui(
+                    int(actual_interval * 1000),
+                    self.run_stability_test,
+                    actual_interval,
+                )
+
+            self.run_on_ui(apply_result)
+
+        threading.Thread(target=worker, daemon=True, name="StabilityTestStep").start()
+
+    def stop_stability_test(self, *, safety_reason: str | None = None):
+        """停止稳定性测试"""
+        if not self.stability_test_running:
+            return
+
+        self._cancel_stability_status_tick()
+        if self.stability_test_timer:
+            self.cancel_scheduled_ui(self.stability_test_timer)
+            self.stability_test_timer = None
+
+        self._stability_step_in_flight = False
+        self.stability_test_running = False
+        self._update_stability_run_status()
+        halt_reason = safety_reason or getattr(self, "_stability_safety_halt_reason", None)
+        self._stability_last_halt_reason = halt_reason
+        self._stability_safety_halt_armed = False
+        self._stability_safety_halt_reason = None
+        
+        # 记录日志
+        test_duration = time.time() - self.stability_test_start_time
+        hours, remainder = divmod(test_duration, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        self._stability_last_duration_text = (
+            f"{int(hours)} 小时 {int(minutes)} 分钟 {int(seconds)} 秒"
+        )
+        self.log(f"稳定性测试停止，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒")
+        
+        # 显示测试完成信息
+        if halt_reason:
+            completion_str = (
+                f"\n测试因安全条件停止: {halt_reason}\n"
+                f"持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
+            )
+        else:
+            completion_str = f"\n测试完成，持续时间: {int(hours)}小时{int(minutes)}分钟{int(seconds)}秒\n"
+        self.stability_test_text.appendPlainText( completion_str)
+        from ui.qt_style import scroll_text_to_end
+        scroll_text_to_end(self.stability_test_text) 
+        
+        # 生成测试结果图表
+        if self.stability_test_results:
+            self.generate_stability_test_charts()
+    
+    def generate_stability_test_charts(self):
+        """生成稳定性测试结果图表"""
+        try:
+            import matplotlib.pyplot as plt
+            from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+
+            plt.rcParams["font.sans-serif"] = ["SimHei", "DejaVu Sans"]
+            plt.rcParams["axes.unicode_minus"] = False
+
+            chart_window = QDialog(self)
+            chart_window.setWindowTitle("稳定性测试结果图表")
+            chart_window.resize(1200, 800)
+            root_layout = QVBoxLayout(chart_window)
+
+            response_times = [r["response_time"] for r in self.stability_test_results]
+            success_status = [1 if r["success"] else 0 for r in self.stability_test_results]
+            commands = [r["command"] for r in self.stability_test_results]
+
+            response_time_frame = QGroupBox("响应时间趋势")
+            rt_layout = QVBoxLayout(response_time_frame)
+            fig1, ax1 = plt.subplots(figsize=(10, 4))
+            ax1.plot(range(len(response_times)), response_times, marker="o", markersize=2, linestyle="-", color="b")
+            ax1.set_xlabel("测试次数")
+            ax1.set_ylabel("响应时间 (ms)")
+            ax1.set_title("响应时间趋势")
+            ax1.grid(True, alpha=0.3)
+            canvas1 = FigureCanvasQTAgg(fig1)
+            canvas1.draw()
+            rt_layout.addWidget(canvas1)
+            root_layout.addWidget(response_time_frame)
+
+            success_rate_frame = QGroupBox("测试结果分布")
+            sr_layout = QVBoxLayout(success_rate_frame)
+            success_count = sum(success_status)
+            failure_count = len(success_status) - success_count
+            fig2, ax2 = plt.subplots(figsize=(6, 6))
+            ax2.pie(
+                [success_count, failure_count],
+                labels=["成功", "失败"],
+                autopct="%1.1f%%",
+                startangle=90,
+            )
+            ax2.axis("equal")
+            ax2.set_title("测试结果分布")
+            canvas2 = FigureCanvasQTAgg(fig2)
+            canvas2.draw()
+            sr_layout.addWidget(canvas2)
+            root_layout.addWidget(success_rate_frame)
+
+            command_frame = QGroupBox("命令执行频率")
+            cmd_layout = QVBoxLayout(command_frame)
+            command_counts: dict[str, int] = {}
+            for cmd in commands:
+                command_counts[cmd] = command_counts.get(cmd, 0) + 1
+            cmd_names = [str(cmd)[:20] for cmd in command_counts]
+            cmd_counts = list(command_counts.values())
+            fig3, ax3 = plt.subplots(figsize=(10, 4))
+            ax3.bar(range(len(cmd_names)), cmd_counts, color="g")
+            ax3.set_xlabel("命令")
+            ax3.set_ylabel("执行次数")
+            ax3.set_title("命令执行频率")
+            ax3.set_xticks(range(len(cmd_names)))
+            ax3.set_xticklabels(cmd_names, rotation=45, ha="right")
+            ax3.grid(True, alpha=0.3, axis="y")
+            canvas3 = FigureCanvasQTAgg(fig3)
+            canvas3.draw()
+            cmd_layout.addWidget(canvas3)
+            root_layout.addWidget(command_frame)
+
+            plt.tight_layout()
+            chart_window.show()
+
+        except Exception as e:
+            self.log(f"生成图表失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"生成图表失败: {str(e)}")
+    
+    def update_stability_test_stats(self):
+        """更新稳定性测试统计数据"""
+        total_tests = len(self.stability_test_results)
+        if total_tests == 0:
+            return
+        
+        # 计算成功次数
+        success_count = sum(1 for result in self.stability_test_results if result['success'])
+        
+        # 计算成功率
+        success_rate = (success_count / total_tests) * 100
+        
+        # 计算平均响应时间
+        total_response_time = sum(result['response_time'] for result in self.stability_test_results)
+        avg_response_time = total_response_time / total_tests
+        
+        # 计算响应数据正确率
+        total_accuracy = sum(result['accuracy'] for result in self.stability_test_results)
+        avg_accuracy = total_accuracy / total_tests
+        
+        # 按指令统计响应时间
+        command_response_times = {}
+        command_counts = {}
+        
+        for result in self.stability_test_results:
+            cmd = result['command']
+            if cmd not in command_response_times:
+                command_response_times[cmd] = 0
+                command_counts[cmd] = 0
+            command_response_times[cmd] += result['response_time']
+            command_counts[cmd] += 1
+        
+        # 计算每个指令的平均响应时间
+        command_avg_times = {}
+        for cmd, total_time in command_response_times.items():
+            command_avg_times[cmd] = total_time / command_counts[cmd]
+        
+        # 找出响应时间最长的指令
+        if command_avg_times:
+            max_time_cmd = max(command_avg_times, key=command_avg_times.get)
+            max_time_value = command_avg_times[max_time_cmd]
+            # 更新UI显示最长响应时间的指令
+            self.stability_test_max_time_cmd_var.set(max_time_cmd)
+            self.stability_test_max_time_value_var.set(f"{max_time_value:.2f}ms")
+        
+        fail_count = total_tests - success_count
+        self.stability_test_count_var.set(str(total_tests))
+        self.stability_test_success_var.set(str(success_count))
+        self.stability_test_fail_var.set(str(fail_count))
+        self.stability_test_success_rate_var.set(f"{success_rate:.2f}%")
+        self.stability_test_avg_time_var.set(f"{avg_response_time:.2f}ms")
+        self.stability_test_accuracy_var.set(f"{avg_accuracy:.2f}%")
+    
+    def export_stability_test(self):
+        """导出稳定性测试结果"""
+        if not self.stability_test_results:
+            QMessageBox.information(self, "提示", "没有测试结果可以导出")
+            return
+        
+        # 选择导出文件路径
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出测试结果",
+            f"stability_test_{self.get_current_time()}.csv",
+            "CSV文件 (*.csv);;所有文件 (*.*)",
+        )
+
+        if not file_path:
+            return
+        
+        try:
+            # 写入CSV文件
+            with open(file_path, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                # 写入表头
+                writer.writerow(['时间', '命令', '是否成功', '响应时间(ms)', '正确率(%)', '响应'])
+                # 写入数据
+                for result in self.stability_test_results:
+                    writer.writerow([
+                        result['timestamp'],
+                        result['command'],
+                        '是' if result['success'] else '否',
+                        f"{result['response_time']:.2f}",
+                        f"{result['accuracy']:.2f}",
+                        str(result['response'])
+                    ])
+            
+            QMessageBox.information(self, "成功", f"测试结果已导出到: {file_path}")
+            self.log(f"稳定性测试结果已导出到: {file_path}")
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"导出失败: {str(e)}")
+            self.log(f"导出稳定性测试结果失败: {str(e)}")
+
+    def export_stability_test_word(self) -> None:
+        """导出主控稳定性测试 Word 报告到项目根目录。"""
+        from utils.stability_report_docx import write_stability_report_docx
+
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        ts = self.get_current_time()
+        default_name = f"主控稳定性测试报告_{ts}.docx"
+        default_path = os.path.join(project_root, default_name)
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出 Word 测试报告",
+            default_path,
+            "Word 文档 (*.docx);;所有文件 (*.*)",
+        )
+        if not file_path:
+            return
+
+        try:
+            path = write_stability_report_docx(
+                file_path,
+                results=list(self.stability_test_results),
+                config=self._collect_stability_report_config(),
+                halt_reason=getattr(self, "_stability_last_halt_reason", None),
+            )
+            QMessageBox.information(self, "成功", f"Word 报告已保存:\n{path}")
+            self.log(f"稳定性测试 Word 报告已导出: {path}")
+        except ImportError as e:
+            QMessageBox.critical(self, "错误", f"缺少依赖 python-docx，请执行: pip install python-docx\n{e}")
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"导出 Word 报告失败: {str(e)}")
+            self.log(f"导出 Word 报告失败: {str(e)}")
+
+    def generate_stability_report_to_project_root(self) -> str | None:
+        """无对话框：将 Word 报告写入项目根目录（供脚本或测试后快速生成）。"""
+        from utils.stability_report_docx import write_stability_report_docx
+
+        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        path = os.path.join(project_root, f"主控稳定性测试报告_{self.get_current_time()}.docx")
+        return write_stability_report_docx(
+            path,
+            results=list(getattr(self, "stability_test_results", []) or []),
+            config=self._collect_stability_report_config(),
+            halt_reason=getattr(self, "_stability_last_halt_reason", None),
+        )
+
+    def load_sample_gcode(self):
+        """从 samples/gcode 加载内置真实 G-code 样例。"""
+        combo = getattr(self, "sample_gcode_combo", None)
+        if combo is None:
+            QMessageBox.information(self, "提示", "无可用样例")
+            return
+        choice = combo.get().strip()
+        if not choice:
+            QMessageBox.warning(self, "提示", "请先选择样例")
+            return
+        try:
+            from utils.sample_gcode import read_sample_gcode
+
+            content, path = read_sample_gcode(choice)
+            if self.gcode_strip_after_import_var.get():
+                from utils.gcode_strip import strip_tool_change_from_gcode
+
+                content, n_rem, n_mod = strip_tool_change_from_gcode(
+                    content,
+                    strip_m6=self.gcode_strip_m6_var.get(),
+                    strip_standalone_t=self.gcode_strip_tonly_var.get(),
+                )
+                if n_rem or n_mod:
+                    self.log(
+                        f"样例已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
+                        level="GCODE",
+                    )
+            self.gcode_text.clear()
+            self.gcode_text.appendPlainText( content)
+            self.gcode_text
+            self.update_gcode_explanation()
+            self.log(f"已加载 GCODE 样例: {path.name}", level="GCODE")
+        except FileNotFoundError as e:
+            QMessageBox.critical(self, "错误", str(e))
+        except Exception as e:
+            QMessageBox.critical(self, "错误", str(e))
+            self.log(f"加载 GCODE 样例失败: {e}", level="ERROR")
+
+    def import_gcode_file(self):
+        """导入GCODE文件"""
+        try:
+            file_path, _ = QFileDialog.getOpenFileName(
+                self,
+                "选择GCODE文件",
+                "",
+                "GCODE文件 (*.nc *.gcode *.txt);;所有文件 (*.*)",
+            )
+            if file_path:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    gcode_content = f.read()
+                if self.gcode_strip_after_import_var.get():
+                    from utils.gcode_strip import strip_tool_change_from_gcode
+
+                    gcode_content, n_rem, n_mod = strip_tool_change_from_gcode(
+                        gcode_content,
+                        strip_m6=self.gcode_strip_m6_var.get(),
+                        strip_standalone_t=self.gcode_strip_tonly_var.get(),
+                    )
+                    self.log(
+                        f"导入后已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
+                        level="GCODE",
+                    )
+                self.gcode_text.clear()
+                self.gcode_text.appendPlainText( gcode_content)
+                self.gcode_text
+                self.update_gcode_explanation()
+                self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
+        except Exception as e:
+            self.log(f"导入GCODE文件失败: {str(e)}", level="ERROR")
+
+    def strip_tool_change_in_editor(self):
+        """按当前勾选项从编辑器中移除换刀指令（适合大文件，单行扫描）。"""
+        try:
+            from utils.gcode_strip import strip_tool_change_from_gcode
+
+            text = self.gcode_text.toPlainText()
+            if text.endswith("\n"):
+                text = text[:-1]
+            new_t, n_rem, n_mod = strip_tool_change_from_gcode(
+                text,
+                strip_m6=self.gcode_strip_m6_var.get(),
+                strip_standalone_t=self.gcode_strip_tonly_var.get(),
+            )
+            self.gcode_text.clear()
+            self.gcode_text.appendPlainText( new_t)
+            self.gcode_text
+            self.update_gcode_explanation()
+            self.log(
+                f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
+                level="GCODE",
+            )
+            QMessageBox.information(
+                self,
+                "清理完成",
+                f"已删除 {n_rem} 行，改写 {n_mod} 行。",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "错误", str(e))
+            self.log(f"换刀清理失败: {e}", level="ERROR")
+
+    def generate_simple_gcode(self):
+        """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。
+
+        生成在后台线程执行，避免 gscrib 循环阻塞 Tk 主线程导致界面「未响应」。"""
+        if getattr(self, "_simple_gcode_gen_busy", False):
+            self.log("生成简单GCODE 正在进行，请稍候", level="GCODE")
+            return
+        raw = (self.simple_gcode_lines_var.get() or "200").strip()
+        try:
+            n_lines = int(raw)
+        except ValueError:
+            QMessageBox.critical(self, "错误", "行数请输入整数")
+            return
+        if n_lines < 1:
+            QMessageBox.critical(self, "错误", "行数至少为 1")
+            return
+        if n_lines > 100_000:
+            QMessageBox.critical(self, "错误", "行数过大（最大 100000）")
+            return
+
+        self._simple_gcode_gen_busy = True
+        btn = getattr(self, "generate_simple_gcode_btn", None)
+        if btn is not None:
+            try:
+                btn.state(["disabled"])
+            except RuntimeError:
+                pass
+        self.log("生成简单GCODE：后台计算中…", level="GCODE")
+
+        def worker():
+            err: BaseException | None = None
+            gcode: str | None = None
+            count = 0
+            try:
+                from utils.gcode_third_party import generate_gcode_program
+
+                gcode = generate_gcode_program(n_lines, seed=None)
+                count = len(gcode.splitlines())
+            except BaseException as e:
+                err = e
+
+            def apply():
+                self._simple_gcode_gen_busy = False
+                if btn is not None:
+                    try:
+                        btn.state(["!disabled"])
+                    except RuntimeError:
+                        pass
+                if err is not None:
+                    self.log(f"生成简单GCODE失败: {err!s}", level="ERROR")
+                    return
+                try:
+                    self.gcode_text.clear()
+                    self.gcode_text.appendPlainText( gcode)
+                    self.update_gcode_explanation()
+                except RuntimeError:
+                    return
+                self.log(
+                    f"生成简单GCODE成功（gscrib 优先，否则 NumPy；共 {count} 行）",
+                    level="GCODE",
+                )
+
+            self.run_on_ui(apply)
+
+        threading.Thread(target=worker, daemon=True, name="SimpleGcodeGen").start()
+
+    def validate_gcode_in_editor(self):
+        """使用 pygcode 校验当前编辑器中的 G 代码。"""
+        try:
+            from utils.gcode_third_party import validate_gcode_text
+
+            text = self.gcode_text.toPlainText()
+            r = validate_gcode_text(text)
+            if r.ok:
+                QMessageBox.information(
+                    self,
+                    "GCODE 校验",
+                    f"校验通过。已检查 {r.lines_checked} 条非空指令行。",
+                )
+                self.log(f"GCODE 校验通过，已检查 {r.lines_checked} 行", level="GCODE")
+            else:
+                detail = "\n".join(r.errors[:40])
+                if len(r.errors) > 40:
+                    detail += f"\n… 共 {len(r.errors)} 处错误"
+                QMessageBox.critical(self, "GCODE 校验失败", detail)
+                self.log(f"GCODE 校验失败: {len(r.errors)} 处", level="ERROR")
+        except Exception as e:
+            QMessageBox.critical(self, "错误", str(e))
+            self.log(f"GCODE 校验异常: {e}", level="ERROR")
+
+    def analyze_gcode_in_editor(self):
+        """使用 pygcode 检测分析：统计与 XYZ 范围。"""
+        try:
+            from utils.gcode_third_party import analyze_gcode_text, format_analyze_report_zh
+
+            text = self.gcode_text.toPlainText()
+            a = analyze_gcode_text(text)
+            if a.get("error"):
+                QMessageBox.warning(self, "检测分析", a["error"])
+                return
+            msg = format_analyze_report_zh(a)
+            self.gcode_explanation_text.clear()
+            self.gcode_explanation_text.appendPlainText( msg)
+            self.log("GCODE 检测分析已写入右侧「GCODE解释」", level="GCODE")
+        except Exception as e:
+            QMessageBox.critical(self, "错误", str(e))
+            self.log(f"GCODE 检测分析异常: {e}", level="ERROR")
+    
+    def _gcode_ui_set_eta(self, remaining_sec: float, estimated_total_sec: float):
+        """主线程安全更新加工进度区预计/剩余时间。"""
+        self.gcode_estimated_time_var.set(f"预计时间: {_gcode_format_hms(estimated_total_sec)}")
+        self.gcode_remaining_time_var.set(f"剩余: {_gcode_format_hms(remaining_sec)}")
+
+    def _gcode_ui_set_stop_reason(self, text: str):
+        self.gcode_stop_reason_var.set(f"停止原因: {text}")
+
+    def execute_gcode(self):
+        """在独立线程中执行GCODE列表里面的指令"""
+        self._gcode_stop_event.clear()
+        threading.Thread(target=self._execute_gcode_worker, daemon=True).start()
+
+    def stop_gcode_execution(self):
+        """请求停止正在执行的 GCODE（工作线程在行间检测后退出，不发急停）。"""
+        self._gcode_stop_event.set()
+        self.log("已请求停止 GCODE 执行", level="GCODE")
+
+    def on_gcode_pause_during_machining(self):
+        """加工中暂停：先停止继续下发 GCODE，再发设备暂停帧（与控制台方向区「||」同一逻辑）。"""
+        self.stop_gcode_execution()
+        self._send_command_async("FE FE 04 00 01 21 22 72 FA")
+
+    def on_gcode_end_button(self):
+        """gcode结束：先停止继续下发 GCODE，再发 $BE。"""
+        self.stop_gcode_execution()
+        self._send_command_async("$BE")
+
+    def _execute_gcode_worker(self):
+        """GCODE执行的工作线程"""
+        try:
+            # 从GCODE编辑器中获取内容
+            gcode_content = self.gcode_text.toPlainText()
+            # 按行分割GCODE指令
+            gcode_lines = gcode_content.strip().split('\n')
+            
+            # 过滤掉注释和空白行
+            valid_lines = [line.strip() for line in gcode_lines if line.strip() and not line.strip().startswith(';')]
+            
+            if not valid_lines:
+                self.log("GCODE列表为空，无法执行")
+                return
+            
+            total_lines = len(valid_lines)
+            self.log(f"开始执行GCODE，共{total_lines}行有效指令", level="GCODE")
+
+            estimated_total_sec = total_lines * GCODE_EXEC_LINE_DELAY_SEC
+            gcode_stop_reason_detail = None
+
+            # 重置进度条和执行文本
+            self.progress_bar.setValue(0)
+            self.progress_percent_var.set("0%")
+            self.run_on_ui(lambda e=estimated_total_sec: self._gcode_ui_set_eta(e, e))
+            self.run_on_ui(lambda: self._gcode_ui_set_stop_reason("执行中…"))
+            self.gcode_execution_text.clear()
+            self.gcode_execution_text.appendPlainText( f"开始执行，总计 {total_lines} 行\n")
+            
+            # 逐行执行GCODE指令
+            executed_count = 0
+            for i, line in enumerate(valid_lines, 1):
+                if self._gcode_stop_event.is_set():
+                    gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
+                    break
+                # 发送GCODE指令
+                ret = self.send_command(line, log_level="GCODE")
+                fail = getattr(self, "_last_send_command_failure", None)
+                if fail:
+                    self._gcode_stop_event.set()
+                    gcode_stop_reason_detail = f"{fail} | 行 {i}/{total_lines}: {line[:100]}"
+                    self.log(
+                        f"GCODE 因发送失败已中止: {fail} — {line[:160]}",
+                        level="ERROR",
+                    )
+                    break
+                if response_hex_contains_grbl_error(ret, 9):
+                    self._gcode_stop_event.set()
+                    executed_count = i
+                    gcode_stop_reason_detail = "Grbl error:9（G-code 锁定）"
+                    self.log(
+                        f"设备返回 Grbl error:9（G-code 锁定），已中止 GCODE（第 {i}/{total_lines} 行: {line}）",
+                        level="GCODE",
+                    )
+                    break
+                executed_count += 1
+
+                # 更新UI：日志、执行文本、进度条
+                self.log(f"GCODE进度: [{i}/{total_lines}] 执行指令: {line}", level="GCODE")
+                
+                # 在执行文本框中显示当前指令
+                self.gcode_execution_text.appendPlainText( f"[{i}/{total_lines}] {line}\n")
+                scroll_text_to_end(self.gcode_execution_text) 
+                
+                # 更新进度条和进度百分比
+                progress = (i / total_lines) * 100
+                self.progress_bar.setValue(int(progress))
+                self.progress_percent_var.set(f"{int(progress)}%")
+                rem_sec = (total_lines - i) * GCODE_EXEC_LINE_DELAY_SEC
+                self.after(
+                    0,
+                    lambda r=rem_sec, e=estimated_total_sec: self._gcode_ui_set_eta(r, e),
+                )
+                
+                # 强制更新UI（虽然在子线程，但tkinter的set/insert在某些平台上会有延迟或刷新不及时）
+                self.update_idletasks()
+                
+                # 行间间隔，给控制器/队列消化时间（可调 GCODE_EXEC_LINE_DELAY_SEC）
+                t_end = time.time() + GCODE_EXEC_LINE_DELAY_SEC
+                while time.time() < t_end:
+                    if self._gcode_stop_event.is_set():
+                        break
+                    time.sleep(0.05)
+                if self._gcode_stop_event.is_set():
+                    gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
+                    break
+            
+            if self._gcode_stop_event.is_set():
+                done = executed_count
+                reason = gcode_stop_reason_detail or "用户请求停止"
+                self.log(f"GCODE已停止（已执行约 {done}/{total_lines} 行）原因: {reason}", level="GCODE")
+                self.run_on_ui(lambda r=reason: self._gcode_ui_set_stop_reason(r))
+                self.run_on_ui(lambda: self._gcode_ui_set_eta(0, estimated_total_sec))
+                self.gcode_execution_text.appendPlainText(
+                    f"GCODE已停止（已执行 {done}/{total_lines} 行）\n停止原因: {reason}\n",
+                )
+                scroll_text_to_end(self.gcode_execution_text) 
+                return
+            
+            # 末行已发出后设备仍可能运动数秒；再置 100% 与「完成」避免界面早于实际停稳
+            if GCODE_EXEC_FINISH_SETTLE_SEC > 0:
+                self.log(
+                    f"已发送全部 GCODE，等待设备运动结束（{GCODE_EXEC_FINISH_SETTLE_SEC:.1f}s）…",
+                    level="GCODE",
+                )
+                settle_end = time.time() + GCODE_EXEC_FINISH_SETTLE_SEC
+                while time.time() < settle_end:
+                    if self._gcode_stop_event.is_set():
+                        self.log("GCODE：收尾等待被停止请求打断", level="GCODE")
+                        return
+                    time.sleep(0.05)
+            
+            # 完成后设置进度为100%
+            self.progress_bar.setValue(100)
+            self.progress_percent_var.set("100%")
+            self.run_on_ui(lambda: self._gcode_ui_set_eta(0, estimated_total_sec))
+            self.run_on_ui(lambda: self._gcode_ui_set_stop_reason("—（全部发送完成）"))
+            self.gcode_execution_text.appendPlainText( "GCODE执行完成\n")
+            scroll_text_to_end(self.gcode_execution_text) 
+            
+            self.log("GCODE执行完成", level="GCODE")
+        except Exception as e:
+            error_msg = f"执行GCODE失败: {str(e)}"
+            self.log(error_msg, level="ERROR")
+            self.run_on_ui(lambda m=str(e)[:120]: self._gcode_ui_set_stop_reason(f"异常: {m}"))
+            self.gcode_execution_text.appendPlainText( f"错误: {error_msg}\n")
+            scroll_text_to_end(self.gcode_execution_text) 
+            
+    
+    def update_gcode_explanation(self, event=None):
+        """更新GCODE解释"""
+        try:
+            # 从GCODE编辑器中获取内容
+            gcode_content = self.gcode_text.toPlainText()
+            # 按行分割GCODE指令
+            gcode_lines = gcode_content.strip().split('\n')
+            
+            # 定义GCODE指令解释字典
+            gcode_explanations = {
+                'G21': '设置单位为毫米',
+                'G54': '使用工件坐标系1',
+                'G90': '使用绝对坐标',
+                'M06': '换刀',
+                'T1': '选择刀具1',
+                'M03': '主轴正转',
+                'S1000': '主轴转速设置为1000rpm',
+                'M09': '冷却液关闭',
+                'G0': '快速移动',
+                'G1': '线性进给',
+                'G91': '增量/简单生成中替代直线的运动字',
+                'F100': '进给速度设置为100mm/min',
+                'F400': '进给速度设置为400mm/min',
+                'M05': '主轴停止',
+                'M30': '程序结束并复位'
+            }
+            
+            # 生成解释
+            explanation = []
+            for i, line in enumerate(gcode_lines, 1):
+                # 去除注释和空白
+                line = line.strip()
+                if not line or line.startswith(';'):
+                    continue
+                
+                # 解析行中的指令
+                commands = line.split()
+                line_explanation = f"第{i}行: {line}\n"
+                
+                for cmd in commands:
+                    if cmd in gcode_explanations:
+                        line_explanation += f"  - {cmd}: {gcode_explanations[cmd]}\n"
+                    else:
+                        # 尝试解析坐标指令
+                        if cmd.startswith('X'):
+                            line_explanation += f"  - X坐标: {cmd[1:]}\n"
+                        elif cmd.startswith('Y'):
+                            line_explanation += f"  - Y坐标: {cmd[1:]}\n"
+                        elif cmd.startswith('Z'):
+                            line_explanation += f"  - Z坐标: {cmd[1:]}\n"
+                        elif cmd.startswith('A'):
+                            line_explanation += f"  - A轴: {cmd[1:]}\n"
+                        elif cmd.startswith('F'):
+                            line_explanation += f"  - 进给速度: {cmd[1:]}mm/min\n"
+                        elif cmd.startswith('S'):
+                            line_explanation += f"  - 主轴转速: {cmd[1:]}rpm\n"
+                        elif cmd.startswith('T'):
+                            line_explanation += f"  - 刀具号: {cmd[1:]}\n"
+                
+                explanation.append(line_explanation)
+            
+            # 更新解释文本框
+            self.gcode_explanation_text.clear()
+            if explanation:
+                self.gcode_explanation_text.appendPlainText( '\n'.join(explanation))
+            else:
+                self.gcode_explanation_text.appendPlainText( "请输入GCODE代码以查看解释")
+                
+            # 重置修改标志
+            self.gcode_text
+        except Exception as e:
+            self.log(f"更新GCODE解释失败: {str(e)}")
+    
+    def _send_command_async(
+        self,
+        command,
+        log_level="INFO",
+        quick_debug_ui=True,
+        ui_context=None,
+        clear_result=True,
+    ):
+        """提交到串口单工作队列，避免 UI 线程等待串口超时或频繁创建线程。
+
+        ``ui_context`` 为 ``(result_text, is_single_board)`` 时可在后台线程固定写入指定「测试结果」框；
+        ``clear_result=False`` 时追加解析块而不先清空（如 RFID 自动写入多刀连续测试）。
+        """
+        if ui_context is not None:
+            quick_debug_ui = True
+        elif quick_debug_ui:
+            if threading.current_thread() is threading.main_thread():
+                ui_context = (
+                    self._resolve_test_result_widget_for_send_command(),
+                    self._active_tab_is_single_board_test(),
+                )
+            else:
+                # 非 UI 线程不能读取当前选中标签页；须由调用方传入 ui_context 才能写入测试结果。
+                quick_debug_ui = False
+        try:
+            self._serial_cmd_queue.put_nowait(
+                (command, log_level, quick_debug_ui, ui_context, clear_result)
+            )
+            return True
+        except queue.Full:
+            self.log("串口发送队列已满，本次指令已丢弃，请稍后再试", level="WARNING")
+            return False
+
+    def _serial_command_worker_loop(self):
+        """后台串口发送工作线程：所有按钮类异步指令在这里串行执行。"""
+        while not self._serial_cmd_stop.is_set():
+            try:
+                item = self._serial_cmd_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if item is None:
+                self._serial_cmd_queue.task_done()
+                break
+            command, log_level, quick_debug_ui, ui_context, clear_result = item
+            try:
+                self.send_command(
+                    command,
+                    log_level=log_level,
+                    quick_debug_ui=quick_debug_ui,
+                    _ui_context=ui_context,
+                    _clear_result_widget=clear_result,
+                )
+            except Exception as e:
+                self.log(f"异步发送外设指令失败: {e}", level="ERROR")
+                if _exception_indicates_serial_write_access_denied(e):
+                    self._notify_serial_access_denied()
+            finally:
+                self._serial_cmd_queue.task_done()
+
+    def _run_on_ui_thread(self, func, *args, **kwargs):
+        """Tk 控件只能在主线程访问；后台串口线程统一经 after 回 UI。"""
+        if threading.current_thread() is threading.main_thread():
+            try:
+                return func(*args, **kwargs)
+            except RuntimeError:
+                return None
+
+        def apply():
+            try:
+                func(*args, **kwargs)
+            except RuntimeError:
+                pass
+
+        try:
+            self.run_on_ui(apply)
+        except RuntimeError:
+            pass
+        return None
+
+    def _set_queue_sequence_value(self, seq: int) -> None:
+        seq &= 0xFF
+        self.serial_comm.queue_sequence = seq
+        self._run_on_ui_thread(self.main_control_sequence_var.set, f"{seq:X}")
+
+    def _set_realtime_sequence_value(self, seq: int) -> None:
+        seq &= 0xFF
+        self.serial_comm.realtime_sequence = seq
+        self._run_on_ui_thread(self.real_time_sequence_var.set, f"{seq:X}")
+
+    def _get_queue_sequence_value(self) -> int:
+        if threading.current_thread() is not threading.main_thread():
+            return int(getattr(self.serial_comm, "queue_sequence", 0)) & 0xFF
+        try:
+            return int(self.main_control_sequence_var.get(), 16) & 0xFF
+        except ValueError:
+            try:
+                return int(self.main_control_sequence_var.get()) & 0xFF
+            except ValueError:
+                return int(getattr(self.serial_comm, "queue_sequence", 0)) & 0xFF
+
+    def _get_realtime_sequence_value(self) -> int:
+        if threading.current_thread() is not threading.main_thread():
+            return int(getattr(self.serial_comm, "realtime_sequence", 0)) & 0xFF
+        try:
+            return int(self.real_time_sequence_var.get(), 16) & 0xFF
+        except ValueError:
+            try:
+                return int(self.real_time_sequence_var.get()) & 0xFF
+            except ValueError:
+                return int(getattr(self.serial_comm, "realtime_sequence", 0)) & 0xFF
+
+    def _clear_text_widget_safe(self, text_widget) -> None:
+        if text_widget is None:
+            return
+
+        def clear():
+            if _widget_alive(text_widget):
+                text_widget.clear()
+
+        self._run_on_ui_thread(clear)
+
+    def _resolve_test_result_widget_for_send_command(self):
+        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设 / 机器信息 / 单板测试）。"""
+        try:
+            tab_text = self.notebook.tabText(self.notebook.currentIndex())
+        except RuntimeError:
+            return None
+        if tab_text == "快速调试" and getattr(self, "quick_debug_result_text", None):
+            return self.quick_debug_result_text
+        if tab_text == "外设测试" and getattr(self, "peripheral_test_module", None):
+            rt = getattr(self.peripheral_test_module, "result_text", None)
+            if rt is not None:
+                return rt
+        if tab_text == "实时指令测试" and getattr(self, "realtime_cmd_test_module", None):
+            rt = getattr(self.realtime_cmd_test_module, "result_text", None)
+            if rt is not None:
+                return rt
+        if tab_text == "机器信息" and getattr(self, "machine_info_module", None):
+            rt = getattr(self.machine_info_module, "result_text", None)
+            if rt is not None:
+                return rt
+        if tab_text == "机器参数" and getattr(self, "machine_params_module", None):
+            rt = getattr(self.machine_params_module, "result_text", None)
+            if rt is not None:
+                return rt
+        if tab_text == "单板测试" and getattr(self, "single_board_module", None):
+            rt = getattr(self.single_board_module, "result_text", None)
+            if rt is not None:
+                return rt
+        return None
+
+    def _maybe_refresh_machine_info_from_rx(
+        self, command, result_widget, response: bytes
+    ) -> None:
+        """串口线程：结果写入「机器信息」或「机器参数」页时刷新对应结构化展示。"""
+        mi = getattr(self, "machine_info_module", None)
+        mp = getattr(self, "machine_params_module", None)
+        if mi is not None and result_widget is getattr(mi, "result_text", None):
+            mi.schedule_ms_update_from_rx(response)
+        if (
+            mp is not None
+            and result_widget is getattr(mp, "result_text", None)
+            and isinstance(command, str)
+            and command.strip() == "$$"
+        ):
+            mp.schedule_params_update_from_rx(response)
+
+    def _maybe_refresh_machine_info_ms_table(self, result_widget, response: bytes) -> None:
+        """兼容旧调用：仅刷新 MS（无 command 时）。"""
+        mi = getattr(self, "machine_info_module", None)
+        if mi is None or result_widget is not getattr(mi, "result_text", None):
+            return
+        mi.schedule_ms_update_from_rx(response)
+
+    def _maybe_apply_peripheral_tool_setting_from_t_response(
+        self, command, result_widget, response: bytes
+    ) -> None:
+        """串口线程：发送 ``$T`` 且结果写外设栏时，把回显 ``$N=value`` 填回对刀测试页（若该子页为当前选中）。"""
+        if not isinstance(command, str) or not response:
+            return
+        if command.strip() != "$T":
+            return
+        pe = getattr(self, "peripheral_test_module", None)
+        if pe is None or result_widget is not getattr(pe, "result_text", None):
+            return
+        pe.schedule_tool_setting_from_t_response(response)
+
+    def _active_tab_is_single_board_test(self) -> bool:
+        try:
+            return self.notebook.tabText(self.notebook.currentIndex()) == "单板测试"
+        except RuntimeError:
+            return False
+
+    def _send_command_ui_context(self, quick_debug_ui: bool, ui_context=None):
+        """返回 send_command 本次应写入的结果控件与是否单板页；后台线程不直接读 Tk 状态。"""
+        if not quick_debug_ui:
+            return None, False
+        if ui_context is not None:
+            return ui_context
+        if threading.current_thread() is threading.main_thread():
+            return self._resolve_test_result_widget_for_send_command(), self._active_tab_is_single_board_test()
+        return None, False
+
+    def _append_single_board_exchange_to_result(
+        self,
+        out,
+        sent: bytes,
+        recv: bytes,
+        *,
+        sent_hex_pretty: str,
+        recv_hex_pretty: str,
+        no_recv: bool = False,
+        outer_preamble: str | None = None,
+        between_prepend_and_response: str | None = None,
+        tail_after_response: str | None = None,
+        log_level: str = "INFO",
+    ) -> None:
+        """单板页：用 ``single_board_protocol`` 解析收发，不写主控「协议解析」日志。"""
+
+        def task() -> None:
+            from core.single_board_protocol import (
+                format_single_board_peripheral_exchange,
+                summarize_spindle_end_poll_response_for_log,
+            )
+
+            body = format_single_board_peripheral_exchange(
+                sent,
+                recv,
+                sent_hex_line=sent_hex_pretty,
+                recv_hex_line=recv_hex_pretty,
+                no_recv=no_recv,
+            )
+            if recv and not no_recv:
+                sum_line = summarize_spindle_end_poll_response_for_log(recv)
+                if sum_line:
+                    self.log(f"单板协议·{sum_line}", level=log_level)
+            chunks: list[str] = []
+            if outer_preamble:
+                chunks.append(outer_preamble)
+            if between_prepend_and_response:
+                chunks.append(between_prepend_and_response)
+            chunks.append(body)
+            if tail_after_response:
+                chunks.append(tail_after_response)
+            text = "".join(chunks)
+
+            def apply_ui() -> None:
+                try:
+                    if out is not None and _widget_alive(out):
+                        self.insert_test_result_block(out, text)
+                        self._trim_result_text_widget(out, 1000)
+                        pass  # scroll top
+                except RuntimeError:
+                    pass
+
+            self.run_on_ui(apply_ui)
+
+        self.log("单板协议: 已按 MODBUS/CRC 解析并写入「测试结果」", level=log_level)
+        threading.Thread(target=task, daemon=True).start()
+
+    def _notify_serial_access_denied(self) -> None:
+        """在主线程弹出提示：串口拒绝访问 / 未连接 / 被占用（可从任意线程经 after 调度）。"""
+        def box():
+            try:
+                QMessageBox.warning(
+                    self,
+                    "串口写入失败",
+                    "检测到「拒绝访问」或端口无写权限。串口可能未连接、已被其他程序占用或连接已失效。\n\n"
+                    "请检查线缆与端口，在「串口配置」中重新连接，或关闭占用该串口的程序后重试。",
+                )
+            except RuntimeError:
+                pass
+
+        try:
+            self.run_on_ui(box)
+        except RuntimeError:
+            pass
+
+    def _append_peripheral_send_failure_to_test_result(
+        self, quick_debug_ui: bool, command, exc: BaseException, ui_context=None
+    ) -> None:
+        """WriteFile/串口异常时，把与日志一致的发送说明与失败原因写入「测试结果」（外设/快速调试/单板测试页）。"""
+        if not quick_debug_ui:
+            return
+        rt, _is_single_board = self._send_command_ui_context(quick_debug_ui, ui_context)
+        if rt is None:
+            return
+        ctx = getattr(self, "_last_peripheral_send_attempt", None)
+        self._clear_text_widget_safe(rt)
+        parts: list[str] = []
+        if isinstance(ctx, dict):
+            hx = ctx.get("hex", "")
+            cmd = ctx.get("cmd", command)
+            parts.append(f"发送外设指令: {cmd} -> {hx}\n")
+        parts.append(f"发送外设指令失败: {type(exc).__name__}: {exc}\n")
+        if isinstance(ctx, dict):
+            parts.append(
+                "\n请检查串口是否已连接、是否被其他程序占用，或重新在「串口配置」中连接。\n"
+            )
+        else:
+            parts.append(f"\n指令: {command!r}\n")
+        self._run_on_ui_thread(self.insert_test_result_block, rt, "".join(parts))
+
+    def send_command(
+        self,
+        command,
+        log_level="INFO",
+        quick_debug_ui=True,
+        _seq_retries_remaining=3,
+        _ui_context=None,
+        _clear_result_widget=True,
+    ):
+        """发送外设指令（与主控测试模块协议同步）。
+        quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
+
+        发送失败（异常等）时设置 ``self._last_send_command_failure``；
+        成功则保持为 ``None``。GCODE 等可根据此字段立即中止。"""
+        self._last_send_command_failure = None
+        try:
+            with self._send_command_lock:
+                return self._send_command_impl(
+                    command,
+                    log_level=log_level,
+                    quick_debug_ui=quick_debug_ui,
+                    _seq_retries_remaining=_seq_retries_remaining,
+                    _ui_context=_ui_context,
+                    _clear_result_widget=_clear_result_widget,
+                )
+        except PermissionError as e:
+            self._last_send_command_failure = (
+                f"串口写入被拒绝（PermissionError）: {e}"
+            )
+            self.log(
+                f"发送外设指令失败: 串口写入被拒绝（可能被其他线程占用或端口异常），请重连串口或关闭其他占用该端口的程序。{e} — {command}",
+                level="ERROR",
+            )
+            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e, _ui_context)
+            self._notify_serial_access_denied()
+            self._last_peripheral_send_attempt = None
+            return None
+        except Exception as e:
+            self._last_send_command_failure = f"{type(e).__name__}: {e}"
+            self.log(f"发送外设指令失败: {str(e)} - {command}")
+            self._append_peripheral_send_failure_to_test_result(quick_debug_ui, command, e, _ui_context)
+            if _exception_indicates_serial_write_access_denied(e):
+                self._notify_serial_access_denied()
+            self._last_peripheral_send_attempt = None
+            return None
+
+    def _send_command_impl(
+        self,
+        command,
+        log_level="INFO",
+        quick_debug_ui=True,
+        _seq_retries_remaining=3,
+        _ui_context=None,
+        _clear_result_widget=True,
+    ):
+        """send_command 的实际逻辑（须在 _send_command_lock 内调用）。"""
+        raw_frame = _try_parse_raw_hex_protocol_frame(command)
+        if raw_frame is not None:
+            frame = bytearray(raw_frame)
+            mid = frame[2]
+            message_type = "实时消息" if mid in (0x04, 0x05) else "队列消息"
+            sequence = frame[3]
+        else:
+            # 构建协议帧
+            # 单字节实时控制类指令不进队列，避免被长队列阻塞。
+            if _is_realtime_control_command(command):
+                message_type = "实时消息"
+            else:
+                message_type = "队列消息"
+            payload = command
+            if message_type == "队列消息" and isinstance(payload, str):
+                payload = _append_grbl_line_terminator_if_needed(payload)
+
+            # 确定消息ID
+            message_id = 0x01 if message_type == "队列消息" else 0x04
+
+            # 构建帧
+            frame_header = b'\xFE\xFE'
+            frame_tail = b'\xFA'
+
+            # 处理载荷
+            payload_bytes = _encode_main_ctrl_payload_bytes(payload, message_type)
+            payload_length = len(payload_bytes)
+
+            # 使用当前消息序号
+            if message_type == "实时消息":
+                sequence = self._get_realtime_sequence_value()
+            else:
+                sequence = self._get_queue_sequence_value()
+
+            # 构建帧内容
+            frame = bytearray(frame_header)
+            frame.extend(message_id.to_bytes(1, byteorder='big'))
+            frame.extend(sequence.to_bytes(1, byteorder='big'))
+            frame.extend(payload_length.to_bytes(1, byteorder='big'))
+            frame.extend(payload_bytes)
+
+            # 计算CRC（与主控测试模块一致）
+            crc = calculate_crc(frame)
+            frame.extend(crc.to_bytes(2, byteorder='big'))
+            frame.extend(frame_tail)
+
+        sent_mid = frame[2]
+        self._last_send_command_frame_bytes = bytes(frame)
+
+        # 记录日志（完整十六进制帧直发，不再二次封装）
+        hex_frame = " ".join(f"{b:02X}" for b in frame)
+        if raw_frame is not None:
+            self.log(f"发送外设指令: {hex_frame}", level=log_level)
+        else:
+            self.log(f"发送外设指令: {command} -> {hex_frame}", level=log_level)
+
+        # 与 SerialCommunication.send_command 共用同一端口锁，避免多线程 WriteFile 冲突 (PermissionError)
+        self._last_peripheral_send_attempt = {"hex": hex_frame, "cmd": command}
+        try:
+            response = self.serial_comm.write_frame_and_read_raw(bytes(frame))
+        except BaseException:
+            raise
+        else:
+            self._last_peripheral_send_attempt = None
+
+        # 记录接收到的响应数据
+        if response:
+            self.log(f"直接读取到外设响应数据: {response.hex().upper()}")
+        else:
+            self.log(f"未接收到外设响应数据: {command}")
+            if quick_debug_ui:
+                rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
+                if rt is not None:
+                    if _clear_result_widget:
+                        self._clear_text_widget_safe(rt)
+                    if is_single_board:
+                        self._append_single_board_exchange_to_result(
+                            rt,
+                            bytes(frame),
+                            b"",
+                            sent_hex_pretty=hex_frame,
+                            recv_hex_pretty="",
+                            no_recv=True,
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            tail_after_response="未收到响应\n",
+                            log_level=log_level,
+                        )
+                    else:
+                        self._parse_frame(
+                            b"",
+                            "指令响应",
+                            result_widget=rt,
+                            prepend_frame_data=bytes(frame),
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            tail_after_response="未收到响应\n",
+                        )
+
+        if response:
+            hex_response = " ".join(f"{b:02X}" for b in response)
+
+            # 检查是否是消息序号错误
+            # 解析响应帧，检查是否有错误码0x03
+            index = 0
+            response_data = response
+            while index < len(response_data):
+                # 寻找帧头 FE FE
+                if response_data[index : index + 2] == b"\xFE\xFE":
+                    # 至少要有 FE FE + 消息ID + 序号 + 载荷长度 共 5 字节，否则与噪声对齐误判会在 index+4 处 IndexError
+                    if index + 5 > len(response_data):
+                        index += 1
+                        continue
+                    # 提取消息ID
+                    message_id = response_data[index + 2]
+                    # 提取序列号
+                    response_sequence = response_data[index + 3]
+                    # 提取载荷长度
+                    payload_length = response_data[index + 4]
+                    # 计算帧长度
+                    frame_length = 2 + 1 + 1 + 1 + payload_length + 2 + 1  # FE FE + 消息ID + 序列号 + 载荷长度 + 载荷 + CRC + FA
+
+                    if index + frame_length <= len(response_data):
+                        # 提取载荷
+                        payload = response_data[index + 5 : index + 5 + payload_length]
+                        # 提取帧尾
+                        frame_tail = response_data[index + 5 + payload_length + 2]
+
+                        if frame_tail == 0xFA and payload_length > 0:
+                            # 0x06 状态上报为可打印文本时，首字节不是「序号错误」码，勿逐字节扫描（否则会在载荷内误判 0x03 并递归重发导致 return None）
+                            if message_id == 0x06 and _payload_is_printable_ascii(payload):
+                                index += frame_length
+                                continue
+                            error_code = payload[0]
+                            resp_mid = message_id
+                            if error_code != 0x03:
+                                index += frame_length
+                                continue
+                            if _seq_retries_remaining <= 0:
+                                self.log("消息序号错误：已达自动重试上限，请检查「队列/实时消息序号」或设备状态")
+                                break
+
+                            correct_sequence = response_sequence
+
+                            # 队列成功/失败响应 0x02、0x03：更新界面序号后按原 command 重发（封装路径会重算帧）
+                            if resp_mid in (0x02, 0x03):
+                                self.log(f"消息序号错误，调整序列号为: {correct_sequence}")
+                                if message_type == "实时消息":
+                                    self._set_realtime_sequence_value(correct_sequence)
+                                else:
+                                    self._set_queue_sequence_value(correct_sequence)
+                                self.log(f"重新发送外设指令: {command}")
+                                self.send_command(
+                                    command,
+                                    log_level=log_level,
+                                    quick_debug_ui=quick_debug_ui,
+                                    _seq_retries_remaining=_seq_retries_remaining - 1,
+                                    _ui_context=_ui_context,
+                                    _clear_result_widget=_clear_result_widget,
+                                )
+                                return None
+
+                            # 实时响应 0x05 且载荷 0x03：设备提示序号错误；原始十六进制帧需改第 4 字节并重算 CRC
+                            if resp_mid == 0x05:
+                                self.log(f"消息序号错误(实时响应 0x05)，设备期望序号: 0x{correct_sequence:02X}")
+                                if raw_frame is not None:
+                                    patched = _raw_frame_with_sequence_byte(bytes(frame), correct_sequence)
+                                    if len(patched) != len(frame) or patched == bytes(frame):
+                                        self.log("无法修补原始帧序号，放弃自动重发", level="ERROR")
+                                        break
+                                    new_cmd = " ".join(f"{b:02X}" for b in patched)
+                                    if sent_mid in (0x04, 0x05):
+                                        self._set_realtime_sequence_value(correct_sequence)
+                                    else:
+                                        self._set_queue_sequence_value(correct_sequence)
+                                    self.log(f"已更正序号并重发: {new_cmd}")
+                                    self.send_command(
+                                        new_cmd,
+                                        log_level=log_level,
+                                        quick_debug_ui=quick_debug_ui,
+                                        _seq_retries_remaining=_seq_retries_remaining - 1,
+                                        _ui_context=_ui_context,
+                                        _clear_result_widget=_clear_result_widget,
+                                    )
+                                    return None
+                                if message_type == "实时消息":
+                                    self._set_realtime_sequence_value(correct_sequence)
+                                else:
+                                    self._set_queue_sequence_value(correct_sequence)
+                                self.log(f"重新发送外设指令: {command}")
+                                self.send_command(
+                                    command,
+                                    log_level=log_level,
+                                    quick_debug_ui=quick_debug_ui,
+                                    _seq_retries_remaining=_seq_retries_remaining - 1,
+                                    _ui_context=_ui_context,
+                                    _clear_result_widget=_clear_result_widget,
+                                )
+                                return None
+                index += 1
+
+            # 单板测试页：仅用 single_board_protocol；其它页用主控 _parse_frame
+            if quick_debug_ui:
+                rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
+                if rt is not None:
+                    if _clear_result_widget:
+                        self._clear_text_widget_safe(rt)
+                    if is_single_board:
+                        self._append_single_board_exchange_to_result(
+                            rt,
+                            bytes(frame),
+                            response,
+                            sent_hex_pretty=hex_frame,
+                            recv_hex_pretty=hex_response,
+                            no_recv=False,
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            between_prepend_and_response=f"收到响应: {hex_response}\n\n",
+                            log_level=log_level,
+                        )
+                    else:
+                        self._parse_frame(
+                            response,
+                            "指令响应",
+                            result_widget=rt,
+                            prepend_frame_data=bytes(frame),
+                            outer_preamble=f"已发送指令: {hex_frame}\n\n",
+                            between_prepend_and_response=f"收到响应: {hex_response}\n\n",
+                        )
+                        self._maybe_refresh_machine_info_from_rx(command, rt, response)
+                        self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
+                elif not is_single_board:
+                    self._parse_frame(response, "外设响应数据")
+            self.log(f"接收外设响应: {hex_response}")
+
+        # 更新序列号，与主控测试一致
+        sequence = (sequence + 1) % 256
+        if message_type == "实时消息":
+            self._set_realtime_sequence_value(sequence)
+        else:
+            self._set_queue_sequence_value(sequence)
+
+        # 返回响应内容
+        return response.hex().upper() if response else None
+
+    def on_close(self):
+        """窗口关闭处理"""
+        if getattr(self, "log_realtime_save_var", None) and self.log_realtime_save_var.get():
+            try:
+                self._flush_log_realtime_save(force=True)
+            except OSError:
+                pass
+            self.log_realtime_save_var.set(False)
+        self._stop_serial_realtime_log()
+        if getattr(self, "_serial_cmd_stop", None):
+            self._serial_cmd_stop.set()
+            try:
+                self._serial_cmd_queue.put_nowait(None)
+            except Exception:
+                pass
+        if getattr(self, "stability_test_running", False):
+            self.stop_stability_test(safety_reason="串口已断开")
+        # 断开串口连接
+        if hasattr(self, 'serial_comm'):
+            self.serial_comm.disconnect()
+        
+        # 关闭窗口
+        self.destroy()

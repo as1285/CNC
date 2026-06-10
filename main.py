@@ -8,17 +8,21 @@ from core.gui_diagnostic_log import install_exception_logging
 
 install_exception_logging()
 
-from ui.tkinter_main import MainWindow
+from PySide6.QtWidgets import QApplication
+
+from ui.main_window import MainWindow
+from ui.qt_style import apply_app_style
 from core.auto_update import check_and_prompt_update
 from config.config import GITLAB_PROJECT_ID, GITLAB_TOKEN
-import tkinter as tk
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = MainWindow(root)
-    
-    # 启动后检查更新
+    app = QApplication(sys.argv)
+    apply_app_style(app)
+
+    window = MainWindow()
+
     if GITLAB_PROJECT_ID:
-        check_and_prompt_update(root, GITLAB_PROJECT_ID, GITLAB_TOKEN)
-    
-    root.mainloop()
+        check_and_prompt_update(window, GITLAB_PROJECT_ID, GITLAB_TOKEN)
+
+    window.show()
+    sys.exit(app.exec())

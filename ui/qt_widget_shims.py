@@ -1,0 +1,418 @@
+"""Tkinter-like pack/grid/var helpers on PySide6 widgets (migration bridge)."""
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QCheckBox as _QCheckBox,
+    QComboBox as _QComboBox,
+    QGridLayout,
+    QGroupBox as _QGroupBox,
+    QHBoxLayout,
+    QLabel as _QLabel,
+    QLineEdit as _QLineEdit,
+    QProgressBar as _QProgressBar,
+    QPushButton as _QPushButton,
+    QRadioButton as _QRadioButton,
+    QSizePolicy,
+    QSplitter as _QSplitter,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+_SHIMS_INSTALLED = False
+
+
+class QtStringVar:
+    def __init__(self, value: str = ""):
+        self._value = str(value)
+        self._widgets: list[Any] = []
+
+    def get(self) -> str:
+        return self._value
+
+    def set(self, value) -> None:
+        self._value = str(value)
+        for w in self._widgets:
+            if isinstance(w, _QLineEdit):
+                w.blockSignals(True)
+                w.setText(self._value)
+                w.blockSignals(False)
+            elif isinstance(w, _QComboBox):
+                w.blockSignals(True)
+                w.setCurrentText(self._value)
+                w.blockSignals(False)
+            elif isinstance(w, _QLabel):
+                w.setText(self._value)
+
+    def trace_add(self, mode, callback):
+        self._trace = callback
+
+    def _bind_widget(self, w) -> None:
+        self._widgets.append(w)
+        if isinstance(w, _QLineEdit):
+            w.textChanged.connect(self.set)
+            w.setText(self._value)
+        elif isinstance(w, _QComboBox):
+            w.currentTextChanged.connect(self.set)
+            if w.count() == 0 or w.findText(self._value) < 0:
+                w.addItem(self._value)
+            w.setCurrentText(self._value)
+        elif isinstance(w, _QLabel):
+            w.setText(self._value)
+
+
+class QtBooleanVar:
+    def __init__(self, value: bool = False):
+        self._value = bool(value)
+        self._widgets: list[_QCheckBox] = []
+
+    def get(self) -> bool:
+        return self._value
+
+    def set(self, value) -> None:
+        self._value = bool(value)
+        for w in self._widgets:
+            w.blockSignals(True)
+            w.setChecked(self._value)
+            w.blockSignals(False)
+
+    def _bind_widget(self, w: _QCheckBox) -> None:
+        self._widgets.append(w)
+        w.setChecked(self._value)
+        w.toggled.connect(self.set)
+
+
+class QtDoubleVar:
+    def __init__(self, value: float = 0.0):
+        self._value = float(value)
+        self._widgets: list[QProgressBar] = []
+
+    def get(self) -> float:
+        return self._value
+
+    def set(self, value) -> None:
+        self._value = float(value)
+        for w in self._widgets:
+            w.setValue(int(self._value))
+
+    def _bind_widget(self, w: QProgressBar) -> None:
+        self._widgets.append(w)
+        w.setValue(int(self._value))
+
+
+def _side_to_align(side) -> Qt.AlignmentFlag:
+    s = str(side).lower()
+    if "right" in s:
+        return Qt.AlignmentFlag.AlignRight
+    if "left" in s:
+        return Qt.AlignmentFlag.AlignLeft
+    if "bottom" in s:
+        return Qt.AlignmentFlag.AlignBottom
+    return Qt.AlignmentFlag.AlignTop
+
+
+def _layout_for_parent(parent: QWidget, horizontal: bool):
+    key = "_qt_hlayout" if horizontal else "_qt_vlayout"
+    lay = getattr(parent, key, None)
+    if lay is not None:
+        return lay
+
+    existing = parent.layout()
+    if existing is not None:
+        if isinstance(existing, QHBoxLayout):
+            parent._qt_hlayout = existing
+            return existing
+        if isinstance(existing, QVBoxLayout):
+            parent._qt_vlayout = existing
+            return existing
+
+    other_key = "_qt_vlayout" if horizontal else "_qt_hlayout"
+    if getattr(parent, other_key, None) is not None:
+        return getattr(parent, other_key)
+
+    lay = QHBoxLayout(parent) if horizontal else QVBoxLayout(parent)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    setattr(parent, key, lay)
+    return lay
+
+
+def _apply_pack_size_policy(widget: QWidget, fill=None, expand: bool = False) -> None:
+    """Tk ``fill`` / ``expand`` → Qt size policy（不改变父级布局方向）。"""
+    hp = QSizePolicy.Policy.Preferred
+    vp = QSizePolicy.Policy.Preferred
+    if fill is not None:
+        f = str(fill).lower()
+        if "x" in f or "both" in f:
+            hp = QSizePolicy.Policy.Expanding
+        if "y" in f or "both" in f:
+            vp = QSizePolicy.Policy.Expanding
+    if expand:
+        hp = QSizePolicy.Policy.Expanding
+        vp = QSizePolicy.Policy.Expanding
+    sp = widget.sizePolicy()
+    sp.setHorizontalPolicy(hp)
+    sp.setVerticalPolicy(vp)
+    widget.setSizePolicy(sp)
+
+
+def _margins(padx=0, pady=0):
+    if isinstance(padx, tuple):
+        px = padx[0] if len(padx) > 0 else 0
+    else:
+        px = int(padx or 0)
+    if isinstance(pady, tuple):
+        py = pady[0] if len(pady) > 0 else 0
+    elif isinstance(pady, (list, tuple)):
+        py = int(pady[0]) if pady else 0
+    else:
+        py = int(pady or 0)
+    return px, py
+
+
+def _widget_pack(self: QWidget, side=None, fill=None, expand=False, padx=0, pady=0, **_) -> None:
+    parent = self.parentWidget()
+    if parent is None:
+        return
+    side_s = str(side).lower() if side is not None else ""
+    horizontal = "left" in side_s or "right" in side_s
+    lay = _layout_for_parent(parent, horizontal)
+    _apply_pack_size_policy(self, fill=fill, expand=expand)
+    lay.addWidget(self)
+    if expand:
+        lay.addStretch(1)
+
+
+def _widget_grid(self: QWidget, row=0, column=0, rowspan=1, columnspan=1, sticky=None, padx=0, pady=0, **_) -> None:
+    parent = self.parentWidget()
+    if parent is None:
+        return
+    gl = getattr(parent, "_qt_grid", None)
+    if gl is None:
+        gl = QGridLayout(parent)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setHorizontalSpacing(6)
+        gl.setVerticalSpacing(4)
+        parent._qt_grid = gl
+    sticky_align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    if sticky:
+        st = str(sticky).lower()
+        if "n" in st and "w" in st:
+            sticky_align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        elif "n" in st and "e" in st:
+            sticky_align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
+        elif "s" in st and "e" in st:
+            sticky_align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom
+        elif "ew" in st:
+            sticky_align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            sp = self.sizePolicy()
+            sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
+            self.setSizePolicy(sp)
+            gl.setColumnStretch(column, 1)
+        elif "nsew" in st:
+            sticky_align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+            sp = self.sizePolicy()
+            sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
+            sp.setVerticalPolicy(QSizePolicy.Policy.Expanding)
+            self.setSizePolicy(sp)
+            gl.setColumnStretch(column, 1)
+            gl.setRowStretch(row, 1)
+    gl.addWidget(self, row, column, rowspan, columnspan, sticky_align)
+
+
+def _widget_configure(self, **kw) -> None:
+    if "state" in kw:
+        en = kw["state"] not in (False, "disabled", "readonly")
+        self.setEnabled(en)
+        if isinstance(self, (_QLineEdit, _QComboBox)):
+            self.setReadOnly(kw["state"] == "readonly")
+    if "text" in kw and isinstance(self, _QLabel):
+        self.setText(str(kw["text"]))
+    if "font" in kw:
+        f = kw["font"]
+        if isinstance(f, (tuple, list)) and len(f) >= 1:
+            qf = QFont(str(f[0]), int(f[1]) if len(f) > 1 else 10)
+            if len(f) > 2 and "bold" in str(f[2]).lower():
+                qf.setBold(True)
+            self.setFont(qf)
+    if "foreground" in kw and isinstance(self, _QLabel):
+        self.setStyleSheet(f"color: {kw['foreground']};")
+    if "bg" in kw or "background" in kw:
+        bg = kw.get("bg") or kw.get("background")
+        self.setStyleSheet(getattr(self, "styleSheet", lambda: "")() + f" background-color: {bg};")
+
+
+def _make_groupbox(parent, text="", **kw) -> _QGroupBox:
+    gb = _QGroupBox(str(text), parent)
+    return gb
+
+
+def _make_label(parent, text="", textvariable=None, font=None, foreground=None, **kw) -> _QLabel:
+    lbl = _QLabel(str(text), parent)
+    if textvariable is not None:
+        textvariable._bind_widget(lbl)
+    if font:
+        _widget_configure(lbl, font=font)
+    if foreground:
+        _widget_configure(lbl, foreground=foreground)
+    return lbl
+
+
+def _make_line_edit(parent, textvariable=None, width=0, font=None, **kw) -> _QLineEdit:
+    initial = textvariable.get() if textvariable else ""
+    edit = _QLineEdit(initial, parent)
+    if width:
+        edit.setMaximumWidth(int(width) * 8)
+    if textvariable:
+        textvariable._bind_widget(edit)
+    if font:
+        _widget_configure(edit, font=font)
+    return edit
+
+
+class _ShimComboBox(_QComboBox):
+    def __getitem__(self, key):
+        if key == "values":
+            return [self.itemText(i) for i in range(self.count())]
+        raise KeyError(key)
+
+    def __setitem__(self, key, val):
+        if key == "values":
+            self.clear()
+            self.addItems([str(v) for v in val])
+            return
+        raise KeyError(key)
+
+    def current(self, index=None):
+        if index is not None:
+            self.setCurrentIndex(int(index))
+            return int(index)
+        return self.currentIndex()
+
+    def get(self) -> str:
+        return self.currentText()
+
+
+def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **kw) -> _ShimComboBox:
+    combo = _ShimComboBox(parent)
+    if values:
+        combo.addItems([str(v) for v in values])
+    if textvariable:
+        textvariable._bind_widget(combo)
+    if width:
+        combo.setMinimumWidth(int(width) * 8)
+    if state == "readonly":
+        combo.setEditable(False)
+
+    def _set_values(items):
+        combo.clear()
+        combo.addItems([str(v) for v in items])
+
+    combo._shim_set_values = _set_values
+    return combo
+
+
+def _make_button(parent, text="", command=None, **kw) -> _QPushButton:
+    btn = _QPushButton(str(text), parent)
+    if command:
+        btn.clicked.connect(command)
+    if kw.get("style", "").endswith("Accent") or "Accent" in str(kw.get("style", "")):
+        btn.setObjectName("accent")
+    return btn
+
+
+def _make_radio(parent, text="", variable=None, value="", **kw) -> _QRadioButton:
+    rb = _QRadioButton(str(text), parent)
+    if variable is not None:
+        if not hasattr(variable, "_radio_group"):
+            variable._radio_group = []
+            variable._value = variable.get() if hasattr(variable, "get") else value
+        variable._radio_group.append((rb, str(value)))
+        if str(value) == str(getattr(variable, "_value", value)):
+            rb.setChecked(True)
+
+        def on_toggled(checked, v=value):
+            if checked:
+                variable.set(v)
+
+        rb.toggled.connect(on_toggled)
+    return rb
+
+
+def _make_check(parent, text="", variable=None, command=None, **kw) -> _QCheckBox:
+    cb = _QCheckBox(str(text), parent)
+    if variable:
+        variable._bind_widget(cb)
+    if command:
+        cb.toggled.connect(lambda _: command())
+    return cb
+
+
+def _make_progressbar(parent, variable=None, maximum=100, **kw) -> _QProgressBar:
+    bar = _QProgressBar(parent)
+    bar.setRange(0, int(maximum))
+    if variable is not None:
+        variable._bind_widget(bar)
+    return bar
+
+
+def _make_splitter(parent, orient='horizontal', **kw) -> _QSplitter:
+    o = Qt.Orientation.Horizontal
+    if orient and 'vertical' in str(orient).lower():
+        o = Qt.Orientation.Vertical
+    return _QSplitter(o, parent)
+
+
+def _splitter_add(self: _QSplitter, widget, weight=0, **_) -> None:
+    self.addWidget(widget)
+    if weight:
+        idx = self.indexOf(widget)
+        if idx >= 0:
+            self.setStretchFactor(idx, int(weight))
+
+
+def _tab_add(self: QTabWidget, widget, text="", **_) -> None:
+    self.addTab(widget, text)
+
+
+def install_qt_widget_shims() -> None:
+    global _SHIMS_INSTALLED
+    if _SHIMS_INSTALLED:
+        return
+    _SHIMS_INSTALLED = True
+
+    QWidget.pack = _widget_pack  # type: ignore[attr-defined]
+    QWidget.grid = _widget_grid  # type: ignore[attr-defined]
+    QWidget.configure = _widget_configure  # type: ignore[attr-defined]
+    QWidget.config = _widget_configure  # type: ignore[attr-defined]
+    QWidget.bind = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.columnconfigure = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.grid_columnconfigure = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.grid_rowconfigure = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.rowconfigure = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.winfo_exists = lambda self: True  # type: ignore[attr-defined]
+    QWidget.yview_moveto = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.pack_propagate = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.grid_propagate = lambda self, *a, **k: None  # type: ignore[attr-defined]
+    QWidget.update_idletasks = lambda self, *a, **k: None  # type: ignore[attr-defined]
+
+    _QSplitter.add = _splitter_add  # type: ignore[attr-defined]
+    QTabWidget.add = _tab_add  # type: ignore[attr-defined]
+
+
+# Tk 风格工厂（main_window 直接 import 这些名称）
+QLabel = _make_label
+QLineEdit = _make_line_edit
+QComboBox = _make_combo
+QPushButton = _make_button
+QRadioButton = _make_radio
+QCheckBox = _make_check
+QGroupBox = _make_groupbox
+QSplitter = _make_splitter
+QProgressBar = _make_progressbar
+
+install_qt_widget_shims()

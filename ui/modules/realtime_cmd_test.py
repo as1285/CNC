@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
-import tkinter as tk
-from tkinter import ttk
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QGroupBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ui.ui_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, text_frame_vertical_scrollbar
+from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text
 
 # (分组标题, [(hex, M字/符号, 功能说明), ...])
 _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
@@ -81,8 +89,6 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
 ]
 
 
-
-
 class RealtimeCmdTestModule:
     def __init__(self, parent, notebook, send_command_async, log):
         self.parent = parent
@@ -98,105 +104,56 @@ class RealtimeCmdTestModule:
         self.send_command_async(bytes([hx & 0xFF]), ui_context=self.get_ui_context())
 
     def create_tab(self) -> None:
-        tab = ttk.Frame(self.notebook)
-        self.notebook.add(tab, text="实时指令测试")
+        tab = QWidget()
+        self.notebook.addTab(tab, "实时指令测试")
+        content = QHBoxLayout(tab)
+        content.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
 
-        content = ttk.Frame(tab)
-        content.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
+        scroll, inner, inner_layout = make_scroll_page(tab)
+        content.addWidget(scroll, 1)
 
-        left = ttk.Frame(content)
-        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
-
-        right = ttk.LabelFrame(content, text="测试结果", width=400)
-        right.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
-        rt_outer, self.result_text = text_frame_vertical_scrollbar(
-            right, height=30, font=FONT_MONO
+        hint = QLabel(
+            "载荷为单字节 hex，走实时消息 0x04（与队列 M 字不同通道）；序号使用「实时消息序号」。"
         )
-        rt_outer.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
-
-        left.grid_rowconfigure(0, weight=1)
-        left.grid_columnconfigure(0, weight=1)
-        canvas = tk.Canvas(left, highlightthickness=0, borderwidth=0)
-        vsb = ttk.Scrollbar(left, orient=tk.VERTICAL, command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner_id = canvas.create_window((0, 0), window=inner, anchor=tk.NW)
-
-        def _on_inner_configure(_event=None):
-            canvas.configure(scrollregion=canvas.bbox("all"))
-
-        inner.bind("<Configure>", _on_inner_configure)
-
-        def _on_canvas_configure(event):
-            canvas.itemconfigure(inner_id, width=max(event.width, 1))
-
-        canvas.bind("<Configure>", _on_canvas_configure)
-        canvas.configure(yscrollcommand=vsb.set)
-        canvas.grid(row=0, column=0, sticky=tk.NSEW)
-        vsb.grid(row=0, column=1, sticky=tk.NS)
-
-        for seq in ("<MouseWheel>",):
-            canvas.bind(seq, lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
-        canvas.bind("<Button-4>", lambda _e: canvas.yview_scroll(-3, "units"))
-        canvas.bind("<Button-5>", lambda _e: canvas.yview_scroll(3, "units"))
-
-        ttk.Label(
-            inner,
-            text="载荷为单字节 hex，走实时消息 0x04（与队列 M 字不同通道）；序号使用「实时消息序号」。",
-            font=FONT_UI_SMALL,
-            wraplength=640,
-        ).pack(anchor=tk.W, padx=8, pady=(4, 8))
-
-        sty = ttk.Style(self.parent.root)
-        sty.configure("RtCmd.TButton", font=FONT_UI_SMALL, padding=(4, 3))
-        btn_kw = {"style": "RtCmd.TButton", "width": 14}
+        hint.setFont(QFont(FONT_UI_SMALL, 9))
+        hint.setWordWrap(True)
+        inner_layout.addWidget(hint)
 
         for title, items in _REALTIME_CMD_GROUPS:
-            self._add_button_group(inner, title, items, btn_kw, cols=4)
+            self._add_button_group(inner, inner_layout, title, items, cols=4)
+
+        inner_layout.addStretch()
+
+        right = QGroupBox("测试结果")
+        right.setMinimumWidth(400)
+        right_layout = QVBoxLayout(right)
+        rt_outer, self.result_text = make_scroll_text(right, height_lines=30, read_only=False)
+        right_layout.addWidget(rt_outer)
+        content.addWidget(right, 1)
 
     def _add_button_group(
         self,
-        parent: ttk.Frame,
+        parent: QWidget,
+        parent_layout: QVBoxLayout,
         title: str,
         items: list[tuple[int, str, str]],
-        btn_kw: dict,
         *,
         cols: int,
     ) -> None:
-        lf = ttk.LabelFrame(parent, text=title)
-        lf.pack(padx=8, pady=6, fill=tk.X)
-        grid = ttk.Frame(lf)
-        grid.pack(fill=tk.X, padx=6, pady=6)
+        lf = QGroupBox(title)
+        parent_layout.addWidget(lf)
+        grid = QGridLayout(lf)
+        grid.setContentsMargins(6, 12, 6, 6)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
         for i, (hx, m_ref, desc) in enumerate(items):
             r, c = divmod(i, cols)
-            btn = ttk.Button(
-                grid,
-                text=desc,
-                command=lambda b=hx: self._send_byte(b),
-                **btn_kw,
-            )
-            btn.grid(row=r, column=c, padx=2, pady=2, sticky=tk.W)
+            btn = QPushButton(desc)
+            btn.setFont(QFont(FONT_UI_SMALL, 9))
+            btn.setMinimumWidth(100)
+            btn.clicked.connect(lambda checked=False, b=hx: self._send_byte(b))
+            grid.addWidget(btn, r, c)
             tip_parts = [desc, f"0x{hx:02X}"]
             if m_ref and m_ref != "—":
                 tip_parts.append(m_ref)
-            self._attach_tooltip(btn, " · ".join(tip_parts))
-
-    def _attach_tooltip(self, widget: tk.Widget, text: str) -> None:
-        tip: tk.Toplevel | None = None
-
-        def show(_event=None):
-            nonlocal tip
-            if tip is not None:
-                return
-            tip = tk.Toplevel(widget)
-            tip.wm_overrideredirect(True)
-            tip.wm_geometry(f"+{widget.winfo_rootx() + 12}+{widget.winfo_rooty() + 24}")
-            ttk.Label(tip, text=text, font=FONT_UI_SMALL, padding=4).pack()
-
-        def hide(_event=None):
-            nonlocal tip
-            if tip is not None:
-                tip.destroy()
-                tip = None
-
-        widget.bind("<Enter>", show)
-        widget.bind("<Leave>", hide)
+            btn.setToolTip(" · ".join(tip_parts))
