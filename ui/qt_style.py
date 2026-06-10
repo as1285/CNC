@@ -211,6 +211,16 @@ def apply_app_style(
     QTreeWidget {{
         font-family: "{FONT_MONO}";
         font-size: 9pt;
+        background-color: {text_bg};
+        alternate-background-color: {text_bg};
+    }}
+    QTreeWidget::item {{
+        background-color: {text_bg};
+        color: {text_fg};
+    }}
+    QTreeWidget::item:selected {{
+        background-color: #d0d8e8;
+        color: {text_fg};
     }}
     QHeaderView::section {{
         background-color: #ececec;

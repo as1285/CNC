@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QFont, QIcon, QKeySequence, QShortcut, QTextCharFormat, QTextCursor, QColor
 from PySide6.QtWidgets import (
     QApplication,
@@ -78,7 +78,13 @@ from core.cnc4_alarm_status import (
 from core.tool_data_format import format_tool_data_response
 from core.ota_upgrade import serial_data_is_ota_active_report
 from core.gui_diagnostic_log import attach_ui_watchdog
-from config.config import COMMON_COMMANDS, DEFAULT_BAUDRATE, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME
+from config.config import (
+    COMMON_COMMANDS,
+    DEFAULT_BAUDRATE,
+    DEFAULT_DATA_BITS,
+    MESSAGE_TYPE_QUEUE,
+    MESSAGE_TYPE_REALTIME,
+)
 from config.config_manager import ConfigManager
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.machine_params import MachineParamsModule
@@ -542,18 +548,28 @@ def _exception_indicates_serial_io_failure(exc: BaseException) -> bool:
 class MainWindow(QMainWindow):
     """PySide6 主窗口。"""
 
+    _pending_ui_call = Signal(object, tuple, dict)
+
+    def _execute_ui_call(self, func, args, kwargs) -> None:
+        try:
+            if kwargs:
+                func(*args, **kwargs)
+            elif args:
+                func(*args)
+            else:
+                func()
+        except RuntimeError:
+            pass
+
     def run_on_ui(self, func, *args, **kwargs):
         if threading.current_thread() is threading.main_thread():
             try:
-                return func(*args, **kwargs) if not kwargs else func(*args, **kwargs)
+                if kwargs:
+                    return func(*args, **kwargs)
+                return func(*args) if args else func()
             except RuntimeError:
                 return None
-        def apply():
-            try:
-                func(*args, **kwargs) if kwargs else (func(*args) if args else func())
-            except RuntimeError:
-                pass
-        QTimer.singleShot(0, apply)
+        self._pending_ui_call.emit(func, args, kwargs)
 
     def schedule_ui(self, ms, func, *args, **kwargs):
         timer = QTimer(self)
@@ -593,6 +609,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
+        self._pending_ui_call.connect(self._execute_ui_call, Qt.ConnectionType.QueuedConnection)
         # 初始化配置管理器
         self.config_manager = ConfigManager()
         
@@ -930,7 +947,7 @@ class MainWindow(QMainWindow):
 
         tree = QTreeWidget()
         tree.setHeaderLabels(["发送指令", "功能"])
-        tree.setAlternatingRowColors(True)
+        tree.setAlternatingRowColors(False)
         tree.setRootIsDecorated(False)
         tree.header().setStretchLastSection(True)
         tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -1064,7 +1081,7 @@ class MainWindow(QMainWindow):
         self.baudrate_combo["values"] = ["9600", "19200", "38400", "57600", "115200"]
         self.baudrate_combo.setMinimumWidth(120)
 
-        self.data_bits_var = QtStringVar(value="8")
+        self.data_bits_var = QtStringVar(value=str(DEFAULT_DATA_BITS))
         self.data_bits_combo = QComboBox(serial_frame, textvariable=self.data_bits_var)
         self.data_bits_combo["values"] = ["5", "6", "7", "8"]
         self.data_bits_combo.setMinimumWidth(80)
@@ -1188,7 +1205,7 @@ class MainWindow(QMainWindow):
         apply_compact_layout(log_frame_l, margins=(8, 14, 8, 8), spacing=4)
         _lg, self.log_text = make_scroll_text(log_frame, mono_size=9, height_lines=18)
         log_frame_l.addWidget(_lg, 1)
-        self.log_text.setEnabled(False)
+        self.log_text.setReadOnly(True)
         self.original_log_content = []
 
         btn_row = QHBoxLayout()
@@ -1444,17 +1461,12 @@ class MainWindow(QMainWindow):
                                 # 添加安全检查，确保log_text组件仍然存在
                                 if hasattr(self, 'log_text') and _widget_alive(self.log_text):
                                     try:
-                                        self.log_text.setEnabled(True)
-                                        # 批量插入日志
                                         for log_message, _level in logs:
                                             self.log_text.appendPlainText(log_message.rstrip("\n"))
-                                        # 限制日志文本框行数
                                         if _plain_text_line_count(self.log_text) > self.log_max_length:
                                             self.log_text.clear()
-                                        scroll_text_to_end(self.log_text) 
-                                        self.log_text.setEnabled(False)
-                                    except Exception as e:
-                                        # 忽略UI更新错误，避免线程崩溃
+                                        scroll_text_to_end(self.log_text)
+                                    except Exception:
                                         pass
                             
                             self.run_on_ui(update_ui, filtered_logs)
@@ -1552,12 +1564,9 @@ class MainWindow(QMainWindow):
         # 添加安全检查，确保log_text组件仍然存在
         if hasattr(self, 'log_text') and _widget_alive(self.log_text):
             try:
-                self.log_text.setEnabled(True)
                 self.log_text.clear()
-                self.log_text.setEnabled(False)
                 self.original_log_content = []
-            except Exception as e:
-                # 忽略UI更新错误，避免线程崩溃
+            except Exception:
                 pass
     
     def _filter_logs(self):
@@ -1600,18 +1609,11 @@ class MainWindow(QMainWindow):
             return 0
         
         try:
-            # 清空日志显示
-            self.log_text.setEnabled(True)
             self.log_text.clear()
-            
-            # 批量插入过滤后的日志
             for log_message, _level in filtered_logs:
                 self.log_text.appendPlainText(log_message.rstrip("\n"))
-            
-            self.log_text.setEnabled(False)
             return len(filtered_logs)
-        except Exception as e:
-            # 忽略UI更新错误，避免线程崩溃
+        except Exception:
             return 0
     
     def search_log(self):
@@ -1673,10 +1675,7 @@ class MainWindow(QMainWindow):
 
         if file_path:
             try:
-                # 获取日志内容
-                self.log_text.setEnabled(True)
                 log_content = self.log_text.toPlainText()
-                self.log_text.setEnabled(False)
                 
                 # 写入文件
                 with open(file_path, "w", encoding="utf-8") as f:

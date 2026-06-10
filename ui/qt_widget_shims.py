@@ -251,8 +251,16 @@ def _make_groupbox(parent, text="", **kw) -> _QGroupBox:
     return gb
 
 
-def _make_label(parent, text="", textvariable=None, font=None, foreground=None, **kw) -> _QLabel:
-    lbl = _QLabel(str(text), parent)
+def _make_label(parent=None, text="", textvariable=None, font=None, foreground=None, **kw) -> _QLabel:
+    """``QLabel(parent, text=...)`` 或仅 ``QLabel("文本")``。"""
+    actual_parent = None
+    label_text = str(text)
+    if parent is not None:
+        if isinstance(parent, QWidget):
+            actual_parent = parent
+        else:
+            label_text = str(parent)
+    lbl = _QLabel(label_text, actual_parent)
     if textvariable is not None:
         textvariable._bind_widget(lbl)
     if font:
@@ -282,8 +290,13 @@ class _ShimComboBox(_QComboBox):
 
     def __setitem__(self, key, val):
         if key == "values":
+            desired = self.currentText()
             self.clear()
             self.addItems([str(v) for v in val])
+            if desired:
+                idx = self.findText(desired)
+                if idx >= 0:
+                    self.setCurrentIndex(idx)
             return
         raise KeyError(key)
 
@@ -309,8 +322,13 @@ def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **k
         combo.setEditable(False)
 
     def _set_values(items):
+        desired = combo.currentText()
         combo.clear()
         combo.addItems([str(v) for v in items])
+        if desired:
+            idx = combo.findText(desired)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
 
     combo._shim_set_values = _set_values
     return combo
@@ -360,11 +378,25 @@ def _make_progressbar(parent, variable=None, maximum=100, **kw) -> _QProgressBar
     return bar
 
 
-def _make_splitter(parent, orient='horizontal', **kw) -> _QSplitter:
+def _make_splitter(parent=None, orient="horizontal", **kw) -> _QSplitter:
+    """Tk 风格 ``QSplitter(parent, orient=...)`` 或原生 ``QSplitter(Qt.Orientation.*)``。"""
     o = Qt.Orientation.Horizontal
-    if orient and 'vertical' in str(orient).lower():
+    actual_parent = None
+
+    if parent is not None:
+        if isinstance(parent, QWidget):
+            actual_parent = parent
+        elif isinstance(parent, Qt.Orientation):
+            o = parent
+        elif "vertical" in str(parent).lower():
+            o = Qt.Orientation.Vertical
+
+    if isinstance(orient, Qt.Orientation):
+        o = orient
+    elif orient and "vertical" in str(orient).lower():
         o = Qt.Orientation.Vertical
-    return _QSplitter(o, parent)
+
+    return _QSplitter(o, actual_parent)
 
 
 def _splitter_add(self: _QSplitter, widget, weight=0, **_) -> None:

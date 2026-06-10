@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -20,7 +21,7 @@ from core.cnc4_protocol import (
     extract_ms_digit_run_from_rx,
     format_cnc4_status_full,
 )
-from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_text
+from ui.qt_style import apply_compact_layout, FONT_UI_SMALL, PAD_PAGE, make_scroll_text
 from utils.crc_utils import calculate_crc
 
 
@@ -44,60 +45,102 @@ class MachineInfoModule:
         self._ms_tree = None
         self._ms_raw_label = None
         self._ms_note_label = None
+        self._body_splitter = None
+        self._top_splitter = None
 
     def create_tab(self) -> None:
         tab = QWidget()
         self.notebook.addTab(tab, "机器信息")
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
-        tab_layout.setSpacing(4)
+        apply_compact_layout(tab_layout, margins=PAD_PAGE, spacing=4)
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(4)
+        btn_row.setSpacing(6)
         btn_get = QPushButton("获取机器信息")
+        btn_get.setMinimumWidth(120)
+        btn_get.setMinimumHeight(28)
         btn_get.clicked.connect(self._on_get_machine_info)
         btn_clear = QPushButton("清空结果")
+        btn_clear.setMinimumWidth(88)
+        btn_clear.setMinimumHeight(28)
         btn_clear.clicked.connect(self._clear_result)
         btn_row.addWidget(btn_get)
         btn_row.addWidget(btn_clear)
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
 
+        self._body_splitter = QSplitter(Qt.Orientation.Vertical)
+        tab_layout.addWidget(self._body_splitter, 1)
+
+        self._top_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._body_splitter.addWidget(self._top_splitter)
+
         st_lf = QGroupBox("状态行字段分解 (Grbl / 协议)")
         st_layout = QVBoxLayout(st_lf)
-        st_outer, self._status_fields_text = make_scroll_text(st_lf, height_lines=12, read_only=True)
-        self._status_fields_text.setFont(QFont(FONT_UI_SMALL, 9))
-        st_layout.addWidget(st_outer)
-        tab_layout.addWidget(st_lf)
+        apply_compact_layout(st_layout, margins=(8, 14, 8, 8), spacing=4)
+        st_outer, self._status_fields_text = make_scroll_text(
+            st_lf, height_lines=10, read_only=True, mono_size=9
+        )
+        st_layout.addWidget(st_outer, 1)
+        self._top_splitter.addWidget(st_lf)
 
         ms_lf = QGroupBox("机器状态位 (MS)")
         ms_layout = QVBoxLayout(ms_lf)
+        apply_compact_layout(ms_layout, margins=(8, 14, 8, 8), spacing=4)
         self._ms_raw_label = QLabel("原始 MS: —")
         self._ms_raw_label.setFont(QFont(FONT_UI_SMALL, 9))
+        self._ms_raw_label.setWordWrap(True)
         ms_layout.addWidget(self._ms_raw_label)
 
         self._ms_tree = QTreeWidget()
         self._ms_tree.setColumnCount(4)
         self._ms_tree.setHeaderLabels(["位", "名称", "值", "含义"])
-        self._ms_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self._ms_tree.setAlternatingRowColors(False)
+        self._ms_tree.setRootIsDecorated(False)
+        hdr = self._ms_tree.header()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._ms_tree.setColumnWidth(0, 52)
-        self._ms_tree.setColumnWidth(1, 200)
         self._ms_tree.setColumnWidth(2, 48)
-        self._ms_tree.setColumnWidth(3, 280)
-        self._ms_tree.setMinimumHeight(200)
-        ms_layout.addWidget(self._ms_tree)
+        ms_layout.addWidget(self._ms_tree, 1)
 
         self._ms_note_label = QLabel("")
         self._ms_note_label.setFont(QFont(FONT_UI_SMALL, 9))
         self._ms_note_label.setStyleSheet("color: #555555;")
+        self._ms_note_label.setWordWrap(True)
         ms_layout.addWidget(self._ms_note_label)
-        tab_layout.addWidget(ms_lf)
+        self._top_splitter.addWidget(ms_lf)
 
-        lf = QGroupBox("协议解析 / 收发")
-        lf_layout = QVBoxLayout(lf)
-        rt_outer, self.result_text = make_scroll_text(lf, read_only=False)
-        lf_layout.addWidget(rt_outer)
-        tab_layout.addWidget(lf, 1)
+        self._top_splitter.setStretchFactor(0, 2)
+        self._top_splitter.setStretchFactor(1, 3)
+
+        proto_lf = QGroupBox("协议解析 / 收发")
+        proto_layout = QVBoxLayout(proto_lf)
+        apply_compact_layout(proto_layout, margins=(8, 14, 8, 8), spacing=4)
+        rt_outer, self.result_text = make_scroll_text(proto_lf, height_lines=12, read_only=False, mono_size=9)
+        proto_layout.addWidget(rt_outer, 1)
+        self._body_splitter.addWidget(proto_lf)
+
+        self._body_splitter.setStretchFactor(0, 3)
+        self._body_splitter.setStretchFactor(1, 2)
+
+        self.parent.schedule_ui(200, self._apply_machine_info_splitter_sash)
+
+    def _apply_machine_info_splitter_sash(self, retry: int = 0) -> None:
+        """首次显示后设置分隔条比例，避免三块区域留白过多。"""
+        body = self._body_splitter
+        top = self._top_splitter
+        if body is None or body.height() < 120:
+            if retry < 8:
+                self.parent.schedule_ui(100, lambda: self._apply_machine_info_splitter_sash(retry + 1))
+            return
+        total_h = body.height()
+        body.setSizes([int(total_h * 0.58), int(total_h * 0.42)])
+        if top is not None and top.width() > 80:
+            total_w = top.width()
+            top.setSizes([int(total_w * 0.36), int(total_w * 0.64)])
 
     def schedule_ms_update_from_rx(self, rx: bytes) -> None:
         """可在串口工作线程调用；内部经 UI 线程刷新状态行文案与 MS 表。"""
