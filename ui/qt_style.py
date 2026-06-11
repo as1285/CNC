@@ -92,9 +92,10 @@ def tune_push_button(
 ) -> QPushButton:
     """统一按钮高度与宽度策略，避免网格/布局把按钮拉得过宽。"""
     if role == "toolbar":
-        height = BTN_HEIGHT_TOOLBAR
-        hp = QSizePolicy.Policy.Fixed
-        default_min = 72
+        height = 22
+        btn.setFixedHeight(height)
+        btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        return btn
     elif role == "primary":
         height = BTN_HEIGHT_PRIMARY
         hp = QSizePolicy.Policy.Fixed
@@ -285,6 +286,16 @@ def apply_app_style(
         padding: 1px 4px;
         min-height: 16px;
         font-size: 9pt;
+    }}
+    QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: top right;
+        width: 20px;
+        border-left: 1px solid #c0c0c0;
+    }}
+    QComboBox::down-arrow {{
+        width: 10px;
+        height: 10px;
     }}
     QPlainTextEdit {{
         background-color: {text_bg};

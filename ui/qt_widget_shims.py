@@ -145,6 +145,12 @@ def _layout_for_parent(parent: QWidget, horizontal: bool):
 
 def _apply_pack_size_policy(widget: QWidget, fill=None, expand: bool = False) -> None:
     """Tk ``fill`` / ``expand`` → Qt size policy（不改变父级布局方向）。"""
+    sp = widget.sizePolicy()
+    if (
+        sp.horizontalPolicy() == QSizePolicy.Policy.Fixed
+        and sp.verticalPolicy() == QSizePolicy.Policy.Fixed
+    ):
+        return
     hp = QSizePolicy.Policy.Preferred
     vp = QSizePolicy.Policy.Preferred
     if fill is not None:
@@ -294,13 +300,24 @@ class _ShimComboBox(_QComboBox):
         if key == "values":
             desired = self.currentText()
             self.clear()
-            self.addItems([str(v) for v in val])
+            items = [str(v) for v in val]
+            if desired and desired not in items:
+                items.insert(0, desired)
+            self.addItems(items)
             if desired:
                 idx = self.findText(desired)
                 if idx >= 0:
                     self.setCurrentIndex(idx)
+            elif items:
+                self.setCurrentIndex(0)
             return
         raise KeyError(key)
+
+    def showPopup(self) -> None:
+        cb = getattr(self, "_before_show_popup", None)
+        if callable(cb):
+            cb()
+        super().showPopup()
 
     def current(self, index=None):
         if index is not None:
@@ -320,17 +337,12 @@ def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **k
         textvariable._bind_widget(combo)
     if width:
         tune_form_control(combo, chars=min(int(width), 12), max_chars=int(width), fixed=int(width) <= 6)
+    combo.setEditable(bool(kw.get("editable")))
     if state == "readonly":
         combo.setEditable(False)
 
     def _set_values(items):
-        desired = combo.currentText()
-        combo.clear()
-        combo.addItems([str(v) for v in items])
-        if desired:
-            idx = combo.findText(desired)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
+        combo["values"] = items
 
     combo._shim_set_values = _set_values
     return combo
@@ -339,7 +351,7 @@ def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **k
 def _make_button(parent, text="", command=None, **kw) -> _QPushButton:
     btn = _QPushButton(str(text), parent)
     if command:
-        btn.clicked.connect(command)
+        btn.clicked.connect(lambda checked=False: command())
     if kw.get("style", "").endswith("Accent") or "Accent" in str(kw.get("style", "")):
         btn.setObjectName("accent")
     width = kw.get("width")

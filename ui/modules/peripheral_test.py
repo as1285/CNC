@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, ui_font
+from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button, ui_font
 
 # 从 $T 等回包原始字节中抓取 Grbl 风格 $N=value。
 # 值必须严格匹配数值 token，避免把同一缓冲里紧挨着的其它帧（如 0x06 载荷「R」、CRC、FA）吃进「数值」导致 0.153R 类乱码。
@@ -128,11 +128,14 @@ class PeripheralTestModule:
         if self.notebook.currentWidget() is self._peripheral_tab:
             self._apply_peripheral_result_sash()
 
-    def _pbtn(self, text, slot, small=True):
+    def _pbtn(self, text, slot, small=True, max_width=0):
         b = QPushButton(text)
         if small:
             b.setFont(ui_font(8))
-        b.clicked.connect(slot)
+            tune_push_button(b, role="compact")
+            if max_width > 0:
+                b.setMaximumWidth(int(max_width))
+        b.clicked.connect(lambda checked=False: slot())
         return b
 
     def _scroll_tab(self, title):
@@ -181,26 +184,72 @@ class PeripheralTestModule:
         self.create_motion_tab()
         self.create_tool_setting_tab()
 
+    def _btn_grid(
+        self,
+        items,
+        *,
+        cols: int = 3,
+        max_width: int = 88,
+        byte_payload: bool = False,
+    ) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(3)
+        grid.setVerticalSpacing(3)
+        for i, (text, cmd) in enumerate(items):
+            r, c = divmod(i, cols)
+            if byte_payload:
+                slot = lambda b=cmd: self.send_command(bytes([b]))
+            else:
+                slot = lambda cmd=cmd: self.send_command(cmd)
+            grid.addWidget(self._pbtn(text, slot, max_width=max_width), r, c)
+        return grid
+
     def create_auxiliary_tab(self):
         _inner, lay = self._scroll_tab("辅助设备")
         spray = QGroupBox("喷淋控制")
-        spray_l = QHBoxLayout(spray)
-        for t, c in (("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关", "M9")):
-            spray_l.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
+        spray_l = QVBoxLayout(spray)
+        spray_l.setContentsMargins(8, 14, 8, 8)
+        spray_l.addLayout(
+            self._btn_grid(
+                (("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关", "M9")),
+                cols=2,
+                max_width=72,
+            )
+        )
         lay.addWidget(spray)
         air = QGroupBox("吹渣控制")
-        air_l = QHBoxLayout(air)
-        for t, c in (("前吹渣开", "M104"), ("中吹渣开", "M105"), ("后吹渣开", "M106"), ("吹渣关", "M107")):
-            air_l.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
+        air_l = QVBoxLayout(air)
+        air_l.setContentsMargins(8, 14, 8, 8)
+        air_l.addLayout(
+            self._btn_grid(
+                (
+                    ("前吹渣开", "M104"),
+                    ("中吹渣开", "M105"),
+                    ("后吹渣开", "M106"),
+                    ("吹渣关", "M107"),
+                ),
+                cols=2,
+                max_width=72,
+            )
+        )
         lay.addWidget(air)
         other = QGroupBox("其他设备")
-        other_l = QHBoxLayout(other)
-        for t, c in (
-            ("空气净化风扇开", "M102"), ("空气净化风扇关", "M103"),
-            ("真空吸盘开", "M125"), ("真空吸盘关", "M126"),
-            ("照明灯开", "M138"), ("照明灯关", "M139"),
-        ):
-            other_l.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
+        other_l = QVBoxLayout(other)
+        other_l.setContentsMargins(8, 14, 8, 8)
+        other_l.addLayout(
+            self._btn_grid(
+                (
+                    ("空气净化风扇开", "M102"),
+                    ("空气净化风扇关", "M103"),
+                    ("真空吸盘开", "M125"),
+                    ("真空吸盘关", "M126"),
+                    ("照明灯开", "M138"),
+                    ("照明灯关", "M139"),
+                ),
+                cols=3,
+                max_width=96,
+            )
+        )
         lay.addWidget(other)
         lay.addStretch()
 
@@ -208,20 +257,40 @@ class PeripheralTestModule:
         tab = QWidget()
         self.peripheral_notebook.addTab(tab, "虎钳")
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(8, 8, 8, 8)
         tip = QLabel("左侧队列为 M 字（0x01）；右侧实时为单字节（0x04），使用「实时消息序号」。")
         tip.setWordWrap(True)
         layout.addWidget(tip)
         row = QHBoxLayout()
+        row.setSpacing(12)
         qf = QGroupBox("队列指令（消息 ID 0x01）")
-        ql = QHBoxLayout(qf)
-        for t, c in (("虎钳松开 (M241)", "M241"), ("虎钳加紧 (M242)", "M242"), ("虎钳停止 (M243)", "M243")):
-            ql.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
+        ql = QVBoxLayout(qf)
+        ql.setContentsMargins(8, 14, 8, 8)
+        ql.addLayout(
+            self._btn_grid(
+                (
+                    ("虎钳松开 (M241)", "M241"),
+                    ("虎钳加紧 (M242)", "M242"),
+                    ("虎钳停止 (M243)", "M243"),
+                ),
+                cols=2,
+                max_width=96,
+            )
+        )
         rf = QGroupBox("实时指令（消息 ID 0x04，载荷单字节）")
-        rl = QHBoxLayout(rf)
-        for t, hx in (("虎钳松开", 0xE4), ("虎钳加紧", 0xE5), ("虎钳停止", 0xE6)):
-            rl.addWidget(self._pbtn(t, lambda b=hx: self.send_command(bytes([b]))))
+        rl = QVBoxLayout(rf)
+        rl.setContentsMargins(8, 14, 8, 8)
+        rl.addLayout(
+            self._btn_grid(
+                (("虎钳松开", 0xE4), ("虎钳加紧", 0xE5), ("虎钳停止", 0xE6)),
+                cols=2,
+                max_width=72,
+                byte_payload=True,
+            )
+        )
         row.addWidget(qf)
         row.addWidget(rf)
+        row.addStretch(1)
         layout.addLayout(row)
         layout.addStretch()
 
@@ -388,58 +457,86 @@ class PeripheralTestModule:
         _inner, lay = self._scroll_tab("主轴控制")
 
         sc = QGroupBox("主轴控制")
-        sc_l = QVBoxLayout(sc)
+        sc_l = QHBoxLayout(sc)
         sc_l.setContentsMargins(8, 14, 8, 8)
-        sc_l.setSpacing(4)
-        top_row = QHBoxLayout()
-        left = QGridLayout()
-        left.setHorizontalSpacing(6)
-        left.setVerticalSpacing(4)
+        sc_l.setSpacing(12)
+
+        spindle_col = QVBoxLayout()
+        spindle_col.setSpacing(4)
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(6)
         self.spindle_speed_entry = QLineEdit("1000")
         self.spindle_speed_entry.setMaximumWidth(80)
+        speed_row.addWidget(QLabel("转速:"))
+        speed_row.addWidget(self.spindle_speed_entry)
+        speed_row.addStretch(1)
+        spindle_col.addLayout(speed_row)
+
+        spindle_btns = QHBoxLayout()
+        spindle_btns.setSpacing(3)
+        spindle_btns.addWidget(self._pbtn("正转", self.spindle_forward, max_width=52))
+        spindle_btns.addWidget(self._pbtn("停止", lambda: self.send_command("M05"), max_width=52))
+        spindle_btns.addStretch(1)
+        spindle_col.addLayout(spindle_btns)
+
+        fan_row = QHBoxLayout()
+        fan_row.setSpacing(6)
         self._spindle_fan_pct = QLineEdit("100")
         self._spindle_fan_pct.setMaximumWidth(56)
-        left.addWidget(QLabel("转速:"), 0, 0)
-        left.addWidget(self.spindle_speed_entry, 0, 1)
-        left.addWidget(self._pbtn("正转", self.spindle_forward), 0, 2)
-        left.addWidget(self._pbtn("停止", lambda: self.send_command("M05")), 0, 3)
-        left.addWidget(QLabel("风扇转速(%):"), 1, 0)
-        left.addWidget(self._spindle_fan_pct, 1, 1)
-        left.addWidget(
-            self._pbtn("主轴风扇开", lambda: self._chip_screw_speed_open(108, self._spindle_fan_pct)),
-            1,
-            2,
+        fan_row.addWidget(QLabel("风扇转速(%):"))
+        fan_row.addWidget(self._spindle_fan_pct)
+        fan_row.addStretch(1)
+        spindle_col.addLayout(fan_row)
+
+        fan_btns = QHBoxLayout()
+        fan_btns.setSpacing(3)
+        fan_btns.addWidget(
+            self._pbtn(
+                "主轴风扇开",
+                lambda: self._chip_screw_speed_open(108, self._spindle_fan_pct),
+                max_width=72,
+            )
         )
-        left.addWidget(self._pbtn("风扇关", lambda: self.send_command("M110")), 1, 3)
-        top_row.addLayout(left, 1)
+        fan_btns.addWidget(self._pbtn("风扇关", lambda: self.send_command("M110"), max_width=52))
+        fan_btns.addStretch(1)
+        spindle_col.addLayout(fan_btns)
+        sc_l.addLayout(spindle_col, 1)
 
         holder = QVBoxLayout()
         holder.setSpacing(4)
         holder.addWidget(QLabel("刀柄"))
         q_btns = QHBoxLayout()
-        q_btns.setSpacing(4)
+        q_btns.setSpacing(3)
         q_btns.addWidget(QLabel("队列 (0x01)"))
-        q_btns.addWidget(self._pbtn("紧刀 (M233)", lambda: self.send_command("M233")))
-        q_btns.addWidget(self._pbtn("松刀 (M234)", lambda: self.send_command("M234")))
+        q_btns.addWidget(self._pbtn("紧刀 (M233)", lambda: self.send_command("M233"), max_width=76))
+        q_btns.addWidget(self._pbtn("松刀 (M234)", lambda: self.send_command("M234"), max_width=76))
+        q_btns.addStretch(1)
         holder.addLayout(q_btns)
         r_btns = QHBoxLayout()
-        r_btns.setSpacing(4)
+        r_btns.setSpacing(3)
         r_btns.addWidget(QLabel("实时 (0x04)"))
-        r_btns.addWidget(self._pbtn("紧刀", lambda: self.send_command(bytes([0xD8]))))
-        r_btns.addWidget(self._pbtn("松刀", lambda: self.send_command(bytes([0xD9]))))
+        r_btns.addWidget(self._pbtn("紧刀", lambda: self.send_command(bytes([0xD8])), max_width=52))
+        r_btns.addWidget(self._pbtn("松刀", lambda: self.send_command(bytes([0xD9])), max_width=52))
+        r_btns.addStretch(1)
         holder.addLayout(r_btns)
-        top_row.addLayout(holder)
-        sc_l.addLayout(top_row)
+        sc_l.addLayout(holder)
         lay.addWidget(sc)
 
         probe_ctrl = QGroupBox("探针控制")
-        pc_row = QHBoxLayout(probe_ctrl)
+        pc_row = QVBoxLayout(probe_ctrl)
         pc_row.setContentsMargins(8, 14, 8, 8)
-        pc_row.setSpacing(4)
-        pc_row.addWidget(self._pbtn("探针上移", lambda: self.send_command("M121")))
-        pc_row.addWidget(self._pbtn("探针下移", lambda: self.send_command("M122")))
-        pc_row.addWidget(self._pbtn("对刀", lambda: self.send_command("M124")))
-        pc_row.addStretch(1)
+        pc_row.setSpacing(3)
+        pc_btns1 = QHBoxLayout()
+        pc_btns1.setSpacing(3)
+        pc_btns1.addWidget(self._pbtn("探针上移", lambda: self.send_command("M121"), max_width=64))
+        pc_btns1.addWidget(self._pbtn("探针下移", lambda: self.send_command("M122"), max_width=64))
+        pc_btns1.addStretch(1)
+        pc_row.addLayout(pc_btns1)
+        pc_btns2 = QHBoxLayout()
+        pc_btns2.setSpacing(3)
+        pc_btns2.addWidget(self._pbtn("对刀", lambda: self.send_command("M124"), max_width=52))
+        pc_btns2.addStretch(1)
+        pc_row.addLayout(pc_btns2)
         lay.addWidget(probe_ctrl)
 
         probe = QGroupBox("探针使用")

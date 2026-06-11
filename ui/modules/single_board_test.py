@@ -195,7 +195,7 @@ class SingleBoardTestModule:
         if small:
             b.setFont(ui_font(8))
         tune_push_button(b, role="compact")
-        b.clicked.connect(slot)
+        b.clicked.connect(lambda checked=False: slot())
         return b
 
     def _end_result(self) -> None:

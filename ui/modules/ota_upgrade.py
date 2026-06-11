@@ -216,7 +216,7 @@ class OTAUpgradeModule:
             b = QPushButton(text)
             b.setFont(ui_font(8))
             tune_push_button(b, role="compact")
-            b.clicked.connect(slot)
+            b.clicked.connect(lambda checked=False: slot())
             return b
 
         command_frame = QVBoxLayout()

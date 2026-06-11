@@ -699,33 +699,29 @@ class MainWindow(QMainWindow):
         self._central_layout.setContentsMargins(PAD_PAGE[0], 2, PAD_PAGE[0], PAD_PAGE[1])
 
         top_frame = QWidget(self._central)
-        self._central_layout.addWidget(top_frame)
-        top_frame.pack(side='top', fill='x', padx=PAD_PAGE[0], pady=(4, 2))
-
-        right_frame = QWidget(top_frame)
-        right_frame.pack(side='right')
-
-        button_frame = QWidget(right_frame)
-        button_frame.pack(fill='x', padx=(4, 0), pady=1)
+        top_row = QHBoxLayout(top_frame)
+        top_row.setContentsMargins(PAD_PAGE[0], 4, PAD_PAGE[0], 2)
+        top_row.setSpacing(4)
+        top_row.addStretch(1)
 
         self.unlock_status_var = QtStringVar("")
         self.estop_status_var = QtStringVar("")
-        QLabel(button_frame, textvariable=self.unlock_status_var, font=FONT_STATUS, foreground="green").pack(
-            side='right', padx=(8, 4)
+        top_row.addWidget(
+            QLabel(top_frame, textvariable=self.unlock_status_var, font=FONT_STATUS, foreground="green")
         )
-        QLabel(button_frame, textvariable=self.estop_status_var, font=FONT_STATUS, foreground="red").pack(
-            side='right', padx=(4, 0)
+        top_row.addWidget(
+            QLabel(top_frame, textvariable=self.estop_status_var, font=FONT_STATUS, foreground="red")
         )
-        QPushButton(button_frame, text="解锁", command=self.unlock_machine, toolbar=True).pack(
-            side='right', padx=(4, 0), pady=1
-        )
-        QPushButton(button_frame, text="急停", command=self.send_main_control_emergency_stop, toolbar=True).pack(
-            side='right', padx=(4, 0), pady=1
-        )
-        QPushButton(button_frame, text="机械回零", command=lambda: self._send_command_async("$H"), toolbar=True).pack(
-            side='right', padx=(4, 0), pady=1
-        )
+        top_row.addSpacing(8)
 
+        for label, handler in (
+            ("解锁", self.unlock_machine),
+            ("急停", self.send_main_control_emergency_stop),
+            ("机械回零", lambda: self._send_command_async("$H")),
+        ):
+            top_row.addWidget(QPushButton(top_frame, text=label, command=handler, toolbar=True))
+
+        self._central_layout.addWidget(top_frame)
         self.notebook = QTabWidget(self._central)
         self._central_layout.addWidget(self.notebook, 1)
         
@@ -875,7 +871,7 @@ class MainWindow(QMainWindow):
         msg_row.addStretch(1)
 
         payload_wrap, payload_text = make_scroll_text(
-            config_frame, height_lines=2, mono_size=9, max_width=300
+            config_frame, height_lines=2, mono_size=9, max_width=300, read_only=False
         )
         payload_text.appendPlainText("$X")
         self.main_control_payload_text = payload_text
@@ -937,8 +933,6 @@ class MainWindow(QMainWindow):
             ("测试CRC校验", self.test_main_control_crc, False),
             ("获取机器信息", self.get_machine_info, False),
             ("机器参数查询", self.query_machine_parameters, False),
-            ("解锁", self.unlock_machine, True),
-            ("急停", self.send_main_control_emergency_stop, True),
         ]
         row1 = QHBoxLayout()
         row1.setSpacing(6)
@@ -967,7 +961,8 @@ class MainWindow(QMainWindow):
         left_l.addWidget(result_frame, 1)
 
         right_pane = QGroupBox(paned, text="协议定义")
-        right_pane.setMinimumWidth(260)
+        right_pane.setMinimumWidth(200)
+        right_pane.setMaximumWidth(280)
         right_l = QVBoxLayout(right_pane)
         apply_compact_layout(right_l, margins=(6, 12, 6, 6), spacing=2)
 
@@ -975,17 +970,17 @@ class MainWindow(QMainWindow):
         tree.setHeaderLabels(["发送指令", "功能"])
         tree.setAlternatingRowColors(False)
         tree.setRootIsDecorated(False)
-        tree.header().setStretchLastSection(True)
-        tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        tree.setMinimumWidth(240)
+        hdr = tree.header()
+        hdr.setStretchLastSection(True)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setMinimumSectionSize(48)
         right_l.addWidget(tree, 1)
 
-        left_pane.setMaximumWidth(520)
         paned.addWidget(left_pane)
         paned.addWidget(right_pane)
         paned.setStretchFactor(0, 1)
-        paned.setStretchFactor(1, 2)
+        paned.setStretchFactor(1, 0)
 
         def _init_main_control_sash(retry: int = 0) -> None:
             if paned.width() < 200:
@@ -993,8 +988,8 @@ class MainWindow(QMainWindow):
                     self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
                 return
             total = paned.width()
-            left_w = min(480, int(total * 0.42))
-            paned.setSizes([left_w, max(260, total - left_w)])
+            right_w = min(280, max(220, int(total * 0.28)))
+            paned.setSizes([max(320, total - right_w), right_w])
 
         self.schedule_ui(200, _init_main_control_sash)
         
@@ -1107,8 +1102,9 @@ class MainWindow(QMainWindow):
 
         self.port_var = QtStringVar()
         self.port_combo = QComboBox(serial_frame, textvariable=self.port_var)
+        self.port_combo._before_show_popup = self._refresh_port_list_for_combo
         self.port_combo["values"] = self.serial_comm.get_available_ports()
-        tune_form_control(self.port_combo, chars=6, max_chars=12)
+        tune_form_control(self.port_combo, chars=8, max_chars=14)
 
         self.baudrate_var = QtStringVar(value=str(DEFAULT_BAUDRATE))
         self.baudrate_combo = QComboBox(serial_frame, textvariable=self.baudrate_var)
@@ -1348,9 +1344,24 @@ class MainWindow(QMainWindow):
                     if ota_mirror:
                         self._append_ota_monitor_log(done_msg, "INFO")
 
+    def _refresh_port_list_for_combo(self) -> None:
+        """展开串口下拉前刷新可用端口，保留当前选中项。"""
+        ports = self.serial_comm.get_available_ports()
+        current = (self.port_var.get() or self.port_combo.currentText() or "").strip()
+        self.port_combo["values"] = ports
+        if current:
+            idx = self.port_combo.findText(current)
+            if idx >= 0:
+                self.port_combo.setCurrentIndex(idx)
+                self.port_var.set(current)
+            elif ports:
+                self.port_var.set(ports[0])
+        elif ports:
+            self.port_var.set(ports[0])
+
     def refresh_ports(self):
         """刷新串口列表"""
-        self.port_combo['values'] = self.serial_comm.get_available_ports()
+        self._refresh_port_list_for_combo()
         self.log("已刷新串口列表")
     
     def toggle_connection(self):
