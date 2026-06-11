@@ -853,10 +853,11 @@ class MainWindow(QMainWindow):
 
         config_frame = QGroupBox(left_pane, text="测试配置")
         cg = compact_group_grid(QGridLayout(config_frame))
-        cg.setColumnMinimumWidth(0, 64)
-        cg.setColumnMinimumWidth(2, 64)
         cg.setHorizontalSpacing(6)
+        cg.setVerticalSpacing(4)
         align_l = Qt.AlignmentFlag.AlignLeft
+        align_label = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        align_label_top = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
 
         self.main_control_message_type_var = QtStringVar(value="队列消息")
         msg_host = QWidget(config_frame)
@@ -869,7 +870,6 @@ class MainWindow(QMainWindow):
         msg_row.addWidget(
             QRadioButton(msg_host, text="实时消息", variable=self.main_control_message_type_var, value="实时消息")
         )
-        msg_row.addStretch(1)
 
         payload_wrap, payload_text = make_scroll_text(
             config_frame, height_lines=2, mono_size=9, max_width=300, read_only=False
@@ -889,13 +889,13 @@ class MainWindow(QMainWindow):
         input_entry = QLineEdit(config_frame, textvariable=self.main_control_input_var, mono_size=9)
         tune_form_control(input_entry, chars=28, max_chars=36)
 
-        btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command)
-        btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc)
+        btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command, compact=True)
+        btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc, compact=True)
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(4)
         btn_row.addWidget(btn_send)
         btn_row.addWidget(btn_crc)
-        btn_row.addStretch(1)
         btn_host = QWidget(config_frame)
         btn_host.setLayout(btn_row)
 
@@ -906,29 +906,26 @@ class MainWindow(QMainWindow):
             variable=self.main_control_send_raw_var,
         )
 
-        cg.addWidget(QLabel(config_frame, text="消息类型:"), 0, 0, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(QLabel(config_frame, text="消息类型:"), 0, 0, align_label)
         cg.addWidget(msg_host, 0, 1, 1, 3, align_l)
-        cg.addWidget(
-            QLabel(config_frame, text="载荷数据:"),
-            1,
-            0,
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
-        )
-        cg.addWidget(payload_wrap, 1, 1, 1, 2, align_l)
-        cg.addWidget(QLabel(config_frame, text="队列序号:"), 2, 0, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(QLabel(config_frame, text="载荷数据:"), 1, 0, align_label_top)
+        cg.addWidget(payload_wrap, 1, 1, 1, 3, align_l)
+        cg.addWidget(QLabel(config_frame, text="队列序号:"), 2, 0, align_label)
         cg.addWidget(queue_seq_edit, 2, 1, align_l)
-        cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, Qt.AlignmentFlag.AlignRight)
+        cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, align_label)
         cg.addWidget(rt_seq_edit, 2, 3, align_l)
-        cg.addWidget(QLabel(config_frame, text="输入指令:"), 3, 0, Qt.AlignmentFlag.AlignRight)
-        cg.addWidget(input_entry, 3, 1, 1, 2, align_l)
-        cg.addWidget(btn_host, 3, 3, align_l)
-        cg.addWidget(raw_cb, 4, 0, 1, 3, align_l)
+        cg.addWidget(QLabel(config_frame, text="输入指令:"), 3, 0, align_label)
+        cg.addWidget(input_entry, 3, 1, align_l)
+        cg.addWidget(btn_host, 3, 2, align_l)
+        cg.addWidget(raw_cb, 4, 0, 1, 4, align_l)
+        cg.setColumnStretch(1, 0)
+        cg.setColumnStretch(2, 0)
+        cg.setColumnStretch(3, 1)
 
         actions_frame = QGroupBox(left_pane, text="常用操作")
         actions_layout = QVBoxLayout(actions_frame)
         apply_compact_layout(actions_layout, margins=(8, 14, 8, 8), spacing=4)
         action_specs = [
-            ("生成协议指令", self.generate_main_control_protocol, True),
             ("批量发送", self.batch_send_payloads, True),
             ("解析输入指令", self.parse_main_control_input, False),
             ("测试CRC校验", self.test_main_control_crc, False),
@@ -941,29 +938,29 @@ class MainWindow(QMainWindow):
         row2.setSpacing(6)
         for i, (label, handler, accent) in enumerate(action_specs):
             style = "Accent.TButton" if accent else ""
-            btn = QPushButton(actions_frame, text=label, command=handler, style=style)
-            if i < 4:
+            btn = QPushButton(actions_frame, text=label, command=handler, style=style, compact=True)
+            if i < 3:
                 row1.addWidget(btn)
             else:
                 row2.addWidget(btn)
-        row1.addStretch(1)
-        row2.addStretch(1)
         actions_layout.addLayout(row1)
         actions_layout.addLayout(row2)
 
         result_frame = QGroupBox(left_pane, text="测试结果")
         result_l = QVBoxLayout(result_frame)
         apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
-        _mr, self.main_control_result_text = make_scroll_text(result_frame, height_lines=10, mono_size=9)
+        _mr, self.main_control_result_text = make_scroll_text(
+            result_frame, height_lines=10, mono_size=9, pin_scroll_top=True
+        )
         result_l.addWidget(_mr, 1)
 
-        left_l.addWidget(config_frame)
-        left_l.addWidget(actions_frame)
+        left_l.addWidget(config_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        left_l.addWidget(actions_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         left_l.addWidget(result_frame, 1)
 
         right_pane = QGroupBox(paned, text="协议定义")
-        right_pane.setMinimumWidth(200)
-        right_pane.setMaximumWidth(280)
+        right_pane.setMinimumWidth(300)
+        right_pane.setMaximumWidth(480)
         right_l = QVBoxLayout(right_pane)
         apply_compact_layout(right_l, margins=(6, 12, 6, 6), spacing=2)
 
@@ -973,9 +970,10 @@ class MainWindow(QMainWindow):
         tree.setRootIsDecorated(False)
         hdr = tree.header()
         hdr.setStretchLastSection(True)
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setMinimumSectionSize(48)
+        hdr.setMinimumSectionSize(56)
+        tree.setColumnWidth(0, 200)
         right_l.addWidget(tree, 1)
 
         paned.addWidget(left_pane)
@@ -989,8 +987,8 @@ class MainWindow(QMainWindow):
                     self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
                 return
             total = paned.width()
-            right_w = min(280, max(220, int(total * 0.28)))
-            paned.setSizes([max(320, total - right_w), right_w])
+            right_w = min(480, max(320, int(total * 0.38)))
+            paned.setSizes([max(280, total - right_w), right_w])
 
         self.schedule_ui(200, _init_main_control_sash)
         

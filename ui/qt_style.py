@@ -174,6 +174,26 @@ def ui_font(size: int = 10, *, bold: bool = False) -> QFont:
     return f
 
 
+def scroll_text_to_end(edit: QPlainTextEdit) -> None:
+    edit.moveCursor(QTextCursor.MoveOperation.End)
+    edit.ensureCursorVisible()
+
+
+def scroll_text_to_top(edit: QPlainTextEdit) -> None:
+    sb = edit.verticalScrollBar()
+    if sb is not None:
+        sb.setValue(0)
+    edit.moveCursor(QTextCursor.MoveOperation.Start)
+
+
+class _PinTopPlainTextEdit(QPlainTextEdit):
+    """追加文本后保持滚动条在顶部，便于从块首阅读测试结果。"""
+
+    def appendPlainText(self, text: str) -> None:
+        super().appendPlainText(text)
+        scroll_text_to_top(self)
+
+
 def make_scroll_text(
     parent: QWidget,
     *,
@@ -181,6 +201,7 @@ def make_scroll_text(
     read_only: bool = True,
     mono_size: int = 10,
     max_width: int = 0,
+    pin_scroll_top: bool = False,
 ) -> tuple[QWidget, QPlainTextEdit]:
     """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。"""
     wrap = QWidget(parent)
@@ -188,7 +209,8 @@ def make_scroll_text(
         wrap.setMaximumWidth(int(max_width))
     layout = QVBoxLayout(wrap)
     layout.setContentsMargins(0, 0, 0, 0)
-    txt = QPlainTextEdit(wrap)
+    txt_cls = _PinTopPlainTextEdit if pin_scroll_top else QPlainTextEdit
+    txt = txt_cls(wrap)
     txt.setFont(mono_font(mono_size))
     txt.setReadOnly(read_only)
     txt.setLineWrapMode(QPlainTextEdit.WidgetWidth)
@@ -211,11 +233,6 @@ def make_scroll_page(parent: QWidget) -> tuple[QScrollArea, QWidget, QVBoxLayout
     inner._qt_vlayout = inner_layout  # 供 pack shim 复用，避免重复创建布局
     scroll.setWidget(inner)
     return scroll, inner, inner_layout
-
-
-def scroll_text_to_end(edit: QPlainTextEdit) -> None:
-    edit.moveCursor(QTextCursor.MoveOperation.End)
-    edit.ensureCursorVisible()
 
 
 def test_result_timestamp_line() -> str:
