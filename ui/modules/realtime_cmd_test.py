@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QGroupBox,
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text
+from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button, ui_font
 
 # (分组标题, [(hex, M字/符号, 功能说明), ...])
 _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
@@ -120,7 +121,8 @@ class RealtimeCmdTestModule:
         inner_layout.addWidget(hint)
 
         for title, items in _REALTIME_CMD_GROUPS:
-            self._add_button_group(inner, inner_layout, title, items, cols=4)
+            cols = 2 if len(items) > 2 else len(items)
+            self._add_button_group(inner, inner_layout, title, items, cols=cols)
 
         inner_layout.addStretch()
 
@@ -144,15 +146,16 @@ class RealtimeCmdTestModule:
         parent_layout.addWidget(lf)
         grid = QGridLayout(lf)
         grid.setContentsMargins(6, 12, 6, 6)
-        grid.setHorizontalSpacing(4)
-        grid.setVerticalSpacing(4)
+        grid.setHorizontalSpacing(3)
+        grid.setVerticalSpacing(3)
         for i, (hx, m_ref, desc) in enumerate(items):
             r, c = divmod(i, cols)
             btn = QPushButton(desc)
-            btn.setFont(QFont(FONT_UI_SMALL, 9))
-            btn.setMinimumWidth(100)
+            btn.setFont(ui_font(8))
+            tune_push_button(btn, role="compact")
+            btn.setMaximumWidth(min(120, max(56, len(desc) * 13 + 16)))
             btn.clicked.connect(lambda checked=False, b=hx: self._send_byte(b))
-            grid.addWidget(btn, r, c)
+            grid.addWidget(btn, r, c, Qt.AlignmentFlag.AlignLeft)
             tip_parts = [desc, f"0x{hx:02X}"]
             if m_ref and m_ref != "—":
                 tip_parts.append(m_ref)

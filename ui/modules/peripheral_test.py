@@ -204,24 +204,40 @@ class PeripheralTestModule:
             grid.addWidget(self._pbtn(text, slot, max_width=max_width), r, c)
         return grid
 
+    def _auxiliary_page(self, title: str, items, *, cols: int = 2, max_width: int = 72) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(8, 8, 8, 8)
+        group = QGroupBox(title)
+        group_l = QVBoxLayout(group)
+        group_l.setContentsMargins(8, 14, 8, 8)
+        group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
+        lay.addWidget(group)
+        lay.addStretch(1)
+        return page
+
     def create_auxiliary_tab(self):
-        _inner, lay = self._scroll_tab("辅助设备")
-        spray = QGroupBox("喷淋控制")
-        spray_l = QVBoxLayout(spray)
-        spray_l.setContentsMargins(8, 14, 8, 8)
-        spray_l.addLayout(
-            self._btn_grid(
+        tab = QWidget()
+        self.peripheral_notebook.addTab(tab, "辅助设备")
+        tab_layout = QVBoxLayout(tab)
+        tab_layout.setContentsMargins(4, 4, 4, 4)
+        tab_layout.setSpacing(0)
+
+        sub = QTabWidget()
+        tab_layout.addWidget(sub)
+
+        sub.addTab(
+            self._auxiliary_page(
+                "喷淋控制",
                 (("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关", "M9")),
                 cols=2,
                 max_width=72,
-            )
+            ),
+            "喷淋",
         )
-        lay.addWidget(spray)
-        air = QGroupBox("吹渣控制")
-        air_l = QVBoxLayout(air)
-        air_l.setContentsMargins(8, 14, 8, 8)
-        air_l.addLayout(
-            self._btn_grid(
+        sub.addTab(
+            self._auxiliary_page(
+                "吹渣控制",
                 (
                     ("前吹渣开", "M104"),
                     ("中吹渣开", "M105"),
@@ -230,14 +246,12 @@ class PeripheralTestModule:
                 ),
                 cols=2,
                 max_width=72,
-            )
+            ),
+            "吹渣",
         )
-        lay.addWidget(air)
-        other = QGroupBox("其他设备")
-        other_l = QVBoxLayout(other)
-        other_l.setContentsMargins(8, 14, 8, 8)
-        other_l.addLayout(
-            self._btn_grid(
+        sub.addTab(
+            self._auxiliary_page(
+                "其他设备",
                 (
                     ("空气净化风扇开", "M102"),
                     ("空气净化风扇关", "M103"),
@@ -246,12 +260,11 @@ class PeripheralTestModule:
                     ("照明灯开", "M138"),
                     ("照明灯关", "M139"),
                 ),
-                cols=3,
+                cols=2,
                 max_width=96,
-            )
+            ),
+            "其他",
         )
-        lay.addWidget(other)
-        lay.addStretch()
 
     def create_vise_tab(self):
         tab = QWidget()

@@ -109,6 +109,7 @@ from ui.qt_style import (
     scroll_text_to_end,
     test_result_timestamp_line,
     tune_form_control,
+    tune_push_button,
     ui_font,
 )
 
@@ -3472,71 +3473,97 @@ class MainWindow(QMainWindow):
         left_l.setContentsMargins(0, 0, 0, 0)
         sub_notebook = QTabWidget()
         left_l.addWidget(sub_notebook)
-        main_row.addWidget(left, stretch=3)
+        left.setMaximumWidth(400)
+        main_row.addWidget(left, stretch=0)
 
         # —— 控制台子页：点动与主轴 ——
         control_tab = QWidget()
         sub_notebook.addTab(control_tab, "控制台")
         control_l = QVBoxLayout(control_tab)
-        apply_compact_layout(control_l)
+        apply_compact_layout(control_l, spacing=6)
 
-        zero_row = QHBoxLayout()
-        zero_row.addWidget(
+        quick_gb = QGroupBox(control_tab, text="快捷指令")
+        quick_row = QHBoxLayout(quick_gb)
+        quick_row.setContentsMargins(8, 14, 8, 8)
+        quick_row.setSpacing(6)
+        quick_row.addWidget(
             QPushButton(
                 control_tab,
                 text="检查工件零位",
                 command=lambda: self._send_command_async("G54 G90 G0 X0 Y0 Z10"),
+                compact=True,
             )
         )
-        zero_row.addWidget(
+        quick_row.addWidget(
             QPushButton(
                 control_tab,
                 text="分中指令",
                 command=lambda: self._send_command_async("G53 G90 G0 X-115 Y-70"),
+                compact=True,
             )
         )
-        zero_row.addStretch(1)
-        control_l.addLayout(zero_row)
+        quick_row.addStretch(1)
+        control_l.addWidget(quick_gb)
 
-        spindle_row = QHBoxLayout()
-        spindle_row.addWidget(QLabel(control_tab, text="主轴转速:"))
+        spindle_gb = QGroupBox(control_tab, text="主轴")
+        spindle_g = compact_group_grid(QGridLayout(spindle_gb))
+        spindle_g.addWidget(QLabel("转速:"), 0, 0)
         self.spindle_speed_var = QtStringVar(value="2000")
-        spindle_row.addWidget(QLineEdit(control_tab, textvariable=self.spindle_speed_var, width=10))
-        spindle_row.addWidget(
+        spindle_edit = QLineEdit(control_tab, textvariable=self.spindle_speed_var, width=10)
+        tune_form_control(spindle_edit, chars=6, fixed=True)
+        spindle_g.addWidget(spindle_edit, 0, 1)
+        spindle_g.addWidget(
             QPushButton(
                 control_tab,
                 text="启动主轴",
                 command=lambda: self._send_command_async(f"M03 S{self.spindle_speed_var.get()}"),
-            )
+                compact=True,
+            ),
+            0,
+            2,
         )
-        spindle_row.addWidget(
-            QPushButton(control_tab, text="停止主轴", command=lambda: self._send_command_async("M05"))
-        )
-        spindle_row.addStretch(1)
-        control_l.addLayout(spindle_row)
-
-        speed_row = QHBoxLayout()
-        speed_row.addWidget(QLabel(control_tab, text="步距(mm):"))
-        self.feed_rate_var = QtStringVar(value="5")
-        speed_row.addWidget(
-            QComboBox(
+        spindle_g.addWidget(
+            QPushButton(
                 control_tab,
-                textvariable=self.feed_rate_var,
-                values=["1", "5", "10", "20", "50"],
-                width=5,
-            )
+                text="停止主轴",
+                command=lambda: self._send_command_async("M05"),
+                compact=True,
+            ),
+            0,
+            3,
         )
-        speed_row.addSpacing(12)
-        speed_row.addWidget(QLabel(control_tab, text="F(mm/min):"))
+        spindle_g.setColumnStretch(4, 1)
+        control_l.addWidget(spindle_gb)
+
+        param_gb = QGroupBox(control_tab, text="点动参数")
+        param_g = compact_group_grid(QGridLayout(param_gb))
+        param_g.addWidget(QLabel("步距(mm):"), 0, 0)
+        self.feed_rate_var = QtStringVar(value="5")
+        step_combo = QComboBox(
+            control_tab,
+            textvariable=self.feed_rate_var,
+            values=["1", "5", "10", "20", "50"],
+            width=5,
+        )
+        tune_form_control(step_combo, chars=4, fixed=True)
+        param_g.addWidget(step_combo, 0, 1)
+        param_g.addWidget(QLabel("F(mm/min):"), 0, 2)
         self.speed_var = QtStringVar(value="2000")
-        speed_row.addWidget(QLineEdit(control_tab, textvariable=self.speed_var, width=10))
-        speed_row.addStretch(1)
-        control_l.addLayout(speed_row)
+        feed_edit = QLineEdit(control_tab, textvariable=self.speed_var, width=10)
+        tune_form_control(feed_edit, chars=6, fixed=True)
+        param_g.addWidget(feed_edit, 0, 3)
+        param_g.setColumnStretch(4, 1)
+        control_l.addWidget(param_gb)
 
         _step = lambda: self.feed_rate_var.get()
         _f = lambda: self.speed_var.get()
-        jog_host = QWidget(control_tab)
+        jog_gb = QGroupBox(control_tab, text="方向控制")
+        jog_outer = QVBoxLayout(jog_gb)
+        jog_outer.setContentsMargins(8, 14, 8, 8)
+        jog_outer.setSpacing(6)
+        jog_host = QWidget()
         jog_grid = QGridLayout(jog_host)
+        jog_grid.setContentsMargins(0, 0, 0, 0)
         jog_grid.setHorizontalSpacing(6)
         jog_grid.setVerticalSpacing(6)
         jog_btns = [
@@ -3560,58 +3587,87 @@ class MainWindow(QMainWindow):
                 jog=True,
             )
             jog_grid.addWidget(btn, row, col)
-        jog_grid.setColumnStretch(0, 1)
-        jog_grid.setColumnStretch(1, 1)
-        jog_grid.setColumnStretch(2, 1)
-        jog_grid.setColumnStretch(3, 1)
-        control_l.addWidget(jog_host, alignment=Qt.AlignmentFlag.AlignHCenter)
-
+        jog_outer.addWidget(jog_host, alignment=Qt.AlignmentFlag.AlignHCenter)
         close_row = QHBoxLayout()
         close_row.addStretch(1)
         close_row.addWidget(
-            QPushButton(control_tab, text="关闭", command=lambda: self._send_command_async("M05"))
+            QPushButton(
+                control_tab,
+                text="关闭",
+                command=lambda: self._send_command_async("M05"),
+                compact=True,
+            )
         )
         close_row.addStretch(1)
-        control_l.addLayout(close_row)
+        jog_outer.addLayout(close_row)
+        control_l.addWidget(jog_gb)
         control_l.addStretch(1)
 
         # —— Gcode 子页 ——
         gcode_tab = QWidget()
         sub_notebook.addTab(gcode_tab, "Gcode")
         gcode_l = QVBoxLayout(gcode_tab)
-        apply_compact_layout(gcode_l)
+        apply_compact_layout(gcode_l, spacing=6)
 
-        file_row = QHBoxLayout()
-        file_row.addWidget(QPushButton(gcode_tab, text="导入GCODE文件", command=self.import_gcode_file))
+        file_gb = QGroupBox(gcode_tab, text="文件与样例")
+        file_g = compact_group_grid(QGridLayout(file_gb))
+        file_g.addWidget(
+            QPushButton(gcode_tab, text="导入GCODE文件", command=self.import_gcode_file, compact=True),
+            0,
+            0,
+        )
+        file_g.addWidget(
+            QPushButton(gcode_tab, text="加载样例", command=self.load_sample_gcode, compact=True),
+            0,
+            1,
+        )
+        file_g.addWidget(
+            QPushButton(gcode_tab, text="校验GCODE", command=self.validate_gcode_in_editor, compact=True),
+            0,
+            2,
+        )
+        file_g.addWidget(
+            QPushButton(gcode_tab, text="检测分析", command=self.analyze_gcode_in_editor, compact=True),
+            0,
+            3,
+        )
         self.sample_gcode_combo = QComboBox(
             gcode_tab,
             values=sample_display_names(),
-            width=36,
+            width=28,
             state="readonly",
         )
         if self.sample_gcode_combo["values"]:
             self.sample_gcode_combo.current(0)
-        file_row.addWidget(self.sample_gcode_combo)
-        file_row.addWidget(QPushButton(gcode_tab, text="加载样例", command=self.load_sample_gcode))
-        file_row.addWidget(QLabel(gcode_tab, text="行数"))
+        file_g.addWidget(self.sample_gcode_combo, 1, 0, 1, 2)
+        sample_tail = QHBoxLayout()
+        sample_tail.setSpacing(6)
+        sample_tail.addWidget(QLabel("行数"))
         self.simple_gcode_lines_var = QtStringVar(value="200")
-        file_row.addWidget(QLineEdit(gcode_tab, textvariable=self.simple_gcode_lines_var, width=7))
+        lines_edit = QLineEdit(gcode_tab, textvariable=self.simple_gcode_lines_var, width=7)
+        tune_form_control(lines_edit, chars=5, fixed=True)
+        sample_tail.addWidget(lines_edit)
         self.generate_simple_gcode_btn = QPushButton(
-            gcode_tab, text="生成简单GCODE", command=self.generate_simple_gcode
+            gcode_tab, text="生成简单GCODE", command=self.generate_simple_gcode, compact=True
         )
-        file_row.addWidget(self.generate_simple_gcode_btn)
-        file_row.addWidget(QPushButton(gcode_tab, text="校验GCODE", command=self.validate_gcode_in_editor))
-        file_row.addWidget(QPushButton(gcode_tab, text="检测分析", command=self.analyze_gcode_in_editor))
-        file_row.addStretch(1)
-        gcode_l.addLayout(file_row)
+        sample_tail.addWidget(self.generate_simple_gcode_btn)
+        sample_tail.addStretch(1)
+        sample_host = QWidget()
+        sample_host.setLayout(sample_tail)
+        file_g.addWidget(sample_host, 1, 2, 1, 2)
+        file_g.setColumnStretch(4, 1)
+        gcode_l.addWidget(file_gb)
 
+        strip_gb = QGroupBox(gcode_tab, text="换刀清理")
+        strip_l = QVBoxLayout(strip_gb)
+        strip_l.setContentsMargins(8, 14, 8, 8)
+        strip_l.setSpacing(4)
         option_row = QHBoxLayout()
         option_row.addWidget(QCheckBox(gcode_tab, text="圆弧拟合"))
         option_row.addWidget(QCheckBox(gcode_tab, text="曲面拟合"))
         option_row.addWidget(QCheckBox(gcode_tab, text="角度补偿"))
         option_row.addStretch(1)
-        gcode_l.addLayout(option_row)
-
+        strip_l.addLayout(option_row)
         strip_row = QHBoxLayout()
         self.gcode_strip_m6_var = QtBooleanVar(value=True)
         strip_row.addWidget(
@@ -3638,10 +3694,16 @@ class MainWindow(QMainWindow):
             )
         )
         strip_row.addWidget(
-            QPushButton(gcode_tab, text="立即清理换刀相关", command=self.strip_tool_change_in_editor)
+            QPushButton(
+                gcode_tab,
+                text="立即清理换刀相关",
+                command=self.strip_tool_change_in_editor,
+                compact=True,
+            )
         )
         strip_row.addStretch(1)
-        gcode_l.addLayout(strip_row)
+        strip_l.addLayout(strip_row)
+        gcode_l.addWidget(strip_gb)
 
         gcode_content = QGroupBox(gcode_tab, text="GCODE内容")
         gcode_content_l = QVBoxLayout(gcode_content)
@@ -3720,44 +3782,29 @@ class MainWindow(QMainWindow):
         progress_l.addWidget(gx_wrap, stretch=1)
         right_l.addWidget(progress_group, stretch=1)
 
-        run_row1 = QHBoxLayout()
-        run_row1.addWidget(
-            QPushButton(
+        run_gb = QGroupBox(right, text="程序控制")
+        run_g = compact_group_grid(QGridLayout(run_gb))
+        run_specs = (
+            ("运行程序", lambda: self._send_command_async("$BS"), True),
+            ("执行GCODE", self.execute_gcode, True),
+            ("停止GCODE", self.stop_gcode_execution, False),
+            ("加工中暂停", self.on_gcode_pause_during_machining, False),
+            ("加工暂停后开始", lambda: self._send_command_async("FE FE 04 00 01 7E 89 68 FA"), False),
+            ("gcode结束", self.on_gcode_end_button, False),
+        )
+        for i, (label, handler, accent) in enumerate(run_specs):
+            r, c = divmod(i, 3)
+            btn = QPushButton(
                 right,
-                text="运行程序",
-                command=lambda: self._send_command_async("$BS"),
-                style="Accent.TButton",
+                text=label,
+                command=handler,
+                style="Accent.TButton" if accent else "",
+                compact=True,
             )
-        )
-        run_row1.addWidget(
-            QPushButton(right, text="执行GCODE", command=self.execute_gcode, style="Accent.TButton")
-        )
-        run_row1.addWidget(
-            QPushButton(right, text="停止GCODE", command=self.stop_gcode_execution, width=14)
-        )
-        run_row1.addStretch(1)
-        right_l.addLayout(run_row1)
-
-        run_row2 = QHBoxLayout()
-        run_row2.addWidget(
-            QPushButton(
-                right,
-                text="加工中暂停",
-                command=self.on_gcode_pause_during_machining,
-                width=14,
-            )
-        )
-        run_row2.addWidget(
-            QPushButton(
-                right,
-                text="加工暂停后开始",
-                command=lambda: self._send_command_async("FE FE 04 00 01 7E 89 68 FA"),
-                width=14,
-            )
-        )
-        run_row2.addWidget(QPushButton(right, text="gcode结束", command=self.on_gcode_end_button))
-        run_row2.addStretch(1)
-        right_l.addLayout(run_row2)
+            tune_push_button(btn, role="compact")
+            btn.setMaximumWidth(128)
+            run_g.addWidget(btn, r, c, Qt.AlignmentFlag.AlignLeft)
+        right_l.addWidget(run_gb)
 
     def create_quick_debug_tab(self):
         """创建快速调试标签页"""
