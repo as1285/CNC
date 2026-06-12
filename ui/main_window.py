@@ -550,7 +550,7 @@ def _exception_indicates_serial_io_failure(exc: BaseException) -> bool:
 class MainWindow(QMainWindow):
     """PySide6 主窗口。"""
 
-    _pending_ui_call = Signal(object, tuple, dict)
+    _ui_dispatch = Signal()
 
     def _execute_ui_call(self, func, args, kwargs) -> None:
         try:
@@ -563,6 +563,19 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             pass
 
+    def _drain_ui_dispatch_queue(self) -> None:
+        """主线程：合并处理积压的 run_on_ui 回调，避免频繁点击时事件队列爆炸。"""
+        with self._ui_dispatch_lock:
+            batch = self._ui_dispatch_queue
+            self._ui_dispatch_queue = []
+            self._ui_dispatch_armed = False
+        for func, args, kwargs in batch:
+            self._execute_ui_call(func, args, kwargs)
+        with self._ui_dispatch_lock:
+            if self._ui_dispatch_queue and not self._ui_dispatch_armed:
+                self._ui_dispatch_armed = True
+                self._ui_dispatch.emit()
+
     def run_on_ui(self, func, *args, **kwargs):
         if threading.current_thread() is threading.main_thread():
             try:
@@ -571,7 +584,11 @@ class MainWindow(QMainWindow):
                 return func(*args) if args else func()
             except RuntimeError:
                 return None
-        self._pending_ui_call.emit(func, args, kwargs)
+        with self._ui_dispatch_lock:
+            self._ui_dispatch_queue.append((func, args, kwargs))
+            if not self._ui_dispatch_armed:
+                self._ui_dispatch_armed = True
+                self._ui_dispatch.emit()
 
     def schedule_ui(self, ms, func, *args, **kwargs):
         """在主线程注册 QTimer；后台线程调用时经 QueuedConnection 转发。"""
@@ -631,7 +648,10 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self._pending_ui_call.connect(self._execute_ui_call, Qt.ConnectionType.QueuedConnection)
+        self._ui_dispatch_queue: list[tuple] = []
+        self._ui_dispatch_lock = threading.Lock()
+        self._ui_dispatch_armed = False
+        self._ui_dispatch.connect(self._drain_ui_dispatch_queue, Qt.ConnectionType.QueuedConnection)
         # 初始化配置管理器
         self.config_manager = ConfigManager()
         
@@ -674,7 +694,7 @@ class MainWindow(QMainWindow):
         self._serial_io_disconnect_pending = False
         
         # 日志队列，用于异步处理日志更新
-        self.log_queue = queue.Queue()
+        self.log_queue = queue.Queue(maxsize=8000)
         self.log_max_length = 1000
         # 日志批处理参数
         self.log_batch_size = 20  # 每批处理的日志数量
@@ -1493,8 +1513,11 @@ class MainWindow(QMainWindow):
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
         log_message = f"[{timestamp}] [{level}] {message}\n"
         
-        # 添加到日志队列
-        self.log_queue.put((log_message, level))
+        # 添加到日志队列（队列满时丢弃，避免频繁点击时内存与 UI 回调堆积）
+        try:
+            self.log_queue.put_nowait((log_message, level))
+        except queue.Full:
+            pass
     
     def _process_log_queue(self):
         """处理日志队列"""
@@ -3196,9 +3219,10 @@ class MainWindow(QMainWindow):
 
         import threading
 
-        parse_thread = threading.Thread(target=parse_task)
-        parse_thread.daemon = True
-        parse_thread.start()
+        if threading.current_thread() is threading.main_thread():
+            threading.Thread(target=parse_task, daemon=True).start()
+        else:
+            parse_task()
 
     def on_window_resize(self, event):
         """窗口大小变化事件处理"""
@@ -5301,6 +5325,34 @@ class MainWindow(QMainWindow):
     def _gcode_ui_set_stop_reason(self, text: str):
         self.gcode_stop_reason_var.set(f"停止原因: {text}")
 
+    def _gcode_ui_begin_execution(self, total_lines: int, estimated_total_sec: float) -> None:
+        """主线程：GCODE 执行开始时的 UI 初始化。"""
+        self.progress_bar.setValue(0)
+        self.progress_percent_var.set("0%")
+        self._gcode_ui_set_eta(estimated_total_sec, estimated_total_sec)
+        self._gcode_ui_set_stop_reason("执行中…")
+        self.gcode_execution_text.clear()
+        self.gcode_execution_text.appendPlainText(f"开始执行，总计 {total_lines} 行\n")
+
+    def _gcode_ui_update_line_progress(
+        self, line_text: str, progress_int: int, rem_sec: float, estimated_total_sec: float
+    ) -> None:
+        """主线程：更新单行 GCODE 进度与执行文本。"""
+        self.gcode_execution_text.appendPlainText(line_text)
+        scroll_text_to_end(self.gcode_execution_text)
+        self.progress_bar.setValue(progress_int)
+        self.progress_percent_var.set(f"{progress_int}%")
+        self._gcode_ui_set_eta(rem_sec, estimated_total_sec)
+
+    def _gcode_ui_finish(self, message: str, progress_int: int, estimated_total_sec: float, stop_reason: str) -> None:
+        """主线程：GCODE 结束或停止时的 UI 收尾。"""
+        self.progress_bar.setValue(progress_int)
+        self.progress_percent_var.set(f"{progress_int}%")
+        self._gcode_ui_set_eta(0, estimated_total_sec)
+        self._gcode_ui_set_stop_reason(stop_reason)
+        self.gcode_execution_text.appendPlainText(message)
+        scroll_text_to_end(self.gcode_execution_text)
+
     def execute_gcode(self):
         """在独立线程中执行GCODE列表里面的指令"""
         self._gcode_stop_event.clear()
@@ -5342,13 +5394,9 @@ class MainWindow(QMainWindow):
             estimated_total_sec = total_lines * GCODE_EXEC_LINE_DELAY_SEC
             gcode_stop_reason_detail = None
 
-            # 重置进度条和执行文本
-            self.progress_bar.setValue(0)
-            self.progress_percent_var.set("0%")
-            self.run_on_ui(lambda e=estimated_total_sec: self._gcode_ui_set_eta(e, e))
-            self.run_on_ui(lambda: self._gcode_ui_set_stop_reason("执行中…"))
-            self.gcode_execution_text.clear()
-            self.gcode_execution_text.appendPlainText( f"开始执行，总计 {total_lines} 行\n")
+            self.run_on_ui(
+                lambda t=total_lines, e=estimated_total_sec: self._gcode_ui_begin_execution(t, e)
+            )
             
             # 逐行执行GCODE指令
             executed_count = 0
@@ -5378,25 +5426,16 @@ class MainWindow(QMainWindow):
                     break
                 executed_count += 1
 
-                # 更新UI：日志、执行文本、进度条
+                # 更新UI：日志、执行文本、进度条（经主线程合并调度，避免后台线程直接操作控件）
                 self.log(f"GCODE进度: [{i}/{total_lines}] 执行指令: {line}", level="GCODE")
-                
-                # 在执行文本框中显示当前指令
-                self.gcode_execution_text.appendPlainText( f"[{i}/{total_lines}] {line}\n")
-                scroll_text_to_end(self.gcode_execution_text) 
-                
-                # 更新进度条和进度百分比
-                progress = (i / total_lines) * 100
-                self.progress_bar.setValue(int(progress))
-                self.progress_percent_var.set(f"{int(progress)}%")
+                progress = int((i / total_lines) * 100)
                 rem_sec = (total_lines - i) * GCODE_EXEC_LINE_DELAY_SEC
-                self.after(
-                    0,
-                    lambda r=rem_sec, e=estimated_total_sec: self._gcode_ui_set_eta(r, e),
+                line_text = f"[{i}/{total_lines}] {line}\n"
+                self.run_on_ui(
+                    lambda lt=line_text, p=progress, r=rem_sec, e=estimated_total_sec: self._gcode_ui_update_line_progress(
+                        lt, p, r, e
+                    )
                 )
-                
-                # 强制更新UI（虽然在子线程，但tkinter的set/insert在某些平台上会有延迟或刷新不及时）
-                self.update_idletasks()
                 
                 # 行间间隔，给控制器/队列消化时间（可调 GCODE_EXEC_LINE_DELAY_SEC）
                 t_end = time.time() + GCODE_EXEC_LINE_DELAY_SEC
@@ -5412,12 +5451,12 @@ class MainWindow(QMainWindow):
                 done = executed_count
                 reason = gcode_stop_reason_detail or "用户请求停止"
                 self.log(f"GCODE已停止（已执行约 {done}/{total_lines} 行）原因: {reason}", level="GCODE")
-                self.run_on_ui(lambda r=reason: self._gcode_ui_set_stop_reason(r))
-                self.run_on_ui(lambda: self._gcode_ui_set_eta(0, estimated_total_sec))
-                self.gcode_execution_text.appendPlainText(
-                    f"GCODE已停止（已执行 {done}/{total_lines} 行）\n停止原因: {reason}\n",
+                stop_msg = f"GCODE已停止（已执行 {done}/{total_lines} 行）\n停止原因: {reason}\n"
+                self.run_on_ui(
+                    lambda m=stop_msg, e=estimated_total_sec, r=reason: self._gcode_ui_finish(
+                        m, int((done / total_lines) * 100) if total_lines else 0, e, r
+                    )
                 )
-                scroll_text_to_end(self.gcode_execution_text) 
                 return
             
             # 末行已发出后设备仍可能运动数秒；再置 100% 与「完成」避免界面早于实际停稳
@@ -5434,20 +5473,21 @@ class MainWindow(QMainWindow):
                     time.sleep(0.05)
             
             # 完成后设置进度为100%
-            self.progress_bar.setValue(100)
-            self.progress_percent_var.set("100%")
-            self.run_on_ui(lambda: self._gcode_ui_set_eta(0, estimated_total_sec))
-            self.run_on_ui(lambda: self._gcode_ui_set_stop_reason("—（全部发送完成）"))
-            self.gcode_execution_text.appendPlainText( "GCODE执行完成\n")
-            scroll_text_to_end(self.gcode_execution_text) 
+            self.run_on_ui(
+                lambda e=estimated_total_sec: self._gcode_ui_finish(
+                    "GCODE执行完成\n", 100, e, "—（全部发送完成）"
+                )
+            )
             
             self.log("GCODE执行完成", level="GCODE")
         except Exception as e:
             error_msg = f"执行GCODE失败: {str(e)}"
             self.log(error_msg, level="ERROR")
-            self.run_on_ui(lambda m=str(e)[:120]: self._gcode_ui_set_stop_reason(f"异常: {m}"))
-            self.gcode_execution_text.appendPlainText( f"错误: {error_msg}\n")
-            scroll_text_to_end(self.gcode_execution_text) 
+            self.run_on_ui(
+                lambda m=error_msg, em=str(e)[:120]: self._gcode_ui_finish(
+                    f"错误: {m}\n", 0, 0.0, f"异常: {em}"
+                )
+            )
             
     
     def update_gcode_explanation(self, event=None):
@@ -5781,7 +5821,10 @@ class MainWindow(QMainWindow):
             self.run_on_ui(apply_ui)
 
         self.log("单板协议: 已按 MODBUS/CRC 解析并写入「测试结果」", level=log_level)
-        threading.Thread(target=task, daemon=True).start()
+        if threading.current_thread() is threading.main_thread():
+            threading.Thread(target=task, daemon=True).start()
+        else:
+            task()
 
     def _notify_serial_access_denied(self) -> None:
         """在主线程弹出提示：串口拒绝访问 / 未连接 / 被占用（可从任意线程经 after 调度）。"""
