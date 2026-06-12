@@ -3821,7 +3821,9 @@ class MainWindow(QMainWindow):
         right_l.addWidget(progress_group, stretch=1)
 
         run_gb = QGroupBox(right, text="程序控制")
-        run_g = compact_group_grid(QGridLayout(run_gb))
+        run_l = QVBoxLayout(run_gb)
+        run_l.setContentsMargins(8, 14, 8, 8)
+        run_l.setSpacing(6)
         run_specs = (
             ("运行程序", lambda: self._send_command_async("$BS"), True),
             ("执行GCODE", self.execute_gcode, True),
@@ -3830,8 +3832,12 @@ class MainWindow(QMainWindow):
             ("加工暂停后开始", lambda: self._send_command_async("FE FE 04 00 01 7E 89 68 FA"), False),
             ("gcode结束", self.on_gcode_end_button, False),
         )
+        run_btn_w = max(len(label) for label, _, _ in run_specs) * BTN_CHAR_WIDTH + 24
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
         for i, (label, handler, accent) in enumerate(run_specs):
-            r, c = divmod(i, 3)
             btn = QPushButton(
                 right,
                 text=label,
@@ -3840,9 +3846,13 @@ class MainWindow(QMainWindow):
                 compact=True,
             )
             tune_push_button(btn, role="compact")
-            btn.setMaximumWidth(128)
-            run_g.addWidget(btn, r, c, Qt.AlignmentFlag.AlignLeft)
-        right_l.addWidget(run_gb)
+            btn.setFixedWidth(run_btn_w)
+            (row1 if i < 3 else row2).addWidget(btn)
+        row1.addStretch(1)
+        row2.addStretch(1)
+        run_l.addLayout(row1)
+        run_l.addLayout(row2)
+        right_l.addWidget(run_gb, alignment=Qt.AlignmentFlag.AlignTop)
 
     def create_quick_debug_tab(self):
         """创建快速调试标签页"""
