@@ -1,0 +1,51 @@
+    def create_peripheral_tab(self):
+        """创建外设测试标签页"""
+        peripheral_tab = ttk.Frame(self.notebook)
+        self.notebook.add(peripheral_tab, text="外设测试")
+        self._peripheral_tab = peripheral_tab
+        
+        # 可拖拽分隔：默认「测试结果」约占 55% 宽
+        paned = ttk.Panedwindow(peripheral_tab, orient=tk.HORIZONTAL)
+        paned.pack(fill=tk.BOTH, expand=True, padx=PAD_PAGE[0], pady=PAD_PAGE[1])
+        self._peripheral_paned = paned
+
+        left_frame = ttk.Frame(paned)
+        right_frame = ttk.LabelFrame(paned, text="测试结果")
+        try:
+            paned.add(left_frame, weight=2)
+            paned.add(right_frame, weight=5)
+        except tk.TclError:
+            paned.add(left_frame)
+            paned.add(right_frame)
+
+        peripheral_tab.after(200, self._apply_peripheral_result_sash)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_peripheral_tab_shown, add="+")
+        self.peripheral_notebook = ttk.Notebook(left_frame)
+        self.peripheral_notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        rt_outer, self.result_text = text_frame_vertical_scrollbar(
+            right_frame, height=30, font=FONT_MONO
+        )
+        rt_outer.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+        
+        # 刀库测试
+        self.create_tool_changer_tab()
+        
+        # 主轴控制测试
+        self.create_spindle_tab()
+        
+        # 辅助设备测试
+        self.create_auxiliary_tab()
+
+        # 虎钳（主控 M241/M242/M243 + 实时 0xE4/0xE5/0xE6）
+        self.create_vise_tab()
+
+        # 副控制器（排渣）
+        self.create_subcontroller_tab()
+        
+        # 运动控制测试
+        self.create_motion_tab()
+
+        # 对刀测试（$200–$245）
+        self.create_tool_setting_tab()
+    

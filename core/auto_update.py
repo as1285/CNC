@@ -254,11 +254,10 @@ def check_and_prompt_update(parent, project_id, token=None):
                 def show():
                     _show_update_dialog_on_ui(parent, updater)
 
-                try:
-                    from PySide6.QtCore import QTimer
-
-                    QTimer.singleShot(0, show)
-                except Exception:
+                run_on_ui = getattr(parent, "run_on_ui", None)
+                if callable(run_on_ui):
+                    run_on_ui(show)
+                else:
                     show()
             else:
                 logger.info("当前已是最新版本")

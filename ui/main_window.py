@@ -574,26 +574,46 @@ class MainWindow(QMainWindow):
         self._pending_ui_call.emit(func, args, kwargs)
 
     def schedule_ui(self, ms, func, *args, **kwargs):
-        timer = QTimer(self)
-        timer.setSingleShot(True)
-        tid = id(timer)
-        self._ui_timers = getattr(self, "_ui_timers", {})
-        self._ui_timers[tid] = timer
-        def wrapped():
-            self._ui_timers.pop(tid, None)
-            try:
-                func(*args, **kwargs) if kwargs else (func(*args) if args else func())
-            except RuntimeError:
-                pass
-        timer.timeout.connect(wrapped)
-        timer.start(int(ms))
-        return tid
+        """在主线程注册 QTimer；后台线程调用时经 QueuedConnection 转发。"""
+        def _install():
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            tid = id(timer)
+            self._ui_timers = getattr(self, "_ui_timers", {})
+            self._ui_timers[tid] = timer
+
+            def wrapped():
+                self._ui_timers.pop(tid, None)
+                try:
+                    if kwargs:
+                        func(*args, **kwargs)
+                    elif args:
+                        func(*args)
+                    else:
+                        func()
+                except RuntimeError:
+                    pass
+
+            timer.timeout.connect(wrapped)
+            timer.start(int(ms))
+            return tid
+
+        if threading.current_thread() is threading.main_thread():
+            return _install()
+        self.run_on_ui(_install)
+        return None
 
     def cancel_scheduled_ui(self, timer_id) -> None:
-        t = getattr(self, "_ui_timers", {}).pop(timer_id, None)
-        if t:
-            t.stop()
-            t.deleteLater()
+        def _cancel() -> None:
+            t = getattr(self, "_ui_timers", {}).pop(timer_id, None)
+            if t:
+                t.stop()
+                t.deleteLater()
+
+        if threading.current_thread() is threading.main_thread():
+            _cancel()
+        else:
+            self.run_on_ui(_cancel)
 
     def after(self, ms, func, *args):
         """兼容原 Tk ``after`` 调用。"""
@@ -3196,66 +3216,53 @@ class MainWindow(QMainWindow):
 
     def create_tool_tab(self):
         """创建效率标签页"""
+        from PySide6.QtWidgets import QSizePolicy
+
         from ui.qt_style import make_scroll_page
 
         tool_tab = QWidget(self.notebook)
         self.notebook.add(tool_tab, text="效率")
         tab_layout = QVBoxLayout(tool_tab)
         tab_layout.setContentsMargins(0, 0, 0, 0)
-        scroll, scrollable_frame, _scroll_inner_layout = make_scroll_page(tool_tab)
+        scroll, scrollable_frame, inner_layout = make_scroll_page(tool_tab)
         tab_layout.addWidget(scroll)
+        inner_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         hex_ascii_frame = QGroupBox(scrollable_frame, text="16进制、10进制与ASCII码转换")
-        hex_ascii_frame.pack(padx=2, pady=2, fill='x')
+        hex_ascii_frame.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Maximum,
+        )
+        inner_layout.addWidget(hex_ascii_frame, 0, Qt.AlignmentFlag.AlignTop)
+
         hg = compact_group_grid(QGridLayout(hex_ascii_frame))
         hex_ascii_frame._qt_grid = hg
+        hg.setVerticalSpacing(2)
+        hg.setContentsMargins(8, 12, 8, 6)
 
-        QLabel(hex_ascii_frame, text="16进制转ASCII:").grid(row=0, column=0, padx=2, pady=2, sticky='w')
-        self.hex_to_ascii_var = QtStringVar()
-        hex_to_ascii_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_ascii_var)
-        hex_to_ascii_entry.grid(row=0, column=1, padx=4, pady=3, sticky='w')
-        
-        QPushButton(hex_ascii_frame, text="转换", command=self.hex_to_ascii).grid(row=0, column=2, padx=3, pady=2, sticky='w')
-        
-        QLabel(hex_ascii_frame, text="结果:").grid(row=1, column=0, padx=4, pady=3, sticky='w')
-        self.hex_to_ascii_result_var = QtStringVar()
-        hex_to_ascii_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_ascii_result_var, state='readonly')
-        hex_to_ascii_result_entry.grid(row=1, column=1, padx=4, pady=3, sticky='w')
-        
-        # ASCII转16进制
-        QLabel(hex_ascii_frame, text="ASCII转16进制:").grid(row=2, column=0, padx=4, pady=3, sticky='w')
-        self.ascii_to_hex_var = QtStringVar()
-        ascii_to_hex_entry = QLineEdit(hex_ascii_frame, textvariable=self.ascii_to_hex_var)
-        ascii_to_hex_entry.grid(row=2, column=1, padx=4, pady=3, sticky='w')
-        
-        QPushButton(hex_ascii_frame, text="转换", command=self.ascii_to_hex).grid(row=2, column=2, padx=3, pady=2, sticky='w')
-        
-        QLabel(hex_ascii_frame, text="结果:").grid(row=3, column=0, padx=4, pady=3, sticky='w')
-        self.ascii_to_hex_result_var = QtStringVar()
-        ascii_to_hex_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.ascii_to_hex_result_var, state='readonly')
-        ascii_to_hex_result_entry.grid(row=3, column=1, padx=4, pady=3, sticky='w')
+        def _conv_row(row, label, var_attr, cmd, result_var_attr):
+            QLabel(hex_ascii_frame, text=label).grid(row=row, column=0, padx=2, pady=1, sticky="w")
+            var = QtStringVar()
+            setattr(self, var_attr, var)
+            entry = QLineEdit(hex_ascii_frame, textvariable=var)
+            tune_form_control(entry, chars=28, max_chars=56)
+            entry.grid(row=row, column=1, padx=2, pady=1, sticky="w")
+            QPushButton(hex_ascii_frame, text="转换", command=cmd, compact=True).grid(
+                row=row, column=2, padx=2, pady=1, sticky="w"
+            )
+            QLabel(hex_ascii_frame, text="结果:").grid(row=row + 1, column=0, padx=2, pady=1, sticky="w")
+            rvar = QtStringVar()
+            setattr(self, result_var_attr, rvar)
+            result_entry = QLineEdit(hex_ascii_frame, textvariable=rvar, state="readonly")
+            tune_form_control(result_entry, chars=28, max_chars=56)
+            result_entry.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=1, sticky="w")
 
-        # 16进制转10进制（支持空格/逗号分隔多段，或 0x 前缀）
-        QLabel(hex_ascii_frame, text="16进制转10进制:").grid(row=4, column=0, padx=4, pady=3, sticky='w')
-        self.hex_to_dec_var = QtStringVar()
-        hex_to_dec_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_dec_var)
-        hex_to_dec_entry.grid(row=4, column=1, padx=4, pady=3, sticky='w')
-        QPushButton(hex_ascii_frame, text="转换", command=self.hex_to_decimal).grid(row=4, column=2, padx=3, pady=2, sticky='w')
-        QLabel(hex_ascii_frame, text="结果:").grid(row=5, column=0, padx=4, pady=3, sticky='w')
-        self.hex_to_dec_result_var = QtStringVar()
-        hex_to_dec_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.hex_to_dec_result_var, state="readonly")
-        hex_to_dec_result_entry.grid(row=5, column=1, padx=4, pady=3, sticky='w')
-        
-        # 10进制转16进制（支持空格/逗号分隔多段）
-        QLabel(hex_ascii_frame, text="10进制转16进制:").grid(row=6, column=0, padx=4, pady=3, sticky='w')
-        self.dec_to_hex_var = QtStringVar()
-        dec_to_hex_entry = QLineEdit(hex_ascii_frame, textvariable=self.dec_to_hex_var)
-        dec_to_hex_entry.grid(row=6, column=1, padx=4, pady=3, sticky='w')
-        QPushButton(hex_ascii_frame, text="转换", command=self.decimal_to_hex).grid(row=6, column=2, padx=3, pady=2, sticky='w')
-        QLabel(hex_ascii_frame, text="结果:").grid(row=7, column=0, padx=4, pady=3, sticky='w')
-        self.dec_to_hex_result_var = QtStringVar()
-        dec_to_hex_result_entry = QLineEdit(hex_ascii_frame, textvariable=self.dec_to_hex_result_var, state="readonly")
-        dec_to_hex_result_entry.grid(row=7, column=1, padx=4, pady=3, sticky='w')
+        _conv_row(0, "16进制转ASCII:", "hex_to_ascii_var", self.hex_to_ascii, "hex_to_ascii_result_var")
+        _conv_row(2, "ASCII转16进制:", "ascii_to_hex_var", self.ascii_to_hex, "ascii_to_hex_result_var")
+        _conv_row(4, "16进制转10进制:", "hex_to_dec_var", self.hex_to_decimal, "hex_to_dec_result_var")
+        _conv_row(6, "10进制转16进制:", "dec_to_hex_var", self.decimal_to_hex, "dec_to_hex_result_var")
+        hg.setRowStretch(8, 1)
+        inner_layout.addStretch(1)
 
     
     def hex_to_ascii(self):

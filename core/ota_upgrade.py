@@ -459,6 +459,7 @@ class OTAUpgrade:
                 
                 # 用于跟踪是否已经完成传输
                 transfer_completed = False
+                last_reported_pct = [-1]
                 
                 # 使用ymodem库发送文件，添加超时处理
                 # ymodem.Socket.ModemSocket.send 回调签名为:
@@ -472,11 +473,6 @@ class OTAUpgrade:
                         if bytes_total > 0
                         else 0.0
                     )
-                    self._log(
-                        f"进度回调: task_index={task_index}, name={filename}, "
-                        f"bytes_sent={bytes_sent}, bytes_total={bytes_total}, "
-                        f"比例={pct_f:.2f}%"
-                    )
 
                     # 如果已经完成传输，不再更新进度
                     if transfer_completed:
@@ -487,13 +483,18 @@ class OTAUpgrade:
                     else:
                         percent = 0
 
+                    if percent == last_reported_pct[0] and percent not in (0, 100):
+                        return
+                    last_reported_pct[0] = percent
+
                     # 更新进度
                     self.transfer_progress = percent
                     if self.transfer_callback:
                         self.transfer_callback(percent)
-                    self._log(
-                        f"传输进度: {percent}%（精确 {pct_f:.2f}%，{bytes_sent}/{bytes_total} 字节）"
-                    )
+                    if percent == 0 or percent == 100 or percent % 10 == 0:
+                        self._log(
+                            f"传输进度: {percent}%（{bytes_sent}/{bytes_total} 字节）"
+                        )
                     
                     # 当进度达到100%时，标记传输完成
                     if percent >= 100:

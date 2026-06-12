@@ -1,0 +1,773 @@
+import random
+import re
+import threading
+
+import tkinter as tk
+from tkinter import ttk
+
+from ui.ui_style import (
+    FONT_MONO,
+    FONT_UI_SMALL,
+    PAD_PAGE,
+    configure_spindle_tab_styles,
+    text_frame_vertical_scrollbar,
+)
+
+# 从 $T 等回包原始字节中抓取 Grbl 风格 $N=value。
+# 值必须严格匹配数值 token，避免把同一缓冲里紧挨着的其它帧（如 0x06 载荷「R」、CRC、FA）吃进「数值」导致 0.153R 类乱码。
+_TOOL_SETTING_DOLLAR_LINE_RE = re.compile(
+    rb"\$([0-9]{1,4})\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
+)
+
+
+def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
+    """解析固件回显中的 ``$200=…``、``$210=…`` 等行，返回参号→字符串值（后者覆盖前者）。"""
+    out: dict[int, str] = {}
+    if not rx:
+        return out
+    for m in _TOOL_SETTING_DOLLAR_LINE_RE.finditer(rx):
+        try:
+            n = int(m.group(1))
+        except ValueError:
+            continue
+        val = m.group(2).decode("utf-8", errors="replace").strip()
+        out[n] = val
+    return out
+
+
+def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
+    """对刀仪参数：$210–$227（竖）、$228–$245（横），默认值与协议说明一致。"""
+    blocks = [
+        ("1号刀", (2.0, 0.0, 0.0)),
+        ("2号刀", (-1.0, 10.0, 10.0)),
+        ("3号刀", (-1.0, 20.0, 20.0)),
+        ("4号刀", (-1.0, 30.0, 30.0)),
+        ("5号刀", (-1.0, 40.0, 40.0)),
+        ("对刀仪", (-1.0, 50.0, 50.0)),
+    ]
+    rows: list[tuple[int, str, str]] = []
+    p = start_param
+    for name, xyz in blocks:
+        for axis, v in zip("XYZ", xyz):
+            rows.append((p, f"刀库{orientation}·{name}{axis}坐标", f"{v:.3f}"))
+            p += 1
+    return rows
+
+
+class PeripheralTestModule:
+    def __init__(self, parent, notebook, send_command, log):
+        self.parent = parent
+        self.notebook = notebook
+        self.send_command = send_command
+        self.log = log
+        self.peripheral_notebook = None
+        self.result_text = None
+        self._door_auto_stop = threading.Event()
+        self._door_auto_stop.set()
+        self._door_auto_thread = None
+        self._rfid_auto_stop = threading.Event()
+        self._rfid_auto_stop.set()
+        self._rfid_auto_thread = None
+        self._tool_setting_vars: dict[int, tk.StringVar] = {}
+        self._peripheral_tab = None
+        self._peripheral_paned = None
+
+    def _apply_peripheral_result_sash(self, retry: int = 0) -> None:
+        """「测试结果」默认约占 55% 宽；切换回本页时重新应用（避免初次在隐藏标签上算错宽度）。"""
+        paned = getattr(self, "_peripheral_paned", None)
+        tab = getattr(self, "_peripheral_tab", None)
+        if paned is None or tab is None:
+            return
+        try:
+            paned.update_idletasks()
+            tw = int(paned.winfo_width())
+            if tw <= 1 and retry < 30:
+                tab.after(100, lambda: self._apply_peripheral_result_sash(retry + 1))
+                return
+            if tw <= 1:
+                return
+            min_right = 520
+            right_w = max(min_right, int(tw * 0.55))
+            paned.sashpos(0, max(tw - right_w, int(tw * 0.38)))
+        except tk.TclError:
+            pass
+
+    def _on_peripheral_tab_shown(self, _event=None) -> None:
+        if self._peripheral_tab is None:
+            return
+        try:
+            if self.notebook.select() != str(self._peripheral_tab):
+                return
+        except tk.TclError:
+            return
+        self._apply_peripheral_result_sash()
+
+    def _on_inner_configure(_event=None):
+            scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
+
+        inner.bind("<Configure>", _on_inner_configure)
+
+        def _on_canvas_configure(event):
+            w = max(event.width, 1)
+            scroll_canvas.itemconfigure(inner_id, width=w)
+
+        scroll_canvas.bind("<Configure>", _on_canvas_configure)
+
+        def _wheel(event):
+            if getattr(event, "delta", 0):
+                scroll_canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        scroll_canvas.bind("<MouseWheel>", _wheel)
+        scroll_canvas.bind("<Button-4>", lambda e: scroll_canvas.yview_scroll(-3, "units"))
+        scroll_canvas.bind(
+            "<Button-5>", lambda e: scroll_canvas.yview_scroll(3, "units")
+        )
+
+        scroll_canvas.configure(yscrollcommand=vsb.set)
+        scroll_canvas.grid(row=0, column=0, sticky=tk.NSEW)
+        vsb.grid(row=0, column=1, sticky=tk.NS)
+
+        def _peripheral_tools_scroll(event):
+            d = getattr(event, "delta", 0) or 0
+            if d:
+                scroll_canvas.yview_scroll(int(-d / 120), "units")
+
+        def _peripheral_tools_scroll_b4(_event):
+            scroll_canvas.yview_scroll(-3, "units")
+
+        def _peripheral_tools_scroll_b5(_event):
+            scroll_canvas.yview_scroll(3, "units")
+
+        def _bind_tool_changer_scroll(widg):
+            for ch in widg.winfo_children():
+                ch.bind("<MouseWheel>", _peripheral_tools_scroll)
+                ch.bind("<Button-4>", _peripheral_tools_scroll_b4)
+                ch.bind("<Button-5>", _peripheral_tools_scroll_b5)
+                _bind_tool_changer_scroll(ch)
+
+        # 刀库控制
+        tool_control_frame = ttk.LabelFrame(inner, text="刀库控制")
+        tool_control_frame.pack(padx=10, pady=10, fill=tk.X)
+        _style = ttk.Style(self.parent.root)
+        _style.configure("PeripheralTool.TButton", font=FONT_UI_SMALL, padding=(4, 2))
+        _tool_btn_kw = {"style": "PeripheralTool.TButton"}
+
+        # 换刀
+        ttk.Label(tool_control_frame, text="刀号:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.tool_number_var = tk.StringVar(value="1")
+        self.tool_number_entry = ttk.Entry(tool_control_frame, textvariable=self.tool_number_var, width=10)
+        self.tool_number_entry.grid(row=0, column=1, padx=5, pady=5, sticky=tk.W)
+
+        ttk.Button(tool_control_frame, text="换刀", command=self.change_tool).grid(
+            row=0, column=2, padx=5, pady=5, sticky=tk.W
+        )
+
+        # 门控与刀库信息、舵机：单独一行 Frame 横向 pack，避免 grid 列宽不足时被挤成两行
+        tool_btn_row = ttk.Frame(tool_control_frame)
+        tool_btn_row.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(0, 4))
+        tool_control_frame.grid_columnconfigure(0, weight=1)
+        for txt, cmd in (
+            ("开门", lambda: self.send_command("M117")),
+            ("关门", lambda: self.send_command("M118")),
+            ("获取刀库信息", lambda: self.send_command("$T")),
+            ("读取全部刀信息", lambda: self.send_command("$A")),
+            ("重置刀库舵机零位", lambda: self.send_command("M123")),
+        ):
+            ttk.Button(tool_btn_row, text=txt, command=cmd, **_tool_btn_kw).pack(
+                side=tk.LEFT, padx=3, pady=4
+            )
+
+        door_auto_row = ttk.Frame(tool_control_frame)
+        door_auto_row.grid(row=2, column=0, columnspan=3, sticky=tk.W, pady=(6, 2))
+        self._door_auto_interval_ms = tk.StringVar(value="1000")
+        self._door_auto_repeat_count = tk.StringVar(value="5")
+        ttk.Label(door_auto_row, text="开门关门自动测", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        ttk.Label(door_auto_row, text="间隔(ms):", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(door_auto_row, textvariable=self._door_auto_interval_ms, width=8).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Label(door_auto_row, text="次数(开+关=1次):", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(door_auto_row, textvariable=self._door_auto_repeat_count, width=6).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            door_auto_row,
+            text="开始",
+            command=self._start_door_open_close_auto_test,
+            **_tool_btn_kw,
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            door_auto_row,
+            text="停止",
+            command=self._stop_door_open_close_auto_test,
+            **_tool_btn_kw,
+        ).pack(side=tk.LEFT, padx=4)
+        
+        # RFID 数据写入
+        rfid_frame = ttk.LabelFrame(inner, text="RFID 数据写入")
+        rfid_frame.pack(padx=10, pady=(0, 10), fill=tk.X)
+        rfid_params = ttk.Frame(rfid_frame)
+        rfid_params.pack(fill=tk.X, padx=6, pady=2)
+        self._rfid_n = tk.StringVar(value="1")
+        self._rfid_t = tk.StringVar(value="1")
+        self._rfid_c = tk.StringVar(value="1")
+        self._rfid_a = tk.StringVar(value="90")
+        self._rfid_bd = tk.StringVar(value="3.175")
+        self._rfid_hd = tk.StringVar(value="3.175")
+        self._rfid_sd = tk.StringVar(value="3.175")
+        self._rfid_p = tk.StringVar(value="0.5")
+        self._rfid_bl = tk.StringVar(value="10")
+        self._rfid_sl = tk.StringVar(value="20")
+        self._rfid_o = tk.StringVar(value="50")
+        self._rfid_f = tk.StringVar(value="3")
+        self._rfid_u = tk.StringVar(value="6000")
+        self._rfid_write_line_var = tk.StringVar()
+        # 参数分两行排列（上行 7 项、下行 6 项）
+        for spec in (
+            (0, 0, "N 刀号", self._rfid_n),
+            (0, 1, "T 刀类", self._rfid_t),
+            (0, 2, "C 涂层", self._rfid_c),
+            (0, 3, "A 角度", self._rfid_a),
+            (0, 4, "BD 刀刃直径", self._rfid_bd, 10),
+            (0, 5, "HD 刀柄直径", self._rfid_hd, 10),
+            (0, 6, "SD 刀肩直径", self._rfid_sd, 10),
+            (1, 0, "P 螺距", self._rfid_p, 8),
+            (1, 1, "BL 刃长", self._rfid_bl),
+            (1, 2, "SL 刀肩长", self._rfid_sl),
+            (1, 3, "O 总长", self._rfid_o),
+            (1, 4, "F 刃数", self._rfid_f),
+            (1, 5, "U 使用时间", self._rfid_u, 10),
+        ):
+            r, c, lab, var = spec[0], spec[1], spec[2], spec[3]
+            w = spec[4] if len(spec) > 4 else 8
+            cell = ttk.Frame(rfid_params)
+            cell.grid(row=r, column=c, padx=3, pady=2, sticky=tk.NW)
+            ttk.Label(cell, text=lab, font=FONT_UI_SMALL).pack(anchor=tk.W)
+            ttk.Entry(cell, textvariable=var, width=w).pack(anchor=tk.W)
+        self._sync_rfid_write_line_from_fields()
+        line_row = ttk.Frame(rfid_frame)
+        line_row.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Label(line_row, text="当前指令行:", font=FONT_UI_SMALL).pack(anchor=tk.W)
+        ttk.Entry(line_row, textvariable=self._rfid_write_line_var, font=FONT_MONO, width=1).pack(
+            fill=tk.X, pady=2, ipady=2
+        )
+        btn_row = ttk.Frame(rfid_frame)
+        btn_row.pack(fill=tk.X, padx=8, pady=(0, 6))
+        ttk.Button(btn_row, text="从参数生成", command=self._sync_rfid_write_line_from_fields).pack(
+            side=tk.LEFT, padx=4, pady=2
+        )
+        ttk.Button(btn_row, text="RFID数据写入", command=self._send_rfid_data_write).pack(
+            side=tk.LEFT, padx=4, pady=2
+        )
+
+        rfid_auto_row = ttk.Frame(rfid_frame)
+        rfid_auto_row.pack(fill=tk.X, padx=8, pady=(4, 6))
+        self._rfid_auto_interval_ms = tk.StringVar(value="1500")
+        ttk.Label(rfid_auto_row, text="RFID自动写入", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        ttk.Label(rfid_auto_row, text="(刀号1–5,T=1,其余随机)", font=FONT_UI_SMALL).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Label(rfid_auto_row, text="间隔(ms):", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Entry(rfid_auto_row, textvariable=self._rfid_auto_interval_ms, width=8).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Button(
+            rfid_auto_row,
+            text="开始",
+            command=self._start_rfid_auto_write_test,
+            style="PeripheralTool.TButton",
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Button(
+            rfid_auto_row,
+            text="停止",
+            command=self._stop_rfid_auto_write_test,
+            style="PeripheralTool.TButton",
+        ).pack(side=tk.LEFT, padx=4)
+        
+        # RFID 参数指令
+        rfid_cmd_frame = ttk.LabelFrame(inner, text="RFID 参数指令")
+        rfid_cmd_frame.pack(padx=10, pady=(0, 8), fill=tk.X)
+        r_sa = ttk.Frame(rfid_cmd_frame)
+        r_sa.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Button(
+            r_sa, text="读RFID功率 ($SA)", command=lambda: self.send_command("$SA")
+        ).pack(side=tk.LEFT, padx=4, pady=2)
+        pgrid = ttk.Frame(rfid_cmd_frame)
+        pgrid.pack(fill=tk.X, padx=6, pady=(0, 6))
+        self._rfid_p43 = tk.StringVar(value="50")
+        self._rfid_p44 = tk.StringVar(value="20")
+        self._rfid_p45 = tk.StringVar(value="1.5")
+        self._rfid_p46 = tk.StringVar(value="20")
+        for r, c, label, var, k in (
+            (0, 0, "$43 读取次数", self._rfid_p43, "43"),
+            (0, 1, "$44 读取阈值", self._rfid_p44, "44"),
+            (1, 0, "$45 左右读取距离", self._rfid_p45, "45"),
+            (1, 1, "$46 RFID功率", self._rfid_p46, "46"),
+        ):
+            cell = ttk.Frame(pgrid)
+            cell.grid(row=r, column=c, padx=5, pady=4, sticky=tk.W)
+            ttk.Label(cell, text=label, font=FONT_UI_SMALL).grid(row=0, column=0, columnspan=2, sticky=tk.W)
+            e = ttk.Entry(cell, textvariable=var, width=10)
+            e.grid(row=1, column=0, padx=2, pady=2, sticky=tk.W)
+            ttk.Button(
+                cell, text="发送", width=6, command=lambda key=k, v=var: self._send_dollar_param(key, v)
+            ).grid(row=1, column=1, padx=2, pady=2)
+        for _seq, _fn in (
+            ("<MouseWheel>", _peripheral_tools_scroll),
+            ("<Button-4>", _peripheral_tools_scroll_b4),
+            ("<Button-5>", _peripheral_tools_scroll_b5),
+        ):
+            inner.bind(_seq, _fn)
+        _bind_tool_changer_scroll(inner)
+    
+    def _ov_g1(axis: str, sign: int):
+            return lambda: self._send_feed_override_g1(axis, sign)
+
+        ttk.Button(g1_btn_frame, text="Y+", width=_bw, command=_ov_g1("Y", 1), style=_sb).grid(
+            row=0, column=1, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="Z+", width=_bw, command=_ov_g1("Z", 1), style=_sb).grid(
+            row=0, column=2, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="A+", width=_bw, command=_ov_g1("A", 1), style=_sb).grid(
+            row=0, column=3, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="X-", width=_bw, command=_ov_g1("X", -1), style=_sb).grid(
+            row=1, column=0, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="X+", width=_bw, command=_ov_g1("X", 1), style=_sb).grid(
+            row=1, column=2, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="Y-", width=_bw, command=_ov_g1("Y", -1), style=_sb).grid(
+            row=2, column=1, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="Z-", width=_bw, command=_ov_g1("Z", -1), style=_sb).grid(
+            row=2, column=2, padx=2, pady=2
+        )
+        ttk.Button(g1_btn_frame, text="A-", width=_bw, command=_ov_g1("A", -1), style=_sb).grid(
+            row=2, column=3, padx=2, pady=2
+        )
+
+        ttk.Label(override_frame, text="主轴转速倍率 (M225–M232 / 0xD0–0xD7):", style=_sl).grid(
+            row=5, column=0, columnspan=2, padx=5, pady=(4, 2), sticky=tk.W
+        )
+        ttk.Label(override_frame, text="队列 (0x01)", style=_slt).grid(
+            row=6, column=0, padx=5, pady=(0, 2), sticky=tk.W
+        )
+        ttk.Label(override_frame, text="实时 (0x04，单字节)", style=_slt).grid(
+            row=6, column=1, padx=(16, 5), pady=(0, 2), sticky=tk.W
+        )
+        spin_btns = ttk.Frame(override_frame)
+        spin_btns.grid(row=7, column=0, sticky=tk.NW, padx=5, pady=(0, 4))
+        for pct in range(50, 121, 10):
+            mc = 225 + (pct - 50) // 10
+            ttk.Button(
+                spin_btns,
+                text=f"{pct}%",
+                width=6,
+                command=lambda m=mc: self.send_command(f"M{m}"),
+                style=_sb,
+            ).pack(side=tk.LEFT, padx=2)
+
+        spin_rt_btns = ttk.Frame(override_frame)
+        spin_rt_btns.grid(row=7, column=1, sticky=tk.NW, padx=(16, 5), pady=(0, 4))
+        for pct in range(50, 121, 10):
+            hx = 0xD0 + (pct - 50) // 10
+            ttk.Button(
+                spin_rt_btns,
+                text=f"{pct}%",
+                width=6,
+                command=lambda b=hx: self.send_command(bytes([b])),
+                style=_sb,
+            ).pack(side=tk.LEFT, padx=2)
+
+    def _on_inner_configure(_event=None):
+            scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
+
+        inner.bind("<Configure>", _on_inner_configure)
+
+        def _on_canvas_configure(event):
+            w = max(event.width, 1)
+            scroll_canvas.itemconfigure(inner_id, width=w)
+
+        scroll_canvas.bind("<Configure>", _on_canvas_configure)
+
+        def _wheel(event):
+            d = getattr(event, "delta", 0) or 0
+            if d:
+                scroll_canvas.yview_scroll(int(-d / 120), "units")
+
+        scroll_canvas.bind("<MouseWheel>", _wheel)
+        scroll_canvas.bind("<Button-4>", lambda e: scroll_canvas.yview_scroll(-3, "units"))
+        scroll_canvas.bind("<Button-5>", lambda e: scroll_canvas.yview_scroll(3, "units"))
+        scroll_canvas.configure(yscrollcommand=vsb.set)
+        scroll_canvas.grid(row=0, column=0, sticky=tk.NSEW)
+        vsb.grid(row=0, column=1, sticky=tk.NS)
+
+        _style = ttk.Style(self.parent.root)
+        _style.configure("PeripheralTool.TButton", font=FONT_UI_SMALL, padding=(4, 2))
+        btn_kw: dict = {"style": "PeripheralTool.TButton"}
+
+        def _bind_toolset_scroll(widg):
+            for ch in widg.winfo_children():
+                ch.bind("<MouseWheel>", _wheel)
+                ch.bind("<Button-4>", lambda e: scroll_canvas.yview_scroll(-3, "units"))
+                ch.bind("<Button-5>", lambda e: scroll_canvas.yview_scroll(3, "units"))
+                _bind_toolset_scroll(ch)
+
+        top_bar = ttk.Frame(inner)
+        top_bar.pack(fill=tk.X, padx=10, pady=(4, 6))
+        ttk.Button(
+            top_bar,
+            text="从设备读取 ($T)",
+            command=self._request_tool_setting_from_device,
+            **btn_kw,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(
+            top_bar,
+            text="下方数值应与固件 $T 回显一致；其它页发送 $T 时，若当前子页为「对刀测试」也会同步更新。",
+            font=FONT_UI_SMALL,
+        ).pack(side=tk.LEFT, padx=(0, 0))
+
+        def _add_section(title: str, rows: list[tuple[int, str, str]]) -> None:
+            lf = ttk.LabelFrame(inner, text=title)
+            lf.pack(padx=10, pady=10, fill=tk.X)
+            head = ttk.Frame(lf)
+            head.pack(fill=tk.X, padx=4, pady=(4, 2))
+            ttk.Label(head, text="参数", width=9, font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=2)
+            ttk.Label(head, text="说明", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=4, expand=True, fill=tk.X)
+            ttk.Label(head, text="数值", font=FONT_UI_SMALL).pack(side=tk.LEFT, padx=4)
+            ttk.Label(head, text="", width=7).pack(side=tk.LEFT)
+            for param, label, default in rows:
+                rowf = ttk.Frame(lf)
+                rowf.pack(fill=tk.X, padx=4, pady=1)
+                var = tk.StringVar(value=default)
+                self._tool_setting_vars[param] = var
+                ttk.Label(rowf, text=f"${param}", width=9, font=FONT_MONO).pack(side=tk.LEFT, padx=2)
+                ttk.Label(rowf, text=label, font=FONT_UI_SMALL).pack(
+                    side=tk.LEFT, padx=4, expand=True, fill=tk.X
+                )
+                ttk.Entry(rowf, textvariable=var, width=12).pack(side=tk.LEFT, padx=4)
+                ttk.Button(
+                    rowf,
+                    text="发送",
+                    command=lambda p=param: self._send_dollar_param(str(p), self._tool_setting_vars[p]),
+                    **btn_kw,
+                ).pack(side=tk.LEFT, padx=4)
+
+            def _send_group() -> None:
+                for p, _, _ in rows:
+                    self._send_dollar_param(str(p), self._tool_setting_vars[p])
+
+            ttk.Button(lf, text="发送本组全部", command=_send_group, **btn_kw).pack(
+                anchor=tk.W, padx=8, pady=(6, 8)
+            )
+
+        _add_section(
+            "基本参数 ($200–$202)",
+            [
+                (200, "当前刀号", "0"),
+                (201, "刀长", "0"),
+                (202, "对刀时Z值", "0"),
+            ],
+        )
+        _add_section("刀库竖着 ($210–$227)", _tool_setting_magazine_rows(210, "竖着"))
+        _add_section("刀库横着 ($228–$245)", _tool_setting_magazine_rows(228, "横着"))
+
+        tip = ttk.Label(
+            inner,
+            text=(
+                "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245 等行（与「刀库测试」获取刀库信息相同指令）。"
+                "单条修改后点「发送」写回；整组可点「发送本组全部」。"
+            ),
+            font=FONT_UI_SMALL,
+            wraplength=560,
+            justify=tk.LEFT,
+        )
+        tip.pack(anchor=tk.W, padx=12, pady=(0, 12))
+        _bind_toolset_scroll(inner)
+
+    def _request_tool_setting_from_device(self) -> None:
+        """发送 ``$T``；回包经主窗口转发后在本页填入 ``$N=value``。"""
+        self.send_command("$T")
+
+    def schedule_tool_setting_from_t_response(self, rx: bytes) -> None:
+        """串口线程可调用：从原始回包解析 ``$N=value``，仅当当前子页为「对刀测试」时更新输入框。"""
+        if not rx:
+            return
+        mapping = parse_dollar_param_lines_from_controller_rx(rx)
+
+        def apply():
+            try:
+                sel = self.peripheral_notebook.select()
+                tab = self.peripheral_notebook.tab(sel, "text")
+            except tk.TclError:
+                return
+            if tab != "对刀测试":
+                return
+            n = 0
+            for param, val in mapping.items():
+                var = self._tool_setting_vars.get(param)
+                if var is None:
+                    continue
+                var.set(val)
+                n += 1
+            if n:
+                self.log(f"对刀测试: 已从 $T 回显更新 {n} 个参数字段", "INFO")
+
+        try:
+            self.parent.root.after(0, apply)
+        except tk.TclError:
+            pass
+
+    def _chip_screw_speed_open(self, base_m: int, pct_var: tk.StringVar) -> None:
+        """发送 M<base>.xxx：xxx 为 000~100，表示 0%~100%（排渣螺杆启停、主轴风扇 M108 等）。"""
+        try:
+            p = float((pct_var.get() or "").strip())
+        except ValueError:
+            p = 100.0
+        p = max(0.0, min(100.0, p))
+        milli = int(round(p / 100.0 * 100))
+        self.send_command(f"M{base_m}.{milli:03d}")
+
+    def _build_rfid_write_line(self) -> str:
+        """组 RFID 数据写入行：$|N|…|T|…| 与协议表一致。"""
+        g = lambda v, d: (v or "").strip() or d
+        n = g(self._rfid_n.get(), "1")
+        t = g(self._rfid_t.get(), "1")
+        c = g(self._rfid_c.get(), "1")
+        a = g(self._rfid_a.get(), "90")
+        bd = g(self._rfid_bd.get(), "3.175")
+        hd = g(self._rfid_hd.get(), "3.175")
+        sd = g(self._rfid_sd.get(), "3.175")
+        p = g(self._rfid_p.get(), "0.5")
+        bl = g(self._rfid_bl.get(), "10")
+        sl = g(self._rfid_sl.get(), "20")
+        o = g(self._rfid_o.get(), "50")
+        f = g(self._rfid_f.get(), "3")
+        u = g(self._rfid_u.get(), "6000")
+        return f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
+    
+    def _sync_rfid_write_line_from_fields(self) -> None:
+        self._rfid_write_line_var.set(self._build_rfid_write_line())
+    
+    def _send_rfid_data_write(self) -> None:
+        self._sync_rfid_write_line_from_fields()
+        self.send_command(self._rfid_write_line_var.get().strip())
+
+    def _peripheral_result_ui_context(self):
+        """外设测试右侧「测试结果」控件上下文（供后台 RFID 自动写入等固定写入）。"""
+        rt = self.result_text
+        return (rt, False) if rt is not None else None
+
+    def _stop_rfid_auto_write_test(self) -> None:
+        self._rfid_auto_stop.set()
+        self.log("RFID自动写入: 已请求停止", "INFO")
+
+    def _random_rfid_write_line(self, n: int) -> str:
+        """生成刀号 n、刀类 1、其余字段随机的 RFID 写入行（与 _build_rfid_write_line 格式一致）。"""
+        t = 1
+        c = str(random.randint(1, 3))
+        a = str(random.randint(45, 135))
+        bd = f"{random.uniform(2.0, 8.0):.3f}"
+        hd = f"{random.uniform(2.0, 8.0):.3f}"
+        sd = f"{random.uniform(2.0, 8.0):.3f}"
+        p = f"{random.uniform(0.2, 2.0):.1f}"
+        bl = str(random.randint(6, 45))
+        sl = str(random.randint(8, 55))
+        o = str(random.randint(30, 100))
+        f = str(random.randint(2, 8))
+        u = str(random.randint(0, 9999))
+        return (
+            f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|"
+            f"P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
+        )
+
+    def _start_rfid_auto_write_test(self) -> None:
+        """依次对刀号 1–5 发送随机参数 RFID 写入（T 固定为 1）。"""
+        if self._rfid_auto_thread is not None and self._rfid_auto_thread.is_alive():
+            self.log("RFID自动写入已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._rfid_auto_interval_ms.get() or "1500").strip()))
+        except ValueError:
+            interval_ms = 1500
+        interval_ms = max(100, min(interval_ms, 600_000))
+        interval_sec = interval_ms / 1000.0
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                "=== RFID 自动写入（刀号 1–5，T=1，其余随机）===\n\n",
+            )
+
+        self._rfid_auto_stop.clear()
+
+        def worker() -> None:
+            try:
+                for n in range(1, 6):
+                    if self._rfid_auto_stop.is_set():
+                        self.log(f"RFID自动写入: 在刀号 {n} 前已停止", "INFO")
+                        break
+                    cmd = self._random_rfid_write_line(n)
+                    self.log(f"RFID自动写入: 刀号 {n}/5 → {cmd}", "INFO")
+
+                    def _show_line(c: str = cmd) -> None:
+                        try:
+                            self._rfid_write_line_var.set(c)
+                            self._rfid_n.set(str(n))
+                            self._rfid_t.set("1")
+                        except tk.TclError:
+                            pass
+
+                    try:
+                        self.parent.root.after(0, _show_line)
+                    except Exception:
+                        pass
+
+                    self.send_command(
+                        cmd,
+                        ui_context=ui_ctx,
+                        clear_result=False,
+                    )
+                    if n < 5 and self._rfid_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("RFID自动写入: 刀号 1–5 已全部发送", "INFO")
+            except Exception as e:
+                self.log(f"RFID自动写入异常: {e}", "ERROR")
+            finally:
+                self._rfid_auto_stop.set()
+
+        self._rfid_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="RfidAutoWriteTest"
+        )
+        self._rfid_auto_thread.start()
+        self.log(
+            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 1–5，T=1，其余随机）",
+            "INFO",
+        )
+    
+    def _send_dollar_param(self, key: str, var: tk.StringVar) -> None:
+        """发送 $key=value 形式的 RFID/刀库参数字符串（如 $43=50）。"""
+        v = (var.get() or "").strip()
+        if not v:
+            return
+        self.send_command(f"${key}={v}")
+    
+    def change_tool(self):
+        """换刀"""
+        tool_number = self.tool_number_var.get()
+        if tool_number:
+            self.send_command(f"T{tool_number}")
+
+    def _stop_door_open_close_auto_test(self) -> None:
+        """停止开门关门自动测试（后台线程内会尽快退出）。"""
+        self._door_auto_stop.set()
+        self.log("刀库门自动测试: 已请求停止", "INFO")
+
+    def _start_door_open_close_auto_test(self) -> None:
+        """按间隔与次数循环发送 M117 开门、M118 关门（每轮先开后关）。"""
+        if self._door_auto_thread is not None and self._door_auto_thread.is_alive():
+            self.log("刀库门自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._door_auto_interval_ms.get() or "1000").strip()))
+        except ValueError:
+            interval_ms = 1000
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._door_auto_repeat_count.get() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 10_000))
+        interval_sec = interval_ms / 1000.0
+
+        self._door_auto_stop.clear()
+
+        def worker() -> None:
+            try:
+                for i in range(n):
+                    if self._door_auto_stop.is_set():
+                        self.log(f"刀库门自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 开门 M117", "INFO")
+                    self.send_command("M117")
+                    if self._door_auto_stop.wait(interval_sec):
+                        break
+                    self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 关门 M118", "INFO")
+                    self.send_command("M118")
+                    if i < n - 1 and self._door_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("刀库门自动测试: 全部轮次已完成", "INFO")
+            except Exception as e:
+                self.log(f"刀库门自动测试异常: {e}", "ERROR")
+            finally:
+                self._door_auto_stop.set()
+
+        self._door_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="DoorOpenCloseAutoTest"
+        )
+        self._door_auto_thread.start()
+        self.log(
+            f"刀库门自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M117→M118）",
+            "INFO",
+        )
+    
+    def _send_feed_override_g1(self, axis: str, sign: int) -> None:
+        """进给倍率区：单轴增量直线切削 G91 G1（带 F，受进给倍率影响）。"""
+        step = self._feed_ov_step_var.get().strip()
+        fv = self._feed_ov_f_var.get().strip()
+        if not step or not fv:
+            return
+        try:
+            float(step)
+            float(fv)
+        except ValueError:
+            self.log("增量移动: 步距与 F 须为数字", "WARNING")
+            return
+        if axis not in ("X", "Y", "Z", "A"):
+            return
+        coord = f"{axis}{step}" if sign > 0 else f"{axis}-{step}"
+        self.send_command(f"G21 G91 G1 {coord} F{fv}")
+
+    def spindle_forward(self):
+        """主轴正转"""
+        speed = self.spindle_speed_var.get()
+        if speed:
+            self.send_command(f"M03 S{speed}")
+    
+    def start_probe(self):
+        """开始探测"""
+        distance = self.probe_distance_var.get()
+        feed = self.probe_feed_var.get()
+        if distance and feed:
+            self.send_command(f"G38.2 G91 Z-{distance} F{feed}")
+    
+    def jog_move(self):
+        """点动移动（含 A 轴角度，正负均可；速度对应 G 代码 F，等价 $J=G21G91…）"""
+        x = self.jog_x_var.get().strip()
+        y = self.jog_y_var.get().strip()
+        z = self.jog_z_var.get().strip()
+        a = self.jog_a_var.get().strip()
+        speed = self.motion_jog_speed_var.get().strip()
+        if not speed:
+            return
+        if x == "" or y == "" or z == "" or a == "":
+            return
+        # 等价于 G91 增量：$J=G21G91X…Y…Z…A…F…（例：A100 F100 → …A100…F100）
+        self.send_command(f"$J=G21G91X{x}Y{y}Z{z}A{a}F{speed}")
+    
+    def jog_stop(self):
+        """点动停止"""
+        # 发送固定的点动停止指令
+        # FE FE 04 00 01 85 D7 1C FA
+        # 注意：这里使用chr(0x85)作为命令，send_command会自动处理序列号和CRC
+        self.send_command(chr(0x85))

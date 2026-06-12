@@ -86,6 +86,7 @@ class OTAUpgradeModule:
         self.create_ota_tab()
         # 停止测试标志
         self.stop_test_flag = False
+        self._last_progress_ui = -1
 
     def _append_ota_log_text(self, log_message):
         """仅在主线程操作日志文本框。"""
@@ -110,13 +111,34 @@ class OTAUpgradeModule:
             log_message = f"[{timestamp}] [{level}] {message}\n"
             self.parent.run_on_ui(lambda m=log_message: self._append_ota_log_text(m))
 
+    def _run_ui(self, func, *args, **kwargs) -> None:
+        """后台线程经主窗口 QueuedConnection 更新 UI。"""
+        def apply():
+            try:
+                if kwargs:
+                    func(*args, **kwargs)
+                elif args:
+                    func(*args)
+                else:
+                    func()
+            except RuntimeError:
+                pass
+
+        self.parent.run_on_ui(apply)
+
     def _set_mode_text(self, text: str) -> None:
-        if hasattr(self, "mode_label") and self.mode_label is not None:
-            self.mode_label.setText(text)
+        def apply():
+            if hasattr(self, "mode_label") and self.mode_label is not None:
+                self.mode_label.setText(text)
+
+        self._run_ui(apply)
 
     def _set_stats_text(self, text: str) -> None:
-        if hasattr(self, "stats_label") and self.stats_label is not None:
-            self.stats_label.setText(text)
+        def apply():
+            if hasattr(self, "stats_label") and self.stats_label is not None:
+                self.stats_label.setText(text)
+
+        self._run_ui(apply)
 
     def _ota_prefs_path(self):
         return os.path.abspath(
@@ -439,24 +461,29 @@ class OTAUpgradeModule:
     
         threading.Thread(target=self._ymodem_transfer, args=(bin_path,)).start()
     
+    def _ymodem_transfer_ui_begin(self) -> None:
+        self.start_transfer_btn.setEnabled(False)
+        self._set_progress_ui(0)
+
+    def _finish_ymodem_transfer_ui(self, success: bool, message: str) -> None:
+        """主线程：传输结束，恢复按钮与进度（不用模态弹窗，避免事件队列堵塞卡死）。"""
+        self.start_transfer_btn.setEnabled(True)
+        self._last_progress_ui = -1
+        if success:
+            self._set_progress_ui(100.0)
+            self.log_callback("Ymodem传输成功")
+        else:
+            self._set_progress_ui(0.0)
+            self.log_callback(f"Ymodem传输失败: {message}", "ERROR")
+
     def _ymodem_transfer(self, bin_path):
         """Ymodem传输的线程函数"""
         self.log_callback(f"开始Ymodem传输: {bin_path}")
-        self.start_transfer_btn.setEnabled(False)
-        self._set_progress_ui(0)
-    
+        self._last_progress_ui = -1
+        self.parent.run_on_ui(self._ymodem_transfer_ui_begin)
+
         success, message = self.ota_upgrade.ymodem_send_file(bin_path)
-        if success:
-            self.log_callback("Ymodem传输成功")
-            QMessageBox.information(self.parent, "成功", "Ymodem传输成功")
-        else:
-            self.log_callback(f"Ymodem传输失败: {message}", "ERROR")
-            # 去掉升级超时的弹框
-            if "升级超时" not in message:
-                QMessageBox.critical(self.parent, "错误", f"Ymodem传输失败: {message}")
-    
-        self.start_transfer_btn.setEnabled(True)
-        self._set_progress_ui(0)
+        self.parent.run_on_ui(lambda s=success, m=message: self._finish_ymodem_transfer_ui(s, m))
     
     def _set_progress_ui(self, progress: float):
         """在主线程更新 OTA 传输进度条与百分比文本。"""
@@ -465,8 +492,12 @@ class OTAUpgradeModule:
         self.transfer_percent_label.setText(f"{p:.1f}%")
 
     def update_progress(self, progress):
-        """更新传输进度（线程安全）。"""
-        self.parent.run_on_ui(lambda p=progress: self._set_progress_ui(p))
+        """更新传输进度（线程安全，整数百分比变化时才刷新 UI）。"""
+        pct = int(max(0, min(100, float(progress))))
+        if pct == self._last_progress_ui and pct not in (0, 100):
+            return
+        self._last_progress_ui = pct
+        self.parent.run_on_ui(lambda p=pct: self._set_progress_ui(float(p)))
     
     def detect_mode(self):
         """自动检测模式"""
@@ -508,7 +539,7 @@ class OTAUpgradeModule:
             self._test_ab_area_repeated_upgrade(loop_count)
         else:
             self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
-        self.stop_test_btn.setEnabled(False)
+        self._run_ui(self.stop_test_btn.setEnabled, False)
     
     def _test_version_query(self):
         """测试版本查询"""
