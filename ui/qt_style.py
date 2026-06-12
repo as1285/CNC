@@ -139,11 +139,20 @@ def tune_form_control(
     """按字符数收紧 QComboBox / QLineEdit 宽度，避免表单控件被布局拉得过宽。"""
     is_combo = isinstance(widget, QComboBox)
     extra = FORM_COMBO_ARROW_PX if is_combo else 4
-    min_w = max(36, int(chars) * FORM_CHAR_PX + extra)
+    char_px = FORM_CHAR_PX
+    if isinstance(widget, (QLineEdit, QComboBox)):
+        fm = widget.fontMetrics()
+        char_px = max(
+            FORM_CHAR_PX,
+            fm.horizontalAdvance("0"),
+            fm.horizontalAdvance("M"),
+        )
+    pad = 8 if is_combo else 4
+    min_w = max(44, int(chars) * char_px + extra + pad)
     if fixed or max_chars is None:
         widget.setFixedWidth(min_w)
     else:
-        max_w = max(min_w, int(max_chars) * FORM_CHAR_PX + extra)
+        max_w = max(min_w, int(max_chars) * char_px + extra + pad)
         widget.setMinimumWidth(min_w)
         widget.setMaximumWidth(max_w)
     if isinstance(widget, (QLineEdit, QComboBox)):

@@ -238,36 +238,43 @@ class OTAUpgradeModule:
         inner_layout.addLayout(command_frame)
 
         align_l = Qt.AlignmentFlag.AlignLeft
-        ymodem_frame = QGridLayout()
-        ymodem_frame.addWidget(QLabel("固件文件A:"), 0, 0)
+        ymodem_frame = QVBoxLayout()
+        ymodem_frame.setSpacing(4)
+
+        row_a = QHBoxLayout()
+        row_a.addWidget(QLabel("固件文件A:"))
         self.bin_path_edit = QLineEdit()
         self.bin_path_edit.setFont(ui_font(8))
-        ymodem_frame.addWidget(self.bin_path_edit, 0, 1)
-        ymodem_frame.addWidget(_ota_btn("浏览", self.select_bin_file), 0, 2)
-        ymodem_frame.addWidget(QLabel("固件文件B:"), 1, 0)
+        tune_form_control(self.bin_path_edit, chars=20, max_chars=48)
+        row_a.addWidget(self.bin_path_edit)
+        row_a.addWidget(_ota_btn("浏览", self.select_bin_file))
+        row_a.addStretch()
+        ymodem_frame.addLayout(row_a)
+
+        row_b = QHBoxLayout()
+        row_b.addWidget(QLabel("固件文件B:"))
         self.bin_path_edit_b = QLineEdit()
         self.bin_path_edit_b.setFont(ui_font(8))
-        ymodem_frame.addWidget(self.bin_path_edit_b, 1, 1)
-        ymodem_frame.addWidget(_ota_btn("浏览", lambda: self.select_bin_file(bin_type="b")), 1, 2)
-        transfer_ctrl = QHBoxLayout()
+        tune_form_control(self.bin_path_edit_b, chars=20, max_chars=48)
+        row_b.addWidget(self.bin_path_edit_b)
+        row_b.addWidget(_ota_btn("浏览", lambda: self.select_bin_file(bin_type="b")))
+        row_b.addStretch()
+        ymodem_frame.addLayout(row_b)
+
+        transfer_row = QHBoxLayout()
         self.start_transfer_btn = _ota_btn("开始传输", self.start_ymodem_transfer)
-        transfer_ctrl.addWidget(self.start_transfer_btn)
+        transfer_row.addWidget(self.start_transfer_btn)
         self.transfer_percent_label = QLabel("0.0%")
         self.transfer_percent_label.setFont(ui_font(8))
-        transfer_ctrl.addWidget(self.transfer_percent_label)
-        transfer_ctrl.addStretch()
-        ymodem_w = QWidget()
-        ymodem_w.setLayout(transfer_ctrl)
-        ymodem_frame.addWidget(ymodem_w, 2, 0)
-        ymodem_frame.addWidget(QLabel("传输进度:"), 2, 1)
+        transfer_row.addWidget(self.transfer_percent_label)
+        transfer_row.addWidget(QLabel("传输进度:"))
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setFixedHeight(14)
         self.progress_bar.setMaximumWidth(280)
-        ymodem_frame.addWidget(self.progress_bar, 2, 2, align_l)
-        ymodem_frame.setColumnStretch(1, 1)
-        tune_form_control(self.bin_path_edit, chars=20, max_chars=48)
-        tune_form_control(self.bin_path_edit_b, chars=20, max_chars=48)
+        transfer_row.addWidget(self.progress_bar, 0, align_l)
+        transfer_row.addStretch()
+        ymodem_frame.addLayout(transfer_row)
         inner_layout.addLayout(ymodem_frame)
 
         test_frame = QGroupBox("自动化测试")
@@ -342,9 +349,11 @@ class OTAUpgradeModule:
     
     def select_bin_file(self, bin_type="a"):
         """选择bin文件"""
-        file_path = QFileDialog.getOpenFileName(self.parent, "选择固件文件", "", "BIN files (*.bin);;All files (*.*)")[0](
-            title="选择固件文件",
-            filetypes=[("BIN files", "*.bin"), ("All files", "*")]
+        file_path, _ = QFileDialog.getOpenFileName(
+            self.parent,
+            "选择固件文件",
+            "",
+            "BIN files (*.bin);;All files (*.*)",
         )
         if file_path:
             if bin_type == "a":
@@ -933,10 +942,11 @@ class OTAUpgradeModule:
     
     def export_excel(self):
         """导出Excel"""
-        file_path = QFileDialog.getSaveFileName(self.parent, "导出Excel", "", "Excel文件 (*.xlsx);;所有文件 (*.*)")[0](
-            title="导出Excel",
-            filetypes=[("Excel文件", "*.xlsx"), ("所有文件", "*.*")],
-            defaultextension=".xlsx"
+        file_path, _ = QFileDialog.getSaveFileName(
+            self.parent,
+            "导出Excel",
+            "",
+            "Excel文件 (*.xlsx);;所有文件 (*.*)",
         )
         if file_path:
             success, message = self.db_manager.export_to_excel(file_path)

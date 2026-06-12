@@ -328,11 +328,17 @@ class PeripheralTestModule:
         lay.addWidget(jog)
         other = QGroupBox("其他运动控制")
         ol = QHBoxLayout(other)
+        ol.setContentsMargins(8, 14, 8, 8)
+        ol.setSpacing(4)
         for t, c in (
-            ("回零", "$H"), ("设置零点", "G92 X0 Y0 Z0"),
-            ("设置X零点", "G10 L20 P1 X0"), ("设置Y零点", "G10 L20 P1 Y0"), ("设置Z零点", "G10 L20 P1 Z0"),
+            ("回零", "$H"),
+            ("设置零点", "G92 X0 Y0 Z0"),
+            ("设置X零点", "G10 L20 P1 X0"),
+            ("设置Y零点", "G10 L20 P1 Y0"),
+            ("设置Z零点", "G10 L20 P1 Z0"),
         ):
-            ol.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
+            ol.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd), max_width=80))
+        ol.addStretch(1)
         lay.addWidget(other)
         lay.addStretch()
 
@@ -555,34 +561,42 @@ class PeripheralTestModule:
         ov_l.addWidget(QLabel("进给倍率 (M200–M215 / 0xC0–0xCF):"))
 
         feed_hdr = QHBoxLayout()
+        feed_hdr.setSpacing(8)
         feed_hdr.addWidget(QLabel("队列 (0x01)"))
-        feed_hdr.addSpacing(24)
         feed_hdr.addWidget(QLabel("实时 (0x04，单字节)"))
         feed_hdr.addStretch(1)
         ov_l.addLayout(feed_hdr)
 
         feed_row = QHBoxLayout()
+        feed_row.setSpacing(8)
         feed_q = QGridLayout()
-        feed_q.setSpacing(3)
+        feed_q.setContentsMargins(0, 0, 0, 0)
+        feed_q.setSpacing(2)
         feed_rt = QGridLayout()
-        feed_rt.setSpacing(3)
+        feed_rt.setContentsMargins(0, 0, 0, 0)
+        feed_rt.setSpacing(2)
         for i, pct in enumerate(range(0, 151, 10)):
             mc = 200 + pct // 10
             r, c = divmod(i, 8)
             b = QPushButton(f"{pct}%")
             b.setFont(ui_font(8))
-            b.setMaximumWidth(48)
+            tune_push_button(b, role="compact")
+            b.setMaximumWidth(44)
             b.clicked.connect(lambda checked=False, m=mc: self.send_command(f"M{m}"))
             feed_q.addWidget(b, r, c)
             hx = 0xC0 + pct // 10
             br = QPushButton(f"{pct}%")
             br.setFont(ui_font(8))
-            br.setMaximumWidth(48)
+            tune_push_button(br, role="compact")
+            br.setMaximumWidth(44)
             br.clicked.connect(lambda checked=False, byte=hx: self.send_command(bytes([byte])))
             feed_rt.addWidget(br, r, c)
-        feed_row.addLayout(feed_q)
-        feed_row.addSpacing(16)
-        feed_row.addLayout(feed_rt)
+        feed_q_host = QWidget()
+        feed_q_host.setLayout(feed_q)
+        feed_rt_host = QWidget()
+        feed_rt_host.setLayout(feed_rt)
+        feed_row.addWidget(feed_q_host, alignment=Qt.AlignmentFlag.AlignLeft)
+        feed_row.addWidget(feed_rt_host, alignment=Qt.AlignmentFlag.AlignLeft)
         feed_row.addStretch(1)
         ov_l.addLayout(feed_row)
 
@@ -591,17 +605,21 @@ class PeripheralTestModule:
         )
         g1_params = QHBoxLayout()
         g1_params.setSpacing(6)
-        self._feed_ov_step_edit.setMaximumWidth(64)
-        self._feed_ov_f_edit.setMaximumWidth(80)
+        self._feed_ov_step_edit.setMaximumWidth(56)
+        self._feed_ov_f_edit.setMaximumWidth(64)
         g1_params.addWidget(QLabel("步距(mm):"))
         g1_params.addWidget(self._feed_ov_step_edit)
+        g1_params.addSpacing(8)
         g1_params.addWidget(QLabel("F(mm/min):"))
         g1_params.addWidget(self._feed_ov_f_edit)
         g1_params.addStretch(1)
         ov_l.addLayout(g1_params)
 
-        g1_grid = QGridLayout()
-        g1_grid.setSpacing(3)
+        g1_host = QWidget()
+        g1_grid = QGridLayout(g1_host)
+        g1_grid.setContentsMargins(0, 0, 0, 0)
+        g1_grid.setHorizontalSpacing(2)
+        g1_grid.setVerticalSpacing(2)
         g1_specs = (
             (0, 1, "Y+", "Y", 1),
             (0, 2, "Z+", "Z", 1),
@@ -613,42 +631,50 @@ class PeripheralTestModule:
             (2, 3, "A-", "A", -1),
         )
         for row, col, text, axis, sign in g1_specs:
-            btn = QPushButton(text)
-            btn.setFont(ui_font(8))
-            btn.setMaximumWidth(44)
-            btn.clicked.connect(lambda checked=False, a=axis, s=sign: self._send_feed_override_g1(a, s))
-            g1_grid.addWidget(btn, row, col)
-        ov_l.addLayout(g1_grid)
+            g1_grid.addWidget(
+                self._pbtn(text, lambda a=axis, s=sign: self._send_feed_override_g1(a, s), max_width=40),
+                row,
+                col,
+            )
+        ov_l.addWidget(g1_host, alignment=Qt.AlignmentFlag.AlignLeft)
 
         ov_l.addWidget(QLabel("主轴转速倍率 (M225–M232 / 0xD0–0xD7):"))
         spin_hdr = QHBoxLayout()
+        spin_hdr.setSpacing(8)
         spin_hdr.addWidget(QLabel("队列 (0x01)"))
-        spin_hdr.addSpacing(24)
         spin_hdr.addWidget(QLabel("实时 (0x04，单字节)"))
         spin_hdr.addStretch(1)
         ov_l.addLayout(spin_hdr)
 
         spin_row = QHBoxLayout()
+        spin_row.setSpacing(8)
         spin_q = QHBoxLayout()
-        spin_q.setSpacing(3)
+        spin_q.setContentsMargins(0, 0, 0, 0)
+        spin_q.setSpacing(2)
         spin_rt = QHBoxLayout()
-        spin_rt.setSpacing(3)
+        spin_rt.setContentsMargins(0, 0, 0, 0)
+        spin_rt.setSpacing(2)
         for pct in range(50, 121, 10):
             mc = 225 + (pct - 50) // 10
             bq = QPushButton(f"{pct}%")
             bq.setFont(ui_font(8))
-            bq.setMaximumWidth(52)
+            tune_push_button(bq, role="compact")
+            bq.setMaximumWidth(44)
             bq.clicked.connect(lambda checked=False, m=mc: self.send_command(f"M{m}"))
             spin_q.addWidget(bq)
             hx = 0xD0 + (pct - 50) // 10
             br = QPushButton(f"{pct}%")
             br.setFont(ui_font(8))
-            br.setMaximumWidth(52)
+            tune_push_button(br, role="compact")
+            br.setMaximumWidth(44)
             br.clicked.connect(lambda checked=False, byte=hx: self.send_command(bytes([byte])))
             spin_rt.addWidget(br)
-        spin_row.addLayout(spin_q)
-        spin_row.addSpacing(16)
-        spin_row.addLayout(spin_rt)
+        spin_q_host = QWidget()
+        spin_q_host.setLayout(spin_q)
+        spin_rt_host = QWidget()
+        spin_rt_host.setLayout(spin_rt)
+        spin_row.addWidget(spin_q_host, alignment=Qt.AlignmentFlag.AlignLeft)
+        spin_row.addWidget(spin_rt_host, alignment=Qt.AlignmentFlag.AlignLeft)
         spin_row.addStretch(1)
         ov_l.addLayout(spin_row)
         lay.addWidget(ov)

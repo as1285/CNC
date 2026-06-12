@@ -1108,22 +1108,22 @@ class MainWindow(QMainWindow):
         self.baudrate_var = QtStringVar(value=str(DEFAULT_BAUDRATE))
         self.baudrate_combo = QComboBox(serial_frame, textvariable=self.baudrate_var)
         self.baudrate_combo["values"] = ["9600", "19200", "38400", "57600", "115200"]
-        tune_form_control(self.baudrate_combo, chars=7, fixed=True)
+        tune_form_control(self.baudrate_combo, chars=8, fixed=True)
 
         self.data_bits_var = QtStringVar(value=str(DEFAULT_DATA_BITS))
         self.data_bits_combo = QComboBox(serial_frame, textvariable=self.data_bits_var)
         self.data_bits_combo["values"] = ["5", "6", "7", "8"]
-        tune_form_control(self.data_bits_combo, chars=2, fixed=True)
+        tune_form_control(self.data_bits_combo, chars=4, fixed=True)
 
         self.stop_bits_var = QtStringVar(value="1")
         self.stop_bits_combo = QComboBox(serial_frame, textvariable=self.stop_bits_var)
         self.stop_bits_combo["values"] = ["1", "1.5", "2"]
-        tune_form_control(self.stop_bits_combo, chars=3, fixed=True)
+        tune_form_control(self.stop_bits_combo, chars=4, fixed=True)
 
         self.parity_var = QtStringVar(value="None")
         self.parity_combo = QComboBox(serial_frame, textvariable=self.parity_var)
         self.parity_combo["values"] = ["None", "Even", "Odd", "Mark", "Space"]
-        tune_form_control(self.parity_combo, chars=5, fixed=True)
+        tune_form_control(self.parity_combo, chars=6, fixed=True)
 
         self.refresh_button = QPushButton(
             serial_frame, text="刷新串口", command=self.refresh_ports, compact=True
@@ -1164,7 +1164,7 @@ class MainWindow(QMainWindow):
             textvariable=self.flow_control_var,
             values=["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"],
         )
-        tune_form_control(flow_control_combo, chars=8, fixed=True)
+        tune_form_control(flow_control_combo, chars=10, fixed=True)
 
         self.timeout_var = QtStringVar(value="3")
         timeout_entry = QLineEdit(advanced_frame, textvariable=self.timeout_var)
