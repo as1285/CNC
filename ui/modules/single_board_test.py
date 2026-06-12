@@ -198,6 +198,16 @@ class SingleBoardTestModule:
         b.clicked.connect(lambda checked=False: slot())
         return b
 
+    def _btn_row(self, *widgets, spacing: int = 10) -> QHBoxLayout:
+        """水平按钮行：统一间距，末尾留白避免控件被拉散。"""
+        row = QHBoxLayout()
+        row.setSpacing(spacing)
+        row.setContentsMargins(0, 4, 0, 4)
+        for w in widgets:
+            row.addWidget(w)
+        row.addStretch(1)
+        return row
+
     def _end_result(self) -> None:
         if self.result_text is not None:
             scroll_text_to_end(self.result_text)
@@ -223,10 +233,12 @@ class SingleBoardTestModule:
         w, txt = make_scroll_text(seg, height_lines=height, read_only=False, max_width=420)
         setattr(self, segment_attr, txt)
         seg_l.addWidget(w, 0, Qt.AlignmentFlag.AlignLeft)
-        btns = QHBoxLayout()
-        btns.addWidget(self._pbtn("生成帧并发送", gen_fn))
-        btns.addWidget(self._pbtn("解析至测试结果", parse_fn))
-        seg_l.addLayout(btns)
+        seg_l.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", gen_fn),
+                self._pbtn("解析至测试结果", parse_fn),
+            )
+        )
         lay.addWidget(seg)
 
     def _add_raw_block(
@@ -243,10 +255,12 @@ class SingleBoardTestModule:
         tune_form_control(raw_edit, chars=24, max_chars=36)
         setattr(self, raw_attr, raw_edit)
         raw_l.addWidget(raw_edit, 0, Qt.AlignmentFlag.AlignLeft)
-        btns = QHBoxLayout()
-        btns.addWidget(self._pbtn("发送原始十六进制", send_raw_fn))
-        btns.addWidget(self._pbtn(parse_label, parse_fn))
-        raw_l.addLayout(btns)
+        raw_l.addLayout(
+            self._btn_row(
+                self._pbtn("发送原始十六进制", send_raw_fn),
+                self._pbtn(parse_label, parse_fn),
+            )
+        )
         lay.addWidget(raw_f)
 
     def create_tool_changer_tab(self):
@@ -259,11 +273,13 @@ class SingleBoardTestModule:
             f"CRC段 {POLL_CRC_SEGMENT_LEN}B）"
         )
         qi = QVBoxLayout(quick)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self._pbtn("生成帧并发送", self._send_built_frame))
-        btn_row.addWidget(self._pbtn("从下方读回参数", self._load_poll_params_from_hex))
-        btn_row.addWidget(self._pbtn("重置数据", self._reset_tool_changer_poll_defaults))
-        qi.addLayout(btn_row)
+        qi.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._send_built_frame),
+                self._pbtn("从下方读回参数", self._load_poll_params_from_hex),
+                self._pbtn("重置数据", self._reset_tool_changer_poll_defaults),
+            )
+        )
         self._poll_spinboxes = {}
         self._poll_combos = {}
         build_poll_fields(self, qi)
@@ -312,18 +328,25 @@ class SingleBoardTestModule:
         r_write.addWidget(self._tc_btn_write_tool)
         r_write.addStretch(1)
         auto_l.addLayout(r_write)
-        r3 = QHBoxLayout()
         self._tc_btn_door = self._pbtn("开始：自动开关门", self._tc_start_door_auto)
-        r3.addWidget(self._tc_btn_door)
         self._tc_btn_light_same = self._pbtn("开始：5灯同色变色", self._tc_start_light_same_auto)
-        r3.addWidget(self._tc_btn_light_same)
         self._tc_btn_light_mixed = self._pbtn("开始：5灯不同色变色", self._tc_start_light_mixed_auto)
-        r3.addWidget(self._tc_btn_light_mixed)
         self._tc_btn_door_light = self._pbtn("开始：开关门+变灯色", self._tc_start_door_light_combined_auto)
-        r3.addWidget(self._tc_btn_door_light)
-        r3.addWidget(self._pbtn("停止自动测试", self._tc_user_stop))
-        r3.addStretch(1)
-        auto_l.addLayout(r3)
+        auto_l.addLayout(
+            self._btn_row(
+                self._tc_btn_door,
+                self._tc_btn_light_same,
+                self._tc_btn_light_mixed,
+                spacing=8,
+            )
+        )
+        auto_l.addLayout(
+            self._btn_row(
+                self._tc_btn_door_light,
+                self._pbtn("停止自动测试", self._tc_user_stop),
+                spacing=8,
+            )
+        )
         lay.addWidget(auto_f)
 
         self._add_segment_block(lay, "发送帧", "sb_segment_text", self._send_built_frame, self._parse_raw_protocol)
@@ -332,10 +355,12 @@ class SingleBoardTestModule:
         raw_l = QVBoxLayout(raw_f)
         tune_form_control(self.sb_raw_var, chars=24, max_chars=36)
         raw_l.addWidget(self.sb_raw_var, 0, Qt.AlignmentFlag.AlignLeft)
-        raw_btns = QHBoxLayout()
-        raw_btns.addWidget(self._pbtn("发送原始十六进制", self._send_raw_hex))
-        raw_btns.addWidget(self._pbtn("解析协议：根据协议文档解析数据", self._parse_raw_protocol))
-        raw_l.addLayout(raw_btns)
+        raw_l.addLayout(
+            self._btn_row(
+                self._pbtn("发送原始十六进制", self._send_raw_hex),
+                self._pbtn("解析协议：根据协议文档解析数据", self._parse_raw_protocol),
+            )
+        )
         lay.addWidget(raw_f)
         lay.addStretch()
 
@@ -349,17 +374,21 @@ class SingleBoardTestModule:
         )
         quick = QGroupBox("轮询组帧（长度字节固定 0x12，指令段 16B，整帧 21B，与刀库相同 MODBUS CRC）")
         qi = QVBoxLayout(quick)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self._pbtn("生成帧并发送", self._spindle_end_generate_and_send))
-        btn_row.addWidget(self._pbtn("从下方读回参数", self._spindle_end_load_params_from_hex))
-        qi.addLayout(btn_row)
+        qi.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._spindle_end_generate_and_send),
+                self._pbtn("从下方读回参数", self._spindle_end_load_params_from_hex),
+            )
+        )
         build_spindle_end_poll_fields(self, qi)
         lay.addWidget(quick)
         quick2 = QGroupBox("快捷操作（右侧「测试结果」）")
-        q2 = QHBoxLayout()
-        q2.addWidget(self._pbtn("解析至测试结果", self._spindle_end_parse_to_result))
-        q2.addWidget(self._pbtn("填入示例帧", self._spindle_end_fill_example))
-        quick2.setLayout(q2)
+        quick2.setLayout(
+            self._btn_row(
+                self._pbtn("解析至测试结果", self._spindle_end_parse_to_result),
+                self._pbtn("填入示例帧", self._spindle_end_fill_example),
+            )
+        )
         lay.addWidget(quick2)
         self._add_segment_block(
             lay, "发送帧", "sb_se_segment_text",
@@ -381,22 +410,27 @@ class SingleBoardTestModule:
         )
         quick_poll = QGroupBox("轮询组帧（长度字节 0x12，整帧 21B，与刀库相同 MODBUS CRC）")
         qpi = QVBoxLayout(quick_poll)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self._pbtn("生成帧并发送", self._sub_controller_generate_and_send))
-        btn_row.addWidget(self._pbtn("从下方读回参数", self._sub_controller_load_params_from_hex))
-        qpi.addLayout(btn_row)
+        qpi.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._sub_controller_generate_and_send),
+                self._pbtn("从下方读回参数", self._sub_controller_load_params_from_hex),
+            )
+        )
         build_sub_controller_poll_fields(self, qpi)
         lay.addWidget(quick_poll)
         quick = QGroupBox("解析与示例（右侧「测试结果」）")
         qi = QHBoxLayout()
+        qi.setSpacing(10)
+        qi.setContentsMargins(0, 4, 0, 4)
         self.sb_sc_parse_kind = QComboBox()
         self.sb_sc_parse_kind.addItems(["轮询发送", "反馈回传"])
         tune_form_control(self.sb_sc_parse_kind, chars=6, fixed=True)
         qi.addWidget(QLabel("解析为"))
         qi.addWidget(self.sb_sc_parse_kind)
-        qi.addStretch(1)
+        qi.addSpacing(12)
         qi.addWidget(self._pbtn("解析至测试结果", self._sub_controller_parse_to_result))
         qi.addWidget(self._pbtn("填入示例帧", self._sub_controller_fill_example))
+        qi.addStretch(1)
         quick.setLayout(qi)
         lay.addWidget(quick)
         self._add_segment_block(
@@ -419,19 +453,24 @@ class SingleBoardTestModule:
         )
         quick_poll = QGroupBox("轮询组帧（仅轮询发送 9B：byte5 步进使能控制）")
         qpi = QVBoxLayout(quick_poll)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self._pbtn("生成帧并发送", self._fourth_axis_generate_and_send))
-        btn_row.addWidget(self._pbtn("从下方读回参数", self._fourth_axis_load_params_from_hex))
-        qpi.addLayout(btn_row)
+        qpi.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._fourth_axis_generate_and_send),
+                self._pbtn("从下方读回参数", self._fourth_axis_load_params_from_hex),
+            )
+        )
         build_fourth_axis_poll_fields(self, qpi)
         lay.addWidget(quick_poll)
         quick = QGroupBox("快捷操作（右侧「测试结果」输出）")
         qi = QHBoxLayout()
+        qi.setSpacing(10)
+        qi.setContentsMargins(0, 4, 0, 4)
         self.sb_fa_parse_kind = QComboBox()
         self.sb_fa_parse_kind.addItems(["轮询发送", "轮询接收"])
         tune_form_control(self.sb_fa_parse_kind, chars=6, fixed=True)
         qi.addWidget(QLabel("解析为"))
         qi.addWidget(self.sb_fa_parse_kind)
+        qi.addSpacing(12)
         qi.addWidget(self._pbtn("解析至测试结果", self._fourth_axis_parse_to_result))
         qi.addWidget(self._pbtn("填入示例帧", self._fourth_axis_fill_example))
         qi.addStretch(1)
@@ -441,10 +480,12 @@ class SingleBoardTestModule:
         seg_l = QVBoxLayout(seg)
         w, self.sb_fa_segment_text = make_scroll_text(seg, height_lines=5, read_only=False, max_width=420)
         seg_l.addWidget(w, 0, Qt.AlignmentFlag.AlignLeft)
-        seg_btns = QHBoxLayout()
-        seg_btns.addWidget(self._pbtn("生成帧并发送", self._fourth_axis_generate_and_send))
-        seg_btns.addWidget(self._pbtn("解析至测试结果", self._fourth_axis_parse_to_result))
-        seg_l.addLayout(seg_btns)
+        seg_l.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._fourth_axis_generate_and_send),
+                self._pbtn("解析至测试结果", self._fourth_axis_parse_to_result),
+            )
+        )
         lay.addWidget(seg)
         self._add_raw_block(
             lay, "sb_fa_raw_var", self._fourth_axis_send_raw,
@@ -462,19 +503,24 @@ class SingleBoardTestModule:
         )
         quick_poll = QGroupBox("轮询组帧（协议表 byte5～byte10，整帧 14B，MODBUS CRC）")
         qpi = QVBoxLayout(quick_poll)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self._pbtn("生成帧并发送", self._electric_vise_generate_and_send))
-        btn_row.addWidget(self._pbtn("从下方读回参数", self._electric_vise_load_params_from_hex))
-        qpi.addLayout(btn_row)
+        qpi.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._electric_vise_generate_and_send),
+                self._pbtn("从下方读回参数", self._electric_vise_load_params_from_hex),
+            )
+        )
         build_electric_vise_poll_fields(self, qpi)
         lay.addWidget(quick_poll)
         quick = QGroupBox("快捷操作（右侧「测试结果」）")
         qi = QHBoxLayout()
+        qi.setSpacing(10)
+        qi.setContentsMargins(0, 4, 0, 4)
         self.sb_ev_parse_kind = QComboBox()
         self.sb_ev_parse_kind.addItems(["轮询发送", "轮询接收"])
         tune_form_control(self.sb_ev_parse_kind, chars=6, fixed=True)
         qi.addWidget(QLabel("解析为"))
         qi.addWidget(self.sb_ev_parse_kind)
+        qi.addSpacing(12)
         qi.addWidget(self._pbtn("解析至测试结果", self._electric_vise_parse_to_result))
         qi.addWidget(self._pbtn("填入示例帧", self._electric_vise_fill_example))
         qi.addStretch(1)
@@ -484,10 +530,12 @@ class SingleBoardTestModule:
         seg_l = QVBoxLayout(seg)
         w, self.sb_ev_segment_text = make_scroll_text(seg, height_lines=5, read_only=False, max_width=420)
         seg_l.addWidget(w, 0, Qt.AlignmentFlag.AlignLeft)
-        seg_btns = QHBoxLayout()
-        seg_btns.addWidget(self._pbtn("生成帧并发送", self._electric_vise_generate_and_send))
-        seg_btns.addWidget(self._pbtn("解析至测试结果", self._electric_vise_parse_to_result))
-        seg_l.addLayout(seg_btns)
+        seg_l.addLayout(
+            self._btn_row(
+                self._pbtn("生成帧并发送", self._electric_vise_generate_and_send),
+                self._pbtn("解析至测试结果", self._electric_vise_parse_to_result),
+            )
+        )
         lay.addWidget(seg)
         self._add_raw_block(
             lay, "sb_ev_raw_var", self._electric_vise_send_raw,

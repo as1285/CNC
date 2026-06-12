@@ -128,13 +128,17 @@ class PeripheralTestModule:
         if self.notebook.currentWidget() is self._peripheral_tab:
             self._apply_peripheral_result_sash()
 
-    def _pbtn(self, text, slot, small=True, max_width=0):
+    def _pbtn(self, text, slot, small=True, max_width=0, min_width=0):
         b = QPushButton(text)
         if small:
             b.setFont(ui_font(8))
             tune_push_button(b, role="compact")
-            if max_width > 0:
-                b.setMaximumWidth(int(max_width))
+        else:
+            tune_push_button(b, role="default")
+        if min_width > 0:
+            b.setMinimumWidth(int(min_width))
+        if max_width > 0:
+            b.setMaximumWidth(int(max_width))
         b.clicked.connect(lambda checked=False: slot())
         return b
 
@@ -512,15 +516,31 @@ class PeripheralTestModule:
 
         holder_gb = QGroupBox("刀柄")
         holder_g = QGridLayout(holder_gb)
-        holder_g.setContentsMargins(6, 12, 6, 6)
-        holder_g.setHorizontalSpacing(4)
-        holder_g.setVerticalSpacing(3)
+        holder_g.setContentsMargins(8, 14, 8, 8)
+        holder_g.setHorizontalSpacing(10)
+        holder_g.setVerticalSpacing(6)
         holder_g.addWidget(QLabel("队列 (0x01)"), 0, 0)
-        holder_g.addWidget(self._pbtn("紧刀 (M233)", lambda: self.send_command("M233"), max_width=76), 0, 1)
-        holder_g.addWidget(self._pbtn("松刀 (M234)", lambda: self.send_command("M234"), max_width=76), 0, 2)
+        holder_g.addWidget(
+            self._pbtn("紧刀 (M233)", lambda: self.send_command("M233"), small=False, min_width=108),
+            0,
+            1,
+        )
+        holder_g.addWidget(
+            self._pbtn("松刀 (M234)", lambda: self.send_command("M234"), small=False, min_width=108),
+            0,
+            2,
+        )
         holder_g.addWidget(QLabel("实时 (0x04)"), 1, 0)
-        holder_g.addWidget(self._pbtn("紧刀", lambda: self.send_command(bytes([0xD8])), max_width=52), 1, 1)
-        holder_g.addWidget(self._pbtn("松刀", lambda: self.send_command(bytes([0xD9])), max_width=52), 1, 2)
+        holder_g.addWidget(
+            self._pbtn("紧刀", lambda: self.send_command(bytes([0xD8])), small=False, min_width=80),
+            1,
+            1,
+        )
+        holder_g.addWidget(
+            self._pbtn("松刀", lambda: self.send_command(bytes([0xD9])), small=False, min_width=80),
+            1,
+            2,
+        )
         holder_g.setColumnStretch(3, 1)
         sc_l.addWidget(holder_gb, alignment=Qt.AlignmentFlag.AlignLeft)
         sc_l.addStretch(1)

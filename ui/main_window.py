@@ -3503,8 +3503,9 @@ class MainWindow(QMainWindow):
         left_l.setContentsMargins(0, 0, 0, 0)
         sub_notebook = QTabWidget()
         left_l.addWidget(sub_notebook)
-        left.setMaximumWidth(400)
-        main_row.addWidget(left, stretch=0)
+        left.setMinimumWidth(480)
+        left.setMaximumWidth(620)
+        main_row.addWidget(left, stretch=2)
 
         # —— 控制台子页：点动与主轴 ——
         control_tab = QWidget()
@@ -3779,7 +3780,7 @@ class MainWindow(QMainWindow):
         right = QWidget()
         right_l = QVBoxLayout(right)
         right_l.setContentsMargins(0, 0, 0, 0)
-        main_row.addWidget(right, stretch=2)
+        main_row.addWidget(right, stretch=1)
 
         progress_group = QGroupBox(right, text="加工进度")
         progress_l = QVBoxLayout(progress_group)
@@ -3874,7 +3875,7 @@ class MainWindow(QMainWindow):
         aux_group_l = QVBoxLayout(aux_group)
         control_grid_host = QWidget()
         control_grid = QGridLayout(control_grid_host)
-        self._quick_debug_prepare_control_grid(control_grid)
+        self._quick_debug_prepare_control_grid(control_grid, relaxed=True)
 
         self._quick_debug_selftest_busy = False
         selftest_row = QWidget()
@@ -3927,29 +3928,41 @@ class MainWindow(QMainWindow):
                 return
         self._send_command_async(cmd)
 
-    def _quick_debug_prepare_control_grid(self, grid: QGridLayout) -> None:
+    def _quick_debug_prepare_control_grid(self, grid: QGridLayout, *, relaxed: bool = False) -> None:
         """快速调试控制区网格：略增间距，左右两列之间留空列。"""
         compact_group_grid(grid)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(6)
-        grid.setColumnMinimumWidth(0, 104)
-        grid.setColumnMinimumWidth(3, 28)
-        grid.setColumnMinimumWidth(4, 112)
+        if relaxed:
+            grid.setHorizontalSpacing(12)
+            grid.setVerticalSpacing(8)
+            grid.setColumnMinimumWidth(0, 112)
+            grid.setColumnMinimumWidth(3, 40)
+            grid.setColumnMinimumWidth(4, 120)
+        else:
+            grid.setHorizontalSpacing(10)
+            grid.setVerticalSpacing(6)
+            grid.setColumnMinimumWidth(0, 104)
+            grid.setColumnMinimumWidth(3, 28)
+            grid.setColumnMinimumWidth(4, 112)
 
     def _quick_debug_place_control_buttons(
         self, grid: QGridLayout, row_idx: int, col_label: int, label: str, buttons
     ):
         """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
         lbl = QLabel(label)
-        lbl.setMinimumWidth(96 if col_label == 0 else 104)
+        lbl.setMinimumWidth(104 if col_label == 0 else 112)
         lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(lbl, row_idx, col_label)
-        for j, (btn_text, cmd) in enumerate(buttons):
+
+        btn_row = QWidget()
+        btn_h = QHBoxLayout(btn_row)
+        btn_h.setContentsMargins(0, 2, 0, 2)
+        btn_h.setSpacing(16)
+        for btn_text, cmd in buttons:
             key = f"{label}|{btn_text}"
             cell = QWidget()
             cell_h = QHBoxLayout(cell)
-            cell_h.setContentsMargins(0, 0, 10, 0)
-            cell_h.setSpacing(6)
+            cell_h.setContentsMargins(0, 0, 0, 0)
+            cell_h.setSpacing(8)
             btn = QPushButton(
                 cell,
                 text=btn_text,
@@ -3957,7 +3970,7 @@ class MainWindow(QMainWindow):
                 compact=True,
             )
             tune_push_button(btn, role="compact")
-            btn_w = max(44, min(len(btn_text) * BTN_CHAR_WIDTH + 14, 76))
+            btn_w = max(48, min(len(btn_text) * BTN_CHAR_WIDTH + 16, 80))
             btn.setFixedWidth(btn_w)
             cell_h.addWidget(btn)
             ind = QLabel(cell)
@@ -3965,7 +3978,10 @@ class MainWindow(QMainWindow):
             ind.setStyleSheet("background-color: #888888; border-radius: 9px;")
             cell_h.addWidget(ind)
             self._quick_debug_light_by_key[key] = ind
-            grid.addWidget(cell, row_idx, col_label + 1 + j)
+            btn_h.addWidget(cell)
+        btn_h.addStretch(1)
+        span = 2 if col_label == 0 else 3
+        grid.addWidget(btn_row, row_idx, col_label + 1, 1, span)
 
     def _set_quick_debug_button_light(self, key: str, state: str):
         """单个控制按钮旁指示灯：idle 灰 / ok 绿 / fail 红。"""
