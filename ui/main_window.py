@@ -91,6 +91,7 @@ from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
 from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 from ui.qt_style import (
+    BTN_CHAR_WIDTH,
     FONT_HEADING,
     FONT_MONO,
     FONT_MONO_HEADING,
@@ -3783,8 +3784,15 @@ class MainWindow(QMainWindow):
         progress_group = QGroupBox(right, text="加工进度")
         progress_l = QVBoxLayout(progress_group)
         self.progress_var = QtDoubleVar(value=0)
-        progress_bar = QProgressBar(progress_group, variable=self.progress_var, maximum=100)
-        progress_l.addWidget(progress_bar)
+        self.progress_bar = QProgressBar(progress_group, variable=self.progress_var, maximum=100)
+        self.progress_bar.setFixedHeight(14)
+        self.progress_bar.setMaximumWidth(320)
+        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        progress_bar_row = QHBoxLayout()
+        progress_bar_row.setContentsMargins(0, 0, 0, 0)
+        progress_bar_row.addWidget(self.progress_bar, 0, Qt.AlignmentFlag.AlignLeft)
+        progress_bar_row.addStretch(1)
+        progress_l.addLayout(progress_bar_row)
 
         progress_info = QHBoxLayout()
         self.progress_percent_var = QtStringVar(value="0%")
@@ -3854,11 +3862,11 @@ class MainWindow(QMainWindow):
         core_group_l = QVBoxLayout(core_group)
         core_grid_host = QWidget()
         core_grid = QGridLayout(core_grid_host)
-        compact_group_grid(core_grid)
+        self._quick_debug_prepare_control_grid(core_grid)
         for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL1):
             self._quick_debug_place_control_buttons(core_grid, i, 0, label, buttons)
         for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL2):
-            self._quick_debug_place_control_buttons(core_grid, i, 3, label, buttons)
+            self._quick_debug_place_control_buttons(core_grid, i, 4, label, buttons)
         core_group_l.addWidget(core_grid_host)
         left_l.addWidget(core_group)
 
@@ -3866,12 +3874,13 @@ class MainWindow(QMainWindow):
         aux_group_l = QVBoxLayout(aux_group)
         control_grid_host = QWidget()
         control_grid = QGridLayout(control_grid_host)
-        compact_group_grid(control_grid)
+        self._quick_debug_prepare_control_grid(control_grid)
 
         self._quick_debug_selftest_busy = False
         selftest_row = QWidget()
         selftest_h = QHBoxLayout(selftest_row)
         selftest_h.setContentsMargins(0, 0, 0, 0)
+        selftest_h.setSpacing(8)
         selftest_h.addWidget(QLabel(selftest_row, text="一键自检:"))
         selftest_h.addWidget(
             QPushButton(selftest_row, text="开始自检", command=self.start_quick_debug_selftest)
@@ -3888,7 +3897,7 @@ class MainWindow(QMainWindow):
         for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL1):
             self._quick_debug_place_control_buttons(control_grid, i + 1, 0, label, buttons)
         for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL2):
-            self._quick_debug_place_control_buttons(control_grid, i + 1, 3, label, buttons)
+            self._quick_debug_place_control_buttons(control_grid, i + 1, 4, label, buttons)
         aux_group_l.addWidget(control_grid_host)
         left_l.addWidget(aux_group, stretch=1)
 
@@ -3918,26 +3927,39 @@ class MainWindow(QMainWindow):
                 return
         self._send_command_async(cmd)
 
+    def _quick_debug_prepare_control_grid(self, grid: QGridLayout) -> None:
+        """快速调试控制区网格：略增间距，左右两列之间留空列。"""
+        compact_group_grid(grid)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnMinimumWidth(0, 104)
+        grid.setColumnMinimumWidth(3, 28)
+        grid.setColumnMinimumWidth(4, 112)
+
     def _quick_debug_place_control_buttons(
         self, grid: QGridLayout, row_idx: int, col_label: int, label: str, buttons
     ):
         """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
         lbl = QLabel(label)
+        lbl.setMinimumWidth(96 if col_label == 0 else 104)
         lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(lbl, row_idx, col_label)
         for j, (btn_text, cmd) in enumerate(buttons):
             key = f"{label}|{btn_text}"
             cell = QWidget()
             cell_h = QHBoxLayout(cell)
-            cell_h.setContentsMargins(0, 0, 0, 0)
-            cell_h.setSpacing(4)
-            cell_h.addWidget(
-                QPushButton(
-                    cell,
-                    text=btn_text,
-                    command=lambda c=cmd: self._quick_debug_dispatch(c),
-                )
+            cell_h.setContentsMargins(0, 0, 10, 0)
+            cell_h.setSpacing(6)
+            btn = QPushButton(
+                cell,
+                text=btn_text,
+                command=lambda c=cmd: self._quick_debug_dispatch(c),
+                compact=True,
             )
+            tune_push_button(btn, role="compact")
+            btn_w = max(44, min(len(btn_text) * BTN_CHAR_WIDTH + 14, 76))
+            btn.setFixedWidth(btn_w)
+            cell_h.addWidget(btn)
             ind = QLabel(cell)
             ind.setFixedSize(18, 18)
             ind.setStyleSheet("background-color: #888888; border-radius: 9px;")
