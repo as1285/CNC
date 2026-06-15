@@ -298,12 +298,25 @@ cnc4_test_tool/
 │       ├── single_board_test.py # 单板测试逻辑与标签页
 │       └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
 │
-└── utils/                       # 与界面弱耦合的工具函数
-    ├── crc_utils.py             # 主控侧 CRC16
-    ├── grbl_errors.py           # GRBL 错误码与响应文本增强
-    ├── gcode_strip.py           # 从 G 代码中剔除换刀相关行
-    ├── gcode_third_party.py     # pygcode 校验 / gscrib 或回退生成简单 G 代码
-    └── random_gcode_gen.py      # 无 gscrib 时的简易随机测试 G 代码（NumPy）
+├── utils/                       # 与界面弱耦合的工具函数
+│   ├── crc_utils.py             # 主控侧 CRC16
+│   ├── grbl_errors.py           # GRBL 错误码与响应文本增强
+│   ├── gcode_strip.py           # 从 G 代码中剔除换刀相关行
+│   ├── gcode_third_party.py     # pygcode 校验 / gscrib 或回退生成简单 G 代码
+│   └── random_gcode_gen.py      # 无 gscrib 时的简易随机测试 G 代码（NumPy）
+│
+├── tools/                       # Tk→Qt 迁移辅助脚本（构建模块、转换等）
+│   ├── build_qt_modules.py
+│   ├── convert_large_modules.py
+│   ├── assemble_peripheral_qt.py
+│   ├── assemble_single_board_qt.py
+│   └── ...（迁移用一次性/辅助脚本）
+│
+├── scripts/                     # 辅助脚本
+│   └── install-git-hooks.ps1    # 安装 Git 钩子
+│
+└── samples/                     # 示例文件
+    └── gcode/                   # G 代码样例
 ```
 
 ### `utils/` 一览
@@ -326,15 +339,16 @@ cnc4_test_tool/
 
 ---
 
-## 代码规模（约数，Python）
+## 代码规模（Python，源码）
 
-| 区域 | 说明 |
-|------|------|
-| `ui/main_window.py` | ~6000 行，主界面、串口发送队列与业务编排 |
-| `ui/modules/*.py` | 外设 / OTA / 单板界面 |
-| `core/*.py` | 串口、OTA、数据库、单板协议、自动更新 |
-| `config/`、`utils/` | 配置与工具函数 |
-| **合计** | 约 **1.5 万** 行 |
+| 区域 | 文件数 | 代码行数 |
+|------|--------|---------|
+| `ui/modules/*.py` + `ui/main_window.py` | 17 | ~22,600 |
+| `core/*.py` | 11 | ~4,600 |
+| `tools/*.py` | 11 | ~1,800 |
+| `utils/*.py` | 10 | ~1,500 |
+| `config/*.py` | 3 | ~280 |
+| **合计** | **52** | **~30,800** |
 
 ---
 
@@ -379,6 +393,6 @@ cnc4_test_tool/
 
 ## 文档维护
 
-- 本文档与当前仓库目录及标签页顺序对齐；**无**独立 `docs/`、`scripts/` 目录时以上表为准。  
+- 本文档与当前仓库目录及标签页顺序对齐；以上表为准。  
 - 若增加新 `core` 或 `utils` 模块，请同步更新本文「项目结构」与 `utils/` 表。  
 - 若调整打包入口、依赖采集或输出目录，请同步更新「打包为 EXE」与 `build_exe.ps1` / `CNC4TestTool.spec` 注释。
