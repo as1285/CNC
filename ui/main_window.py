@@ -5280,10 +5280,7 @@ class MainWindow(QMainWindow):
         self._simple_gcode_gen_busy = True
         btn = getattr(self, "generate_simple_gcode_btn", None)
         if btn is not None:
-            try:
-                btn.state(["disabled"])
-            except RuntimeError:
-                pass
+            btn.setEnabled(False)
         self.log("生成简单GCODE：后台计算中…", level="GCODE")
 
         def worker():
@@ -5301,10 +5298,7 @@ class MainWindow(QMainWindow):
             def apply():
                 self._simple_gcode_gen_busy = False
                 if btn is not None:
-                    try:
-                        btn.state(["!disabled"])
-                    except RuntimeError:
-                        pass
+                    btn.setEnabled(True)
                 if err is not None:
                     self.log(f"生成简单GCODE失败: {err!s}", level="ERROR")
                     return
