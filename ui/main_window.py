@@ -894,8 +894,8 @@ class MainWindow(QMainWindow):
 
         config_frame = QGroupBox(left_pane, text="测试配置")
         cg = compact_group_grid(QGridLayout(config_frame))
-        cg.setHorizontalSpacing(6)
-        cg.setVerticalSpacing(4)
+        cg.setHorizontalSpacing(4)
+        cg.setVerticalSpacing(2)
         align_l = Qt.AlignmentFlag.AlignLeft
         align_label = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         align_label_top = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
@@ -956,16 +956,18 @@ class MainWindow(QMainWindow):
         cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, align_label)
         cg.addWidget(rt_seq_edit, 2, 3, align_l)
         cg.addWidget(QLabel(config_frame, text="输入指令:"), 3, 0, align_label)
-        cg.addWidget(input_entry, 3, 1, align_l)
-        cg.addWidget(btn_host, 3, 2, align_l)
+        cg.addWidget(input_entry, 3, 1, 1, 2, align_l)
+        cg.addWidget(btn_host, 3, 3, align_l)
         cg.addWidget(raw_cb, 4, 0, 1, 4, align_l)
         cg.setColumnStretch(1, 0)
         cg.setColumnStretch(2, 0)
         cg.setColumnStretch(3, 1)
 
         actions_frame = QGroupBox(left_pane, text="常用操作")
-        actions_layout = QVBoxLayout(actions_frame)
-        apply_compact_layout(actions_layout, margins=(8, 14, 8, 8), spacing=4)
+        ag = compact_group_grid(QGridLayout(actions_frame))
+        ag.setHorizontalSpacing(6)
+        ag.setVerticalSpacing(4)
+        ag.setContentsMargins(8, 14, 8, 8)
         action_specs = [
             ("批量发送", self.batch_send_payloads, True),
             ("解析输入指令", self.parse_main_control_input, False),
@@ -973,19 +975,13 @@ class MainWindow(QMainWindow):
             ("获取机器信息", self.get_machine_info, False),
             ("机器参数查询", self.query_machine_parameters, False),
         ]
-        row1 = QHBoxLayout()
-        row1.setSpacing(6)
-        row2 = QHBoxLayout()
-        row2.setSpacing(6)
         for i, (label, handler, accent) in enumerate(action_specs):
             style = "Accent.TButton" if accent else ""
             btn = QPushButton(actions_frame, text=label, command=handler, style=style, compact=True)
-            if i < 3:
-                row1.addWidget(btn)
-            else:
-                row2.addWidget(btn)
-        actions_layout.addLayout(row1)
-        actions_layout.addLayout(row2)
+            ag.addWidget(btn, i // 3, i % 3)
+        ag.setColumnStretch(0, 1)
+        ag.setColumnStretch(1, 1)
+        ag.setColumnStretch(2, 1)
 
         result_frame = QGroupBox(left_pane, text="测试结果")
         result_l = QVBoxLayout(result_frame)
@@ -1134,11 +1130,11 @@ class MainWindow(QMainWindow):
         serial_tab = QWidget()
         self.notebook.add(serial_tab, text="串口配置")
         inner_layout = QVBoxLayout(serial_tab)
-        apply_compact_layout(inner_layout, spacing=6)
+        apply_compact_layout(inner_layout, spacing=4)
 
         serial_frame = QGroupBox(serial_tab, text="串口设置")
         serial_l = QVBoxLayout(serial_frame)
-        apply_compact_layout(serial_l, margins=(6, 12, 6, 6), spacing=4)
+        apply_compact_layout(serial_l, margins=(4, 8, 4, 4), spacing=2)
 
         self.port_var = QtStringVar()
         self.port_combo = QComboBox(serial_frame, textvariable=self.port_var)
@@ -1171,24 +1167,24 @@ class MainWindow(QMainWindow):
         )
 
         row1 = QHBoxLayout()
-        row1.setSpacing(6)
+        row1.setSpacing(3)
         row1.addWidget(QLabel(serial_frame, text="串口:"))
         row1.addWidget(self.port_combo)
-        row1.addSpacing(4)
+        row1.addSpacing(2)
         row1.addWidget(QLabel(serial_frame, text="波特率:"))
         row1.addWidget(self.baudrate_combo)
-        row1.addSpacing(4)
+        row1.addSpacing(2)
         row1.addWidget(self.refresh_button)
         row1.addStretch(1)
 
         row2 = QHBoxLayout()
-        row2.setSpacing(6)
+        row2.setSpacing(3)
         row2.addWidget(QLabel(serial_frame, text="数据位:"))
         row2.addWidget(self.data_bits_combo)
-        row2.addSpacing(4)
+        row2.addSpacing(2)
         row2.addWidget(QLabel(serial_frame, text="停止位:"))
         row2.addWidget(self.stop_bits_combo)
-        row2.addSpacing(4)
+        row2.addSpacing(2)
         row2.addWidget(QLabel(serial_frame, text="校验位:"))
         row2.addWidget(self.parity_combo)
         row2.addStretch(1)
@@ -1197,7 +1193,7 @@ class MainWindow(QMainWindow):
 
         advanced_frame = QGroupBox(serial_tab, text="高级设置")
         adv_row = QHBoxLayout(advanced_frame)
-        apply_compact_layout(adv_row, margins=(6, 12, 6, 6), spacing=6)
+        apply_compact_layout(adv_row, margins=(4, 8, 4, 4), spacing=3)
 
         self.flow_control_var = QtStringVar(value="None")
         flow_control_combo = QComboBox(
@@ -1217,10 +1213,10 @@ class MainWindow(QMainWindow):
 
         adv_row.addWidget(QLabel(advanced_frame, text="流控制:"))
         adv_row.addWidget(flow_control_combo)
-        adv_row.addSpacing(8)
+        adv_row.addSpacing(4)
         adv_row.addWidget(QLabel(advanced_frame, text="超时(秒):"))
         adv_row.addWidget(timeout_entry)
-        adv_row.addSpacing(12)
+        adv_row.addSpacing(6)
         adv_row.addWidget(self.connect_button)
         adv_row.addStretch(1)
 
@@ -2745,6 +2741,7 @@ class MainWindow(QMainWindow):
             if not text_widget or not _widget_alive(text_widget):
                 return
             text_widget.appendPlainText( test_result_timestamp_line() + body)
+            scroll_text_to_end(text_widget)
         except RuntimeError:
             pass
 
@@ -3262,25 +3259,25 @@ class MainWindow(QMainWindow):
 
         hg = compact_group_grid(QGridLayout(hex_ascii_frame))
         hex_ascii_frame._qt_grid = hg
-        hg.setVerticalSpacing(2)
-        hg.setContentsMargins(8, 12, 8, 6)
+        hg.setVerticalSpacing(1)
+        hg.setContentsMargins(6, 6, 6, 4)
 
         def _conv_row(row, label, var_attr, cmd, result_var_attr):
-            QLabel(hex_ascii_frame, text=label).grid(row=row, column=0, padx=2, pady=1, sticky="w")
+            QLabel(hex_ascii_frame, text=label).grid(row=row, column=0, padx=1, pady=0, sticky="w")
             var = QtStringVar()
             setattr(self, var_attr, var)
             entry = QLineEdit(hex_ascii_frame, textvariable=var)
             tune_form_control(entry, chars=28, max_chars=56)
-            entry.grid(row=row, column=1, padx=2, pady=1, sticky="w")
+            entry.grid(row=row, column=1, padx=1, pady=0, sticky="w")
             QPushButton(hex_ascii_frame, text="转换", command=cmd, compact=True).grid(
-                row=row, column=2, padx=2, pady=1, sticky="w"
+                row=row, column=2, padx=1, pady=0, sticky="w"
             )
-            QLabel(hex_ascii_frame, text="结果:").grid(row=row + 1, column=0, padx=2, pady=1, sticky="w")
+            QLabel(hex_ascii_frame, text="结果:").grid(row=row + 1, column=0, padx=1, pady=0, sticky="w")
             rvar = QtStringVar()
             setattr(self, result_var_attr, rvar)
             result_entry = QLineEdit(hex_ascii_frame, textvariable=rvar, state="readonly")
             tune_form_control(result_entry, chars=28, max_chars=56)
-            result_entry.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=1, sticky="w")
+            result_entry.grid(row=row + 1, column=1, columnspan=2, padx=1, pady=0, sticky="w")
 
         _conv_row(0, "16进制转ASCII:", "hex_to_ascii_var", self.hex_to_ascii, "hex_to_ascii_result_var")
         _conv_row(2, "ASCII转16进制:", "ascii_to_hex_var", self.ascii_to_hex, "ascii_to_hex_result_var")

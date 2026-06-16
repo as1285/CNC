@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # 发送后读响应的时序（与设备缓冲匹配，勿随意改小）
 # 以前固定等待 200ms 再读，会让每条快速命令都产生额外延迟；改为短暂让出后立即轮询。
 POST_SEND_SETTLE_SEC = 0.02
-RESPONSE_TOTAL_TIMEOUT_SEC = 3.0
+RESPONSE_TOTAL_TIMEOUT_SEC = 1.5
 # 收到数据后若一段时间内无新字节则认为一帧/多帧已发完（避免仅读到首帧 FA 就 break 丢后续 FE FE…FA）
 RESPONSE_RX_IDLE_SEC = 0.08
 SERIAL_POLL_INTERVAL_SEC = 0.01
@@ -67,10 +67,10 @@ class SerialCommunication:
                 return b""
             try:
                 self.serial_port.write(frame)
-                return self._read_raw_response_after_send()
             except Exception as e:
                 self._notify_io_failure(e, "write_frame")
                 return b""
+        return self._read_raw_response_after_send()
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -183,12 +183,13 @@ class SerialCommunication:
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
+                    response = b""
                     with self._port_lock:
                         if self.serial_port and self.serial_port.is_open:
                             self.serial_port.write(frame)
-                            response = self._read_raw_response_after_send()
                         else:
-                            response = b""
+                            continue
+                    response = self._read_raw_response_after_send()
 
                     # 记录接收到的响应数据
                     if response:
@@ -257,12 +258,13 @@ class SerialCommunication:
                     # 发送数据
                     hex_str = ' '.join(f'{b:02X}' for b in frame)
                     self._log(f"发送数据: {hex_str}")
+                    response = b""
                     with self._port_lock:
                         if self.serial_port and self.serial_port.is_open:
                             self.serial_port.write(frame)
-                            response = self._read_raw_response_after_send()
                         else:
-                            response = b""
+                            continue
+                    response = self._read_raw_response_after_send()
 
                     # 记录接收到的响应数据
                     if response:

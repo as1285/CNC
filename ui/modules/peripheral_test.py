@@ -185,7 +185,6 @@ class PeripheralTestModule:
         self.create_auxiliary_tab()
         self.create_vise_tab()
         self.create_subcontroller_tab()
-        self.create_motion_tab()
         self.create_tool_setting_tab()
 
     def _btn_grid(
@@ -309,27 +308,7 @@ class PeripheralTestModule:
         row.addWidget(rf)
         row.addStretch(1)
         layout.addLayout(row)
-        layout.addStretch()
 
-    def create_motion_tab(self):
-        _inner, lay = self._scroll_tab("运动控制")
-        jog = QGroupBox("点动控制")
-        grid = QGridLayout(jog)
-        self.jog_x_entry = QLineEdit("0")
-        self.jog_y_entry = QLineEdit("0")
-        self.jog_z_entry = QLineEdit("0")
-        self.jog_a_entry = QLineEdit("0")
-        self.motion_jog_speed_entry = QLineEdit("3000")
-        for i, (lab, w) in enumerate(
-            [("X轴:", self.jog_x_entry), ("Y轴:", self.jog_y_entry), ("Z轴:", self.jog_z_entry), ("A轴(角度):", self.jog_a_entry)]
-        ):
-            grid.addWidget(QLabel(lab), 0, i * 2)
-            grid.addWidget(w, 0, i * 2 + 1)
-        grid.addWidget(QLabel("速度:"), 1, 0)
-        grid.addWidget(self.motion_jog_speed_entry, 1, 1)
-        grid.addWidget(self._pbtn("点动", self.jog_move), 1, 2)
-        grid.addWidget(self._pbtn("点动停止", self.jog_stop), 1, 3)
-        lay.addWidget(jog)
         other = QGroupBox("其他运动控制")
         ol = QHBoxLayout(other)
         ol.setContentsMargins(8, 14, 8, 8)
@@ -343,8 +322,8 @@ class PeripheralTestModule:
         ):
             ol.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd), max_width=80))
         ol.addStretch(1)
-        lay.addWidget(other)
-        lay.addStretch()
+        layout.addWidget(other)
+        layout.addStretch()
 
     def create_tool_changer_tab(self):
         """刀库测试（简化 Qt 布局，保留核心业务控件）"""
@@ -1120,23 +1099,4 @@ class PeripheralTestModule:
         if distance and feed:
             self.send_command(f"G38.2 G91 Z-{distance} F{feed}")
     
-    def jog_move(self):
-        """点动移动（含 A 轴角度，正负均可；速度对应 G 代码 F，等价 $J=G21G91…）"""
-        x = self.jog_x_entry.text().strip()
-        y = self.jog_y_entry.text().strip()
-        z = self.jog_z_entry.text().strip()
-        a = self.jog_a_entry.text().strip()
-        speed = self.motion_jog_speed_entry.text().strip()
-        if not speed:
-            return
-        if x == "" or y == "" or z == "" or a == "":
-            return
-        # 等价于 G91 增量：$J=G21G91X…Y…Z…A…F…（例：A100 F100 → …A100…F100）
-        self.send_command(f"$J=G21G91X{x}Y{y}Z{z}A{a}F{speed}")
     
-    def jog_stop(self):
-        """点动停止"""
-        # 发送固定的点动停止指令
-        # FE FE 04 00 01 85 D7 1C FA
-        # 注意：这里使用chr(0x85)作为命令，send_command会自动处理序列号和CRC
-        self.send_command(chr(0x85))
