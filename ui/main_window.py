@@ -5315,46 +5315,74 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="SimpleGcodeGen").start()
 
     def validate_gcode_in_editor(self):
-        """使用 pygcode 校验当前编辑器中的 G 代码。"""
-        try:
-            from utils.gcode_third_party import validate_gcode_text
+        """使用 pygcode 校验当前编辑器中的 G 代码（后台执行，不阻塞 UI）。"""
+        import threading
 
-            text = self.gcode_text.toPlainText()
-            r = validate_gcode_text(text)
-            if r.ok:
-                QMessageBox.information(
-                    self,
-                    "GCODE 校验",
-                    f"校验通过。已检查 {r.lines_checked} 条非空指令行。",
-                )
-                self.log(f"GCODE 校验通过，已检查 {r.lines_checked} 行", level="GCODE")
-            else:
-                detail = "\n".join(r.errors[:40])
-                if len(r.errors) > 40:
-                    detail += f"\n… 共 {len(r.errors)} 处错误"
-                QMessageBox.critical(self, "GCODE 校验失败", detail)
-                self.log(f"GCODE 校验失败: {len(r.errors)} 处", level="ERROR")
-        except Exception as e:
-            QMessageBox.critical(self, "错误", str(e))
-            self.log(f"GCODE 校验异常: {e}", level="ERROR")
+        text = self.gcode_text.toPlainText()
+        self.log("GCODE 校验：后台计算中…", level="GCODE")
+
+        def worker():
+            try:
+                from utils.gcode_third_party import validate_gcode_text
+
+                r = validate_gcode_text(text)
+
+                def apply():
+                    if r.ok:
+                        QMessageBox.information(
+                            self,
+                            "GCODE 校验",
+                            f"校验通过。已检查 {r.lines_checked} 条非空指令行。",
+                        )
+                        self.log(f"GCODE 校验通过，已检查 {r.lines_checked} 行", level="GCODE")
+                    else:
+                        detail = "\n".join(r.errors[:40])
+                        if len(r.errors) > 40:
+                            detail += f"\n… 共 {len(r.errors)} 处错误"
+                        QMessageBox.critical(self, "GCODE 校验失败", detail)
+                        self.log(f"GCODE 校验失败: {len(r.errors)} 处", level="ERROR")
+
+                self._run_on_ui_thread(apply)
+            except Exception as e:
+                def on_err():
+                    QMessageBox.critical(self, "错误", str(e))
+                    self.log(f"GCODE 校验异常: {e}", level="ERROR")
+
+                self._run_on_ui_thread(on_err)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def analyze_gcode_in_editor(self):
-        """使用 pygcode 检测分析：统计与 XYZ 范围。"""
-        try:
-            from utils.gcode_third_party import analyze_gcode_text, format_analyze_report_zh
+        """使用 pygcode 检测分析：统计与 XYZ 范围（后台执行，不阻塞 UI）。"""
+        import threading
 
-            text = self.gcode_text.toPlainText()
-            a = analyze_gcode_text(text)
-            if a.get("error"):
-                QMessageBox.warning(self, "检测分析", a["error"])
-                return
-            msg = format_analyze_report_zh(a)
-            self.gcode_explanation_text.clear()
-            self.gcode_explanation_text.appendPlainText( msg)
-            self.log("GCODE 检测分析已写入右侧「GCODE解释」", level="GCODE")
-        except Exception as e:
-            QMessageBox.critical(self, "错误", str(e))
-            self.log(f"GCODE 检测分析异常: {e}", level="ERROR")
+        text = self.gcode_text.toPlainText()
+        self.log("GCODE 检测分析：后台计算中…", level="GCODE")
+
+        def worker():
+            try:
+                from utils.gcode_third_party import analyze_gcode_text, format_analyze_report_zh
+
+                a = analyze_gcode_text(text)
+
+                def apply():
+                    if a.get("error"):
+                        QMessageBox.warning(self, "检测分析", a["error"])
+                        return
+                    msg = format_analyze_report_zh(a)
+                    self.gcode_explanation_text.clear()
+                    self.gcode_explanation_text.appendPlainText(msg)
+                    self.log("GCODE 检测分析已写入右侧「GCODE解释」", level="GCODE")
+
+                self._run_on_ui_thread(apply)
+            except Exception as e:
+                def on_err():
+                    QMessageBox.critical(self, "错误", str(e))
+                    self.log(f"GCODE 检测分析异常: {e}", level="ERROR")
+
+                self._run_on_ui_thread(on_err)
+
+        threading.Thread(target=worker, daemon=True).start()
     
     def _gcode_ui_set_eta(self, remaining_sec: float, estimated_total_sec: float):
         """主线程安全更新加工进度区预计/剩余时间。"""
