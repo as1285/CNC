@@ -244,17 +244,6 @@ def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
     return True, ""
 
 
-# 快速调试 · 核心主控（不参与一键自检）
-QUICK_DEBUG_CORE_COL1 = [
-    ("系统", [("解锁", "@unlock"), ("回零", "$H"), ("版本", "$V")]),
-    ("虎钳", [("松开", "@vise_open"), ("加紧", "@vise_close"), ("停止", "@vise_stop")]),
-]
-
-QUICK_DEBUG_CORE_COL2 = [
-    ("运行", [("急停", "@estop"), ("暂停", "!"), ("信息", "?")]),
-    ("倍率", [("进给100%", "@feed100"), ("主轴100%", "@spindle100")]),
-]
-
 # 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令；探针为先下移后上移）
 QUICK_DEBUG_CONTROLS_COL1 = [
     ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
@@ -3866,18 +3855,6 @@ class MainWindow(QMainWindow):
 
         self._quick_debug_light_by_key = {}
 
-        core_group = QGroupBox(left, text="核心主控")
-        core_group_l = QVBoxLayout(core_group)
-        core_grid_host = QWidget()
-        core_grid = QGridLayout(core_grid_host)
-        self._quick_debug_prepare_control_grid(core_grid)
-        for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL1):
-            self._quick_debug_place_control_buttons(core_grid, i, 0, label, buttons)
-        for i, (label, buttons) in enumerate(QUICK_DEBUG_CORE_COL2):
-            self._quick_debug_place_control_buttons(core_grid, i, 4, label, buttons)
-        core_group_l.addWidget(core_grid_host)
-        left_l.addWidget(core_group)
-
         aux_group = QGroupBox(left, text="外设辅助")
         aux_group_l = QVBoxLayout(aux_group)
         control_grid_host = QWidget()
@@ -3918,22 +3895,8 @@ class MainWindow(QMainWindow):
         root.addWidget(right_group, stretch=1)
 
     def _quick_debug_dispatch(self, cmd):
-        """快速调试按钮：@ 前缀走专用动作，否则走串口发送。"""
-        actions = {
-            "@unlock": lambda: self._send_command_async(COMMON_COMMANDS["解锁"]),
-            "@estop": lambda: self._send_command_async(bytes([0x18])),
-            "@vise_open": lambda: self._send_command_async(bytes([0xE4])),
-            "@vise_close": lambda: self._send_command_async(bytes([0xE5])),
-            "@vise_stop": lambda: self._send_command_async(bytes([0xE6])),
-            "@feed100": lambda: self._send_command_async(bytes([0xCA])),
-            "@spindle100": lambda: self._send_command_async(bytes([0xD7])),
-        }
+        """快速调试按钮：直接走异步队列发送指令。"""
         try:
-            if isinstance(cmd, str) and cmd.startswith("@"):
-                fn = actions.get(cmd)
-                if fn:
-                    fn()
-                    return
             self._send_command_async(cmd)
         except Exception as e:
             self.log(f"快速调试指令异常: {e!s}", level="ERROR")
