@@ -3928,12 +3928,15 @@ class MainWindow(QMainWindow):
             "@feed100": lambda: self._send_command_async(bytes([0xCA])),
             "@spindle100": lambda: self._send_command_async(bytes([0xD7])),
         }
-        if isinstance(cmd, str) and cmd.startswith("@"):
-            fn = actions.get(cmd)
-            if fn:
-                fn()
-                return
-        self._send_command_async(cmd)
+        try:
+            if isinstance(cmd, str) and cmd.startswith("@"):
+                fn = actions.get(cmd)
+                if fn:
+                    fn()
+                    return
+            self._send_command_async(cmd)
+        except Exception as e:
+            self.log(f"快速调试指令异常: {e!s}", level="ERROR")
 
     def _quick_debug_prepare_control_grid(self, grid: QGridLayout, *, relaxed: bool = False) -> None:
         """快速调试控制区网格：略增间距，左右两列之间留空列。"""
