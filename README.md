@@ -90,7 +90,7 @@ flowchart TB
 
 ### 外设测试子标签
 
-刀库测试、主轴控制、辅助设备、**虎钳**、副控制器、运动控制、对刀测试等。
+刀库测试、主轴控制、辅助设备、**虎钳**（含回零/设置零点等运动控制）、副控制器、对刀测试等。
 
 **虎钳**（主控 M 字 / 实时字节；与单板测试页「电动虎钳」MODBUS 轮询协议不同）：
 
@@ -100,6 +100,8 @@ flowchart TB
 | 加紧 | `M242` | `0xE5` |
 
 实时松开示例帧：`FE FE 04 seq 01 E4 CRC FA`（`seq` 为当前实时消息序号）。外设页实时按钮使用 `bytes([0xE4])` / `bytes([0xE5])` 发送。
+
+**虎钳**页还包含「其他运动控制」分组：回零 (`$H`)、设置零点 (`G92 X0 Y0 Z0`)、设置 X/Y/Z 零点 (`G10 L20 P1 X/Y/Z0`)。
 
 其中 **主轴控制** 页包含：
 
@@ -148,7 +150,7 @@ flowchart TB
 ### 串口性能与防卡死
 
 - 外设测试、单板测试、控制台快捷按钮、快速调试按钮等交互式发送会提交到 `SerialCommandWorker` 单工作队列，由后台线程串行执行，避免 UI 主线程等待串口响应或超时。
-- 所有实际串口读写仍共用 `SerialCommunication.port_lock`，防止 Windows 上并发 `WriteFile` 导致拒绝访问。
+- 所有实际串口写操作共用 `SerialCommunication.port_lock`，防止 Windows 上并发 `WriteFile` 导致拒绝访问；**写后读响应时释放 `port_lock`**，避免主线程与后台工作线程因锁顺序不一致导致死锁。
 - 需要更新界面的后台任务统一通过 `run_on_ui`（`Signal` + `QueuedConnection` 投递主线程）或 `schedule_ui` / `QTimer` 回到 Qt 主线程；**不要在后台线程直接操作** `QPlainTextEdit`、`QtStringVar` 等 UI 对象，也不要在后台线程调用 `QTimer.singleShot` 更新界面（日志页曾因此无输出）。
 - 快速调试一键自检与稳定性测试的单轮收发均在后台执行，主线程只负责刷新结果、统计和指示灯。
 - 串口发送后的固定等待已压缩为短暂让出后轮询，收到数据后以线路静默时间判断响应结束，以减少快速命令的固定延迟。
@@ -279,8 +281,10 @@ cnc4_test_tool/
 │   ├── cnc4_protocol.py         # 主控状态行 / MS 位
 │   ├── cnc4_alarm_status.py     # 报警码与安全停机检测
 │   ├── machine_param_settings.py# 机器参数 $$ 表与解析
+│   ├── tool_data_format.py      # $A 载荷解析：{toolData:[…]} 逐槽位释义
 │   ├── gui_diagnostic_log.py    # 未捕获异常日志
-│   └── auto_update.py           # 可选：GitLab Release 检查/更新
+│   ├── auto_update.py           # 可选：GitLab Release 检查/更新
+│   └── ymodem_128_filename_socket.py  # Ymodem 首块 128B 修正子类
 │
 ├── ui/                          # 界面层
 │   ├── __init__.py
@@ -289,28 +293,43 @@ cnc4_test_tool/
 │   ├── qt_widget_shims.py       # Tk 兼容 shim
 │   ├── tkinter_main.py          # 历史 Tkinter 主窗口（参考）
 │   ├── ui_style.py              # 样式与布局辅助
-│   └── modules/                 # 大块功能拆出的子模块
-│       ├── peripheral_test.py   # 外设测试各子页（含虎钳、对刀测试）
-│       ├── realtime_cmd_test.py # 实时指令测试（0x04 单字节分组按钮）
-│       ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
-│       ├── machine_params.py    # 机器参数（$$）
-│       ├── ota_upgrade.py       # OTA 界面
-│       ├── single_board_test.py # 单板测试逻辑与标签页
-│       └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
+│   ├── modules/                 # 大块功能拆出的子模块
+│   │   ├── peripheral_test.py   # 外设测试各子页（含虎钳、对刀测试）
+│   │   ├── _peripheral_business.py  # 外设业务逻辑辅助（$T 回显填表等）
+│   │   ├── _peripheral_no_ui.py # 外设非 UI 逻辑（历史参考）
+│   │   ├── realtime_cmd_test.py # 实时指令测试（0x04 单字节分组按钮）
+│   │   ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
+│   │   ├── machine_params.py    # 机器参数（$$）
+│   │   ├── ota_upgrade.py       # OTA 界面
+│   │   ├── single_board_test.py # 单板测试逻辑与标签页
+│   │   └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
 │
 ├── utils/                       # 与界面弱耦合的工具函数
 │   ├── crc_utils.py             # 主控侧 CRC16
 │   ├── grbl_errors.py           # GRBL 错误码与响应文本增强
 │   ├── gcode_strip.py           # 从 G 代码中剔除换刀相关行
 │   ├── gcode_third_party.py     # pygcode 校验 / gscrib 或回退生成简单 G 代码
-│   └── random_gcode_gen.py      # 无 gscrib 时的简易随机测试 G 代码（NumPy）
+│   ├── random_gcode_gen.py      # 无 gscrib 时的简易随机测试 G 代码（NumPy）
+│   ├── sample_gcode.py          # 内置 G-code 样例库路径与加载
+│   ├── fetch_sample_gcode.py    # 从公开仓库拉取真实 G-code 样例并生成 manifest
+│   ├── e2e_testcase_xlsx.py     # 从「全流程核心测试用例.md」生成 Excel 表格
+│   ├── e2e_testcase_docx.py     # 从「全流程核心测试用例.md」生成 Word 文档
+│   └── update_weekly_report.py  # 更新软件部门周报 Excel（按模板格式）
 │
 ├── tools/                       # Tk→Qt 迁移辅助脚本（构建模块、转换等）
 │   ├── build_qt_modules.py
 │   ├── convert_large_modules.py
 │   ├── assemble_peripheral_qt.py
 │   ├── assemble_single_board_qt.py
-│   └── ...（迁移用一次性/辅助脚本）
+│   ├── _peripheral_qt_ui_snippet.py
+│   ├── _single_board_qt_ui_snippet.py
+│   ├── _snippet_head.txt
+│   ├── build_qt_modules.py
+│   ├── convert_large_modules.py
+│   ├── finish_qt_modules.py
+│   ├── fix_ota_indent.py
+│   ├── migrate_main_window.py
+│   └── postfix_main_window.py
 │
 ├── scripts/                     # 辅助脚本
 │   └── install-git-hooks.ps1    # 安装 Git 钩子
@@ -328,6 +347,11 @@ cnc4_test_tool/
 | `gcode_strip.py` | 去除 `T`/`M6` 等换刀指令，便于无刀库机床试跑。 |
 | `gcode_third_party.py` | G 代码校验（pygcode）；简单 G 代码生成（优先 gscrib，否则 `random_gcode_gen`）。 |
 | `random_gcode_gen.py` | 纯 NumPy 随机直线段测试程序，与 `gcode_third_party` 共用行程常量。 |
+| `sample_gcode.py` | 内置 G-code 样例库路径与加载，供控制台「加载样例」使用。 |
+| `fetch_sample_gcode.py` | 从公开仓库拉取真实 G-code 样例并生成 `manifest.json`。 |
+| `e2e_testcase_xlsx.py` | 从「全流程核心测试用例.md」生成 Excel 测试用例表格。 |
+| `e2e_testcase_docx.py` | 从「全流程核心测试用例.md」生成 Word 测试用例文档。 |
+| `update_weekly_report.py` | 更新软件部门周报 Excel（按模板格式填充）。 |
 
 ### 数据与本地配置文件（运行时生成或可选）
 
@@ -343,12 +367,12 @@ cnc4_test_tool/
 
 | 区域 | 文件数 | 代码行数 |
 |------|--------|---------|
-| `ui/modules/*.py` + `ui/main_window.py` | 17 | ~22,600 |
-| `core/*.py` | 11 | ~4,600 |
-| `tools/*.py` | 11 | ~1,800 |
-| `utils/*.py` | 10 | ~1,500 |
-| `config/*.py` | 3 | ~280 |
-| **合计** | **52** | **~30,800** |
+| `ui/`（含 `modules/`） | 15 | ~17,100 |
+| `core/*.py` | 11 | ~4,100 |
+| `tools/*.py` | 11 | ~1,600 |
+| `utils/*.py` | 10 | ~1,300 |
+| `config/*.py` | 3 | ~260 |
+| **合计** | **50** | **~24,400** |
 
 ---
 
