@@ -3920,8 +3920,8 @@ class MainWindow(QMainWindow):
     def _quick_debug_dispatch(self, cmd):
         """快速调试按钮：@ 前缀走专用动作，否则走串口发送。"""
         actions = {
-            "@unlock": self.unlock_machine,
-            "@estop": self.send_main_control_emergency_stop,
+            "@unlock": lambda: self._send_command_async(COMMON_COMMANDS["解锁"]),
+            "@estop": lambda: self._send_command_async(bytes([0x18])),
             "@vise_open": lambda: self._send_command_async(bytes([0xE4])),
             "@vise_close": lambda: self._send_command_async(bytes([0xE5])),
             "@vise_stop": lambda: self._send_command_async(bytes([0xE6])),
