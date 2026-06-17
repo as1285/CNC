@@ -799,7 +799,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("未连接")
         
         # 主线程心跳：异常卡死时写入 gui_diagnostics.db（见 core/gui_diagnostic_log.py）
-        attach_ui_watchdog(self)
+        attach_ui_watchdog(self, stall_seconds=8.0)
         
         # 自动搜索并连接串口
         self.auto_connect_serial()

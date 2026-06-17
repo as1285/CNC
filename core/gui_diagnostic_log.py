@@ -180,6 +180,14 @@ def attach_ui_watchdog(
                     f"主线程逾 {stall_seconds:.1f}s 未执行 UI 心跳（可能卡死在耗时 UI 回调、同步 IO 或死锁）"
                 )
                 record_gui_incident("ui_stall_suspected", summary, stacks)
+                # 同时打印到 stderr，便于实时查看
+                import sys
+                print(f"\n{'='*60}", file=sys.stderr)
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] GUI 疑似卡死: {summary}", file=sys.stderr)
+                print(f"{'='*60}", file=sys.stderr)
+                print(stacks, file=sys.stderr)
+                print(f"{'='*60}\n", file=sys.stderr)
+                sys.stderr.flush()
             except Exception:
                 pass
 
