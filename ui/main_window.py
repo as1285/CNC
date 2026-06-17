@@ -77,7 +77,7 @@ from core.cnc4_alarm_status import (
 )
 from core.tool_data_format import format_tool_data_response
 from core.ota_upgrade import serial_data_is_ota_active_report
-from core.gui_diagnostic_log import attach_ui_watchdog
+from core.ui_watchdog import UIWatchdog
 from config.config import (
     COMMON_COMMANDS,
     DEFAULT_BAUDRATE,
@@ -799,7 +799,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("未连接")
         
         # 主线程心跳：异常卡死时写入 gui_diagnostics.db（见 core/gui_diagnostic_log.py）
-        attach_ui_watchdog(self, stall_seconds=8.0)
+        UIWatchdog(widget=self, stall_seconds=8.0)
         
         # 自动搜索并连接串口
         self.auto_connect_serial()

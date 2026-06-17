@@ -1,7 +1,9 @@
 """
-GUI 异常与卡顿诊断：未捕获异常写入本地 SQLite；主线程 Qt 心跳超时则记录疑似卡死及全线程栈快照。
+GUI 异常诊断：未捕获异常写入本地 SQLite。
 
 数据库默认路径：当前工作目录下的 gui_diagnostics.db（与 ota_test.db 分开，避免耦合）。
+
+看门狗监控（UI 卡死检测）已迁移至 core/ui_watchdog.py → UIWatchdog。
 """
 from __future__ import annotations
 
@@ -9,7 +11,6 @@ import io
 import sqlite3
 import sys
 import threading
-import time
 import traceback
 from datetime import datetime
 from typing import Any, Callable
@@ -102,93 +103,3 @@ def install_exception_logging(db_path: str | None = None) -> None:
                     _prev_threading_excepthook(args)
 
         threading.excepthook = _th_hook
-
-
-def _dump_thread_stacks() -> str:
-    chunks: list[str] = []
-    for tid, frame in sys._current_frames().items():
-        chunks.append(f"\n===== thread id={tid} =====\n")
-        chunks.extend(traceback.format_stack(frame))
-    return "".join(chunks)
-
-
-def attach_ui_watchdog(
-    widget,
-    db_path: str | None = None,
-    *,
-    pulse_ms: int = 400,
-    stall_seconds: float = 18.0,
-) -> None:
-    """
-    主线程通过 Qt ``QTimer`` 周期性 ping；若超过 stall_seconds 未 ping，认为事件循环可能被阻塞，
-    写入一条 ui_stall_suspected 记录（含各线程栈）。同一次卡顿只记一条，直到主线程恢复 ping。
-
-    ``widget`` 可为 ``QWidget`` / ``QMainWindow``；仍兼容旧版 Tk ``root``（若传入且含 ``after``）。
-    """
-    _resolve_db_file(db_path)
-
-    state = {"last": time.monotonic(), "latched": False}
-    stop = threading.Event()
-
-    def pulse():
-        state["last"] = time.monotonic()
-        state["latched"] = False
-        try:
-            from PySide6.QtCore import QTimer
-
-            QTimer.singleShot(pulse_ms, pulse)
-        except Exception:
-            # 兼容 Tk root.after
-            try:
-                widget.after(pulse_ms, pulse)
-            except Exception:
-                pass
-
-    # 启动心跳
-    try:
-        from PySide6.QtCore import QTimer
-
-        QTimer.singleShot(pulse_ms, pulse)
-    except Exception:
-        try:
-            widget.after(pulse_ms, pulse)
-        except Exception:
-            pass
-
-    def on_destroy(event=None):
-        if event is not None and getattr(event, "widget", None) not in (widget, getattr(widget, "root", widget)):
-            return
-        stop.set()
-
-    try:
-        widget.bind("<Destroy>", on_destroy, add="+")
-    except Exception:
-        try:
-            widget.destroyed.connect(lambda: stop.set())  # type: ignore[attr-defined]
-        except Exception:
-            pass
-
-    def worker():
-        while not stop.wait(1.0):
-            idle = time.monotonic() - state["last"]
-            if idle <= stall_seconds or state["latched"]:
-                continue
-            state["latched"] = True
-            try:
-                stacks = _dump_thread_stacks()
-                summary = (
-                    f"主线程逾 {stall_seconds:.1f}s 未执行 UI 心跳（可能卡死在耗时 UI 回调、同步 IO 或死锁）"
-                )
-                record_gui_incident("ui_stall_suspected", summary, stacks)
-                # 同时打印到 stderr，便于实时查看
-                import sys
-                print(f"\n{'='*60}", file=sys.stderr)
-                print(f"[{datetime.now().strftime('%H:%M:%S')}] GUI 疑似卡死: {summary}", file=sys.stderr)
-                print(f"{'='*60}", file=sys.stderr)
-                print(stacks, file=sys.stderr)
-                print(f"{'='*60}\n", file=sys.stderr)
-                sys.stderr.flush()
-            except Exception:
-                pass
-
-    threading.Thread(target=worker, name="gui-ui-watchdog", daemon=True).start()
