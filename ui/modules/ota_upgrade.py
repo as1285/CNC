@@ -87,12 +87,45 @@ class OTAUpgradeModule:
         # 停止测试标志
         self.stop_test_flag = False
         self._last_progress_ui = -1
+        self._ota_log_pending: list[str] = []
+        self._ota_log_lock = threading.Lock()
+        self._ota_log_flush_armed = False
+        self._ota_log_max_lines = 1000
+        self._ota_log_flush_ms = 50
+        self._ota_log_batch_max = 40
 
-    def _append_ota_log_text(self, log_message):
-        """仅在主线程操作日志文本框。"""
-        if hasattr(self, "log_text") and self.log_text is not None:
-            self.log_text.appendPlainText(log_message.rstrip("\n"))
-            scroll_text_to_end(self.log_text)
+    def _queue_ota_log_ui(self, log_message: str) -> None:
+        """合并 OTA 页日志更新，避免每条日志单独 run_on_ui + 滚底阻塞主线程。"""
+        if not hasattr(self, "log_text"):
+            return
+        with self._ota_log_lock:
+            self._ota_log_pending.append(log_message)
+            armed = self._ota_log_flush_armed
+            if not armed:
+                self._ota_log_flush_armed = True
+        if not armed:
+            self.parent.schedule_ui(self._ota_log_flush_ms, self._flush_ota_log_ui)
+
+    def _flush_ota_log_ui(self) -> None:
+        """主线程：批量写入 OTA 日志并滚底一次。"""
+        with self._ota_log_lock:
+            batch = self._ota_log_pending[: self._ota_log_batch_max]
+            self._ota_log_pending = self._ota_log_pending[self._ota_log_batch_max :]
+            more_pending = bool(self._ota_log_pending)
+            self._ota_log_flush_armed = more_pending
+
+        if batch and hasattr(self, "log_text") and self.log_text is not None:
+            try:
+                for log_message in batch:
+                    self.log_text.appendPlainText(log_message.rstrip("\n"))
+                if self.log_text.document().blockCount() > self._ota_log_max_lines:
+                    self.log_text.clear()
+                scroll_text_to_end(self.log_text)
+            except RuntimeError:
+                pass
+
+        if more_pending:
+            self.parent.schedule_ui(self._ota_log_flush_ms, self._flush_ota_log_ui)
 
     def append_log_panel(self, message, level="INFO"):
         """仅写入 OTA 页日志区（不重复写入主日志，供串口监控镜像）。"""
@@ -100,7 +133,7 @@ class OTAUpgradeModule:
             return
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         log_message = f"[{timestamp}] [{level}] {message}\n"
-        self.parent.run_on_ui(lambda m=log_message: self._append_ota_log_text(m))
+        self._queue_ota_log_ui(log_message)
 
     def log(self, message, level="INFO"):
         """记录日志到OTA升级标签页的日志显示区域"""
@@ -109,7 +142,7 @@ class OTAUpgradeModule:
         if hasattr(self, "log_text"):
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             log_message = f"[{timestamp}] [{level}] {message}\n"
-            self.parent.run_on_ui(lambda m=log_message: self._append_ota_log_text(m))
+            self._queue_ota_log_ui(log_message)
 
     def _run_ui(self, func, *args, **kwargs) -> None:
         """后台线程经主窗口 QueuedConnection 更新 UI。"""

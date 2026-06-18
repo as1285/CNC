@@ -557,10 +557,11 @@ class MainWindow(QMainWindow):
 
     def _drain_ui_dispatch_queue(self) -> None:
         """主线程：合并处理积压的 run_on_ui 回调，避免频繁点击时事件队列爆炸。"""
+        max_per_tick = 48
         with self._ui_dispatch_lock:
-            batch = self._ui_dispatch_queue
-            self._ui_dispatch_queue = []
-            self._ui_dispatch_armed = False
+            batch = self._ui_dispatch_queue[:max_per_tick]
+            self._ui_dispatch_queue = self._ui_dispatch_queue[max_per_tick:]
+            self._ui_dispatch_armed = bool(self._ui_dispatch_queue)
         for func, args, kwargs in batch:
             self._execute_ui_call(func, args, kwargs)
         with self._ui_dispatch_lock:

@@ -184,6 +184,11 @@ def ui_font(size: int = 10, *, bold: bool = False) -> QFont:
 
 
 def scroll_text_to_end(edit: QPlainTextEdit) -> None:
+    """滚到底部；优先走滚动条，避免大文档上 moveCursor+ensureCursorVisible 阻塞主线程。"""
+    sb = edit.verticalScrollBar()
+    if sb is not None:
+        sb.setValue(sb.maximum())
+        return
     edit.moveCursor(QTextCursor.MoveOperation.End)
     edit.ensureCursorVisible()
 

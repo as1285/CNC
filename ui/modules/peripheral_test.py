@@ -696,43 +696,44 @@ class PeripheralTestModule:
         hint.setWordWrap(True)
         run_l.addWidget(hint)
 
-        hdr = QHBoxLayout()
-        hdr.addWidget(QLabel("队列 (0x01)"))
-        hdr.addSpacing(24)
-        hdr.addWidget(QLabel("实时 (0x04，单字节)"))
-        hdr.addStretch(1)
-        run_l.addLayout(hdr)
+        run_grid = QGridLayout()
+        run_grid.setHorizontalSpacing(16)
+        run_grid.setVerticalSpacing(4)
+        run_grid.addWidget(QLabel("队列 (0x01)"), 0, 0, Qt.AlignmentFlag.AlignLeft)
+        run_grid.addWidget(QLabel("实时 (0x04，单字节)"), 0, 1, Qt.AlignmentFlag.AlignLeft)
 
         screws = (
             ("前螺杆", 128, 129, self._chip_front_pct, 0xBB, 0xBC),
             ("左螺杆", 130, 131, self._chip_left_pct, 0xBD, 0xBE),
             ("右螺杆", 132, 133, self._chip_right_pct, 0xBF, 0xA0),
         )
-        for name, m_on, m_off, pct_edit, hx_on, hx_off in screws:
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            q_part = QHBoxLayout()
-            q_part.setSpacing(4)
-            q_part.addWidget(QLabel(f"{name}:"))
-            q_part.addWidget(QLabel("转速(%)"))
+        for row_idx, (name, m_on, m_off, pct_edit, hx_on, hx_off) in enumerate(screws, start=1):
+            q_part = QWidget()
+            q_layout = QHBoxLayout(q_part)
+            q_layout.setContentsMargins(0, 0, 0, 0)
+            q_layout.setSpacing(4)
+            q_layout.addWidget(QLabel(f"{name}:"))
+            q_layout.addWidget(QLabel("转速(%)"))
             pct_edit.setMaximumWidth(56)
-            q_part.addWidget(pct_edit)
-            q_part.addWidget(
+            q_layout.addWidget(pct_edit)
+            q_layout.addWidget(
                 self._pbtn("开", lambda mo=m_on, pe=pct_edit: self._chip_screw_speed_open(mo, pe))
             )
-            q_part.addWidget(self._pbtn("关", lambda c=m_off: self.send_command(f"M{c}")))
-            row.addLayout(q_part)
-            row.addSpacing(16)
-            rt_part = QHBoxLayout()
-            rt_part.setSpacing(4)
-            rt_part.addWidget(
+            q_layout.addWidget(self._pbtn("关", lambda c=m_off: self.send_command(f"M{c}")))
+            run_grid.addWidget(q_part, row_idx, 0, Qt.AlignmentFlag.AlignLeft)
+
+            rt_part = QWidget()
+            rt_layout = QHBoxLayout(rt_part)
+            rt_layout.setContentsMargins(0, 0, 0, 0)
+            rt_layout.setSpacing(4)
+            rt_layout.addWidget(
                 self._pbtn(f"{name}开(100%)", lambda b=hx_on: self.send_command(bytes([b])))
             )
-            rt_part.addWidget(self._pbtn(f"{name}关", lambda b=hx_off: self.send_command(bytes([b])))
-            )
-            row.addLayout(rt_part)
-            row.addStretch(1)
-            run_l.addLayout(row)
+            rt_layout.addWidget(self._pbtn(f"{name}关", lambda b=hx_off: self.send_command(bytes([b])))
+            run_grid.addWidget(rt_part, row_idx, 1, Qt.AlignmentFlag.AlignLeft)
+
+        run_grid.setColumnStretch(2, 1)
+        run_l.addLayout(run_grid)
         lay.addWidget(run_frame)
 
         dir_frame = QGroupBox("排渣 · 螺杆方向（M235–M240 / 0xDC–0xE3）")
