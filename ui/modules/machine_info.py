@@ -115,7 +115,9 @@ class MachineInfoModule:
         proto_lf = QGroupBox("协议解析 / 收发")
         proto_layout = QVBoxLayout(proto_lf)
         apply_compact_layout(proto_layout, margins=(8, 14, 8, 8), spacing=4)
-        rt_outer, self.result_text = make_scroll_text(proto_lf, height_lines=12, read_only=False, mono_size=9)
+        rt_outer, self.result_text = make_scroll_text(
+            proto_lf, height_lines=12, read_only=False, mono_size=9, pin_scroll_top=True
+        )
         proto_layout.addWidget(rt_outer, 1)
         self._body_splitter.addWidget(proto_lf)
 

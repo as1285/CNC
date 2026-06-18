@@ -195,6 +195,11 @@ def scroll_text_to_top(edit: QPlainTextEdit) -> None:
     edit.moveCursor(QTextCursor.MoveOperation.Start)
 
 
+def is_pin_top_text_edit(edit: QPlainTextEdit) -> bool:
+    """是否为「追加后保持滚动条在顶部」的测试结果文本框。"""
+    return isinstance(edit, _PinTopPlainTextEdit)
+
+
 class _PinTopPlainTextEdit(QPlainTextEdit):
     """追加文本后保持滚动条在顶部，便于从块首阅读测试结果。"""
 

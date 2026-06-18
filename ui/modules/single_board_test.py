@@ -36,7 +36,7 @@ from ui.qt_style import (
     PAD_PAGE,
     make_scroll_page,
     make_scroll_text,
-    scroll_text_to_end,
+    scroll_text_to_top,
     tune_form_control,
     tune_push_button,
     ui_font,
@@ -167,7 +167,9 @@ class SingleBoardTestModule:
 
         right = QGroupBox("测试结果")
         right_l = QVBoxLayout(right)
-        rt_outer, self.result_text = make_scroll_text(right, height_lines=30, read_only=False)
+        rt_outer, self.result_text = make_scroll_text(
+            right, height_lines=30, read_only=False, pin_scroll_top=True
+        )
         right_l.addWidget(rt_outer)
         grid.addWidget(right, 0, 1)
         grid.setColumnStretch(0, 15)
@@ -210,7 +212,7 @@ class SingleBoardTestModule:
 
     def _end_result(self) -> None:
         if self.result_text is not None:
-            scroll_text_to_end(self.result_text)
+            scroll_text_to_top(self.result_text)
 
     def _tc_write_tool_mode_value(self) -> str:
         if self._tc_rb_poll is not None and self._tc_rb_poll.isChecked():

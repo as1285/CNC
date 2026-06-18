@@ -75,7 +75,9 @@ class MachineParamsModule:
 
         right = QGroupBox("协议解析 / 收发")
         right_layout = QVBoxLayout(right)
-        rt_outer, self.result_text = make_scroll_text(right, read_only=False)
+        rt_outer, self.result_text = make_scroll_text(
+            right, read_only=False, pin_scroll_top=True
+        )
         right_layout.addWidget(rt_outer)
         outer.addWidget(right, 2)
 

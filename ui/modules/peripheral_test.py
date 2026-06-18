@@ -171,7 +171,9 @@ class PeripheralTestModule:
 
         right = QGroupBox("测试结果")
         right_layout = QVBoxLayout(right)
-        rt_outer, self.result_text = make_scroll_text(right, height_lines=30, read_only=False)
+        rt_outer, self.result_text = make_scroll_text(
+            right, height_lines=30, read_only=False, pin_scroll_top=True
+        )
         right_layout.addWidget(rt_outer)
         self._peripheral_splitter.addWidget(right)
         self._peripheral_splitter.setStretchFactor(0, 2)

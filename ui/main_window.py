@@ -107,7 +107,9 @@ from ui.qt_style import (
     make_scroll_page,
     make_scroll_text,
     mono_font,
+    is_pin_top_text_edit,
     scroll_text_to_end,
+    scroll_text_to_top,
     test_result_timestamp_line,
     tune_form_control,
     tune_push_button,
@@ -2716,9 +2718,7 @@ class MainWindow(QMainWindow):
         """将 ``QPlainTextEdit`` 垂直滚动条置于顶部（无则忽略）。"""
         try:
             if text_widget is not None and _widget_alive(text_widget):
-                sb = text_widget.verticalScrollBar()
-                if sb is not None:
-                    sb.setValue(0)
+                scroll_text_to_top(text_widget)
         except RuntimeError:
             pass
 
@@ -2730,7 +2730,8 @@ class MainWindow(QMainWindow):
             if not text_widget or not _widget_alive(text_widget):
                 return
             text_widget.appendPlainText( test_result_timestamp_line() + body)
-            scroll_text_to_end(text_widget)
+            if not is_pin_top_text_edit(text_widget):
+                scroll_text_to_end(text_widget)
         except RuntimeError:
             pass
 
@@ -3192,8 +3193,6 @@ class MainWindow(QMainWindow):
                             return
                         self.insert_test_result_block(out, "".join(ui_updates))
                         self._trim_result_text_widget(out, 1000)
-                        # 长响应（如 $$ 多帧）勿滚到底部，便于从块首阅读
-                        pass  # scroll top
                     except RuntimeError:
                         pass
 
@@ -3889,7 +3888,7 @@ class MainWindow(QMainWindow):
         right_group = QGroupBox(quick_debug_tab, text="日志结果")
         right_l = QVBoxLayout(right_group)
         qd_wrap, self.quick_debug_result_text = make_scroll_text(
-            right_group, height_lines=20, mono_size=10
+            right_group, height_lines=20, mono_size=10, pin_scroll_top=True
         )
         right_l.addWidget(qd_wrap)
         root.addWidget(right_group, stretch=1)
@@ -4036,7 +4035,6 @@ class MainWindow(QMainWindow):
                     rt,
                     f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... " + line_tail,
                 )
-                scroll_text_to_end(rt) 
                 self._quick_debug_selftest_results.append((name, cmd, ok, reason))
                 if getattr(self, "_quick_debug_light_by_key", None):
                     self._set_quick_debug_button_light(key, "ok" if ok else "fail")
@@ -4051,7 +4049,6 @@ class MainWindow(QMainWindow):
                         rt,
                         f"「开」阶段已完成，等待 {QUICK_DEBUG_SELFTEST_PHASE_GAP_MS // 1000} 秒后执行「关」阶段...\n",
                     )
-                    scroll_text_to_end(rt) 
                 delay_ms = (
                     QUICK_DEBUG_SELFTEST_PHASE_GAP_MS if gap_after_open else 30
                 )
@@ -4077,7 +4074,6 @@ class MainWindow(QMainWindow):
                 else f"通过 {n_ok}/{len(results)} 项，存在失败项（红灯已标于对应按钮）。\n"
             ),
         )
-        scroll_text_to_end(rt) 
 
     def create_stability_test_tab(self):
         """创建稳定性测试标签页"""
@@ -5847,7 +5843,6 @@ class MainWindow(QMainWindow):
                     if out is not None and _widget_alive(out):
                         self.insert_test_result_block(out, text)
                         self._trim_result_text_widget(out, 1000)
-                        pass  # scroll top
                 except RuntimeError:
                     pass
 
