@@ -729,7 +729,9 @@ class PeripheralTestModule:
             rt_layout.addWidget(
                 self._pbtn(f"{name}开(100%)", lambda b=hx_on: self.send_command(bytes([b])))
             )
-            rt_layout.addWidget(self._pbtn(f"{name}关", lambda b=hx_off: self.send_command(bytes([b])))
+            rt_layout.addWidget(
+                self._pbtn(f"{name}关", lambda b=hx_off: self.send_command(bytes([b])))
+            )
             run_grid.addWidget(rt_part, row_idx, 1, Qt.AlignmentFlag.AlignLeft)
 
         run_grid.setColumnStretch(2, 1)
