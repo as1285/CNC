@@ -76,6 +76,12 @@ class PeripheralTestModule:
         self._door_auto_stop = threading.Event()
         self._door_auto_stop.set()
         self._door_auto_thread = None
+        self._probe_auto_stop = threading.Event()
+        self._probe_auto_stop.set()
+        self._probe_auto_thread = None
+        self._tool_change_auto_stop = threading.Event()
+        self._tool_change_auto_stop.set()
+        self._tool_change_auto_thread = None
         self._rfid_auto_stop = threading.Event()
         self._rfid_auto_stop.set()
         self._rfid_auto_thread = None
@@ -106,6 +112,12 @@ class PeripheralTestModule:
         self._chip_front_pct = QLineEdit("100")
         self._chip_left_pct = QLineEdit("100")
         self._chip_right_pct = QLineEdit("100")
+        self._probe_auto_interval_ms = QLineEdit("500")
+        self._probe_auto_repeat_count = QLineEdit("500")
+        self._tool_change_auto_tool_a = QLineEdit("1")
+        self._tool_change_auto_tool_b = QLineEdit("2")
+        self._tool_change_auto_interval_ms = QLineEdit("3000")
+        self._tool_change_auto_repeat_count = QLineEdit("500")
 
     def _apply_peripheral_result_sash(self, retry: int = 0) -> None:
         splitter = getattr(self, "_peripheral_splitter", None)
@@ -357,6 +369,26 @@ class PeripheralTestModule:
         door.addWidget(self._pbtn("开始", self._start_door_open_close_auto_test))
         door.addWidget(self._pbtn("停止", self._stop_door_open_close_auto_test))
         tc_l.addLayout(door)
+
+        tool_chg = QHBoxLayout()
+        tool_chg.setSpacing(6)
+        tool_chg.addWidget(QLabel("反复换刀自动测"))
+        tool_chg.addWidget(QLabel("刀号A:"))
+        self._tool_change_auto_tool_a.setMaximumWidth(48)
+        tool_chg.addWidget(self._tool_change_auto_tool_a)
+        tool_chg.addWidget(QLabel("刀号B:"))
+        self._tool_change_auto_tool_b.setMaximumWidth(48)
+        tool_chg.addWidget(self._tool_change_auto_tool_b)
+        tool_chg.addWidget(QLabel("间隔(ms):"))
+        self._tool_change_auto_interval_ms.setMaximumWidth(72)
+        tool_chg.addWidget(self._tool_change_auto_interval_ms)
+        tool_chg.addWidget(QLabel("次数:"))
+        self._tool_change_auto_repeat_count.setMaximumWidth(72)
+        tool_chg.addWidget(self._tool_change_auto_repeat_count)
+        tool_chg.addWidget(self._pbtn("开始", self._start_tool_change_auto_test, max_width=52))
+        tool_chg.addWidget(self._pbtn("停止", self._stop_tool_change_auto_test, max_width=52))
+        tool_chg.addStretch(1)
+        tc_l.addLayout(tool_chg)
         lay.addWidget(tc)
 
         rfid_frame = QGroupBox("RFID 数据写入")
@@ -528,13 +560,30 @@ class PeripheralTestModule:
         lay.addWidget(sc)
 
         probe_ctrl = QGroupBox("探针控制")
-        pc_row = QHBoxLayout(probe_ctrl)
-        pc_row.setContentsMargins(8, 14, 8, 8)
+        probe_ctrl_l = QVBoxLayout(probe_ctrl)
+        probe_ctrl_l.setContentsMargins(8, 14, 8, 8)
+        probe_ctrl_l.setSpacing(6)
+        pc_row = QHBoxLayout()
         pc_row.setSpacing(6)
         pc_row.addWidget(self._pbtn("探针上移", lambda: self.send_command("M121"), max_width=64))
         pc_row.addWidget(self._pbtn("探针下移", lambda: self.send_command("M122"), max_width=64))
         pc_row.addWidget(self._pbtn("对刀", lambda: self.send_command("M124"), max_width=52))
         pc_row.addStretch(1)
+        probe_ctrl_l.addLayout(pc_row)
+
+        probe_auto_row = QHBoxLayout()
+        probe_auto_row.setSpacing(6)
+        probe_auto_row.addWidget(QLabel("自动测试"))
+        probe_auto_row.addWidget(QLabel("间隔(ms):"))
+        self._probe_auto_interval_ms.setMaximumWidth(72)
+        probe_auto_row.addWidget(self._probe_auto_interval_ms)
+        probe_auto_row.addWidget(QLabel("次数:"))
+        self._probe_auto_repeat_count.setMaximumWidth(72)
+        probe_auto_row.addWidget(self._probe_auto_repeat_count)
+        probe_auto_row.addWidget(self._pbtn("开始", self._start_probe_auto_test, max_width=52))
+        probe_auto_row.addWidget(self._pbtn("停止", self._stop_probe_auto_test, max_width=52))
+        probe_auto_row.addStretch(1)
+        probe_ctrl_l.addLayout(probe_auto_row)
         lay.addWidget(probe_ctrl)
 
         probe = QGroupBox("探针使用")
@@ -1071,6 +1120,158 @@ class PeripheralTestModule:
         self._door_auto_thread.start()
         self.log(
             f"刀库门自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M117→M118）",
+            "INFO",
+        )
+
+    def _stop_tool_change_auto_test(self) -> None:
+        """停止反复换刀自动测试。"""
+        self._tool_change_auto_stop.set()
+        self.log("反复换刀自动测试: 已请求停止", "INFO")
+
+    def _start_tool_change_auto_test(self) -> None:
+        """按间隔与次数交替发送 T{刀号A}、T{刀号B}（每轮换一把刀）。"""
+        if self._tool_change_auto_thread is not None and self._tool_change_auto_thread.is_alive():
+            self.log("反复换刀自动测试已在运行中", "WARNING")
+            return
+        tool_a = (self._tool_change_auto_tool_a.text() or "1").strip()
+        tool_b = (self._tool_change_auto_tool_b.text() or "2").strip()
+        if not tool_a or not tool_b:
+            self.log("反复换刀自动测试: 刀号 A/B 不能为空", "WARNING")
+            return
+        if tool_a == tool_b:
+            self.log("反复换刀自动测试: 刀号 A 与 B 不能相同", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "3000").strip()))
+        except ValueError:
+            interval_ms = 3000
+        interval_ms = max(200, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._tool_change_auto_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 100_000))
+        interval_sec = interval_ms / 1000.0
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 反复换刀自动测试（T{tool_a}↔T{tool_b}，共 {n} 次，间隔 {interval_ms} ms）===\n\n",
+            )
+
+        self._tool_change_auto_stop.clear()
+
+        def worker() -> None:
+            try:
+                for i in range(n):
+                    if self._tool_change_auto_stop.is_set():
+                        self.log(f"反复换刀自动测试: 在第 {i + 1}/{n} 次前已停止", "INFO")
+                        break
+                    tool = tool_a if i % 2 == 0 else tool_b
+                    cmd = f"T{tool}"
+                    self.log(f"反复换刀自动测试: 第 {i + 1}/{n} 次 — {cmd}", "INFO")
+
+                    def _sync_tool_field(t: str = tool) -> None:
+                        try:
+                            self.tool_number_entry.setText(t)
+                        except RuntimeError:
+                            pass
+
+                    try:
+                        self.parent.run_on_ui(_sync_tool_field)
+                    except Exception:
+                        pass
+
+                    self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
+                    if i < n - 1 and self._tool_change_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("反复换刀自动测试: 全部次数已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 反复换刀自动测试结束：共完成 {n} 次（T{tool_a}↔T{tool_b}）===\n",
+                        )
+            except Exception as e:
+                self.log(f"反复换刀自动测试异常: {e}", "ERROR")
+            finally:
+                self._tool_change_auto_stop.set()
+
+        self._tool_change_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="ToolChangeAutoTest"
+        )
+        self._tool_change_auto_thread.start()
+        self.log(
+            f"反复换刀自动测试: 已启动（T{tool_a}↔T{tool_b}，间隔 {interval_ms} ms，共 {n} 次）",
+            "INFO",
+        )
+
+    def _stop_probe_auto_test(self) -> None:
+        """停止探针伸缩自动测试。"""
+        self._probe_auto_stop.set()
+        self.log("探针自动测试: 已请求停止", "INFO")
+
+    def _start_probe_auto_test(self) -> None:
+        """按间隔与次数循环发送 M122 下移、M121 上移（每轮先下后上）。"""
+        if self._probe_auto_thread is not None and self._probe_auto_thread.is_alive():
+            self.log("探针自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._probe_auto_interval_ms.text() or "500").strip()))
+        except ValueError:
+            interval_ms = 500
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._probe_auto_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 100_000))
+        interval_sec = interval_ms / 1000.0
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 探针自动测试（M122 下移 → M121 上移，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+            )
+
+        self._probe_auto_stop.clear()
+
+        def worker() -> None:
+            try:
+                for i in range(n):
+                    if self._probe_auto_stop.is_set():
+                        self.log(f"探针自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    self.log(f"探针自动测试: 第 {i + 1}/{n} 轮 — 下移 M122", "INFO")
+                    self.send_command("M122", ui_context=ui_ctx, clear_result=False)
+                    if self._probe_auto_stop.wait(interval_sec):
+                        break
+                    self.log(f"探针自动测试: 第 {i + 1}/{n} 轮 — 上移 M121", "INFO")
+                    self.send_command("M121", ui_context=ui_ctx, clear_result=False)
+                    if i < n - 1 and self._probe_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("探针自动测试: 全部轮次已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 探针自动测试结束：共完成 {n} 轮 ===\n",
+                        )
+            except Exception as e:
+                self.log(f"探针自动测试异常: {e}", "ERROR")
+            finally:
+                self._probe_auto_stop.set()
+
+        self._probe_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="ProbeAutoTest"
+        )
+        self._probe_auto_thread.start()
+        self.log(
+            f"探针自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M122→M121）",
             "INFO",
         )
     
