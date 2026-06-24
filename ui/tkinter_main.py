@@ -3506,6 +3506,11 @@ class MainWindow:
             text="分中指令",
             command=lambda: self._send_command_async("G53 G90 G0 X-115 Y-70"),
         ).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(
+            zero_frame,
+            text="设置工件零位",
+            command=lambda: self._send_command_async("G92 X0 Y0 Z0"),
+        ).pack(side=tk.LEFT, padx=5, pady=5)
         
         # 主轴转速
         spindle_frame = ttk.Frame(control_frame)

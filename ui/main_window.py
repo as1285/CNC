@@ -3519,6 +3519,14 @@ class MainWindow(QMainWindow):
                 compact=True,
             )
         )
+        quick_row.addWidget(
+            QPushButton(
+                control_tab,
+                text="设置工件零位",
+                command=lambda: self._send_command_async("G92 X0 Y0 Z0"),
+                compact=True,
+            )
+        )
         quick_row.addStretch(1)
         control_l.addWidget(quick_gb)
 
