@@ -2325,13 +2325,61 @@ class MainWindow(QMainWindow):
                 index += 1
         return None
 
-    def send_main_control_emergency_stop(self):
-        """急停：实时消息 0x04，载荷 0x18；序号与「实时消息序号」一致，CRC 按帧重算。若响应含序号错误(0x05/载荷0x03)则按帧内序号改正并重发。"""
-        try:
-            # 清空状态标签
-            self.estop_status_var.set("")
-            self.unlock_status_var.set("")
+    def _mc_ui(self, fn) -> None:
+        """主控测试结果/工具栏状态：后台线程安全更新 UI。"""
+        if threading.current_thread() is threading.main_thread():
+            try:
+                fn()
+            except RuntimeError:
+                pass
+        else:
+            self.run_on_ui(fn)
 
+    def _mc_append(self, text: str) -> None:
+        def apply():
+            if _widget_alive(self.main_control_result_text):
+                self.main_control_result_text.appendPlainText(text)
+
+        self._mc_ui(apply)
+
+    def _mc_clear(self) -> None:
+        def apply():
+            if _widget_alive(self.main_control_result_text):
+                self.main_control_result_text.clear()
+
+        self._mc_ui(apply)
+
+    def _mc_set_var(self, var, value: str) -> None:
+        def apply():
+            try:
+                var.set(value)
+            except RuntimeError:
+                pass
+
+        self._mc_ui(apply)
+
+    def send_main_control_emergency_stop(self):
+        """急停：实时消息 0x04，载荷 0x18（后台线程发令，避免阻塞 UI）。"""
+        if getattr(self, "_estop_busy", False):
+            return
+        if threading.current_thread() is not threading.main_thread():
+            self._send_main_control_emergency_stop_worker()
+            return
+        self._estop_busy = True
+
+        def worker():
+            try:
+                self._send_main_control_emergency_stop_worker()
+            finally:
+                self._estop_busy = False
+
+        threading.Thread(target=worker, daemon=True, name="MainCtrlEstop").start()
+
+    def _send_main_control_emergency_stop_worker(self):
+        """急停工作线程：序号与「实时消息序号」一致，CRC 按帧重算。"""
+        try:
+            self._mc_set_var(self.estop_status_var, "")
+            self._mc_set_var(self.unlock_status_var, "")
 
             def build_estop_frame(seq_byte):
                 seq_byte &= 0xFF
@@ -2339,19 +2387,19 @@ class MainWindow(QMainWindow):
                 crc = calculate_crc(head)
                 return head + bytes([(crc >> 8) & 0xFF, crc & 0xFF, 0xFA])
 
-            self.main_control_result_text.clear()
+            self._mc_clear()
             try:
                 seq = int(self.real_time_sequence_var.get(), 16) & 0xFF
             except ValueError:
                 seq = 0
             self.serial_comm.realtime_sequence = seq
-            self.main_control_result_text.appendPlainText(f"急停：实时消息，载荷 0x18；当前实时序号 0x{seq:02X}\n\n",)
+            self._mc_append(f"急停：实时消息，载荷 0x18；当前实时序号 0x{seq:02X}\n\n")
             max_attempts = 5
 
             for attempt in range(1, max_attempts + 1):
                 frame = build_estop_frame(seq)
                 hex_frame = " ".join(f"{b:02X}" for b in frame)
-                self.main_control_result_text.appendPlainText( f"第 {attempt} 次发送: {hex_frame}\n")
+                self._mc_append(f"第 {attempt} 次发送: {hex_frame}\n")
 
                 success, response_info = self.serial_comm.send_command(frame)
                 response = response_info.get("raw", b"") if success else b""
@@ -2362,40 +2410,48 @@ class MainWindow(QMainWindow):
                 )
 
                 if not response:
-                    self.main_control_result_text.appendPlainText( "未收到响应\n")
-                    self.estop_status_var.set("急停失败（无响应）")
+                    self._mc_append("未收到响应\n")
+                    self._mc_set_var(self.estop_status_var, "急停失败（无响应）")
                     break
 
                 hex_response = " ".join(f"{b:02X}" for b in response)
-                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                self._mc_append(f"收到响应: {hex_response}\n")
 
                 expected_seq = self._extract_sequence_error_expected_seq(response)
                 if expected_seq is not None:
-                    self.main_control_result_text.appendPlainText(f"消息序号错误，已按设备提示将序号改为 0x{expected_seq:02X} 并重发\n\n",)
-                    self.real_time_sequence_var.set(f"{expected_seq:X}")
+                    self._mc_append(
+                        f"消息序号错误，已按设备提示将序号改为 0x{expected_seq:02X} 并重发\n\n"
+                    )
+                    self._mc_set_var(self.real_time_sequence_var, f"{expected_seq:X}")
                     self.serial_comm.realtime_sequence = expected_seq
                     seq = expected_seq
                     continue
 
                 if err == 0x03:
-                    self.main_control_result_text.appendPlainText( "设备仍报告消息序号错误，无法解析期望序号\n")
-                    self.estop_status_var.set("急停失败（序号错误）")
+                    self._mc_append("设备仍报告消息序号错误，无法解析期望序号\n")
+                    self._mc_set_var(self.estop_status_var, "急停失败（序号错误）")
                     break
 
-                self.main_control_result_text.appendPlainText( "\n")
+                self._mc_append("\n")
                 self._parse_frame(response, "急停响应")
                 next_seq = (seq + 1) % 256
-                self.real_time_sequence_var.set(f"{next_seq:X}")
+                self._mc_set_var(self.real_time_sequence_var, f"{next_seq:X}")
                 self.serial_comm.realtime_sequence = next_seq
-                self.estop_status_var.set("急停成功")
+                self._mc_set_var(self.estop_status_var, "急停成功")
                 break
             else:
-                self.main_control_result_text.appendPlainText( f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n")
-                self.estop_status_var.set("急停失败（重试超限）")
+                self._mc_append(
+                    f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n"
+                )
+                self._mc_set_var(self.estop_status_var, "急停失败（重试超限）")
 
         except Exception as e:
             self.log(f"急停发送失败: {str(e)}")
-            QMessageBox.critical(self, "错误", f"急停发送失败: {str(e)}")
+
+            def show_err():
+                QMessageBox.critical(self, "错误", f"急停发送失败: {str(e)}")
+
+            self._mc_ui(show_err)
 
     def get_machine_info(self):
         """获取机器信息"""
@@ -2582,21 +2638,37 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "错误", f"机器参数查询失败: {str(e)}")
 
     def unlock_machine(self):
-        """发送固定解锁帧（与 config 中 COMMON_COMMANDS['解锁'] 一致，默认 FE FE 01 00 02 24 58 28 2F FA）。"""
+        """发送固定解锁帧（后台线程发令，避免阻塞 UI）。"""
+        if getattr(self, "_unlock_busy", False):
+            return
+        if threading.current_thread() is not threading.main_thread():
+            self._unlock_machine_worker()
+            return
+        self._unlock_busy = True
+
+        def worker():
+            try:
+                self._unlock_machine_worker()
+            finally:
+                self._unlock_busy = False
+
+        threading.Thread(target=worker, daemon=True, name="MainCtrlUnlock").start()
+
+    def _unlock_machine_worker(self):
+        """解锁工作线程（与 config 中 COMMON_COMMANDS['解锁'] 一致）。"""
         try:
-            self.estop_status_var.set("")
-            self.unlock_status_var.set("")
+            self._mc_set_var(self.estop_status_var, "")
+            self._mc_set_var(self.unlock_status_var, "")
 
             frame = _unlock_frame_bytes()
             fixed_command = " ".join(f"{b:02X}" for b in frame)
 
-            self.main_control_result_text.clear()
+            self._mc_clear()
             retried_after_estop = False
             while True:
-                # 与固定帧中队列序号 0x00 对齐，成功后递增至 0x01
-                self.main_control_sequence_var.set("0")
+                self._mc_set_var(self.main_control_sequence_var, "0")
                 self.serial_comm.queue_sequence = 0
-                self.main_control_result_text.appendPlainText(f"解锁：固定帧\n发送: {fixed_command}\n\n",)
+                self._mc_append(f"解锁：固定帧\n发送: {fixed_command}\n\n")
                 success, response_info = self.serial_comm.send_command(frame)
                 response = response_info.get("raw", b"") if success else b""
                 err = (
@@ -2606,36 +2678,40 @@ class MainWindow(QMainWindow):
                 )
 
                 if not response:
-                    self.main_control_result_text.appendPlainText( "未收到响应\n")
-                    self.unlock_status_var.set("解锁失败（无响应）")
+                    self._mc_append("未收到响应\n")
+                    self._mc_set_var(self.unlock_status_var, "解锁失败（无响应）")
                     self.log("发送解锁指令失败，未收到响应")
                     return
 
                 hex_response = " ".join(f"{b:02X}" for b in response)
-                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
+                self._mc_append(f"收到响应: {hex_response}\n")
                 if err == 0x03:
                     if not retried_after_estop:
                         retried_after_estop = True
-                        self.main_control_result_text.appendPlainText("设备报告消息序号错误，先发送急停，再重发解锁\n")
+                        self._mc_append("设备报告消息序号错误，先发送急停，再重发解锁\n")
                         self.log("解锁失败：序号错误，执行「急停 -> 解锁」自动恢复")
-                        self.send_main_control_emergency_stop()
-                        self.main_control_result_text.appendPlainText("\n急停已发送，开始重发解锁...\n\n")
+                        self._send_main_control_emergency_stop_worker()
+                        self._mc_append("\n急停已发送，开始重发解锁...\n\n")
                         continue
-                    self.main_control_result_text.appendPlainText( "设备仍报告消息序号错误\n")
-                    self.unlock_status_var.set("解锁失败（序号错误）")
+                    self._mc_append("设备仍报告消息序号错误\n")
+                    self._mc_set_var(self.unlock_status_var, "解锁失败（序号错误）")
                     self.log("解锁失败：序号错误（急停后重试仍失败）")
                     return
 
                 self._parse_frame(response, "解锁响应")
-                self.main_control_sequence_var.set("1")
+                self._mc_set_var(self.main_control_sequence_var, "1")
                 self.serial_comm.queue_sequence = 1
-                self.unlock_status_var.set("解锁成功")
+                self._mc_set_var(self.unlock_status_var, "解锁成功")
                 self.log("发送解锁指令成功")
                 return
 
         except Exception as e:
             self.log(f"发送解锁指令失败: {str(e)}")
-            QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+
+            def show_err():
+                QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+
+            self._mc_ui(show_err)
     
     def check_input_crc(self):
         """校验输入指令的CRC值"""
