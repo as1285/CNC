@@ -5840,7 +5840,7 @@ class MainWindow(QMainWindow):
             mp is not None
             and result_widget is getattr(mp, "result_text", None)
             and isinstance(command, str)
-            and command.strip() == "$$"
+            and command.strip().startswith("$")
         ):
             mp.schedule_params_update_from_rx(response)
 
