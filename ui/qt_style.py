@@ -326,12 +326,76 @@ def apply_app_style(
     QComboBox::drop-down {{
         subcontrol-origin: padding;
         subcontrol-position: top right;
-        width: 20px;
+        width: 22px;
         border-left: 1px solid #c0c0c0;
+        background-color: #ececec;
+        border-top-right-radius: 2px;
+        border-bottom-right-radius: 2px;
+    }}
+    QComboBox::drop-down:hover {{
+        background-color: #dcdcdc;
+    }}
+    QComboBox::drop-down:pressed {{
+        background-color: #d0d0d0;
     }}
     QComboBox::down-arrow {{
-        width: 10px;
-        height: 10px;
+        image: none;
+        width: 0;
+        height: 0;
+        border-left: 5px solid transparent;
+        border-right: 5px solid transparent;
+        border-top: 6px solid #555555;
+        margin-right: 1px;
+    }}
+    QComboBox::down-arrow:on {{
+        border-top: none;
+        border-bottom: 6px solid #555555;
+    }}
+    QComboBox::down-arrow:disabled {{
+        border-top-color: #aaaaaa;
+    }}
+    QComboBox::down-arrow:disabled:on {{
+        border-bottom-color: #aaaaaa;
+    }}
+    QComboBox QAbstractItemView {{
+        background-color: {text_bg};
+        color: {text_fg};
+        border: 1px solid #c0c0c0;
+        selection-background-color: #d0d8e8;
+        selection-color: {text_fg};
+        outline: none;
+    }}
+    QSpinBox::up-button, QSpinBox::down-button {{
+        subcontrol-origin: border;
+        width: 18px;
+        background-color: #ececec;
+        border-left: 1px solid #c0c0c0;
+    }}
+    QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
+        background-color: #dcdcdc;
+    }}
+    QSpinBox::up-button:pressed, QSpinBox::down-button:pressed {{
+        background-color: #d0d0d0;
+    }}
+    QSpinBox::up-arrow {{
+        image: none;
+        width: 0;
+        height: 0;
+        border-left: 4px solid transparent;
+        border-right: 4px solid transparent;
+        border-bottom: 5px solid #555555;
+    }}
+    QSpinBox::down-arrow {{
+        image: none;
+        width: 0;
+        height: 0;
+        border-left: 4px solid transparent;
+        border-right: 4px solid transparent;
+        border-top: 5px solid #555555;
+    }}
+    QSpinBox::up-arrow:disabled, QSpinBox::down-arrow:disabled {{
+        border-bottom-color: #aaaaaa;
+        border-top-color: #aaaaaa;
     }}
     QPlainTextEdit {{
         background-color: {text_bg};
