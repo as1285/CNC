@@ -54,7 +54,6 @@ flowchart TB
 | **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
 | **ui/qt_style.py** | Qt 全局 QSS、字体与滚动文本控件工厂。 |
 | **ui/qt_widget_shims.py** | 兼容层：`QtStringVar` / `QtBooleanVar`、部分工厂方法与 `pack`/`grid` shim（新页面优先原生 `QVBoxLayout` 等）。 |
-| **ui/tkinter_main.py** | 历史 Tkinter 主窗口（保留对照，**默认入口为 `main.py` → PySide6**）。 |
 | **core/serial_communication.py** | 串口连接、队列/实时双序号、读响应缓冲、发送后静默判帧与超时。 |
 | **core/ota_upgrade.py** | OTA 流程与 Ymodem 传输。 |
 | **core/database.py** | `ota_test.db`：OTA 测试记录与界面保存的串口/固件路径等。 |
@@ -290,13 +289,9 @@ cnc4_test_tool/
 │   ├── __init__.py
 │   ├── main_window.py           # 主窗口与大部分标签页逻辑（PySide6）
 │   ├── qt_style.py              # QSS 与文本控件
-│   ├── qt_widget_shims.py       # Tk 兼容 shim
-│   ├── tkinter_main.py          # 历史 Tkinter 主窗口（参考）
-│   ├── ui_style.py              # 样式与布局辅助
+│   ├── qt_widget_shims.py       # Tk 兼容 shim（遗留 pack/grid 桥接）
 │   ├── modules/                 # 大块功能拆出的子模块
 │   │   ├── peripheral_test.py   # 外设测试各子页（含虎钳、对刀测试）
-│   │   ├── _peripheral_business.py  # 外设业务逻辑辅助（$T 回显填表等）
-│   │   ├── _peripheral_no_ui.py # 外设非 UI 逻辑（历史参考）
 │   │   ├── realtime_cmd_test.py # 实时指令测试（0x04 单字节分组按钮）
 │   │   ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
 │   │   ├── machine_params.py    # 机器参数（$$）
@@ -314,22 +309,7 @@ cnc4_test_tool/
 │   ├── fetch_sample_gcode.py    # 从公开仓库拉取真实 G-code 样例并生成 manifest
 │   ├── e2e_testcase_xlsx.py     # 从「全流程核心测试用例.md」生成 Excel 表格
 │   ├── e2e_testcase_docx.py     # 从「全流程核心测试用例.md」生成 Word 文档
-│   └── update_weekly_report.py  # 更新软件部门周报 Excel（按模板格式）
-│
-├── tools/                       # Tk→Qt 迁移辅助脚本（构建模块、转换等）
-│   ├── build_qt_modules.py
-│   ├── convert_large_modules.py
-│   ├── assemble_peripheral_qt.py
-│   ├── assemble_single_board_qt.py
-│   ├── _peripheral_qt_ui_snippet.py
-│   ├── _single_board_qt_ui_snippet.py
-│   ├── _snippet_head.txt
-│   ├── build_qt_modules.py
-│   ├── convert_large_modules.py
-│   ├── finish_qt_modules.py
-│   ├── fix_ota_indent.py
-│   ├── migrate_main_window.py
-│   └── postfix_main_window.py
+│   └── firmware_release_checklist_xlsx.py  # 从发版清单 Markdown 生成 Excel
 │
 ├── scripts/                     # 辅助脚本
 │   └── install-git-hooks.ps1    # 安装 Git 钩子
@@ -351,7 +331,7 @@ cnc4_test_tool/
 | `fetch_sample_gcode.py` | 从公开仓库拉取真实 G-code 样例并生成 `manifest.json`。 |
 | `e2e_testcase_xlsx.py` | 从「全流程核心测试用例.md」生成 Excel 测试用例表格。 |
 | `e2e_testcase_docx.py` | 从「全流程核心测试用例.md」生成 Word 测试用例文档。 |
-| `update_weekly_report.py` | 更新软件部门周报 Excel（按模板格式填充）。 |
+| `firmware_release_checklist_xlsx.py` | 从发版前必测清单 Markdown 生成 Excel 表格。 |
 
 ### 数据与本地配置文件（运行时生成或可选）
 
@@ -367,12 +347,11 @@ cnc4_test_tool/
 
 | 区域 | 文件数 | 代码行数 |
 |------|--------|---------|
-| `ui/`（含 `modules/`） | 15 | ~17,100 |
+| `ui/`（含 `modules/`） | 11 | ~9,500 |
 | `core/*.py` | 11 | ~4,100 |
-| `tools/*.py` | 11 | ~1,600 |
-| `utils/*.py` | 10 | ~1,300 |
+| `utils/*.py` | 9 | ~1,200 |
 | `config/*.py` | 3 | ~260 |
-| **合计** | **50** | **~24,400** |
+| **合计** | **34** | **~15,100** |
 
 ---
 
@@ -402,10 +381,10 @@ cnc4_test_tool/
 
 ---
 
-## PySide6 界面迁移说明
+## PySide6 界面说明
 
 - **默认入口**：`main.py` → `ui.main_window.MainWindow`（窗口标题默认「串口工具」，见 `config.json` → `ui.window_title`）。
-- **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令** 等已迁至 `ui/modules/*.py` + PySide6；历史 Tk 版见 `ui/tkinter_main.py`。
+- **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令** 等功能位于 `ui/modules/*.py`。
 - **控制台、快速调试、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位。
 - **机器信息** 页：状态行与 MS 表左右分栏，协议解析区置底，分隔条可拖动。
 - **串口配置**：波特率 / 数据位默认 115200 / 8；`QComboBox` 设置 `values` 后会恢复当前选中项（修复下拉框空白）。

@@ -8,7 +8,6 @@ hiddenimports = [
     'serial.tools.list_ports',
     'openpyxl',
     'docx',
-    'PIL._tkinter_finder',
     'PySide6',
     'PySide6.QtCore',
     'PySide6.QtGui',

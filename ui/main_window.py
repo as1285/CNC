@@ -14,7 +14,6 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QFont, QIcon, QKeySequence, QShortcut, QTextCharFormat, QTextCursor, QColor
 from PySide6.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QDialog,
     QFileDialog,
     QGridLayout,
@@ -25,9 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QScrollArea,
-    QScrollBar,
     QTabWidget,
-    QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -93,14 +90,9 @@ from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 from ui.qt_style import (
     BTN_CHAR_WIDTH,
     FONT_HEADING,
-    FONT_MONO,
-    FONT_MONO_HEADING,
-    FONT_MONO_SMALL,
     FONT_STATUS,
-    FONT_UI,
     FONT_UI_SMALL,
     PAD_PAGE,
-    PAD_SECTION,
     apply_app_style,
     apply_compact_layout,
     compact_group_grid,
@@ -5187,19 +5179,6 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "错误", f"导出 Word 报告失败: {str(e)}")
             self.log(f"导出 Word 报告失败: {str(e)}")
-
-    def generate_stability_report_to_project_root(self) -> str | None:
-        """无对话框：将 Word 报告写入项目根目录（供脚本或测试后快速生成）。"""
-        from utils.stability_report_docx import write_stability_report_docx
-
-        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-        path = os.path.join(project_root, f"主控稳定性测试报告_{self.get_current_time()}.docx")
-        return write_stability_report_docx(
-            path,
-            results=list(getattr(self, "stability_test_results", []) or []),
-            config=self._collect_stability_report_config(),
-            halt_reason=getattr(self, "_stability_last_halt_reason", None),
-        )
 
     def load_sample_gcode(self):
         """从 samples/gcode 加载内置真实 G-code 样例。"""
