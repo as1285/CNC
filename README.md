@@ -309,7 +309,8 @@ cnc4_test_tool/
 │   ├── fetch_sample_gcode.py    # 从公开仓库拉取真实 G-code 样例并生成 manifest
 │   ├── e2e_testcase_xlsx.py     # 从「全流程核心测试用例.md」生成 Excel 表格
 │   ├── e2e_testcase_docx.py     # 从「全流程核心测试用例.md」生成 Word 文档
-│   └── firmware_release_checklist_xlsx.py  # 从发版清单 Markdown 生成 Excel
+│   ├── firmware_release_checklist_xlsx.py  # 从发版清单 Markdown 生成 Excel
+│   └── firmware_full_testcase_from_lab_xlsx.py  # 从小屏用例 Excel 整理固件全量用例
 │
 ├── scripts/                     # 辅助脚本
 │   └── install-git-hooks.ps1    # 安装 Git 钩子
@@ -332,6 +333,7 @@ cnc4_test_tool/
 | `e2e_testcase_xlsx.py` | 从「全流程核心测试用例.md」生成 Excel 测试用例表格。 |
 | `e2e_testcase_docx.py` | 从「全流程核心测试用例.md」生成 Word 测试用例文档。 |
 | `firmware_release_checklist_xlsx.py` | 从发版前必测清单 Markdown 生成 Excel 表格。 |
+| `firmware_full_testcase_from_lab_xlsx.py` | 从 `cnc_lab小屏软件-测试用例*.xlsx` 整理固件全量测试用例（MD + XLSX）。 |
 
 ### 数据与本地配置文件（运行时生成或可选）
 
