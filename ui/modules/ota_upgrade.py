@@ -886,15 +886,34 @@ class OTAUpgradeModule:
                 self.log_callback("测试已停止")
                 return
         
-            # 等待2秒，确保设备完全退出Bootloader模式
-            self.log_callback("等待2秒，确保设备完全退出Bootloader模式...")
-            time.sleep(2)
-        
-            # 检查是否需要停止测试
+            # 传输完成后：等待 3s → 停止升级(0xFF) → 退出 Bootloader(0xEE) → 查询版本
+            self.log_callback("文件传输完成，等待 3 秒后发送停止升级与退出 Bootloader…")
+            time.sleep(3)
+
             if self.stop_test_flag:
                 self.log_callback("测试已停止")
                 return
-        
+
+            self.log_callback("发送停止升级指令 0xFF…")
+            success, response = self.ota_upgrade.send_bootloader_command(0xFF)
+            if not success:
+                self.log_callback(f"停止升级失败: {response}", "ERROR")
+                return
+
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
+
+            self.log_callback("发送退出 Bootloader 指令 0xEE…")
+            success, response = self.ota_upgrade.send_bootloader_command(0xEE)
+            if not success:
+                self.log_callback(f"退出 Bootloader 失败: {response}", "ERROR")
+                return
+
+            if self.stop_test_flag:
+                self.log_callback("测试已停止")
+                return
+
             # 查询版本号，校验升级成功
             self.log_callback("查询版本号，校验升级成功...")
             success, response = self.ota_upgrade.send_app_command("$V")
