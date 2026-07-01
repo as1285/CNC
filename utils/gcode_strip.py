@@ -14,6 +14,49 @@ _RE_M6_T = re.compile(r"\s*\bM0?6(?![0-9])(?:\s+T\d+)?\b", re.IGNORECASE)
 _RE_PARENS = re.compile(r"\([^)]*\)")
 _RE_TONLY = re.compile(r"^(?:N\d+\s+)?T\d+\s*$", re.IGNORECASE)
 _RE_N_ONLY = re.compile(r"^N\d+\s*$", re.IGNORECASE)
+_RE_GCODE_WORD = re.compile(r"\b[GMT]\d", re.IGNORECASE)
+_RE_JSONISH = re.compile(r"[\{\[]")
+
+# 主控队列 G 代码载荷长度上限（协议 1 字节）
+MAX_MAIN_CTRL_GCODE_PAYLOAD = 255
+
+
+def is_executable_gcode_line(line: str) -> bool:
+    """判断一行是否应作为 G 代码下发（跳过 JSON 元数据、纯注释、超长行等）。"""
+    s = line.strip()
+    if not s or s.startswith(";"):
+        return False
+    if s.startswith("%"):
+        return False
+    main = s.split(";", 1)[0].strip()
+    if not main:
+        return False
+    if _RE_JSONISH.search(main):
+        return False
+    if main.startswith("(") and main.endswith(")"):
+        inner = main[1:-1].strip()
+        if _RE_JSONISH.search(inner):
+            return False
+        if not _RE_GCODE_WORD.search(inner):
+            return False
+    if len(main.encode("utf-8")) > MAX_MAIN_CTRL_GCODE_PAYLOAD:
+        return False
+    return True
+
+
+def filter_executable_gcode_lines(lines: list[str]) -> tuple[list[str], int]:
+    """从原始行列表筛出可执行 G 代码行。返回 (有效行, 跳过行数)。"""
+    valid: list[str] = []
+    skipped = 0
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if is_executable_gcode_line(s):
+            valid.append(s)
+        else:
+            skipped += 1
+    return valid, skipped
 
 
 def _bare_code_for_check(code_main: str) -> str:

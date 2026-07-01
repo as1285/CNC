@@ -419,7 +419,10 @@ class OTAUpgradeModule:
     
     def send_app_command(self, command):
         """发送APP模式指令"""
-        threading.Thread(target=self._send_app_command, args=(command,)).start()
+        if not self.serial_comm.is_connected():
+            self.log_callback("串口未连接，无法发送 APP 指令", "ERROR")
+            return
+        threading.Thread(target=self._send_app_command, args=(command,), daemon=True).start()
     
     def _send_app_command(self, command):
         """发送APP模式指令的线程函数"""
@@ -434,7 +437,10 @@ class OTAUpgradeModule:
     
     def send_bootloader_command(self, command):
         """发送Bootloader模式指令"""
-        threading.Thread(target=self._send_bootloader_command, args=(command,)).start()
+        if not self.serial_comm.is_connected():
+            self.log_callback("串口未连接，无法发送 Bootloader 指令", "ERROR")
+            return
+        threading.Thread(target=self._send_bootloader_command, args=(command,), daemon=True).start()
     
     def _send_bootloader_command(self, command):
         """发送Bootloader模式指令的线程函数"""

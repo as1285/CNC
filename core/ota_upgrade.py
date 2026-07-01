@@ -121,8 +121,12 @@ class OTAUpgrade:
         """设置当前模式"""
         self.current_mode = mode
     
-    def send_app_command(self, command):
-        """发送APP模式指令"""
+    def send_app_command(self, command, _retry_depth: int = 0):
+        """发送APP模式指令。``_retry_depth`` 限制序号校正/解锁后的递归重发次数。"""
+        if not self.serial_comm.is_connected():
+            return False, "串口未连接"
+        if _retry_depth > 3:
+            return False, "指令重发次数过多（序号校正/解锁）"
         try:
             # 构建并发送指令
             # APP模式指令是字符串指令，需要转换为帧格式
@@ -167,7 +171,7 @@ class OTAUpgrade:
                     # 调整序列号为设备期望的值
                     self.sequence = response_sequence
                     # 重新发送指令
-                    return self.send_app_command(command)
+                    return self.send_app_command(command, _retry_depth=_retry_depth + 1)
                 elif response_sequence == sent_sequence:
                     self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
                     # 序列号自增，0-255循环
@@ -198,7 +202,7 @@ class OTAUpgrade:
                 if unlock_success:
                     self._log("解锁成功，重新发送原指令")
                     # 重新发送原指令
-                    return self.send_app_command(command)
+                    return self.send_app_command(command, _retry_depth=_retry_depth + 1)
                 else:
                     self._log(f"解锁失败: {unlock_response}", "ERROR")
                     return False, f"解锁失败: {unlock_response}"
@@ -208,8 +212,12 @@ class OTAUpgrade:
         except Exception as e:
             return False, f"发送指令失败: {str(e)}"
     
-    def send_bootloader_command(self, command):
-        """发送Bootloader模式指令"""
+    def send_bootloader_command(self, command, _retry_depth: int = 0):
+        """发送Bootloader模式指令。"""
+        if not self.serial_comm.is_connected():
+            return False, "串口未连接"
+        if _retry_depth > 3:
+            return False, "指令重发次数过多（序号校正）"
         try:
             # 构建并发送指令
             # Bootloader指令是十六进制指令
@@ -254,7 +262,7 @@ class OTAUpgrade:
                     # 调整序列号为设备期望的值
                     self.sequence = response_sequence
                     # 重新发送指令
-                    return self.send_bootloader_command(command)
+                    return self.send_bootloader_command(command, _retry_depth=_retry_depth + 1)
                 elif response_sequence == sent_sequence:
                     self._log(f"序列号校验通过: 发送={sent_sequence}, 接收={response_sequence}")
                     # 序列号自增，0-255循环
@@ -297,7 +305,7 @@ class OTAUpgrade:
                 if unlock_success:
                     self._log("解锁成功，重新发送原指令")
                     # 重新发送原指令
-                    return self.send_bootloader_command(command)
+                    return self.send_bootloader_command(command, _retry_depth=_retry_depth + 1)
                 else:
                     self._log(f"解锁失败: {unlock_response}", "ERROR")
                     return False, f"解锁失败: {unlock_response}"

@@ -165,7 +165,9 @@ class SerialCommunication:
         return MESSAGE_TYPE_QUEUE
     
     def send_command(self, command, message_type=None, max_retries=3):
-        """发送命令。串口未打开时不下发、按空响应处理，不单独拦截调用方。"""
+        """发送命令。串口未打开时立即返回失败，避免空转循环刷日志。"""
+        if not self.is_connected():
+            return False, "串口未连接"
         retries = 0
         while retries < max_retries:
             try:
@@ -185,10 +187,9 @@ class SerialCommunication:
                     self._log(f"发送数据: {hex_str}")
                     response = b""
                     with self._port_lock:
-                        if self.serial_port and self.serial_port.is_open:
-                            self.serial_port.write(frame)
-                        else:
-                            continue
+                        if not self.is_connected():
+                            return False, "串口未连接"
+                        self.serial_port.write(frame)
                     response = self._read_raw_response_after_send()
 
                     # 记录接收到的响应数据
@@ -260,10 +261,9 @@ class SerialCommunication:
                     self._log(f"发送数据: {hex_str}")
                     response = b""
                     with self._port_lock:
-                        if self.serial_port and self.serial_port.is_open:
-                            self.serial_port.write(frame)
-                        else:
-                            continue
+                        if not self.is_connected():
+                            return False, "串口未连接"
+                        self.serial_port.write(frame)
                     response = self._read_raw_response_after_send()
 
                     # 记录接收到的响应数据

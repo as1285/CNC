@@ -5453,17 +5453,22 @@ class MainWindow(QMainWindow):
         try:
             # 从GCODE编辑器中获取内容
             gcode_content = self.gcode_text.toPlainText()
-            # 按行分割GCODE指令
-            gcode_lines = gcode_content.strip().split('\n')
-            
-            # 过滤掉注释和空白行
-            valid_lines = [line.strip() for line in gcode_lines if line.strip() and not line.strip().startswith(';')]
+            # 按行分割GCODE指令，跳过 JSON 元数据/注释/超长行
+            from utils.gcode_strip import filter_executable_gcode_lines
+
+            gcode_lines = gcode_content.strip().split("\n")
+            valid_lines, skipped_meta = filter_executable_gcode_lines(gcode_lines)
             
             if not valid_lines:
                 self.log("GCODE列表为空，无法执行")
                 return
             
             total_lines = len(valid_lines)
+            if skipped_meta:
+                self.log(
+                    f"GCODE 执行跳过 {skipped_meta} 行（JSON 元数据/注释/超长行）",
+                    level="GCODE",
+                )
             self.log(f"开始执行GCODE，共{total_lines}行有效指令", level="GCODE")
 
             estimated_total_sec = total_lines * GCODE_EXEC_LINE_DELAY_SEC
@@ -6023,6 +6028,8 @@ class MainWindow(QMainWindow):
             # 处理载荷
             payload_bytes = _encode_main_ctrl_payload_bytes(payload, message_type)
             payload_length = len(payload_bytes)
+            if payload_length > 255:
+                raise ValueError(f"载荷超出255字节({payload_length})")
 
             # 使用当前消息序号
             if message_type == "实时消息":
