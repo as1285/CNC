@@ -215,22 +215,17 @@ SUPPLEMENTAL_CASES: list[dict[str, str]] = [
 
 XLSX_COLUMNS = [
     "序号",
-    "用例编号",
-    "固件域",
     "功能模块",
     "测试项",
     "优先级",
     "前置条件",
     "测试步骤",
     "预期结果",
-    "CNC4验证点",
-    "来源",
     "结果(P/F)",
     "测试人",
     "日期",
-    "备注",
 ]
-COL_WIDTHS = [6, 16, 14, 18, 24, 8, 22, 36, 28, 22, 16, 10, 10, 12, 16]
+COL_WIDTHS = [6, 22, 24, 8, 22, 36, 28, 10, 10, 12]
 
 HEADER_FILL = PatternFill("solid", fgColor="4472C4")
 P0_FILL = PatternFill("solid", fgColor="FCE4D6")
@@ -545,8 +540,7 @@ def write_firmware_full_testcase_xlsx(
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(XLSX_COLUMNS))
     n = ws.cell(row=2, column=1)
     n.value = (
-        "来源：cnc_lab 小屏用例整理 + CNC4 工具专项。"
-        " P0 阻塞发版。发版信息：固件版本____ 机台____ 测试人____ 日期____"
+        "P0 阻塞发版。发版信息：固件版本____ 机台____ 测试人____ 日期____"
     )
     n.font = Font(name="微软雅黑", size=9, color="444444")
     n.alignment = WRAP
@@ -564,27 +558,22 @@ def write_firmware_full_testcase_xlsx(
         row = hr + idx
         values = [
             c.get("序号", idx),
-            c.get("用例编号", ""),
-            c.get("固件域", ""),
             c.get("功能模块", ""),
             c.get("测试项", ""),
             c.get("优先级", ""),
             c.get("前置条件", ""),
             c.get("测试步骤", ""),
             c.get("预期结果", ""),
-            c.get("CNC4验证点", ""),
-            c.get("来源", ""),
             "",
             "",
             "",
-            c.get("测试类型", ""),
         ]
         for col, val in enumerate(values, start=1):
             cell = ws.cell(row=row, column=col, value=val)
             cell.font = BODY_FONT
             cell.border = CELL_BORDER
-            cell.alignment = CENTER if col in (1, 2, 6, 12, 13, 14) else WRAP
-            if c.get("优先级") == "P0" and col != 12:
+            cell.alignment = CENTER if col in (1, 4, 8, 9, 10) else WRAP
+            if c.get("优先级") == "P0" and col != 8:
                 cell.fill = P0_FILL
         ws.row_dimensions[row].height = 52
 

@@ -416,21 +416,6 @@ def _collect_stability_main_m_commands() -> list[str]:
     return all_main
 
 
-def build_stability_all_main_planned_commands(
-    *,
-    include_axis: bool = False,
-    step_x: float = 0,
-    step_y: float = 0,
-    step_z: float = 0,
-    feed: float = 2000,
-) -> list[str]:
-    """本次轮询命令列表：全部主控 M/G，可选追加 G91 轴往返。"""
-    planned = _collect_stability_main_m_commands()
-    if include_axis and (step_x or step_y or step_z):
-        planned = planned + build_stability_axis_move_commands(step_x, step_y, step_z, feed)
-    return planned
-
-
 def get_stability_preset_commands(preset_key: str) -> list[str]:
     """返回指定场景下一组预设命令行（副本）。"""
     global _STABILITY_PRESET_CACHE
@@ -5208,8 +5193,7 @@ class MainWindow(QMainWindow):
                         level="GCODE",
                     )
             self.gcode_text.clear()
-            self.gcode_text.appendPlainText( content)
-            self.gcode_text
+            self.gcode_text.appendPlainText(content)
             self.update_gcode_explanation()
             self.log(f"已加载 GCODE 样例: {path.name}", level="GCODE")
         except FileNotFoundError as e:
@@ -5243,8 +5227,7 @@ class MainWindow(QMainWindow):
                         level="GCODE",
                     )
                 self.gcode_text.clear()
-                self.gcode_text.appendPlainText( gcode_content)
-                self.gcode_text
+                self.gcode_text.appendPlainText(gcode_content)
                 self.update_gcode_explanation()
                 self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
         except Exception as e:
@@ -5264,8 +5247,7 @@ class MainWindow(QMainWindow):
                 strip_standalone_t=self.gcode_strip_tonly_var.get(),
             )
             self.gcode_text.clear()
-            self.gcode_text.appendPlainText( new_t)
-            self.gcode_text
+            self.gcode_text.appendPlainText(new_t)
             self.update_gcode_explanation()
             self.log(
                 f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
@@ -5649,10 +5631,7 @@ class MainWindow(QMainWindow):
             if explanation:
                 self.gcode_explanation_text.appendPlainText( '\n'.join(explanation))
             else:
-                self.gcode_explanation_text.appendPlainText( "请输入GCODE代码以查看解释")
-                
-            # 重置修改标志
-            self.gcode_text
+                self.gcode_explanation_text.appendPlainText("请输入GCODE代码以查看解释")
         except Exception as e:
             self.log(f"更新GCODE解释失败: {str(e)}")
     
