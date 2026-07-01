@@ -708,10 +708,15 @@ class OTAUpgradeModule:
         # 5. 停止升级
         self.ota_upgrade.send_bootloader_command(0xFF)
     
-        # 6. 退出Bootloader
-        self.ota_upgrade.send_bootloader_command(0xEE)
-    
-        time.sleep(5)  # 等待设备重启
+        # 6. 退出Bootloader（重试直到收到 Lock）
+        success, response = self.ota_upgrade.exit_bootloader(
+            should_stop=lambda: self.stop_test_flag,
+        )
+        if not success:
+            self.log_callback(f"退出 Bootloader 失败: {response}", "ERROR")
+            return
+
+        time.sleep(2)
     
         # 7. 查询新版本
         success, version_after = self.ota_upgrade.send_app_command("$V")
@@ -770,7 +775,9 @@ class OTAUpgradeModule:
         self.ota_upgrade.send_app_command("$REBOOT")
         time.sleep(2)
         # 发送退出指令
-        success, response = self.ota_upgrade.send_bootloader_command(0xEE)
+        success, response = self.ota_upgrade.exit_bootloader(
+            should_stop=lambda: self.stop_test_flag,
+        )
         if success:
             self.log_callback("Bootloader中0xEE退出测试成功")
             self.db_manager.add_test_record(
@@ -904,8 +911,9 @@ class OTAUpgradeModule:
                 self.log_callback("测试已停止")
                 return
 
-            self.log_callback("发送退出 Bootloader 指令 0xEE…")
-            success, response = self.ota_upgrade.send_bootloader_command(0xEE)
+            success, response = self.ota_upgrade.exit_bootloader(
+                should_stop=lambda: self.stop_test_flag,
+            )
             if not success:
                 self.log_callback(f"退出 Bootloader 失败: {response}", "ERROR")
                 return

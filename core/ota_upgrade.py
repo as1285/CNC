@@ -3,7 +3,7 @@ import time
 import threading
 import logging
 from config.config import SERIAL_TIMEOUT
-from utils.grbl_errors import enrich_grbl_error_lines
+from utils.grbl_errors import enrich_grbl_error_lines, response_text_indicates_gcode_lock
 
 logger = logging.getLogger(__name__)
 
@@ -564,15 +564,49 @@ class OTAUpgrade:
             return self.send_bootloader_command(0xFF)
         return False, "当前不在升级模式"
     
-    def exit_bootloader(self):
-        """退出Bootloader"""
-        if self.current_mode in ["Bootloader", "Ymodem"]:
+    def exit_bootloader(self, max_attempts=10, interval_sec=2.0, should_stop=None):
+        """退出 Bootloader，重发 0xEE 直到收到 G-code lock（或 UPDATE_STOP）。"""
+        if self.current_mode not in ["Bootloader", "Ymodem"]:
+            return False, "当前不在Bootloader模式"
+
+        last_response = ""
+        for attempt in range(1, max_attempts + 1):
+            if should_stop and should_stop():
+                return False, "已取消"
+
+            if attempt == 1:
+                self._log("发送退出 Bootloader 0xEE…")
+            else:
+                self._log(f"重试退出 Bootloader 0xEE（第 {attempt}/{max_attempts} 次）…")
+
             result, response = self.send_bootloader_command(0xEE)
-            if result and "[UPDATE_STOP]" in response:
+            last_response = response or ""
+
+            if result and (
+                response_text_indicates_gcode_lock(response)
+                or "[UPDATE_STOP]" in response
+            ):
                 self.set_mode("APP")
-                self._log("退出Bootloader模式")
-            return result, response
-        return False, "当前不在Bootloader模式"
+                self._log("已收到 Lock，退出 Bootloader 成功")
+                return True, response
+
+            if result:
+                self._log(f"尚未收到 Lock，响应: {response or '(空)'}")
+            else:
+                self._log(f"退出 Bootloader 发送失败: {last_response}", "WARNING")
+
+            if attempt < max_attempts:
+                self._log(f"等待 {interval_sec}s 后重试…")
+                elapsed = 0.0
+                while elapsed < interval_sec:
+                    if should_stop and should_stop():
+                        return False, "已取消"
+                    step = min(0.5, interval_sec - elapsed)
+                    time.sleep(step)
+                    elapsed += step
+
+        self._log("退出 Bootloader 失败：超时未收到 Lock", "ERROR")
+        return False, last_response or "超时：未收到 G-code lock"
     
     def detect_mode(self):
         """自动检测模式"""

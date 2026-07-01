@@ -190,6 +190,20 @@ def get_grbl_error_explanation(error_num: str | int) -> str | None:
     return None
 
 
+def response_text_indicates_gcode_lock(text: str) -> bool:
+    """解析后的串口文本是否含 G-code lock（error:9），表示设备已回到 APP 且代码锁定。"""
+    if not text:
+        return False
+    sl = text.lower()
+    return (
+        "error:9" in sl
+        or "g-code lock" in sl
+        or "gcode lock" in sl
+        or "msg:please unlock" in sl
+        or "(v1.0-: lock)" in sl
+    )
+
+
 def response_hex_contains_grbl_error(response_hex: str | None, error_num: int) -> bool:
     """判断串口返回的原始十六进制串（如 send_command 的返回值）中是否含 Grbl ``error:N``（在原始字节中匹配，避免二进制帧破坏解码）。"""
     if not response_hex:
