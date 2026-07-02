@@ -728,7 +728,7 @@ class MainWindow(QMainWindow):
         for label, handler in (
             ("解锁", self.unlock_machine),
             ("急停", self.send_main_control_emergency_stop),
-            ("机械回零", lambda: self._send_command_async("$H")),
+            ("回零", lambda: self._send_command_async("$H")),
         ):
             top_row.addWidget(QPushButton(top_frame, text=label, command=handler, toolbar=True))
 
@@ -3616,17 +3616,12 @@ class MainWindow(QMainWindow):
         param_gb = QGroupBox(control_tab, text="点动参数")
         param_g = compact_group_grid(QGridLayout(param_gb))
         param_g.addWidget(QLabel("步距(mm):"), 0, 0)
-        self.feed_rate_var = QtStringVar(value="5")
-        step_combo = QComboBox(
-            control_tab,
-            textvariable=self.feed_rate_var,
-            values=["1", "5", "10", "20", "50"],
-            width=5,
-        )
-        tune_form_control(step_combo, chars=4, fixed=True)
-        param_g.addWidget(step_combo, 0, 1)
+        self.feed_rate_var = QtStringVar(value="10")
+        step_edit = QLineEdit(control_tab, textvariable=self.feed_rate_var, width=10)
+        tune_form_control(step_edit, chars=6, fixed=True)
+        param_g.addWidget(step_edit, 0, 1)
         param_g.addWidget(QLabel("F(mm/min):"), 0, 2)
-        self.speed_var = QtStringVar(value="2000")
+        self.speed_var = QtStringVar(value="5000")
         feed_edit = QLineEdit(control_tab, textvariable=self.speed_var, width=10)
         tune_form_control(feed_edit, chars=6, fixed=True)
         param_g.addWidget(feed_edit, 0, 3)

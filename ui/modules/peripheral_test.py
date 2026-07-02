@@ -350,6 +350,7 @@ class PeripheralTestModule:
         self.tool_number_entry.setMaximumWidth(80)
         row1.addWidget(self.tool_number_entry)
         row1.addWidget(self._pbtn("换刀", self.change_tool))
+        row1.addWidget(self._pbtn("对刀", lambda: self.send_command("M124")))
         row1.addStretch()
         tc_l.addLayout(row1)
         row2 = QHBoxLayout()
