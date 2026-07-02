@@ -253,6 +253,76 @@ QUICK_DEBUG_CONTROLS_COL2 = [
     ("探针", [("下移", "M122"), ("上移", "M121")]),
 ]
 
+# GCODE 解释面板：大文件仅解析前 N 行，避免导入时阻塞 UI
+GCODE_EXPLANATION_MAX_LINES = 500
+
+_GCODE_KNOWN_COMMANDS = {
+    "G21": "设置单位为毫米",
+    "G54": "使用工件坐标系1",
+    "G90": "使用绝对坐标",
+    "M06": "换刀",
+    "T1": "选择刀具1",
+    "M03": "主轴正转",
+    "S1000": "主轴转速设置为1000rpm",
+    "M09": "冷却液关闭",
+    "G0": "快速移动",
+    "G1": "线性进给",
+    "G91": "增量/简单生成中替代直线的运动字",
+    "F100": "进给速度设置为100mm/min",
+    "F400": "进给速度设置为400mm/min",
+    "M05": "主轴停止",
+    "M30": "程序结束并复位",
+}
+
+
+def build_gcode_explanation_text(
+    gcode_content: str,
+    *,
+    max_lines: int = GCODE_EXPLANATION_MAX_LINES,
+) -> str:
+    """纯函数：由 G 代码文本生成解释（可在后台线程调用）。"""
+    explanation: list[str] = []
+    shown = 0
+    total_nonempty = 0
+    for i, raw in enumerate(gcode_content.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        total_nonempty += 1
+        if shown >= max_lines:
+            continue
+        shown += 1
+        commands = line.split()
+        line_explanation = f"第{i}行: {line}\n"
+        for cmd in commands:
+            if cmd in _GCODE_KNOWN_COMMANDS:
+                line_explanation += f"  - {cmd}: {_GCODE_KNOWN_COMMANDS[cmd]}\n"
+            elif cmd.startswith("X"):
+                line_explanation += f"  - X坐标: {cmd[1:]}\n"
+            elif cmd.startswith("Y"):
+                line_explanation += f"  - Y坐标: {cmd[1:]}\n"
+            elif cmd.startswith("Z"):
+                line_explanation += f"  - Z坐标: {cmd[1:]}\n"
+            elif cmd.startswith("A"):
+                line_explanation += f"  - A轴: {cmd[1:]}\n"
+            elif cmd.startswith("F"):
+                line_explanation += f"  - 进给速度: {cmd[1:]}mm/min\n"
+            elif cmd.startswith("S"):
+                line_explanation += f"  - 主轴转速: {cmd[1:]}rpm\n"
+            elif cmd.startswith("T"):
+                line_explanation += f"  - 刀具号: {cmd[1:]}\n"
+        explanation.append(line_explanation)
+
+    if not explanation:
+        return "请输入GCODE代码以查看解释"
+    text = "\n".join(explanation)
+    if total_nonempty > shown:
+        text += (
+            f"\n… 共 {total_nonempty} 行有效指令，"
+            f"仅显示前 {shown} 行解释（大文件请用「校验GCODE」或「检测分析」）。"
+        )
+    return text
+
 
 def _build_quick_debug_selftest_steps():
     """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。
@@ -3720,11 +3790,10 @@ class MainWindow(QMainWindow):
             0,
             2,
         )
-        file_g.addWidget(
-            QPushButton(gcode_tab, text="检测分析", command=self.analyze_gcode_in_editor, compact=True),
-            0,
-            3,
+        self.analyze_gcode_btn = QPushButton(
+            gcode_tab, text="检测分析", command=self.analyze_gcode_in_editor, compact=True
         )
+        file_g.addWidget(self.analyze_gcode_btn, 0, 3)
         self.sample_gcode_combo = QComboBox(
             gcode_tab,
             values=sample_display_names(),
@@ -3787,14 +3856,13 @@ class MainWindow(QMainWindow):
                 variable=self.gcode_strip_after_import_var,
             )
         )
-        strip_row.addWidget(
-            QPushButton(
-                gcode_tab,
-                text="立即清理换刀相关",
-                command=self.strip_tool_change_in_editor,
-                compact=True,
-            )
+        self.strip_tool_change_btn = QPushButton(
+            gcode_tab,
+            text="立即清理换刀相关",
+            command=self.strip_tool_change_in_editor,
+            compact=True,
         )
+        strip_row.addWidget(self.strip_tool_change_btn)
         strip_row.addStretch(1)
         strip_l.addLayout(strip_row)
         gcode_l.addWidget(strip_gb)
@@ -3821,6 +3889,9 @@ class MainWindow(QMainWindow):
         gcode_l.addWidget(gcode_content, stretch=1)
 
         self.gcode_text.textChanged.connect(self.update_gcode_explanation)
+        self._gcode_explanation_version = 0
+        self._gcode_explanation_debounce_id = None
+        self._gcode_heavy_op_busy = False
 
         debug_row = QHBoxLayout()
         self.debug_input_var = QtStringVar()
@@ -5208,9 +5279,7 @@ class MainWindow(QMainWindow):
                         f"样例已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
                         level="GCODE",
                     )
-            self.gcode_text.clear()
-            self.gcode_text.appendPlainText(content)
-            self.update_gcode_explanation()
+            self._set_gcode_editor_content(content)
             self.log(f"已加载 GCODE 样例: {path.name}", level="GCODE")
         except FileNotFoundError as e:
             QMessageBox.critical(self, "错误", str(e))
@@ -5242,41 +5311,73 @@ class MainWindow(QMainWindow):
                         f"导入后已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
                         level="GCODE",
                     )
-                self.gcode_text.clear()
-                self.gcode_text.appendPlainText(gcode_content)
-                self.update_gcode_explanation()
+                self._set_gcode_editor_content(gcode_content)
                 self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
         except Exception as e:
             self.log(f"导入GCODE文件失败: {str(e)}", level="ERROR")
 
     def strip_tool_change_in_editor(self):
-        """按当前勾选项从编辑器中移除换刀指令（适合大文件，单行扫描）。"""
-        try:
-            from utils.gcode_strip import strip_tool_change_from_gcode
+        """按当前勾选项从编辑器中移除换刀指令（后台执行，适合大文件）。"""
+        if self._gcode_heavy_op_busy:
+            self.log("GCODE 操作进行中，请稍候", level="GCODE")
+            return
+        self._gcode_heavy_op_busy = True
+        self._set_gcode_heavy_buttons_enabled(False)
+        self.log("换刀清理：读取编辑器…", level="GCODE")
+        self.schedule_ui(0, self._strip_tool_change_start)
 
-            text = self.gcode_text.toPlainText()
-            if text.endswith("\n"):
-                text = text[:-1]
-            new_t, n_rem, n_mod = strip_tool_change_from_gcode(
-                text,
-                strip_m6=self.gcode_strip_m6_var.get(),
-                strip_standalone_t=self.gcode_strip_tonly_var.get(),
-            )
-            self.gcode_text.clear()
-            self.gcode_text.appendPlainText(new_t)
-            self.update_gcode_explanation()
-            self.log(
-                f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
-                level="GCODE",
-            )
-            QMessageBox.information(
-                self,
-                "清理完成",
-                f"已删除 {n_rem} 行，改写 {n_mod} 行。",
-            )
+    def _strip_tool_change_start(self) -> None:
+        try:
+            text = self._read_gcode_editor_text_responsive()
         except Exception as e:
+            self._finish_gcode_heavy_op()
             QMessageBox.critical(self, "错误", str(e))
             self.log(f"换刀清理失败: {e}", level="ERROR")
+            return
+
+        strip_m6 = self.gcode_strip_m6_var.get()
+        strip_tonly = self.gcode_strip_tonly_var.get()
+        self.log("换刀清理：后台处理中…", level="GCODE")
+
+        def worker() -> None:
+            err: BaseException | None = None
+            new_t = ""
+            n_rem = n_mod = 0
+            try:
+                from utils.gcode_strip import strip_tool_change_from_gcode
+
+                src = text[:-1] if text.endswith("\n") else text
+                new_t, n_rem, n_mod = strip_tool_change_from_gcode(
+                    src,
+                    strip_m6=strip_m6,
+                    strip_standalone_t=strip_tonly,
+                )
+            except BaseException as e:
+                err = e
+
+            def apply() -> None:
+                self._finish_gcode_heavy_op()
+                if err is not None:
+                    QMessageBox.critical(self, "错误", str(err))
+                    self.log(f"换刀清理失败: {err}", level="ERROR")
+                    return
+                try:
+                    self._set_gcode_editor_content(new_t)
+                except RuntimeError:
+                    return
+                self.log(
+                    f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
+                    level="GCODE",
+                )
+                QMessageBox.information(
+                    self,
+                    "清理完成",
+                    f"已删除 {n_rem} 行，改写 {n_mod} 行。",
+                )
+
+            self.run_on_ui(apply)
+
+        threading.Thread(target=worker, daemon=True, name="GcodeStrip").start()
 
     def generate_simple_gcode(self):
         """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。
@@ -5324,9 +5425,7 @@ class MainWindow(QMainWindow):
                     self.log(f"生成简单GCODE失败: {err!s}", level="ERROR")
                     return
                 try:
-                    self.gcode_text.clear()
-                    self.gcode_text.appendPlainText( gcode)
-                    self.update_gcode_explanation()
+                    self._set_gcode_editor_content(gcode or "")
                 except RuntimeError:
                     return
                 self.log(
@@ -5378,35 +5477,58 @@ class MainWindow(QMainWindow):
 
     def analyze_gcode_in_editor(self):
         """使用 pygcode 检测分析：统计与 XYZ 范围（后台执行，不阻塞 UI）。"""
-        import threading
+        if self._gcode_heavy_op_busy:
+            self.log("GCODE 操作进行中，请稍候", level="GCODE")
+            return
+        self._gcode_heavy_op_busy = True
+        self._set_gcode_heavy_buttons_enabled(False)
+        self.log("GCODE 检测分析：读取编辑器…", level="GCODE")
+        self.schedule_ui(0, self._analyze_gcode_start)
 
-        text = self.gcode_text.toPlainText()
+    def _analyze_gcode_start(self) -> None:
+        try:
+            text = self._read_gcode_editor_text_responsive()
+        except Exception as e:
+            self._finish_gcode_heavy_op()
+            QMessageBox.critical(self, "错误", str(e))
+            self.log(f"GCODE 检测分析异常: {e}", level="ERROR")
+            return
+
         self.log("GCODE 检测分析：后台计算中…", level="GCODE")
 
-        def worker():
+        def worker() -> None:
+            err: BaseException | None = None
+            msg = ""
             try:
                 from utils.gcode_third_party import analyze_gcode_text, format_analyze_report_zh
 
                 a = analyze_gcode_text(text)
-
-                def apply():
-                    if a.get("error"):
-                        QMessageBox.warning(self, "检测分析", a["error"])
-                        return
+                if a.get("error"):
+                    msg = a["error"]
+                    is_error = True
+                else:
                     msg = format_analyze_report_zh(a)
-                    self.gcode_explanation_text.clear()
-                    self.gcode_explanation_text.appendPlainText(msg)
-                    self.log("GCODE 检测分析已写入右侧「GCODE解释」", level="GCODE")
+                    is_error = False
+            except BaseException as e:
+                err = e
+                is_error = True
 
-                self._run_on_ui_thread(apply)
-            except Exception as e:
-                def on_err():
-                    QMessageBox.critical(self, "错误", str(e))
-                    self.log(f"GCODE 检测分析异常: {e}", level="ERROR")
+            def apply() -> None:
+                self._finish_gcode_heavy_op()
+                if err is not None:
+                    QMessageBox.critical(self, "错误", str(err))
+                    self.log(f"GCODE 检测分析异常: {err}", level="ERROR")
+                    return
+                if is_error:
+                    QMessageBox.warning(self, "检测分析", msg)
+                    return
+                if _widget_alive(getattr(self, "gcode_explanation_text", None)):
+                    self.gcode_explanation_text.setPlainText(msg)
+                self.log("GCODE 检测分析已写入右侧「GCODE解释」", level="GCODE")
 
-                self._run_on_ui_thread(on_err)
+            self.run_on_ui(apply)
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=True, name="GcodeAnalyze").start()
     
     def _gcode_ui_set_eta(self, remaining_sec: float, estimated_total_sec: float):
         """主线程安全更新加工进度区预计/剩余时间。"""
@@ -5586,75 +5708,96 @@ class MainWindow(QMainWindow):
             )
             
     
-    def update_gcode_explanation(self, event=None):
-        """更新GCODE解释"""
+    def _finish_gcode_heavy_op(self) -> None:
+        self._gcode_heavy_op_busy = False
+        self._set_gcode_heavy_buttons_enabled(True)
+
+    def _set_gcode_heavy_buttons_enabled(self, enabled: bool) -> None:
+        for btn in (
+            getattr(self, "analyze_gcode_btn", None),
+            getattr(self, "strip_tool_change_btn", None),
+            getattr(self, "generate_simple_gcode_btn", None),
+        ):
+            if btn is not None:
+                btn.setEnabled(enabled)
+
+    def _read_gcode_editor_text_responsive(self, *, yield_every: int = 2000) -> str:
+        """大文件分块读取编辑器，其间 processEvents 避免长时间未响应。"""
+        doc = self.gcode_text.document()
+        block = doc.begin()
+        parts: list[str] = []
+        i = 0
+        while block.isValid():
+            parts.append(block.text())
+            i += 1
+            if i % yield_every == 0:
+                QApplication.processEvents()
+            block = block.next()
+        return "\n".join(parts)
+
+    def _set_gcode_editor_content(self, content: str) -> None:
+        """批量写入编辑器：阻塞 textChanged，并异步刷新解释。"""
+        self.gcode_text.blockSignals(True)
         try:
-            # 从GCODE编辑器中获取内容
-            gcode_content = self.gcode_text.toPlainText()
-            # 按行分割GCODE指令
-            gcode_lines = gcode_content.strip().split('\n')
-            
-            # 定义GCODE指令解释字典
-            gcode_explanations = {
-                'G21': '设置单位为毫米',
-                'G54': '使用工件坐标系1',
-                'G90': '使用绝对坐标',
-                'M06': '换刀',
-                'T1': '选择刀具1',
-                'M03': '主轴正转',
-                'S1000': '主轴转速设置为1000rpm',
-                'M09': '冷却液关闭',
-                'G0': '快速移动',
-                'G1': '线性进给',
-                'G91': '增量/简单生成中替代直线的运动字',
-                'F100': '进给速度设置为100mm/min',
-                'F400': '进给速度设置为400mm/min',
-                'M05': '主轴停止',
-                'M30': '程序结束并复位'
-            }
-            
-            # 生成解释
-            explanation = []
-            for i, line in enumerate(gcode_lines, 1):
-                # 去除注释和空白
-                line = line.strip()
-                if not line or line.startswith(';'):
-                    continue
-                
-                # 解析行中的指令
-                commands = line.split()
-                line_explanation = f"第{i}行: {line}\n"
-                
-                for cmd in commands:
-                    if cmd in gcode_explanations:
-                        line_explanation += f"  - {cmd}: {gcode_explanations[cmd]}\n"
-                    else:
-                        # 尝试解析坐标指令
-                        if cmd.startswith('X'):
-                            line_explanation += f"  - X坐标: {cmd[1:]}\n"
-                        elif cmd.startswith('Y'):
-                            line_explanation += f"  - Y坐标: {cmd[1:]}\n"
-                        elif cmd.startswith('Z'):
-                            line_explanation += f"  - Z坐标: {cmd[1:]}\n"
-                        elif cmd.startswith('A'):
-                            line_explanation += f"  - A轴: {cmd[1:]}\n"
-                        elif cmd.startswith('F'):
-                            line_explanation += f"  - 进给速度: {cmd[1:]}mm/min\n"
-                        elif cmd.startswith('S'):
-                            line_explanation += f"  - 主轴转速: {cmd[1:]}rpm\n"
-                        elif cmd.startswith('T'):
-                            line_explanation += f"  - 刀具号: {cmd[1:]}\n"
-                
-                explanation.append(line_explanation)
-            
-            # 更新解释文本框
-            self.gcode_explanation_text.clear()
-            if explanation:
-                self.gcode_explanation_text.appendPlainText( '\n'.join(explanation))
-            else:
-                self.gcode_explanation_text.appendPlainText("请输入GCODE代码以查看解释")
-        except Exception as e:
-            self.log(f"更新GCODE解释失败: {str(e)}")
+            if len(content) >= 200_000:
+                QApplication.processEvents()
+            self.gcode_text.setPlainText(content)
+            if len(content) >= 200_000:
+                QApplication.processEvents()
+        finally:
+            self.gcode_text.blockSignals(False)
+        self._schedule_gcode_explanation_update(force=True, source_text=content)
+
+    def _schedule_gcode_explanation_update(
+        self, *, force: bool = False, source_text: str | None = None
+    ) -> None:
+        delay_ms = 0 if force else 300
+        tid = getattr(self, "_gcode_explanation_debounce_id", None)
+        if tid is not None:
+            self.cancel_scheduled_ui(tid)
+        self._gcode_explanation_pending_text = source_text
+
+        def _fire() -> None:
+            self._gcode_explanation_debounce_id = None
+            pending = getattr(self, "_gcode_explanation_pending_text", None)
+            self._gcode_explanation_pending_text = None
+            self._refresh_gcode_explanation_async(source_text=pending)
+
+        self._gcode_explanation_debounce_id = self.schedule_ui(delay_ms, _fire)
+
+    def _refresh_gcode_explanation_async(self, source_text: str | None = None) -> None:
+        if source_text is not None:
+            content = source_text
+        else:
+            try:
+                content = self._read_gcode_editor_text_responsive()
+            except RuntimeError:
+                return
+        version = self._gcode_explanation_version + 1
+        self._gcode_explanation_version = version
+
+        def worker() -> None:
+            try:
+                text = build_gcode_explanation_text(content)
+            except Exception as e:
+                text = f"更新GCODE解释失败: {e}"
+
+            def apply() -> None:
+                if version != self._gcode_explanation_version:
+                    return
+                if not _widget_alive(getattr(self, "gcode_explanation_text", None)):
+                    return
+                self.gcode_explanation_text.setPlainText(text)
+
+            self.run_on_ui(apply)
+
+        threading.Thread(
+            target=worker, daemon=True, name="GcodeExplanation"
+        ).start()
+
+    def update_gcode_explanation(self, event=None):
+        """textChanged 回调：防抖后在后台线程生成解释，避免大文件卡死 UI。"""
+        self._schedule_gcode_explanation_update()
     
     def _send_command_async(
         self,
