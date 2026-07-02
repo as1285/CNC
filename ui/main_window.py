@@ -246,7 +246,6 @@ QUICK_DEBUG_CONTROLS_COL1 = [
     ("摄像头磁铁", [("开", "M125"), ("关", "M126")]),
     ("照明灯", [("开", "M138"), ("关", "M139")]),
     ("真空吸盘", [("开", "M125"), ("关", "M126")]),
-    ("喷笔电磁阀", [("开", "M7"), ("关", "M9")]),
 ]
 
 QUICK_DEBUG_CONTROLS_COL2 = [
@@ -767,11 +766,16 @@ class MainWindow(QMainWindow):
         self.status_bar = self.statusBar()
         self.status_bar.showMessage("未连接")
         
-        # 主线程心跳：异常卡死时写入 gui_diagnostics.db（见 core/gui_diagnostic_log.py）
-        UIWatchdog(widget=self, stall_seconds=8.0)
+        # 主线程心跳：须在事件循环运行后启动，避免启动阶段误报（见 core/ui_watchdog.py）
+        self.schedule_ui(0, self._start_ui_watchdog)
         
         # 自动搜索并连接串口
         self.auto_connect_serial()
+
+    def _start_ui_watchdog(self) -> None:
+        if getattr(self, "_ui_watchdog", None) is not None:
+            return
+        self._ui_watchdog = UIWatchdog(widget=self, stall_seconds=18.0)
 
     def _apply_serial_disconnected_ui(self, log_message: str) -> None:
         """主线程：串口断开后的统一 UI 与伴生逻辑。"""
@@ -3674,6 +3678,26 @@ class MainWindow(QMainWindow):
         close_row.addStretch(1)
         jog_outer.addLayout(close_row)
         control_l.addWidget(jog_gb)
+
+        wcs_gb = QGroupBox(control_tab, text="工件零位")
+        wcs_row = QHBoxLayout(wcs_gb)
+        wcs_row.setContentsMargins(8, 14, 8, 8)
+        wcs_row.setSpacing(6)
+        for label, cmd in (
+            ("X轴工件零位", "G10 L20 P1 X0"),
+            ("Y轴工件零位", "G10 L20 P1 Y0"),
+            ("Z轴工件零位", "G10 L20 P1 Z0"),
+        ):
+            wcs_row.addWidget(
+                QPushButton(
+                    control_tab,
+                    text=label,
+                    command=lambda c=cmd: self._send_command_async(c),
+                    compact=True,
+                )
+            )
+        wcs_row.addStretch(1)
+        control_l.addWidget(wcs_gb)
         control_l.addStretch(1)
 
         # —— Gcode 子页 ——

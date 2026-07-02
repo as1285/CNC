@@ -4,14 +4,16 @@
 用法::
 
     from core.ui_watchdog import UIWatchdog
-    watchdog = UIWatchdog(widget=self, stall_seconds=8.0)
+    # 须在 Qt 事件循环已运行后创建（如 window.show() 之后 schedule_ui(0, ...)）
+    watchdog = UIWatchdog(widget=self, stall_seconds=18.0)
 
-看门狗在后台线程以 1s 间隔轮询心跳。主线程通过 QTimer 每 400ms 发送心跳。
+看门狗在后台线程以 1s 间隔轮询心跳。主线程通过绑定到 widget 的 QTimer 每 400ms 发送心跳。
 超过 stall_seconds 未收到心跳则判定疑似卡死，写入 ``gui_diagnostics.db``
 并打印全线程调用栈到 stderr。
 """
 from __future__ import annotations
 
+import io
 import sys
 import threading
 import time
@@ -22,6 +24,18 @@ from core.gui_diagnostic_log import record_gui_incident
 
 
 def _dump_thread_stacks() -> str:
+    """优先 faulthandler 全线程栈（主线程在 Qt/C++ 中时有帮助），否则回退 sys._current_frames。"""
+    try:
+        import faulthandler
+
+        buf = io.StringIO()
+        faulthandler.dump_traceback(file=buf, all_threads=True)
+        text = buf.getvalue()
+        if text.strip():
+            return text
+    except Exception:
+        pass
+
     chunks: list[str] = []
     for tid, frame in sys._current_frames().items():
         chunks.append(f"\n===== thread id={tid} =====\n")
@@ -40,6 +54,8 @@ class UIWatchdog:
         心跳间隔（毫秒），默认 400ms。
     stall_seconds : float
         超过此秒数未收到心跳则判定卡死，默认 18.0s。
+    startup_grace_seconds : float
+        首次心跳前及启动后一段时间内不告警，避免误报。
     """
 
     def __init__(
@@ -48,47 +64,80 @@ class UIWatchdog:
         *,
         pulse_ms: int = 400,
         stall_seconds: float = 18.0,
+        startup_grace_seconds: float = 20.0,
     ) -> None:
         self._widget = widget
         self._pulse_ms = pulse_ms
         self._stall_seconds = stall_seconds
+        self._startup_grace_until = time.monotonic() + startup_grace_seconds
         self._last = time.monotonic()
         self._latched = False
+        self._pulse_seen = False
         self._stop = threading.Event()
+        self._pulse_timer = None
 
-        self._start_pulse()
         self._bind_destroy()
         self._start_watch_thread()
+        self._schedule_pulse_start()
 
     # ---- public API -------------------------------------------------------
 
     def stop(self) -> None:
         """停止看门狗（通常由销毁事件自动触发）。"""
         self._stop.set()
+        timer = self._pulse_timer
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+            self._pulse_timer = None
 
     # ---- 心跳 -------------------------------------------------------------
 
-    def _pulse(self) -> None:
-        self._last = time.monotonic()
-        self._latched = False
+    def _schedule_pulse_start(self) -> None:
+        """等事件循环就绪后再启动周期性 QTimer（避免 __init__/show 阶段误报）。"""
         try:
             from PySide6.QtCore import QTimer
-            QTimer.singleShot(self._pulse_ms, self._pulse)
+
+            QTimer.singleShot(0, self._start_pulse_timer)
         except Exception:
             try:
-                self._widget.after(self._pulse_ms, self._pulse)
+                self._widget.after(0, self._start_pulse_timer)
+            except Exception:
+                self._start_pulse_timer()
+
+    def _start_pulse_timer(self) -> None:
+        if self._stop.is_set():
+            return
+        try:
+            from PySide6.QtCore import QTimer
+
+            timer = QTimer(self._widget)
+            timer.setInterval(self._pulse_ms)
+            timer.timeout.connect(self._on_pulse)
+            timer.start()
+            self._pulse_timer = timer
+            self._on_pulse()
+        except Exception:
+            try:
+                self._widget.after(self._pulse_ms, self._pulse_fallback)
             except Exception:
                 pass
 
-    def _start_pulse(self) -> None:
+    def _on_pulse(self) -> None:
+        self._last = time.monotonic()
+        self._pulse_seen = True
+        self._latched = False
+
+    def _pulse_fallback(self) -> None:
+        if self._stop.is_set():
+            return
+        self._on_pulse()
         try:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(self._pulse_ms, self._pulse)
+            self._widget.after(self._pulse_ms, self._pulse_fallback)
         except Exception:
-            try:
-                self._widget.after(self._pulse_ms, self._pulse)
-            except Exception:
-                pass
+            pass
 
     # ---- 销毁绑定 ---------------------------------------------------------
 
@@ -120,6 +169,10 @@ class UIWatchdog:
 
     def _watch_loop(self) -> None:
         while not self._stop.wait(1.0):
+            if not self._pulse_seen:
+                continue
+            if time.monotonic() < self._startup_grace_until:
+                continue
             idle = time.monotonic() - self._last
             if idle <= self._stall_seconds or self._latched:
                 continue
