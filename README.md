@@ -6,7 +6,7 @@
 
 ## 架构概览
 
-应用采用「**界面 → 串口抽象 → 协议/工具库**」分层，主窗口集中调度各功能模块；串口读写统一经 `SerialCommunication` 与 `MainWindow` 内的串口发送单工作队列，避免多线程并发访问导致 Windows 上串口异常，并减少 UI 主线程等待串口超时造成的卡顿。
+应用采用「**界面 → 串口抽象 → 协议/工具库**」分层，主窗口集中调度各功能模块；串口读写统一经 `SerialCommunication` 与 `MainWindow` 内的串口发送单工作队列，避免多线程并发访问导致 Windows 上串口异常，并减少 UI 主线程等待串口超时造成的卡顿。主线程 **`UIWatchdog`** 监测 Qt 事件循环心跳，GCODE 大文件导入/写入等合法长耗时操作会临时 `suspend_for` 暂停误报。
 
 ```mermaid
 flowchart TB
@@ -31,6 +31,7 @@ flowchart TB
         DB[database ota_test.db]
         SBP[single_board_protocol]
         AU[auto_update 可选]
+        WD[ui_watchdog 心跳看门狗]
     end
     subgraph support [配置与工具]
         CM[ConfigManager + config.json]
@@ -45,6 +46,7 @@ flowchart TB
     SC --> CRC
     MW --> CM
     MW --> GCODE
+    MW --> WD
 ```
 
 | 层级 | 职责 |
@@ -61,6 +63,9 @@ flowchart TB
 | **core/cnc4_protocol.py** | 主控状态行 `<...>` 字段分解、MS 位解码等。 |
 | **core/cnc4_alarm_status.py** | `Alarm:N`、Hold、锁定/急停等文本释义；稳定性测试安全停机检测。 |
 | **core/machine_param_settings.py** | `$$` / `$N=` 机器参数协议表与解析。 |
+| **core/tool_data_format.py** | `$A` 载荷 `{toolData:[…]}` 逐槽位释义。 |
+| **core/gui_diagnostic_log.py** | 未捕获异常与 GUI 卡死事件写入 `gui_diagnostics.db`。 |
+| **core/ui_watchdog.py** | 主线程 QTimer 心跳；超时打印全线程栈；`suspend_for` / `notify_activity`。 |
 | **core/auto_update.py** | 可选：从 GitLab Releases 检查/下载更新（依赖 `config` 中版本与项目 ID 等常量）。 |
 | **config/** | `ConfigManager` 读写 `config.json`，与 `config.py` 默认值对齐。 |
 | **utils/** | CRC、GRBL 错误码、gcode 校验/生成/去换刀等辅助逻辑（见下表）。 |
@@ -81,15 +86,15 @@ flowchart TB
 | 6 | **机器信息** | 独立页发送 `0x3F` 获取机器信息；Grbl 风格状态行分解、**MS 状态位**表格；**左右分栏 + 底部协议区**（`QSplitter` 可调比例）。 |
 | 7 | **机器参数** | 独立页 `$$` 查询与协议表（`$0`～`245`）；与机器信息页职责分离。 |
 | 8 | **单板测试** | 刀库/主轴末端/副控/第四轴/电动虎钳等子页：轮询组帧、自动测试、解析与右侧「测试结果」（`single_board_protocol.py` + `ui/modules/single_board_fields_qt.py`）。 |
-| 9 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；Bootloader `0x05` 为**虎钳**升级（非 RFID）；配置与记录见 **`ota_test.db`**。 |
-| 10 | **控制台** | 子标签 **控制台**（回零、主轴、`G91 G1` 点动网格等）与 **Gcode**（样例/导入、编辑与解释分栏、校验、执行与右侧进度）；布局为原生 Qt。 |
-| 11 | **快速调试** | **核心主控** + **外设辅助** 分组按钮与指示灯、一键自检、右侧「日志结果」；布局为原生 Qt 网格。 |
+| 9 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；**退出 Bootloader (0xEE) 重试直至 G-code lock**；Bootloader `0x05` 为**虎钳**升级；配置与记录见 **`ota_test.db`**。 |
+| 10 | **控制台** | 子标签 **控制台**（顶部 **回零** `$H`、主轴、点动默认 **步距 10 / F 5000**、**工件零位** `G10 L20 P1 X/Y/Z0`）与 **Gcode**（后台导入/检测分析/换刀清理、大文件分帧写入、解释限 500 行）；布局为原生 Qt。 |
+| 11 | **快速调试** | **外设辅助**（加工除屑、台面吹洁、照明/真空、刀库门、探针等；已移除冷却/水箱/喷笔行）+ 一键自检 + 右侧「日志结果」。 |
 | 12 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
 | 13 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
 
 ### 外设测试子标签
 
-刀库测试、主轴控制、辅助设备、**虎钳**（含回零/设置零点等运动控制）、副控制器、对刀测试等。
+刀库测试（含 **换刀** / **对刀 M124**）、主轴控制、辅助设备、**虎钳**（含回零/设置零点等运动控制）、副控制器、对刀测试等。
 
 **虎钳**（主控 M 字 / 实时字节；与单板测试页「电动虎钳」MODBUS 轮询协议不同）：
 
@@ -125,6 +130,85 @@ flowchart TB
 
 ---
 
+## 主要模块接口
+
+### UI 入口与调度（`ui/`）
+
+| 模块 | 类 / 入口 | 主要职责 |
+|------|-----------|----------|
+| `main.py` | — | `QApplication`、全局样式、可选 GitLab 更新检查 |
+| `ui/main_window.py` | `MainWindow` | 主窗口、13 个主标签页、`send_command`、`_send_command_async`、`SerialCommandWorker`、`run_on_ui` / `schedule_ui`、GCODE 执行、稳定性/快速调试 |
+| `ui/modules/peripheral_test.py` | `PeripheralTestModule` | 外设各子页、`send_command` 封装、RFID/刀库/主轴/虎钳等 |
+| `ui/modules/realtime_cmd_test.py` | `RealtimeCmdTestModule` | 实时单字节指令分组按钮 |
+| `ui/modules/machine_info.py` | `MachineInfoModule` | `0x3F` 机器信息、状态行与 MS 位 |
+| `ui/modules/machine_params.py` | `MachineParamsModule` | `$$` 查询、参数表编辑与 `$N=` 写入 |
+| `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
+| `ui/modules/ota_upgrade.py` | `OTAUpgradeModule` | OTA 界面、自动化测试、Ymodem 进度 |
+| `ui/qt_style.py` | — | 全局 QSS、`make_scroll_text` 等 |
+| `ui/qt_widget_shims.py` | — | `QtStringVar`、Tk 布局 shim |
+
+### 串口与主控（`core/serial_communication.py` · `ui/main_window.send_command`）
+
+| 接口 | 说明 |
+|------|------|
+| `SerialCommunication.connect()` / `disconnect()` / `is_connected()` | 串口连接生命周期 |
+| `SerialCommunication.send_command(command, message_type, max_retries)` | 组帧发送；支持 `str` / `bytes` / 完整 `FE FE…FA` 十六进制 |
+| `SerialCommunication.write_frame_and_read_raw(frame)` | 已组好帧的原样收发（稳定性/单板 HEX 等） |
+| `SerialCommunication.get_available_ports()` / `reset_sequences()` | 枚举 COM 口、重置队列/实时序号 |
+| `SerialCommunication.port_lock` | 与 OTA、单板、实时监控共用的 RLock |
+| `MainWindow._send_command_async(...)` | UI 按钮类指令入队，后台 `SerialCommandWorker` 串行执行 |
+| `MainWindow.run_on_ui(func, *args)` | 后台线程安全回调主线程 |
+| `MainWindow.schedule_ui(ms, func, ...)` | 主线程 `QTimer` 延迟/分帧任务 |
+| `_serial_command_worker_loop`（线程名 `SerialCommandWorker`） | 串口按钮类指令单工作队列，后台串行调用 `send_command` |
+
+### 看门狗与诊断
+
+| 模块 | 接口 | 说明 |
+|------|------|------|
+| `ui_watchdog.py` | `UIWatchdog.notify_activity()` / `suspend_for(sec)` / `stop()` | 主线程心跳；GCODE 重操作期间暂停误报 |
+| `gui_diagnostic_log.py` | `install_exception_logging()` / `record_gui_incident()` | 未捕获异常与卡死事件写入 `gui_diagnostics.db` |
+
+### OTA（`core/ota_upgrade.py` · `OTAUpgrade`）
+
+| 接口 | 说明 |
+|------|------|
+| `send_app_command(cmd)` | APP 模式文本指令（如 `$V`、`$REBOOT`） |
+| `send_bootloader_command(0x01/0xFF/0xEE/…)` | Bootloader 十六进制子命令 |
+| `ymodem_send_file(path)` | Ymodem 文件传输 |
+| `exit_bootloader(max_attempts, should_stop)` | 重发 **0xEE** 直至 **G-code lock** / `[UPDATE_STOP]` |
+| `detect_mode()` / `stop_upgrade()` | 模式检测与停止升级 |
+
+### 单板协议（`core/single_board_protocol.py`）
+
+| 接口 | 说明 |
+|------|------|
+| `build_frame()` / `parse_all()` / `iter_frames()` | MODBUS CRC 帧组帧与解析 |
+| `build_poll_send_segment()` / `describe_poll_response_payload()` | 刀库/主轴/副控等轮询参数区 |
+| `crc16_modbus()` | 单板 CRC（**≠** 主控 `utils/crc_utils.calculate_crc`） |
+
+### 状态、参数与工具数据
+
+| 模块 | 接口 | 说明 |
+|------|------|------|
+| `cnc4_protocol.py` | `format_cnc4_status_full()`、`decode_ms_status_field_for_ui()` | 主控 `<…>` 状态行 |
+| `cnc4_alarm_status.py` | `detect_device_safety_halt_from_log_message()` | 稳定性/GCODE 安全停机 |
+| `machine_param_settings.py` | `parse_dollar_settings_from_rx()` | `$$` / `$N=value` 解析 |
+| `tool_data_format.py` | `format_tool_data_response()` | `$A` 刀库 JSON |
+| `grbl_errors.py` | `response_text_indicates_gcode_lock()` | OTA 退出 Bootloader 成功判定 |
+| `database.py` | `DatabaseManager.get_config()` / `save_config()` / `add_test_record()` / `export_to_excel()` | `ota_test.db` 读写与 OTA 历史导出 |
+
+### GCODE 与文档工具（`utils/`）
+
+| 模块 | 接口 | 说明 |
+|------|------|------|
+| `gcode_third_party.py` | `validate_gcode_text()` / `analyze_gcode_text()` | pygcode 校验与统计 |
+| `gcode_strip.py` | `strip_tool_change_from_gcode()` | 删除 M6/T 换刀行 |
+| `sample_gcode.py` | `read_sample_gcode()` | 控制台样例加载 |
+| `stability_report_docx.py` | Word 报告导出 | 稳定性测试 |
+| `firmware_full_testcase_from_lab_xlsx.py` | CLI 生成 | `固件全量测试用例.md/.xlsx` |
+
+---
+
 ## 通信协议（主控侧摘要）
 
 ### 帧格式
@@ -154,6 +238,8 @@ flowchart TB
 - 快速调试一键自检与稳定性测试的单轮收发均在后台执行，主线程只负责刷新结果、统计和指示灯。
 - 串口发送后的固定等待已压缩为短暂让出后轮询，收到数据后以线路静默时间判断响应结束，以减少快速命令的固定延迟。
 - 实时控制类单字节命令（如 `0x85`、`0x18`、`0xE4`/`0xE5` 虎钳、**进给倍率 `0xC0`～`0xCF`、主轴倍率 `0xD0`～`0xD7`**、`!`、`~`、`?`）按实时消息封装，避免被队列消息阻塞。
+- **GCODE 大文件**：导入/检测分析/换刀清理在后台线程处理；编辑器 ≥50KB 时分帧 `insertText`；解释面板默认最多 **500** 行；重操作期间看门狗 `suspend_for` 避免误报卡死。
+- **`UIWatchdog`**：事件循环就绪后启动（默认 18s 无心跳告警）；`core/gui_diagnostic_log.py` 持久化卡死快照。
 
 ### 常见错误码
 
@@ -281,7 +367,8 @@ cnc4_test_tool/
 │   ├── cnc4_alarm_status.py     # 报警码与安全停机检测
 │   ├── machine_param_settings.py# 机器参数 $$ 表与解析
 │   ├── tool_data_format.py      # $A 载荷解析：{toolData:[…]} 逐槽位释义
-│   ├── gui_diagnostic_log.py    # 未捕获异常日志
+│   ├── gui_diagnostic_log.py    # 未捕获异常 / GUI 卡死事件
+│   ├── ui_watchdog.py           # 主线程心跳看门狗
 │   ├── auto_update.py           # 可选：GitLab Release 检查/更新
 │   └── ymodem_128_filename_socket.py  # Ymodem 首块 128B 修正子类
 │
@@ -337,11 +424,21 @@ cnc4_test_tool/
 | `firmware_full_testcase_from_lab_xlsx.py` | 从 `cnc_lab小屏软件-测试用例*.xlsx` 整理固件全量测试用例（MD + XLSX）。 |
 | `stability_report_docx.py` | 稳定性测试 Word 报告导出。 |
 
+### 仓库根目录文档与用例（非运行时）
+
+| 路径 | 说明 |
+|------|------|
+| `固件全量测试用例.md` / `.xlsx` | 由 `utils/firmware_full_testcase_from_lab_xlsx.py` 从小屏用例整理（727 条） |
+| `cnc_lab小屏软件-测试用例20260601.xlsx` | 原始小屏用例来源 |
+| `分发说明.txt` | EXE 分发说明（打包时复制到 `dist/`） |
+| `samples/gcode/` | 内置 G-code 样例与 `manifest.json` |
+
 ### 数据与本地配置文件（运行时生成或可选）
 
 | 路径 | 说明 |
 |------|------|
 | **`ota_test.db`** | OTA 测试记录及 OTA 页保存的串口、波特率、固件路径等（工作目录下自动生成）。 |
+| **`gui_diagnostics.db`** | GUI 卡死/异常诊断记录（看门狗触发时写入）。 |
 | **`config/ota_ui_prefs.json`** | OTA 界面偏好（若存在；默认 **`.gitignore`**）。 |
 | **`log/`** | 开启「实时日志保存」后生成的 `cnc4_realtime_*.txt`（默认 **`.gitignore`**）。 |
 
@@ -349,13 +446,33 @@ cnc4_test_tool/
 
 ## 代码规模（Python，源码）
 
-| 区域 | 文件数 | 代码行数 |
-|------|--------|---------|
-| `ui/`（含 `modules/`） | 11 | ~9,500 |
-| `core/*.py` | 11 | ~4,100 |
-| `utils/*.py` | 9 | ~1,200 |
-| `config/*.py` | 3 | ~260 |
-| **合计** | **34** | **~15,100** |
+统计范围：仓库内 `*.py`（不含 `dist/`、`build/`、`.cursor/`），**2026-06** 快照。
+
+| 区域 | 文件数 | 代码行数 | 说明 |
+|------|--------|---------|------|
+| `ui/`（含 `modules/`） | 11 | 12,416 | `main_window.py` 6,546 行 |
+| `core/` | 12 | 4,857 | `single_board_protocol.py` 1,795 行 |
+| `utils/` | 12 | 2,486 | 含 G-code、CRC、用例/报告生成脚本 |
+| `config/` | 3 | 276 | 默认常量 + `ConfigManager` |
+| `main.py` | 1 | 28 | 应用入口 |
+| **合计** | **39** | **20,063** | 约 **260** 个顶层 `class` / `def` |
+
+### 各文件行数（Top 10）
+
+| 行数 | 文件 |
+|------|------|
+| 6,546 | `ui/main_window.py` |
+| 1,795 | `core/single_board_protocol.py` |
+| 1,600 | `ui/modules/single_board_test.py` |
+| 1,309 | `ui/modules/peripheral_test.py` |
+| 1,070 | `ui/modules/ota_upgrade.py` |
+| 640 | `utils/firmware_full_testcase_from_lab_xlsx.py` |
+| 634 | `core/ota_upgrade.py` |
+| 508 | `core/serial_communication.py` |
+| 481 | `ui/qt_widget_shims.py` |
+| 447 | `ui/qt_style.py` |
+
+其余 `ui/modules/`：`single_board_fields_qt` 348 · `machine_params` 241 · `machine_info` 209 · `realtime_cmd_test` 164。
 
 ---
 
@@ -400,6 +517,7 @@ cnc4_test_tool/
 
 ## 文档维护
 
-- 本文档与当前仓库目录及标签页顺序对齐；以上表为准。  
-- 若增加新 `core` 或 `utils` 模块，请同步更新本文「项目结构」与 `utils/` 表。  
+- 本文档与当前仓库目录及标签页顺序对齐；**代码规模**与 **主要模块接口** 节随源码变更需同步更新。  
+- 若增加新 `core` 或 `utils` 模块，请同步更新「项目结构」与 `utils/` 表。  
 - 若调整打包入口、依赖采集或输出目录，请同步更新「打包为 EXE」与 `build_exe.ps1` / `CNC4TestTool.spec` 注释。
+- GitLab 集成：`config/config.py` 中 `GITLAB_PROJECT_ID` / `GITLAB_TOKEN`；`.githooks/post-commit` 可配置提交后 `git push`（见 `scripts/install-git-hooks.ps1`）。仓库内**无** `.gitlab-ci.yml`。
