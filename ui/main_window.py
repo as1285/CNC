@@ -255,8 +255,8 @@ QUICK_DEBUG_CONTROLS_COL2 = [
 
 # GCODE 解释面板：大文件仅解析前 N 行，避免导入时阻塞 UI
 GCODE_EXPLANATION_MAX_LINES = 500
-GCODE_EDITOR_LARGE_THRESHOLD = 80_000
-GCODE_EDITOR_CHUNK_LINES = 400
+GCODE_EDITOR_LARGE_THRESHOLD = 50_000
+GCODE_EDITOR_CHUNK_LINES = 120
 
 _GCODE_KNOWN_COMMANDS = {
     "G21": "设置单位为毫米",
@@ -3895,6 +3895,7 @@ class MainWindow(QMainWindow):
         self._gcode_explanation_debounce_id = None
         self._gcode_heavy_op_busy = False
         self._gcode_content_cache: str | None = None
+        self._gcode_chunk_write_active = False
 
         debug_row = QHBoxLayout()
         self.debug_input_var = QtStringVar()
@@ -5329,17 +5330,26 @@ class MainWindow(QMainWindow):
                 err = e
 
             def apply() -> None:
-                self._finish_gcode_heavy_op()
                 if err is not None:
+                    self._finish_gcode_heavy_op()
                     self.log(f"导入GCODE文件失败: {err}", level="ERROR")
                     return
                 try:
-                    self._set_gcode_editor_content(content)
+                    pending = self._set_gcode_editor_content(content)
                 except RuntimeError:
+                    self._finish_gcode_heavy_op()
                     return
-                if strip_msg:
-                    self.log(strip_msg, level="GCODE")
-                self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
+
+                def _done() -> None:
+                    if strip_msg:
+                        self.log(strip_msg, level="GCODE")
+                    self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
+
+                if pending:
+                    self._gcode_post_write_callback = _done
+                else:
+                    self._finish_gcode_heavy_op()
+                    _done()
 
             self.run_on_ui(apply)
 
@@ -5382,24 +5392,33 @@ class MainWindow(QMainWindow):
                 err = e
 
             def apply() -> None:
-                self._finish_gcode_heavy_op()
                 if err is not None:
+                    self._finish_gcode_heavy_op()
                     QMessageBox.critical(self, "错误", str(err))
                     self.log(f"换刀清理失败: {err}", level="ERROR")
                     return
                 try:
-                    self._set_gcode_editor_content(new_t)
+                    pending = self._set_gcode_editor_content(new_t)
                 except RuntimeError:
+                    self._finish_gcode_heavy_op()
                     return
-                self.log(
-                    f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
-                    level="GCODE",
-                )
-                QMessageBox.information(
-                    self,
-                    "清理完成",
-                    f"已删除 {n_rem} 行，改写 {n_mod} 行。",
-                )
+
+                def _done() -> None:
+                    self.log(
+                        f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
+                        level="GCODE",
+                    )
+                    QMessageBox.information(
+                        self,
+                        "清理完成",
+                        f"已删除 {n_rem} 行，改写 {n_mod} 行。",
+                    )
+
+                if pending:
+                    self._gcode_post_write_callback = _done
+                else:
+                    self._finish_gcode_heavy_op()
+                    _done()
 
             self.run_on_ui(apply)
 
@@ -5737,9 +5756,14 @@ class MainWindow(QMainWindow):
             return False
         self._gcode_heavy_op_busy = True
         self._set_gcode_heavy_buttons_enabled(False)
+        wd = getattr(self, "_ui_watchdog", None)
+        if wd is not None:
+            wd.suspend_for(600.0)
         return True
 
     def _finish_gcode_heavy_op(self) -> None:
+        if getattr(self, "_gcode_chunk_write_active", False):
+            return
         self._gcode_heavy_op_busy = False
         self._set_gcode_heavy_buttons_enabled(True)
 
@@ -5783,34 +5807,62 @@ class MainWindow(QMainWindow):
         self._pump_ui_responsive()
         return "\n".join(parts)
 
-    def _set_gcode_editor_content(self, content: str) -> None:
-        """批量写入编辑器：阻塞 textChanged，并异步刷新解释。"""
+    def _set_gcode_editor_content(self, content: str) -> bool:
+        """批量写入编辑器。返回 True 表示分帧写入尚未完成（勿结束 heavy op）。"""
         self._gcode_content_cache = content
         if len(content) >= GCODE_EDITOR_LARGE_THRESHOLD:
-            self._set_gcode_editor_content_chunked(content)
-            return
+            self._begin_gcode_editor_chunked_write(content)
+            return True
         self.gcode_text.blockSignals(True)
         try:
             self.gcode_text.setPlainText(content)
         finally:
             self.gcode_text.blockSignals(False)
         self._schedule_gcode_explanation_update(force=True, source_text=content)
+        return False
 
-    def _set_gcode_editor_content_chunked(self, content: str) -> None:
-        """超大 GCODE 分块插入，避免 setPlainText 长时间阻塞主线程。"""
+    def _begin_gcode_editor_chunked_write(self, content: str) -> None:
+        """超大 GCODE 分帧插入（每帧一批，不长时间占用主线程）。"""
+        self._gcode_chunk_lines = content.splitlines(keepends=True)
+        if not self._gcode_chunk_lines:
+            self._gcode_chunk_lines = [content]
+        self._gcode_chunk_index = 0
+        self._gcode_chunk_source = content
+        self._gcode_chunk_write_active = True
+        wd = getattr(self, "_ui_watchdog", None)
+        if wd is not None:
+            wd.suspend_for(max(120.0, len(content) / 40_000.0))
         self.gcode_text.blockSignals(True)
         self.gcode_text.clear()
-        cursor = self.gcode_text.textCursor()
-        lines = content.splitlines(keepends=True)
-        if not lines:
-            lines = [content]
+        self.schedule_ui(0, self._write_next_gcode_chunk)
+
+    def _write_next_gcode_chunk(self) -> None:
+        if not self._gcode_chunk_write_active:
+            return
+        lines = self._gcode_chunk_lines
+        idx = self._gcode_chunk_index
         batch = GCODE_EDITOR_CHUNK_LINES
-        for i in range(0, len(lines), batch):
-            cursor.insertText("".join(lines[i : i + batch]))
-            if i == 0 or i % (batch * 4) == 0:
-                self._pump_ui_responsive()
+        end = min(idx + batch, len(lines))
+        self.gcode_text.textCursor().insertText("".join(lines[idx:end]))
+        self._gcode_chunk_index = end
+        self._pump_ui_responsive()
+        if end < len(lines):
+            self.schedule_ui(0, self._write_next_gcode_chunk)
+        else:
+            self._finish_gcode_editor_chunked_write()
+
+    def _finish_gcode_editor_chunked_write(self) -> None:
+        self._gcode_chunk_write_active = False
+        content = self._gcode_chunk_source
         self.gcode_text.blockSignals(False)
         self._schedule_gcode_explanation_update(force=True, source_text=content)
+        cb = getattr(self, "_gcode_post_write_callback", None)
+        self._gcode_post_write_callback = None
+        if self._gcode_heavy_op_busy:
+            self._gcode_heavy_op_busy = False
+            self._set_gcode_heavy_buttons_enabled(True)
+        if cb is not None:
+            cb()
 
     def _schedule_gcode_explanation_update(
         self, *, force: bool = False, source_text: str | None = None

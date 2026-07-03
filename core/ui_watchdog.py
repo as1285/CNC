@@ -75,6 +75,7 @@ class UIWatchdog:
         self._pulse_seen = False
         self._stop = threading.Event()
         self._pulse_timer = None
+        self._suspend_until = 0.0
 
         self._bind_destroy()
         self._start_watch_thread()
@@ -98,6 +99,13 @@ class UIWatchdog:
         self._last = time.monotonic()
         self._pulse_seen = True
         self._latched = False
+
+    def suspend_for(self, seconds: float) -> None:
+        """在一段时间内暂停卡死告警（合法的长耗时 UI 操作，如大 GCODE 写入）。"""
+        if seconds <= 0:
+            return
+        self._suspend_until = max(self._suspend_until, time.monotonic() + seconds)
+        self.notify_activity()
 
     # ---- 心跳 -------------------------------------------------------------
 
@@ -178,6 +186,8 @@ class UIWatchdog:
             if not self._pulse_seen:
                 continue
             if time.monotonic() < self._startup_grace_until:
+                continue
+            if time.monotonic() < self._suspend_until:
                 continue
             idle = time.monotonic() - self._last
             if idle <= self._stall_seconds or self._latched:
