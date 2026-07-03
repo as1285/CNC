@@ -93,6 +93,12 @@ class UIWatchdog:
                 pass
             self._pulse_timer = None
 
+    def notify_activity(self) -> None:
+        """主线程在耗时但合法的 UI 刷新中主动上报心跳，避免误报卡死。"""
+        self._last = time.monotonic()
+        self._pulse_seen = True
+        self._latched = False
+
     # ---- 心跳 -------------------------------------------------------------
 
     def _schedule_pulse_start(self) -> None:

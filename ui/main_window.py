@@ -255,6 +255,8 @@ QUICK_DEBUG_CONTROLS_COL2 = [
 
 # GCODE 解释面板：大文件仅解析前 N 行，避免导入时阻塞 UI
 GCODE_EXPLANATION_MAX_LINES = 500
+GCODE_EDITOR_LARGE_THRESHOLD = 80_000
+GCODE_EDITOR_CHUNK_LINES = 400
 
 _GCODE_KNOWN_COMMANDS = {
     "G21": "设置单位为毫米",
@@ -3892,6 +3894,7 @@ class MainWindow(QMainWindow):
         self._gcode_explanation_version = 0
         self._gcode_explanation_debounce_id = None
         self._gcode_heavy_op_busy = False
+        self._gcode_content_cache: str | None = None
 
         debug_row = QHBoxLayout()
         self.debug_input_var = QtStringVar()
@@ -5288,47 +5291,70 @@ class MainWindow(QMainWindow):
             self.log(f"加载 GCODE 样例失败: {e}", level="ERROR")
 
     def import_gcode_file(self):
-        """导入GCODE文件"""
-        try:
-            file_path, _ = QFileDialog.getOpenFileName(
-                self,
-                "选择GCODE文件",
-                "",
-                "GCODE文件 (*.nc *.gcode *.txt);;所有文件 (*.*)",
-            )
-            if file_path:
+        """导入 GCODE 文件（后台读盘与换刀清理，主线程分块写入编辑器）。"""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择GCODE文件",
+            "",
+            "GCODE文件 (*.nc *.gcode *.txt);;所有文件 (*.*)",
+        )
+        if not file_path:
+            return
+        if not self._begin_gcode_heavy_op():
+            return
+        strip_after = self.gcode_strip_after_import_var.get()
+        strip_m6 = self.gcode_strip_m6_var.get()
+        strip_tonly = self.gcode_strip_tonly_var.get()
+        self.log("导入GCODE：后台读取文件…", level="GCODE")
+
+        def worker() -> None:
+            err: BaseException | None = None
+            content = ""
+            strip_msg = ""
+            try:
                 with open(file_path, "r", encoding="utf-8") as f:
-                    gcode_content = f.read()
-                if self.gcode_strip_after_import_var.get():
+                    content = f.read()
+                if strip_after:
                     from utils.gcode_strip import strip_tool_change_from_gcode
 
-                    gcode_content, n_rem, n_mod = strip_tool_change_from_gcode(
-                        gcode_content,
-                        strip_m6=self.gcode_strip_m6_var.get(),
-                        strip_standalone_t=self.gcode_strip_tonly_var.get(),
+                    content, n_rem, n_mod = strip_tool_change_from_gcode(
+                        content,
+                        strip_m6=strip_m6,
+                        strip_standalone_t=strip_tonly,
                     )
-                    self.log(
-                        f"导入后已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行",
-                        level="GCODE",
+                    strip_msg = (
+                        f"导入后已清理换刀相关：删除 {n_rem} 行，改写 {n_mod} 行"
                     )
-                self._set_gcode_editor_content(gcode_content)
+            except BaseException as e:
+                err = e
+
+            def apply() -> None:
+                self._finish_gcode_heavy_op()
+                if err is not None:
+                    self.log(f"导入GCODE文件失败: {err}", level="ERROR")
+                    return
+                try:
+                    self._set_gcode_editor_content(content)
+                except RuntimeError:
+                    return
+                if strip_msg:
+                    self.log(strip_msg, level="GCODE")
                 self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
-        except Exception as e:
-            self.log(f"导入GCODE文件失败: {str(e)}", level="ERROR")
+
+            self.run_on_ui(apply)
+
+        threading.Thread(target=worker, daemon=True, name="GcodeImport").start()
 
     def strip_tool_change_in_editor(self):
         """按当前勾选项从编辑器中移除换刀指令（后台执行，适合大文件）。"""
-        if self._gcode_heavy_op_busy:
-            self.log("GCODE 操作进行中，请稍候", level="GCODE")
+        if not self._begin_gcode_heavy_op():
             return
-        self._gcode_heavy_op_busy = True
-        self._set_gcode_heavy_buttons_enabled(False)
-        self.log("换刀清理：读取编辑器…", level="GCODE")
+        self.log("换刀清理：准备数据…", level="GCODE")
         self.schedule_ui(0, self._strip_tool_change_start)
 
     def _strip_tool_change_start(self) -> None:
         try:
-            text = self._read_gcode_editor_text_responsive()
+            text = self._get_gcode_text_for_processing()
         except Exception as e:
             self._finish_gcode_heavy_op()
             QMessageBox.critical(self, "错误", str(e))
@@ -5477,17 +5503,14 @@ class MainWindow(QMainWindow):
 
     def analyze_gcode_in_editor(self):
         """使用 pygcode 检测分析：统计与 XYZ 范围（后台执行，不阻塞 UI）。"""
-        if self._gcode_heavy_op_busy:
-            self.log("GCODE 操作进行中，请稍候", level="GCODE")
+        if not self._begin_gcode_heavy_op():
             return
-        self._gcode_heavy_op_busy = True
-        self._set_gcode_heavy_buttons_enabled(False)
-        self.log("GCODE 检测分析：读取编辑器…", level="GCODE")
+        self.log("GCODE 检测分析：准备数据…", level="GCODE")
         self.schedule_ui(0, self._analyze_gcode_start)
 
     def _analyze_gcode_start(self) -> None:
         try:
-            text = self._read_gcode_editor_text_responsive()
+            text = self._get_gcode_text_for_processing()
         except Exception as e:
             self._finish_gcode_heavy_op()
             QMessageBox.critical(self, "错误", str(e))
@@ -5708,9 +5731,23 @@ class MainWindow(QMainWindow):
             )
             
     
+    def _begin_gcode_heavy_op(self) -> bool:
+        if self._gcode_heavy_op_busy:
+            self.log("GCODE 操作进行中，请稍候", level="GCODE")
+            return False
+        self._gcode_heavy_op_busy = True
+        self._set_gcode_heavy_buttons_enabled(False)
+        return True
+
     def _finish_gcode_heavy_op(self) -> None:
         self._gcode_heavy_op_busy = False
         self._set_gcode_heavy_buttons_enabled(True)
+
+    def _pump_ui_responsive(self) -> None:
+        QApplication.processEvents()
+        wd = getattr(self, "_ui_watchdog", None)
+        if wd is not None:
+            wd.notify_activity()
 
     def _set_gcode_heavy_buttons_enabled(self, enabled: bool) -> None:
         for btn in (
@@ -5721,7 +5758,13 @@ class MainWindow(QMainWindow):
             if btn is not None:
                 btn.setEnabled(enabled)
 
-    def _read_gcode_editor_text_responsive(self, *, yield_every: int = 2000) -> str:
+    def _get_gcode_text_for_processing(self) -> str:
+        cached = self._gcode_content_cache
+        if cached is not None:
+            return cached
+        return self._read_gcode_editor_text_responsive()
+
+    def _read_gcode_editor_text_responsive(self, *, yield_every: int = 400) -> str:
         """大文件分块读取编辑器，其间 processEvents 避免长时间未响应。"""
         doc = self.gcode_text.document()
         block = doc.begin()
@@ -5731,21 +5774,42 @@ class MainWindow(QMainWindow):
             parts.append(block.text())
             i += 1
             if i % yield_every == 0:
-                QApplication.processEvents()
+                self._pump_ui_responsive()
             block = block.next()
+        if not parts:
+            return ""
+        if len(parts) == 1:
+            return parts[0]
+        self._pump_ui_responsive()
         return "\n".join(parts)
 
     def _set_gcode_editor_content(self, content: str) -> None:
         """批量写入编辑器：阻塞 textChanged，并异步刷新解释。"""
+        self._gcode_content_cache = content
+        if len(content) >= GCODE_EDITOR_LARGE_THRESHOLD:
+            self._set_gcode_editor_content_chunked(content)
+            return
         self.gcode_text.blockSignals(True)
         try:
-            if len(content) >= 200_000:
-                QApplication.processEvents()
             self.gcode_text.setPlainText(content)
-            if len(content) >= 200_000:
-                QApplication.processEvents()
         finally:
             self.gcode_text.blockSignals(False)
+        self._schedule_gcode_explanation_update(force=True, source_text=content)
+
+    def _set_gcode_editor_content_chunked(self, content: str) -> None:
+        """超大 GCODE 分块插入，避免 setPlainText 长时间阻塞主线程。"""
+        self.gcode_text.blockSignals(True)
+        self.gcode_text.clear()
+        cursor = self.gcode_text.textCursor()
+        lines = content.splitlines(keepends=True)
+        if not lines:
+            lines = [content]
+        batch = GCODE_EDITOR_CHUNK_LINES
+        for i in range(0, len(lines), batch):
+            cursor.insertText("".join(lines[i : i + batch]))
+            if i == 0 or i % (batch * 4) == 0:
+                self._pump_ui_responsive()
+        self.gcode_text.blockSignals(False)
         self._schedule_gcode_explanation_update(force=True, source_text=content)
 
     def _schedule_gcode_explanation_update(
@@ -5797,6 +5861,7 @@ class MainWindow(QMainWindow):
 
     def update_gcode_explanation(self, event=None):
         """textChanged 回调：防抖后在后台线程生成解释，避免大文件卡死 UI。"""
+        self._gcode_content_cache = None
         self._schedule_gcode_explanation_update()
     
     def _send_command_async(
