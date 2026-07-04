@@ -15,6 +15,7 @@ from PySide6.QtGui import QCloseEvent, QFont, QIcon, QKeySequence, QShortcut, QT
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -778,6 +779,7 @@ class MainWindow(QMainWindow):
         self._central_layout.setContentsMargins(PAD_PAGE[0], 2, PAD_PAGE[0], PAD_PAGE[1])
 
         top_frame = QWidget(self._central)
+        self._top_toolbar_frame = top_frame
         top_row = QHBoxLayout(top_frame)
         top_row.setContentsMargins(PAD_PAGE[0], 4, PAD_PAGE[0], 2)
         top_row.setSpacing(4)
@@ -826,9 +828,11 @@ class MainWindow(QMainWindow):
         # 创建菜单栏
         menubar = self.menuBar()
         tool_menu = menubar.addMenu("工具")
-        tool_menu.addAction("切换主题", self.switch_theme)
+        self._populate_tool_shortcut_menu(tool_menu)
         tool_menu.addSeparator()
         tool_menu.addAction("退出", self.close)
+
+        self._setup_tool_context_menu()
         
         # 创建状态栏
         self.status_var = QtStringVar("未连接")
@@ -1863,9 +1867,109 @@ class MainWindow(QMainWindow):
         
         # 记录日志
         self.log(f"主题已切换为: {new_theme}")
-    
 
-    
+    def _populate_tool_shortcut_menu(self, menu: QMenu) -> None:
+        """工具栏/右键共用的快捷功能菜单项。"""
+        menu.addAction("控制台", self._ctx_open_console)
+        menu.addAction("加工中心", lambda: self._switch_main_tab("快速调试"))
+        menu.addAction("sn录入小屏", self._ctx_sn_entry_placeholder)
+        menu.addSeparator()
+        menu.addAction("填写测试结果", lambda: self._switch_main_tab("稳定性测试"))
+        menu.addAction("查看测试结果", self._ctx_view_test_results)
+        menu.addSeparator()
+        menu.addAction("查看机器状态", self._ctx_view_machine_status)
+        menu.addAction("查看/修改 主控机器参数", lambda: self._switch_main_tab("机器参数"))
+        menu.addAction("查看/播放 gcode刀路", self._ctx_open_gcode)
+        menu.addSeparator()
+        menu.addAction("更改主题色", self.switch_theme)
+        menu.addAction("清空错误弹窗和报警弹窗", self._ctx_clear_error_alarm_popups)
+
+    def _setup_tool_context_menu(self) -> None:
+        """主区域与顶部工具栏右键弹出快捷菜单。"""
+        def attach(widget: QWidget) -> None:
+            widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            widget.customContextMenuRequested.connect(
+                lambda pos, w=widget: self._show_tool_context_menu(w.mapToGlobal(pos))
+            )
+
+        attach(self._central)
+        attach(self.notebook)
+        attach(self._top_toolbar_frame)
+
+    def _show_tool_context_menu(self, global_pos) -> None:
+        menu = QMenu(self)
+        self._populate_tool_shortcut_menu(menu)
+        menu.exec(global_pos)
+
+    def _switch_main_tab(self, tab_name: str) -> bool:
+        for i in range(self.notebook.count()):
+            if self.notebook.tabText(i) == tab_name:
+                self.notebook.setCurrentIndex(i)
+                return True
+        return False
+
+    def _ctx_open_console(self) -> None:
+        self._switch_main_tab("控制台")
+        sub = getattr(self, "_console_sub_notebook", None)
+        if sub is not None:
+            sub.setCurrentIndex(0)
+
+    def _ctx_open_gcode(self) -> None:
+        self._switch_main_tab("控制台")
+        sub = getattr(self, "_console_sub_notebook", None)
+        if sub is None:
+            return
+        for i in range(sub.count()):
+            if sub.tabText(i).casefold() == "gcode":
+                sub.setCurrentIndex(i)
+                break
+
+    def _ctx_sn_entry_placeholder(self) -> None:
+        QMessageBox.information(
+            self,
+            "提示",
+            "SN 录入请使用产线小屏软件；本工具为串口联调与固件测试。",
+        )
+
+    def _ctx_view_test_results(self) -> None:
+        widget = self._resolve_test_result_widget_for_send_command()
+        if widget is None:
+            widget = getattr(self, "main_control_result_text", None)
+        text = widget.toPlainText() if widget is not None and _widget_alive(widget) else ""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("查看测试结果")
+        dlg.resize(720, 480)
+        lay = QVBoxLayout(dlg)
+        edit = QPlainTextEdit(dlg)
+        edit.setReadOnly(True)
+        edit.setPlainText(text.strip() or "（当前页暂无测试结果）")
+        edit.setFont(mono_font(9))
+        lay.addWidget(edit, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        buttons.accepted.connect(dlg.accept)
+        close_btn = buttons.button(QDialogButtonBox.StandardButton.Close)
+        if close_btn is not None:
+            close_btn.setText("关闭")
+        lay.addWidget(buttons)
+        dlg.exec()
+
+    def _ctx_view_machine_status(self) -> None:
+        self._switch_main_tab("机器信息")
+        mi = getattr(self, "machine_info_module", None)
+        if mi is not None:
+            mi._on_get_machine_info()
+
+    def _ctx_clear_error_alarm_popups(self) -> None:
+        self.unlock_status_var.set("")
+        self.estop_status_var.set("")
+        app = QApplication.instance()
+        if app is not None:
+            for w in app.topLevelWidgets():
+                if isinstance(w, QMessageBox) and w.isVisible():
+                    w.close()
+        self.log("已清空工具栏报警状态并关闭错误/报警弹窗", level="INFO")
+
     def batch_send_payloads(self):
         """批量发送载荷数据"""
         try:
@@ -3614,6 +3718,7 @@ class MainWindow(QMainWindow):
         left_l = QVBoxLayout(left)
         left_l.setContentsMargins(0, 0, 0, 0)
         sub_notebook = QTabWidget()
+        self._console_sub_notebook = sub_notebook
         left_l.addWidget(sub_notebook)
         left.setMinimumWidth(480)
         left.setMaximumWidth(620)
