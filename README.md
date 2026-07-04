@@ -428,10 +428,10 @@ cnc4_test_tool/
 
 | 路径 | 说明 |
 |------|------|
-| `固件全量测试用例.md` / `.xlsx` | 由 `utils/firmware_full_testcase_from_lab_xlsx.py` 从小屏用例整理（727 条） |
-| `cnc_lab小屏软件-测试用例20260601.xlsx` | 原始小屏用例来源 |
 | `分发说明.txt` | EXE 分发说明（打包时复制到 `dist/`） |
 | `samples/gcode/` | 内置 G-code 样例与 `manifest.json` |
+
+固件全量测试用例（`固件全量测试用例.md` / `.xlsx`）及小屏原始用例 xlsx **不纳入版本库**；需本地放置 `cnc_lab小屏软件-测试用例*.xlsx` 后运行 `utils/firmware_full_testcase_from_lab_xlsx.py` 生成。
 
 ### 数据与本地配置文件（运行时生成或可选）
 
