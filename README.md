@@ -446,22 +446,22 @@ cnc4_test_tool/
 
 ## 代码规模（Python，源码）
 
-统计范围：仓库内 `*.py`（不含 `dist/`、`build/`、`.cursor/`），**2026-06** 快照。
+统计范围：仓库内 `*.py`（不含 `dist/`、`build/`、`.cursor/`），**2026-07** 快照。
 
 | 区域 | 文件数 | 代码行数 | 说明 |
 |------|--------|---------|------|
-| `ui/`（含 `modules/`） | 11 | 12,416 | `main_window.py` 6,546 行 |
+| `ui/`（含 `modules/`） | 11 | 12,521 | `main_window.py` 6,651 行 |
 | `core/` | 12 | 4,857 | `single_board_protocol.py` 1,795 行 |
 | `utils/` | 12 | 2,486 | 含 G-code、CRC、用例/报告生成脚本 |
 | `config/` | 3 | 276 | 默认常量 + `ConfigManager` |
 | `main.py` | 1 | 28 | 应用入口 |
-| **合计** | **39** | **20,063** | 约 **260** 个顶层 `class` / `def` |
+| **合计** | **39** | **20,168** | 约 **261** 个顶层 `class` / `def` |
 
 ### 各文件行数（Top 10）
 
 | 行数 | 文件 |
 |------|------|
-| 6,546 | `ui/main_window.py` |
+| 6,651 | `ui/main_window.py` |
 | 1,795 | `core/single_board_protocol.py` |
 | 1,600 | `ui/modules/single_board_test.py` |
 | 1,309 | `ui/modules/peripheral_test.py` |
