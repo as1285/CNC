@@ -839,16 +839,21 @@ class MainWindow(QMainWindow):
         self.status_bar = self.statusBar()
         self.status_bar.showMessage("未连接")
         
-        # 主线程心跳：须在事件循环运行后启动，避免启动阶段误报（见 core/ui_watchdog.py）
-        self.schedule_ui(0, self._start_ui_watchdog)
-        
-        # 自动搜索并连接串口
-        self.auto_connect_serial()
+        # 主线程心跳：须在事件循环运行后启动；延后 + 加长 grace，避免首屏 layout 误报
+        self.schedule_ui(3000, self._start_ui_watchdog)
+
+        # 自动连接串口（延后，避免阻塞 __init__ 导致首帧前长时间无心跳）
+        self.schedule_ui(500, self.auto_connect_serial)
 
     def _start_ui_watchdog(self) -> None:
         if getattr(self, "_ui_watchdog", None) is not None:
             return
-        self._ui_watchdog = UIWatchdog(widget=self, stall_seconds=18.0)
+        self._ui_watchdog = UIWatchdog(
+            widget=self,
+            stall_seconds=18.0,
+            startup_grace_seconds=60.0,
+            min_pulses_before_stall_check=25,
+        )
 
     def _apply_serial_disconnected_ui(self, log_message: str) -> None:
         """主线程：串口断开后的统一 UI 与伴生逻辑。"""

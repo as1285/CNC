@@ -8,8 +8,7 @@
     watchdog = UIWatchdog(widget=self, stall_seconds=18.0)
 
 看门狗在后台线程以 1s 间隔轮询心跳。主线程通过绑定到 widget 的 QTimer 每 400ms 发送心跳。
-超过 stall_seconds 未收到心跳则判定疑似卡死，写入 ``gui_diagnostics.db``
-并打印全线程调用栈到 stderr。
+超过 stall_seconds 未收到心跳则判定疑似卡死（启动 grace 与最少脉冲数达标后才开始检测）。
 """
 from __future__ import annotations
 
@@ -56,6 +55,8 @@ class UIWatchdog:
         超过此秒数未收到心跳则判定卡死，默认 18.0s。
     startup_grace_seconds : float
         首次心跳前及启动后一段时间内不告警，避免误报。
+    min_pulses_before_stall_check : int
+        至少收到这么多次心跳后才开始检测卡死，避免启动/layout 阶段误报。
     """
 
     def __init__(
@@ -64,15 +65,18 @@ class UIWatchdog:
         *,
         pulse_ms: int = 400,
         stall_seconds: float = 18.0,
-        startup_grace_seconds: float = 20.0,
+        startup_grace_seconds: float = 45.0,
+        min_pulses_before_stall_check: int = 20,
     ) -> None:
         self._widget = widget
         self._pulse_ms = pulse_ms
         self._stall_seconds = stall_seconds
         self._startup_grace_until = time.monotonic() + startup_grace_seconds
+        self._min_pulses_before_stall_check = max(1, min_pulses_before_stall_check)
         self._last = time.monotonic()
         self._latched = False
         self._pulse_seen = False
+        self._pulse_count = 0
         self._stop = threading.Event()
         self._pulse_timer = None
         self._suspend_until = 0.0
@@ -143,6 +147,7 @@ class UIWatchdog:
         self._last = time.monotonic()
         self._pulse_seen = True
         self._latched = False
+        self._pulse_count += 1
 
     def _pulse_fallback(self) -> None:
         if self._stop.is_set():
@@ -188,6 +193,8 @@ class UIWatchdog:
             if time.monotonic() < self._startup_grace_until:
                 continue
             if time.monotonic() < self._suspend_until:
+                continue
+            if self._pulse_count < self._min_pulses_before_stall_check:
                 continue
             idle = time.monotonic() - self._last
             if idle <= self._stall_seconds or self._latched:
