@@ -132,17 +132,29 @@ class OTAUpgradeModule:
         if not hasattr(self, "log_text"):
             return
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        log_message = f"[{timestamp}] [{level}] {message}\n"
-        self._queue_ota_log_ui(log_message)
+        for line in str(message).splitlines():
+            if not line.strip():
+                continue
+            log_message = f"[{timestamp}] [{level}] {line}\n"
+            self._queue_ota_log_ui(log_message)
 
     def log(self, message, level="INFO"):
         """记录日志到OTA升级标签页的日志显示区域"""
+        text = str(message)
         if self.log_callback:
-            self.log_callback(message, level)
+            if "\n" in text:
+                for line in text.splitlines():
+                    if line.strip():
+                        self.log_callback(line, level)
+            else:
+                self.log_callback(text, level)
         if hasattr(self, "log_text"):
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            log_message = f"[{timestamp}] [{level}] {message}\n"
-            self._queue_ota_log_ui(log_message)
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                log_message = f"[{timestamp}] [{level}] {line}\n"
+                self._queue_ota_log_ui(log_message)
 
     def _run_ui(self, func, *args, **kwargs) -> None:
         """后台线程经主窗口 QueuedConnection 更新 UI。"""
@@ -426,10 +438,10 @@ class OTAUpgradeModule:
     
     def _send_app_command(self, command):
         """发送APP模式指令的线程函数"""
-        self.log_callback(f"发送APP指令: {command}")
         success, response = self.ota_upgrade.send_app_command(command)
         if success:
-            self.log_callback(f"指令响应: {response}")
+            if response and str(response).strip():
+                self.log_callback(f"指令响应: {response}")
             # 更新模式显示
             self._set_mode_text(f"当前模式: {self.ota_upgrade.get_current_mode()}")
         else:
@@ -444,10 +456,10 @@ class OTAUpgradeModule:
     
     def _send_bootloader_command(self, command):
         """发送Bootloader模式指令的线程函数"""
-        self.log_callback(f"发送Bootloader指令: 0x{command:02X}")
         success, response = self.ota_upgrade.send_bootloader_command(command)
         if success:
-            self.log_callback(f"指令响应: {response}")
+            if response and str(response).strip():
+                self.log_callback(f"指令响应: {response}")
             # 更新模式显示
             self._set_mode_text(f"当前模式: {self.ota_upgrade.get_current_mode()}")
         else:

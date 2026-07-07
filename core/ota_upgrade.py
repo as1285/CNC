@@ -14,11 +14,18 @@ OTA_ACTIVE_REPORT_MARKERS = (
     b"UPDATE_SUCCESS",
     b"UPDATE_FAIL",
     b"UPDATE_TIMEOUT",
+    b"[UPDATE_STOP]",
+    b"main-version",
+    b"-version:",
+    b"[version",
+    b"MSG:",
+    b"G-code lock",
+    b"Please unlock",
 )
 
 
 def serial_data_is_ota_active_report(data: bytes) -> bool:
-    """判断串口缓冲片段是否含 OTA 主动上报关键字。"""
+    """判断串口缓冲片段是否含 OTA/版本/升级相关关键字（镜像到 OTA 页日志）。"""
     if not data:
         return False
     return any(marker in data for marker in OTA_ACTIVE_REPORT_MARKERS)
@@ -76,14 +83,17 @@ def parse_fe_fe_payload_strings(raw: bytes) -> str:
     return enrich_grbl_error_lines(response_str)
 
 
-def format_serial_chunk_with_parse(label: str, raw: bytes) -> str:
-    """日志一行：十六进制 + 自动协议载荷解析（若有）。"""
+def format_serial_chunk_with_parse(label: str, raw: bytes, *, max_hex_chars: int = 1200) -> str:
+    """日志一行：十六进制 + 自动协议载荷解析（若有）；过长时分行便于 OTA 日志区阅读。"""
     if not raw:
         return f"{label}: (空)"
     parsed = parse_fe_fe_payload_strings(raw)
     hx = _hex_spaced(raw)
+    if len(hx) > max_hex_chars:
+        hx = hx[:max_hex_chars] + f" …(共 {len(raw)} 字节，已截断显示)"
     if parsed:
-        return f"{label}: {hx}  |  解析: {parsed}"
+        lines = [f"{label}: {hx}", f"  解析: {parsed}"]
+        return "\n".join(lines)
     return f"{label}: {hx}"
 
 
@@ -103,11 +113,17 @@ class OTAUpgrade:
         self.log_callback = callback
     
     def _log(self, message, level="INFO"):
-        """记录日志"""
-        if self.log_callback:
-            self.log_callback(message, level)
-        else:
+        """记录日志（支持多行 message）。"""
+        if not self.log_callback:
             logger.info(message)
+            return
+        text = str(message)
+        if "\n" in text:
+            for line in text.splitlines():
+                if line.strip():
+                    self.log_callback(line, level)
+        else:
+            self.log_callback(text, level)
     
     def set_transfer_callback(self, callback):
         """设置传输进度回调函数"""

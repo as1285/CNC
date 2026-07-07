@@ -70,7 +70,7 @@ class SerialCommunication:
             except Exception as e:
                 self._notify_io_failure(e, "write_frame")
                 return b""
-        return self._read_raw_response_after_send()
+            return self._read_raw_response_after_send(port_lock_held=True)
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -128,17 +128,33 @@ class SerialCommunication:
         """检查串口是否连接"""
         return self.serial_port and self.serial_port.is_open
 
-    def _read_raw_response_after_send(self):
-        """发送后读取响应：总超时内读满缓冲区，收到字节后若线路静默 RESPONSE_RX_IDLE_SEC 则结束（支持多帧 FE FE…FA）。"""
+    def _read_raw_response_after_send(self, *, port_lock_held: bool = False):
+        """发送后读取响应：总超时内读满缓冲区，收到字节后若线路静默 RESPONSE_RX_IDLE_SEC 则结束。
+
+        ``port_lock_held=True`` 时调用方已持有 ``port_lock``，避免实时监控线程抢读应答。
+        """
         time.sleep(POST_SEND_SETTLE_SEC)
         response = bytearray()
         start = time.time()
         last_rx = start
+
+        def _read_available() -> bytes:
+            if not (self.serial_port and self.serial_port.is_open):
+                return b""
+            n = self.serial_port.in_waiting
+            if n > 0:
+                return self.serial_port.read(n)
+            return b""
+
         while time.time() - start < RESPONSE_TOTAL_TIMEOUT_SEC:
             try:
-                if self.serial_port.in_waiting > 0:
-                    data = self.serial_port.read(self.serial_port.in_waiting)
-                    response.extend(data)
+                if port_lock_held:
+                    chunk = _read_available()
+                else:
+                    with self._port_lock:
+                        chunk = _read_available()
+                if chunk:
+                    response.extend(chunk)
                     last_rx = time.time()
                 elif response and (time.time() - last_rx) >= RESPONSE_RX_IDLE_SEC:
                     break
@@ -190,7 +206,7 @@ class SerialCommunication:
                         if not self.is_connected():
                             return False, "串口未连接"
                         self.serial_port.write(frame)
-                    response = self._read_raw_response_after_send()
+                        response = self._read_raw_response_after_send(port_lock_held=True)
 
                     # 记录接收到的响应数据
                     if response:
@@ -264,7 +280,7 @@ class SerialCommunication:
                         if not self.is_connected():
                             return False, "串口未连接"
                         self.serial_port.write(frame)
-                    response = self._read_raw_response_after_send()
+                        response = self._read_raw_response_after_send(port_lock_held=True)
 
                     # 记录接收到的响应数据
                     if response:

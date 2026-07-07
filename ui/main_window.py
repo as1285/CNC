@@ -1356,10 +1356,19 @@ class MainWindow(QMainWindow):
         self._start_serial_realtime_log()
 
     def _append_ota_monitor_log(self, message, level="INFO") -> None:
-        """将串口监控中的 OTA 主动上报镜像到 OTA 升级页日志区。"""
+        """将串口监控中的 OTA/版本相关上报镜像到 OTA 升级页日志区。"""
         mod = getattr(self, "ota_upgrade_module", None)
         if mod is not None:
             mod.append_log_panel(message, level)
+
+    def _should_mirror_serial_to_ota(self, data: bytes) -> bool:
+        """OTA 页需看到完整 $V/升级应答时：关键字匹配或当前在 OTA 标签页。"""
+        if serial_data_is_ota_active_report(data):
+            return True
+        try:
+            return self.notebook.tabText(self.notebook.currentIndex()) == "OTA升级"
+        except RuntimeError:
+            return False
 
     def _start_serial_realtime_log(self) -> None:
         if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
@@ -1415,7 +1424,7 @@ class MainWindow(QMainWindow):
             hx = " ".join(f"{b:02X}" for b in data)
             if len(hx) > max_chars:
                 hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
-            ota_mirror = serial_data_is_ota_active_report(data)
+            ota_mirror = self._should_mirror_serial_to_ota(data)
             self.log(f"串口上报: {hx}", "MONITOR")
             if ota_mirror:
                 self._append_ota_monitor_log(f"串口上报: {hx}", "MONITOR")
