@@ -2111,10 +2111,26 @@ class MainWindow(QMainWindow):
         return False
 
     def _ctx_open_console(self) -> None:
-        self._switch_main_tab("控制台")
-        sub = getattr(self, "_console_sub_notebook", None)
-        if sub is not None:
-            sub.setCurrentIndex(0)
+        self._show_console_popup()
+
+    def _show_console_popup(self) -> None:
+        popup = getattr(self, "_console_popup", None)
+        if popup is not None and popup.isVisible():
+            popup.show_at_cursor()
+            return
+        from ui.console_popup import ConsolePopup
+
+        popup = ConsolePopup(
+            self,
+            on_jog=lambda delta, rate: self._send_command_async(
+                f"G21 G91 G1 {delta} F{rate}"
+            ),
+            on_home=lambda: self._send_command_async("$H"),
+            on_unlock=self.unlock_machine,
+            on_estop=self.send_main_control_emergency_stop,
+        )
+        self._console_popup = popup
+        popup.show_at_cursor()
 
     def _ctx_open_gcode(self) -> None:
         self._switch_main_tab("控制台")
