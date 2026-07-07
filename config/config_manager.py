@@ -2,6 +2,7 @@ import json
 import os
 from .config import (
     DEFAULT_BAUDRATE, DEFAULT_DATA_BITS, DEFAULT_STOP_BITS, DEFAULT_PARITY,
+    DEFAULT_WIFI_SCREEN_PORT, DEFAULT_CONNECTION_MODE,
     FRAME_HEADER, FRAME_TAIL, MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
     ERROR_CODE_SUCCESS, ERROR_CODE_QUEUE_FULL, ERROR_CODE_SEQUENCE_ERROR,
     CRC_POLY, CRC_INIT, SERIAL_TIMEOUT, LOG_LEVEL, LOG_FORMAT, LOG_DATEFMT,
@@ -35,6 +36,12 @@ class ConfigManager:
                 "stop_bits": DEFAULT_STOP_BITS,
                 "parity": DEFAULT_PARITY,
                 "timeout": SERIAL_TIMEOUT
+            },
+            "connection": {
+                "mode": DEFAULT_CONNECTION_MODE,
+                "wifi_ip": "",
+                "wifi_password": "",
+                "wifi_port": DEFAULT_WIFI_SCREEN_PORT,
             },
             "protocol": {
                 "frame_header": list(FRAME_HEADER),

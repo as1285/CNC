@@ -5,7 +5,9 @@ import logging
 from config.config import (
     SERIAL_TIMEOUT, FRAME_HEADER, FRAME_TAIL,
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
+    DEFAULT_WIFI_SCREEN_PORT,
 )
+from core.wifi_screen_socket import WifiScreenSocket
 from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
     MAIN_CTRL_ERROR_CODE,
@@ -54,6 +56,11 @@ class SerialCommunication:
         self._io_failure_callback = None
         # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
         self._port_lock = threading.RLock()
+        self.connection_mode = "serial"  # serial | wifi
+
+    @property
+    def is_wifi_mode(self) -> bool:
+        return self.connection_mode == "wifi"
 
     @property
     def port_lock(self):
@@ -96,9 +103,36 @@ class SerialCommunication:
         else:
             logger.info(message)
     
+    def connect_wifi(
+        self,
+        host: str,
+        password: str,
+        port: int | None = None,
+        timeout: float | None = None,
+    ):
+        """经小屏 WiFi（TCP + Access Code）连接主控透传通道。"""
+        try:
+            if self.is_connected():
+                self.disconnect()
+            sock_timeout = float(timeout if timeout is not None else SERIAL_TIMEOUT)
+            wifi_port = int(port if port is not None else DEFAULT_WIFI_SCREEN_PORT)
+            bridge = WifiScreenSocket()
+            ok, msg = bridge.connect(
+                host, password, port=wifi_port, timeout=sock_timeout
+            )
+            if not ok:
+                return False, msg
+            self.serial_port = bridge
+            self.connection_mode = "wifi"
+            return True, msg
+        except Exception as e:
+            return False, f"小屏 WiFi 连接失败: {str(e)}"
+
     def connect(self, port, baudrate, data_bits, stop_bits, parity, flow_control="None", timeout=None):
         """连接串口"""
         try:
+            if self.is_connected():
+                self.disconnect()
             # 使用传入的超时或默认超时
             serial_timeout = timeout if timeout is not None else SERIAL_TIMEOUT
             
@@ -113,16 +147,23 @@ class SerialCommunication:
                 rtscts=(flow_control == "RTS/CTS"),
                 dsrdtr=(flow_control == "DSR/DTR")
             )
+            self.connection_mode = "serial"
             return True, "连接成功"
         except Exception as e:
             return False, f"连接失败: {str(e)}"
     
     def disconnect(self):
-        """断开串口"""
+        """断开串口或小屏 WiFi"""
         if self.serial_port and self.serial_port.is_open:
             self.serial_port.close()
+            self.serial_port = None
+            mode = self.connection_mode
+            self.connection_mode = "serial"
+            if mode == "wifi":
+                return True, "小屏 WiFi 已断开"
             return True, "断开成功"
-        return False, "串口未打开"
+        self.connection_mode = "serial"
+        return False, "未连接"
     
     def is_connected(self):
         """检查串口是否连接"""

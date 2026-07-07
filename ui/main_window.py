@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QLineEdit as QtLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -80,6 +81,7 @@ from config.config import (
     COMMON_COMMANDS,
     DEFAULT_BAUDRATE,
     DEFAULT_DATA_BITS,
+    DEFAULT_WIFI_SCREEN_PORT,
     MESSAGE_TYPE_QUEUE,
     MESSAGE_TYPE_REALTIME,
 )
@@ -768,6 +770,7 @@ class MainWindow(QMainWindow):
             name="SerialCommandWorker",
         )
         self._serial_cmd_thread.start()
+        self._wifi_connect_in_progress = False
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
         # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
@@ -894,7 +897,10 @@ class MainWindow(QMainWindow):
             self._request_serial_disconnect_on_io_error(str(exc), source)
 
     def auto_connect_serial(self):
-        """自动搜索并连接串口"""
+        """自动搜索并连接（串口或小屏 WiFi，取决于连接方式）。"""
+        if self._connection_mode_is_wifi():
+            self.auto_connect_wifi()
+            return
         try:
             # 刷新串口列表
             ports = self.serial_comm.get_available_ports()
@@ -927,6 +933,76 @@ class MainWindow(QMainWindow):
                 self.log("未找到可用串口")
         except Exception as e:
             self.log(f"自动连接串口异常: {str(e)}")
+
+    def auto_connect_wifi(self):
+        """自动连接小屏 WiFi（后台线程，不阻塞 UI）。"""
+        ip = self.wifi_ip_var.get().strip()
+        if not ip:
+            self.log("小屏 WiFi：未填写 IP，跳过自动连接")
+            return
+        self._begin_wifi_connect(auto=True)
+
+    def _begin_wifi_connect(self, *, auto: bool = False) -> None:
+        """后台建立小屏 WiFi TCP 连接，避免主线程 socket 阻塞触发看门狗。"""
+        if self._wifi_connect_in_progress:
+            return
+        if self.serial_comm.is_connected():
+            return
+        ip = self.wifi_ip_var.get().strip()
+        if not ip:
+            if not auto:
+                QMessageBox.critical(self, "错误", "请填写小屏 IP 地址")
+            return
+        password = self.wifi_password_var.get()
+        try:
+            port = int(self.wifi_port_var.get() or DEFAULT_WIFI_SCREEN_PORT)
+        except ValueError:
+            if not auto:
+                QMessageBox.critical(self, "错误", "端口请输入有效数字")
+            return
+        try:
+            timeout = float(self.timeout_var.get())
+        except ValueError:
+            timeout = 3.0
+
+        self._wifi_connect_in_progress = True
+        if hasattr(self, "connect_button") and self.connect_button is not None:
+            self.connect_button.setEnabled(False)
+            self.connect_button.setText("连接中…")
+        wd = getattr(self, "_ui_watchdog", None)
+        if wd is not None:
+            wd.suspend_for(timeout + 6.0)
+
+        def worker() -> None:
+            try:
+                success, message = self.serial_comm.connect_wifi(
+                    ip, password, port=port, timeout=timeout
+                )
+            except Exception as e:
+                success, message = False, str(e)
+
+            def finish() -> None:
+                self._wifi_connect_in_progress = False
+                if hasattr(self, "connect_button") and self.connect_button is not None:
+                    self.connect_button.setEnabled(True)
+                if success:
+                    self.connect_button.setText("断开")
+                    self.status_bar.showMessage(f"已连接小屏 {ip}:{port}")
+                    prefix = "自动连接" if auto else "小屏 WiFi 连接"
+                    self.log(f"{prefix}: {message}")
+                    self._save_connection_prefs()
+                    self._try_start_log_realtime_monitor_if_enabled()
+                else:
+                    if hasattr(self, "connect_button"):
+                        self.connect_button.setText("连接")
+                    if auto:
+                        self.log(f"自动连接小屏 WiFi 失败: {message}")
+                    else:
+                        QMessageBox.critical(self, "错误", message)
+
+            self.run_on_ui(finish)
+
+        threading.Thread(target=worker, daemon=True, name="WifiConnect").start()
 
     def create_main_control_test_tab(self):
         """创建主控测试标签页"""
@@ -1183,6 +1259,48 @@ class MainWindow(QMainWindow):
         inner_layout = QVBoxLayout(serial_tab)
         apply_compact_layout(inner_layout, spacing=4)
 
+        mode_frame = QGroupBox(serial_tab, text="连接方式")
+        mode_row = QHBoxLayout(mode_frame)
+        apply_compact_layout(mode_row, margins=(8, 14, 8, 8), spacing=12)
+        self.connection_mode_var = QtStringVar(value="serial")
+        self._conn_serial_radio = QRadioButton(
+            mode_frame, text="串口连接", variable=self.connection_mode_var, value="serial",
+            command=self._on_connection_mode_changed,
+        )
+        self._conn_wifi_radio = QRadioButton(
+            mode_frame, text="小屏连接 (WiFi)", variable=self.connection_mode_var, value="wifi",
+            command=self._on_connection_mode_changed,
+        )
+        mode_row.addWidget(self._conn_serial_radio)
+        mode_row.addWidget(self._conn_wifi_radio)
+        mode_row.addStretch(1)
+        inner_layout.addWidget(mode_frame)
+
+        wifi_frame = QGroupBox(serial_tab, text="小屏 WiFi")
+        wifi_row = QHBoxLayout(wifi_frame)
+        apply_compact_layout(wifi_row, margins=(8, 14, 8, 8), spacing=4)
+        self.wifi_ip_var = QtStringVar(value="192.168.7.183")
+        self.wifi_password_var = QtStringVar(value="")
+        self.wifi_port_var = QtStringVar(value=str(DEFAULT_WIFI_SCREEN_PORT))
+        self.wifi_ip_edit = QLineEdit(wifi_frame, textvariable=self.wifi_ip_var, width=16)
+        tune_form_control(self.wifi_ip_edit, chars=15, max_chars=15)
+        self.wifi_password_edit = QLineEdit(wifi_frame, textvariable=self.wifi_password_var, width=12)
+        self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Password)
+        tune_form_control(self.wifi_password_edit, chars=10, max_chars=16)
+        self.wifi_port_edit = QLineEdit(wifi_frame, textvariable=self.wifi_port_var, width=6)
+        tune_form_control(self.wifi_port_edit, chars=5, fixed=True)
+        wifi_row.addWidget(QLabel(wifi_frame, text="IP:"))
+        wifi_row.addWidget(self.wifi_ip_edit)
+        wifi_row.addSpacing(6)
+        wifi_row.addWidget(QLabel(wifi_frame, text="密码:"))
+        wifi_row.addWidget(self.wifi_password_edit)
+        wifi_row.addSpacing(6)
+        wifi_row.addWidget(QLabel(wifi_frame, text="端口:"))
+        wifi_row.addWidget(self.wifi_port_edit)
+        wifi_row.addStretch(1)
+        self._wifi_settings_frame = wifi_frame
+        inner_layout.addWidget(wifi_frame)
+
         serial_frame = QGroupBox(serial_tab, text="串口设置")
         serial_l = QVBoxLayout(serial_frame)
         apply_compact_layout(serial_l, margins=(4, 8, 4, 4), spacing=2)
@@ -1241,6 +1359,7 @@ class MainWindow(QMainWindow):
         row2.addStretch(1)
         serial_l.addLayout(row1)
         serial_l.addLayout(row2)
+        self._serial_settings_frame = serial_frame
 
         advanced_frame = QGroupBox(serial_tab, text="高级设置")
         adv_row = QHBoxLayout(advanced_frame)
@@ -1273,6 +1392,7 @@ class MainWindow(QMainWindow):
 
         inner_layout.addWidget(serial_frame)
         inner_layout.addWidget(advanced_frame)
+        self._on_connection_mode_changed()
     
 
     
@@ -1460,37 +1580,86 @@ class MainWindow(QMainWindow):
         self._refresh_port_list_for_combo()
         self.log("已刷新串口列表")
     
+    def _connection_mode_is_wifi(self) -> bool:
+        try:
+            return self.connection_mode_var.get() == "wifi"
+        except Exception:
+            return False
+
+    def _on_connection_mode_changed(self, *_args) -> None:
+        wifi = self._connection_mode_is_wifi()
+        for w in (
+            getattr(self, "_wifi_settings_frame", None),
+        ):
+            if w is not None:
+                w.setEnabled(wifi)
+        for w in (
+            getattr(self, "_serial_settings_frame", None),
+            getattr(self, "port_combo", None),
+            getattr(self, "baudrate_combo", None),
+            getattr(self, "data_bits_combo", None),
+            getattr(self, "stop_bits_combo", None),
+            getattr(self, "parity_combo", None),
+            getattr(self, "refresh_button", None),
+        ):
+            if w is not None:
+                w.setEnabled(not wifi)
+
+    def _save_connection_prefs(self) -> None:
+        cm = self.config_manager
+        cm.set("connection.mode", self.connection_mode_var.get())
+        cm.set("connection.wifi_ip", self.wifi_ip_var.get().strip())
+        cm.set("connection.wifi_password", self.wifi_password_var.get())
+        try:
+            cm.set("connection.wifi_port", int(self.wifi_port_var.get()))
+        except ValueError:
+            pass
+        cm.set("serial.baudrate", int(self.baudrate_var.get()))
+        cm.set("serial.data_bits", int(self.data_bits_var.get()))
+        cm.set("serial.stop_bits", float(self.stop_bits_var.get()))
+        cm.set("serial.timeout", float(self.timeout_var.get()))
+        cm.save_if_modified()
+
     def toggle_connection(self):
-        """切换连接状态"""
+        """切换连接状态（串口或小屏 WiFi）"""
         if self.serial_comm.is_connected():
-            # 断开连接
+            was_wifi = self.serial_comm.is_wifi_mode
             success, message = self.serial_comm.disconnect()
             if success:
-                self._apply_serial_disconnected_ui(f"串口断开: {message}")
+                kind = "小屏 WiFi" if was_wifi else "串口"
+                self._apply_serial_disconnected_ui(f"{kind}断开: {message}")
             else:
                 QMessageBox.critical(self, "错误", message)
+            return
+
+        timeout = float(self.timeout_var.get())
+        if self._connection_mode_is_wifi():
+            self._begin_wifi_connect(auto=False)
+            return
+
+        # 串口连接
+        port = self.port_var.get()
+        if not port:
+            QMessageBox.critical(self, "错误", "请选择串口")
+            return
+
+        baudrate = int(self.baudrate_var.get())
+        data_bits = int(self.data_bits_var.get())
+        stop_bits = float(self.stop_bits_var.get())
+        parity = self.parity_var.get()[0]
+        flow_control = self.flow_control_var.get()
+
+        success, message = self.serial_comm.connect(
+            port, baudrate, data_bits, stop_bits, parity, flow_control, timeout
+        )
+        if success:
+            self.connect_button.setText("断开")
+            self.status_bar.showMessage(f"已连接到 {port}")
+            self.log(f"串口连接: {message}")
+            self._save_connection_prefs()
+            self._try_start_log_realtime_monitor_if_enabled()
         else:
-            # 连接串口
-            port = self.port_var.get()
-            if not port:
-                QMessageBox.critical(self, "错误", "请选择串口")
-                return
-            
-            baudrate = int(self.baudrate_var.get())
-            data_bits = int(self.data_bits_var.get())
-            stop_bits = float(self.stop_bits_var.get())
-            parity = self.parity_var.get()[0]
-            flow_control = self.flow_control_var.get()
-            timeout = float(self.timeout_var.get())
-            
-            success, message = self.serial_comm.connect(port, baudrate, data_bits, stop_bits, parity, flow_control, timeout)
-            if success:
-                self.connect_button.setText("断开")
-                self.status_bar.showMessage(f"已连接到 {port}")
-                self.log(f"串口连接: {message}")
-                self._try_start_log_realtime_monitor_if_enabled()
-            else:
-                QMessageBox.critical(self, "错误", message)
+            QMessageBox.critical(self, "错误", message)
     
 
     
@@ -1555,9 +1724,23 @@ class MainWindow(QMainWindow):
     def load_config(self):
         """加载配置"""
         try:
-            # 从配置管理器加载配置
-            # 这里可以添加具体的配置加载逻辑
-            pass
+            conn = self.config_manager.get("connection", {}) or {}
+            mode = conn.get("mode", "serial")
+            if hasattr(self, "connection_mode_var"):
+                self.connection_mode_var.set(mode)
+            if hasattr(self, "wifi_ip_var"):
+                self.wifi_ip_var.set(conn.get("wifi_ip", "192.168.7.183"))
+            if hasattr(self, "wifi_password_var"):
+                self.wifi_password_var.set(conn.get("wifi_password", ""))
+            if hasattr(self, "wifi_port_var"):
+                self.wifi_port_var.set(str(conn.get("wifi_port", DEFAULT_WIFI_SCREEN_PORT)))
+            serial = self.config_manager.get_serial_config() or {}
+            if hasattr(self, "baudrate_var") and serial.get("baudrate") is not None:
+                self.baudrate_var.set(str(serial["baudrate"]))
+            if hasattr(self, "timeout_var") and serial.get("timeout") is not None:
+                self.timeout_var.set(str(serial["timeout"]))
+            if hasattr(self, "_on_connection_mode_changed"):
+                self._on_connection_mode_changed()
         except Exception as e:
             self.log(f"加载配置失败: {str(e)}", "ERROR")
     

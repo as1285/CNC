@@ -26,6 +26,10 @@ CRC_INIT = 0xFFFF
 # 超时设置
 SERIAL_TIMEOUT = 3  # 3秒
 
+# 小屏 WiFi 透传（TCP + Access Code）
+DEFAULT_WIFI_SCREEN_PORT = 8080
+DEFAULT_CONNECTION_MODE = "serial"  # serial | wifi
+
 # 日志配置
 LOG_LEVEL = 'INFO'
 LOG_FORMAT = '%(asctime)s - %(levelname)s - %(message)s'
