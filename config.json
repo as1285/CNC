@@ -83,5 +83,11 @@
     "run_hours": 72,
     "device_count": 3,
     "tool_change_count": 100
+  },
+  "connection": {
+    "mode": "serial",
+    "wifi_ip": "192.168.7.183",
+    "wifi_password": "",
+    "wifi_port": 65002
   }
 }

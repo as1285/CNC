@@ -26,8 +26,8 @@ CRC_INIT = 0xFFFF
 # 超时设置
 SERIAL_TIMEOUT = 3  # 3秒
 
-# 小屏 WiFi 透传（TCP + Access Code）
-DEFAULT_WIFI_SCREEN_PORT = 8080
+# 小屏 gRPC 透传（Nest Studio 协议，默认端口 65002）
+DEFAULT_WIFI_SCREEN_PORT = 65002
 DEFAULT_CONNECTION_MODE = "serial"  # serial | wifi
 
 # 日志配置

@@ -7,7 +7,7 @@ from config.config import (
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
     DEFAULT_WIFI_SCREEN_PORT,
 )
-from core.wifi_screen_socket import WifiScreenSocket
+from core.grpc_screen_bridge import GrpcScreenBridge
 from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
     MAIN_CTRL_ERROR_CODE,
@@ -110,13 +110,13 @@ class SerialCommunication:
         port: int | None = None,
         timeout: float | None = None,
     ):
-        """经小屏 WiFi（TCP + Access Code）连接主控透传通道。"""
+        """经小屏 gRPC（sendMessage 双向流 + Access Code）连接主控透传通道。"""
         try:
             if self.is_connected():
                 self.disconnect()
-            sock_timeout = float(timeout if timeout is not None else SERIAL_TIMEOUT)
+            sock_timeout = min(float(timeout if timeout is not None else SERIAL_TIMEOUT), 15.0)
             wifi_port = int(port if port is not None else DEFAULT_WIFI_SCREEN_PORT)
-            bridge = WifiScreenSocket()
+            bridge = GrpcScreenBridge()
             ok, msg = bridge.connect(
                 host, password, port=wifi_port, timeout=sock_timeout
             )
@@ -126,7 +126,7 @@ class SerialCommunication:
             self.connection_mode = "wifi"
             return True, msg
         except Exception as e:
-            return False, f"小屏 WiFi 连接失败: {str(e)}"
+            return False, f"小屏 gRPC 连接失败: {str(e)}"
 
     def connect(self, port, baudrate, data_bits, stop_bits, parity, flow_control="None", timeout=None):
         """连接串口"""
@@ -153,14 +153,14 @@ class SerialCommunication:
             return False, f"连接失败: {str(e)}"
     
     def disconnect(self):
-        """断开串口或小屏 WiFi"""
+        """断开串口或小屏 gRPC"""
         if self.serial_port and self.serial_port.is_open:
             self.serial_port.close()
             self.serial_port = None
             mode = self.connection_mode
             self.connection_mode = "serial"
             if mode == "wifi":
-                return True, "小屏 WiFi 已断开"
+                return True, "小屏 gRPC 已断开"
             return True, "断开成功"
         self.connection_mode = "serial"
         return False, "未连接"

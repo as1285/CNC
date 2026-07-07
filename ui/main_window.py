@@ -897,7 +897,7 @@ class MainWindow(QMainWindow):
             self._request_serial_disconnect_on_io_error(str(exc), source)
 
     def auto_connect_serial(self):
-        """自动搜索并连接（串口或小屏 WiFi，取决于连接方式）。"""
+        """自动搜索并连接（串口或小屏 gRPC，取决于连接方式）。"""
         if self._connection_mode_is_wifi():
             self.auto_connect_wifi()
             return
@@ -935,15 +935,15 @@ class MainWindow(QMainWindow):
             self.log(f"自动连接串口异常: {str(e)}")
 
     def auto_connect_wifi(self):
-        """自动连接小屏 WiFi（后台线程，不阻塞 UI）。"""
+        """自动连接小屏 gRPC（后台线程，不阻塞 UI）。"""
         ip = self.wifi_ip_var.get().strip()
         if not ip:
-            self.log("小屏 WiFi：未填写 IP，跳过自动连接")
+            self.log("小屏 gRPC：未填写 IP，跳过自动连接")
             return
         self._begin_wifi_connect(auto=True)
 
     def _begin_wifi_connect(self, *, auto: bool = False) -> None:
-        """后台建立小屏 WiFi TCP 连接，避免主线程 socket 阻塞触发看门狗。"""
+        """后台建立小屏 gRPC 连接，避免主线程阻塞触发看门狗。"""
         if self._wifi_connect_in_progress:
             return
         if self.serial_comm.is_connected():
@@ -988,7 +988,7 @@ class MainWindow(QMainWindow):
                 if success:
                     self.connect_button.setText("断开")
                     self.status_bar.showMessage(f"已连接小屏 {ip}:{port}")
-                    prefix = "自动连接" if auto else "小屏 WiFi 连接"
+                    prefix = "自动连接" if auto else "小屏 gRPC 连接"
                     self.log(f"{prefix}: {message}")
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
@@ -996,7 +996,7 @@ class MainWindow(QMainWindow):
                     if hasattr(self, "connect_button"):
                         self.connect_button.setText("连接")
                     if auto:
-                        self.log(f"自动连接小屏 WiFi 失败: {message}")
+                        self.log(f"自动连接小屏 gRPC 失败: {message}")
                     else:
                         QMessageBox.critical(self, "错误", message)
 
@@ -1268,7 +1268,7 @@ class MainWindow(QMainWindow):
             command=self._on_connection_mode_changed,
         )
         self._conn_wifi_radio = QRadioButton(
-            mode_frame, text="小屏连接 (WiFi)", variable=self.connection_mode_var, value="wifi",
+            mode_frame, text="小屏连接 (gRPC)", variable=self.connection_mode_var, value="wifi",
             command=self._on_connection_mode_changed,
         )
         mode_row.addWidget(self._conn_serial_radio)
@@ -1276,7 +1276,7 @@ class MainWindow(QMainWindow):
         mode_row.addStretch(1)
         inner_layout.addWidget(mode_frame)
 
-        wifi_frame = QGroupBox(serial_tab, text="小屏 WiFi")
+        wifi_frame = QGroupBox(serial_tab, text="小屏 gRPC")
         wifi_row = QHBoxLayout(wifi_frame)
         apply_compact_layout(wifi_row, margins=(8, 14, 8, 8), spacing=4)
         self.wifi_ip_var = QtStringVar(value="192.168.7.183")
@@ -1626,12 +1626,12 @@ class MainWindow(QMainWindow):
         cm.save_if_modified()
 
     def toggle_connection(self):
-        """切换连接状态（串口或小屏 WiFi）"""
+        """切换连接状态（串口或小屏 gRPC）"""
         if self.serial_comm.is_connected():
             was_wifi = self.serial_comm.is_wifi_mode
             success, message = self.serial_comm.disconnect()
             if success:
-                kind = "小屏 WiFi" if was_wifi else "串口"
+                kind = "小屏 gRPC" if was_wifi else "串口"
                 self._apply_serial_disconnected_ui(f"{kind}断开: {message}")
             else:
                 QMessageBox.critical(self, "错误", message)
