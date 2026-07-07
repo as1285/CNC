@@ -38,6 +38,10 @@ class QtStringVar:
 
     def set(self, value) -> None:
         self._value = str(value)
+        for rb, rv in getattr(self, "_radio_group", ()) or ():
+            rb.blockSignals(True)
+            rb.setChecked(str(rv) == str(value))
+            rb.blockSignals(False)
         for w in self._widgets:
             if isinstance(w, _QLineEdit):
                 w.blockSignals(True)
@@ -374,7 +378,7 @@ def _make_button(parent, text="", command=None, **kw) -> _QPushButton:
     return btn
 
 
-def _make_radio(parent, text="", variable=None, value="", **kw) -> _QRadioButton:
+def _make_radio(parent, text="", variable=None, value="", command=None, **kw) -> _QRadioButton:
     rb = _QRadioButton(str(text), parent)
     if variable is not None:
         if not hasattr(variable, "_radio_group"):
@@ -387,6 +391,8 @@ def _make_radio(parent, text="", variable=None, value="", **kw) -> _QRadioButton
         def on_toggled(checked, v=value):
             if checked:
                 variable.set(v)
+                if command:
+                    command()
 
         rb.toggled.connect(on_toggled)
     return rb

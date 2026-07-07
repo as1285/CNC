@@ -1588,11 +1588,16 @@ class MainWindow(QMainWindow):
 
     def _on_connection_mode_changed(self, *_args) -> None:
         wifi = self._connection_mode_is_wifi()
+        if getattr(self, "_wifi_settings_frame", None) is not None:
+            self._wifi_settings_frame.setEnabled(wifi)
         for w in (
-            getattr(self, "_wifi_settings_frame", None),
+            getattr(self, "wifi_ip_edit", None),
+            getattr(self, "wifi_password_edit", None),
+            getattr(self, "wifi_port_edit", None),
         ):
             if w is not None:
                 w.setEnabled(wifi)
+                w.setReadOnly(not wifi)
         for w in (
             getattr(self, "_serial_settings_frame", None),
             getattr(self, "port_combo", None),
