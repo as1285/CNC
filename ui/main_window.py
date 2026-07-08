@@ -6740,7 +6740,7 @@ class MainWindow(QMainWindow):
                         text = " ".join(f"{b:02X}" for b in response)
                     block = f"已发送(gRPC): {wire_log}\n\n响应:\n{text}\n"
                     self._run_on_ui_thread(self.insert_test_result_block, rt, block)
-                self._maybe_refresh_machine_status_popup(response)
+                self._maybe_refresh_machine_info_from_rx(command, rt, response)
             return response
 
         raw_frame = _try_parse_raw_hex_protocol_frame(command)
