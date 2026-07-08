@@ -1571,6 +1571,7 @@ class MainWindow(QMainWindow):
                 self.log(f"{report_label}: {monitor_text}", "MONITOR")
             if ota_mirror:
                 self._append_ota_monitor_log(f"{report_label}: {monitor_text}", "MONITOR")
+            self._maybe_refresh_machine_status_popup(data)
             # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
             if b"\xfe\xfe" in data:
                 self.log(f"协议解析: 开始解析{transport}上报…", "INFO")
@@ -2250,7 +2251,7 @@ class MainWindow(QMainWindow):
         self._last_machine_status_rows = rows
         popup = getattr(self, "_machine_status_popup", None)
         if popup is not None and popup.isVisible():
-            popup.set_rows(rows)
+            self.run_on_ui(lambda: popup.set_rows(rows))
 
     def _ctx_clear_error_alarm_popups(self) -> None:
         self.unlock_status_var.set("")

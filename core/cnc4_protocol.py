@@ -282,7 +282,7 @@ def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
     if not rx:
         return None
     best: str | None = None
-    best_key = (-1, -1)
+    best_key = (-1, -1, -1)
     i = 0
     while i < len(rx):
         try:
@@ -303,7 +303,7 @@ def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
         if "|" not in inner or len(inner) < 12:
             i = b + 1
             continue
-        key = (1 if ("MPos:" in inner or "WPos:" in inner) else 0, len(inner))
+        key = (1 if ("MPos:" in inner or "WPos:" in inner) else 0, len(inner), a)
         if key > best_key:
             best_key = key
             best = s
