@@ -86,7 +86,7 @@ from config.config import (
     MESSAGE_TYPE_REALTIME,
 )
 from config.config_manager import ConfigManager
-from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log
+from core.wifi_wire import command_to_wifi_wire, format_wifi_monitor_log, format_wifi_wire_log
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
@@ -1558,15 +1558,19 @@ class MainWindow(QMainWindow):
             safety_reason = detect_device_safety_halt_in_bytes(data)
             if safety_reason:
                 self._request_stability_halt_for_safety(safety_reason)
-            max_chars = 4000
-            hx = " ".join(f"{b:02X}" for b in data)
-            if len(hx) > max_chars:
-                hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
             ota_mirror = self._should_mirror_serial_to_ota(data)
             report_label = f"{transport}上报"
-            self.log(f"{report_label}: {hx}", "MONITOR")
+            if self.serial_comm.is_wifi_mode:
+                monitor_text = format_wifi_monitor_log(data)
+                self.log(f"{report_label}(ASCII): {monitor_text}", "MONITOR")
+            else:
+                max_chars = 4000
+                monitor_text = " ".join(f"{b:02X}" for b in data)
+                if len(monitor_text) > max_chars:
+                    monitor_text = monitor_text[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
+                self.log(f"{report_label}: {monitor_text}", "MONITOR")
             if ota_mirror:
-                self._append_ota_monitor_log(f"{report_label}: {hx}", "MONITOR")
+                self._append_ota_monitor_log(f"{report_label}: {monitor_text}", "MONITOR")
             # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
             if b"\xfe\xfe" in data:
                 self.log(f"协议解析: 开始解析{transport}上报…", "INFO")

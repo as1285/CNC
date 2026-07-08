@@ -93,3 +93,23 @@ def format_wifi_wire_log(data: bytes) -> str:
     if text.isprintable() or any(c in text for c in "\r\n\t"):
         return repr(text)
     return " ".join(f"{b:02X}" for b in data)
+
+
+def format_wifi_monitor_log(data: bytes, *, max_chars: int = 4000) -> str:
+    """日志页 gRPC 上报：优先显示可读 ASCII/UTF-8 文本，非文本回退 hex。"""
+    if not data:
+        return ""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = ""
+    if text and all(ch.isprintable() or ch in "\r\n\t" for ch in text):
+        display = text.strip()
+        if len(display) > max_chars:
+            return display[:max_chars] + f" …(共 {len(display)} 字符，已截断显示)"
+        return display
+
+    hx = " ".join(f"{b:02X}" for b in data)
+    if len(hx) > max_chars:
+        return hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
+    return hx
