@@ -1,0 +1,186 @@
+"""右键弹出的机器状态表（字段 / 当前值 / 含义）。"""
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QCursor, QFont
+from PySide6.QtWidgets import (
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ui.qt_style import UI_FAMILY
+
+_PANEL_STYLE = """
+QWidget#MachineStatusPanel {
+    background: #f5f5f5;
+    border: 1px solid #d8d8d8;
+    border-radius: 10px;
+}
+QLabel#MachineStatusTitle {
+    color: #333333;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton#MachineStatusCloseBtn {
+    background: transparent;
+    color: #666666;
+    border: none;
+    min-width: 24px;
+    min-height: 24px;
+    font-size: 16px;
+    font-weight: 600;
+    padding: 0;
+}
+QPushButton#MachineStatusCloseBtn:hover {
+    color: #222222;
+    background: rgba(0, 0, 0, 0.06);
+    border-radius: 4px;
+}
+QLineEdit#MachineStatusFilter {
+    background: #ffffff;
+    border: none;
+    border-bottom: 2px solid #7b5cff;
+    border-radius: 0px;
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+QTableWidget#MachineStatusTable {
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 6px;
+    gridline-color: #ececec;
+    font-size: 12px;
+}
+QTableWidget#MachineStatusTable::item {
+    padding: 4px 6px;
+}
+QHeaderView::section {
+    background: #efefef;
+    color: #333333;
+    border: none;
+    border-bottom: 1px solid #dddddd;
+    border-right: 1px solid #e8e8e8;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+"""
+
+
+class MachineStatusPopup(QWidget):
+    """产线小屏风格的机器状态浮动表。"""
+
+    def __init__(self, host: QWidget) -> None:
+        super().__init__(host, flags=Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self._host = host
+        self._all_rows: list[tuple[str, str, str]] = []
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+
+        panel = QWidget(self)
+        panel.setObjectName("MachineStatusPanel")
+        panel.setStyleSheet(_PANEL_STYLE)
+        shadow = QGraphicsDropShadowEffect(panel)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 4)
+        shadow.setColor(Qt.GlobalColor.black)
+        panel.setGraphicsEffect(shadow)
+        outer.addWidget(panel)
+
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(8)
+
+        header = QHBoxLayout()
+        icon = QLabel("⚙", panel)
+        icon.setStyleSheet("color: #e67e22; font-size: 16px;")
+        title = QLabel("机器状态", panel)
+        title.setObjectName("MachineStatusTitle")
+        header.addWidget(icon)
+        header.addWidget(title)
+        header.addStretch(1)
+        close_btn = QPushButton("×", panel)
+        close_btn.setObjectName("MachineStatusCloseBtn")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.close)
+        header.addWidget(close_btn)
+        lay.addLayout(header)
+
+        self._filter_edit = QLineEdit(panel)
+        self._filter_edit.setObjectName("MachineStatusFilter")
+        self._filter_edit.setPlaceholderText("输入关键字后按回车筛选")
+        self._filter_edit.returnPressed.connect(self._apply_filter)
+        lay.addWidget(self._filter_edit)
+
+        self._table = QTableWidget(0, 4, panel)
+        self._table.setObjectName("MachineStatusTable")
+        self._table.setHorizontalHeaderLabels(["", "字段", "当前值", "含义"])
+        self._table.verticalHeader().setVisible(False)
+        self._table.setAlternatingRowColors(True)
+        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setShowGrid(True)
+        hdr = self._table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._table.setColumnWidth(0, 36)
+        lay.addWidget(self._table, 1)
+
+        self.setFont(QFont(UI_FAMILY, 10))
+        self.resize(620, 520)
+
+    def set_rows(self, rows: list[tuple[str, str, str]]) -> None:
+        self._all_rows = list(rows)
+        keyword = self._filter_edit.text().strip()
+        self._render_rows(self._filter_rows(keyword))
+
+    def _filter_rows(self, keyword: str) -> list[tuple[str, str, str]]:
+        if not keyword:
+            return self._all_rows
+        key = keyword.casefold()
+        return [
+            row
+            for row in self._all_rows
+            if key in row[0].casefold() or key in row[1].casefold() or key in row[2].casefold()
+        ]
+
+    def _apply_filter(self) -> None:
+        keyword = self._filter_edit.text().strip()
+        self._render_rows(self._filter_rows(keyword))
+
+    def _render_rows(self, rows: list[tuple[str, str, str]]) -> None:
+        self._table.setRowCount(len(rows))
+        for i, (field, value, meaning) in enumerate(rows, start=1):
+            for col, text in enumerate((str(i), field, value, meaning)):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(
+                    int(Qt.AlignmentFlag.AlignVCenter)
+                    | int(Qt.AlignmentFlag.AlignLeft if col else Qt.AlignmentFlag.AlignCenter)
+                )
+                self._table.setItem(i - 1, col, item)
+
+    def show_at_cursor(self) -> None:
+        pos = QCursor.pos()
+        screen = self.screen() or self._host.screen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = min(max(pos.x(), geo.left()), geo.right() - self.width())
+            y = min(max(pos.y(), geo.top()), geo.bottom() - self.height())
+            pos = QPoint(x, y)
+        self.move(pos)
+        self.show()
+        self.raise_()
+        self.activateWindow()

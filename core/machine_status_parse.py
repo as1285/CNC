@@ -1,0 +1,227 @@
+"""解析主控状态行 ``<Ready|MPos:...>`` 并生成机器状态表行（对齐 Nest Studio getMachineStatus）。"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from core.cnc4_protocol import _MS_STATUS_DECODE_SPEC
+
+_MS_FIELDS = (
+    "WL", "WR", "R", "LR", "D", "L", "AF", "H", "SF", "VC", "TP", "BR", "HW", "SC",
+    "FA", "EV", "SE", "RF", "LA", "TK", "FSW", "LSW", "RSW", "FSS", "LSS", "RSS",
+    "CR", "TD", "CM", "PM", "C", "B", "SA", "CO", "CP", "EEPROM",
+)
+
+_MS_FIELD_LABELS: dict[str, str] = {
+    "WL": "左水箱状态",
+    "WR": "右水箱状态",
+    "R": "执行 Gcode",
+    "LR": "激光测距",
+    "D": "防护门",
+    "L": "照明灯",
+    "AF": "空气过滤",
+    "H": "回过零点",
+    "SF": "主轴风扇",
+    "VC": "真空吸盘",
+    "TP": "刀库安装位置",
+    "BR": "毛刷状态",
+    "HW": "手轮",
+    "SC": "副控制器",
+    "FA": "第四轴",
+    "EV": "电动虎钳",
+    "SE": "主轴末端板",
+    "RF": "RFID 通信",
+    "LA": "激光器",
+    "TK": "刀库",
+    "FSW": "前螺杆电机开关",
+    "LSW": "左螺杆电机开关",
+    "RSW": "右螺杆电机开关",
+    "FSS": "前螺杆电机状态",
+    "LSS": "左螺杆电机状态",
+    "RSS": "右螺杆电机状态",
+    "CR": "通信状态重置",
+    "TD": "刀库舵机状态",
+    "CM": "拉刀主轴状态",
+    "PM": "探针升缩状态",
+    "C": "冷却喷出",
+    "B": "吹渣气嘴",
+    "SA": "安全模式",
+    "CO": "排渣门传感器",
+    "CP": "排渣管道传感器",
+    "EEPROM": "外部 EEPROM 存在",
+}
+
+_SPINDLE_STATUS = {"3": "正转", "4": "反转", "5": "停止"}
+
+
+def _is_spindle_override_sf(val: Any) -> bool:
+    """状态行 ``SF`` 为倍率百分比；MS 位里的 SF 仅为 0/1 风扇开关。"""
+    if val is None:
+        return False
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return False
+    return n > 1
+
+
+def parse_machine_status_text(status_text: str) -> dict[str, Any]:
+    """将 ``<...>`` 状态行解析为 machineData 字典。"""
+    cleaned = (status_text or "").strip()
+    if cleaned.startswith("<"):
+        cleaned = cleaned[1:]
+    if cleaned.endswith(">"):
+        cleaned = cleaned[:-1]
+    if not cleaned:
+        return {}
+
+    parts = cleaned.split("|")
+    data: dict[str, Any] = {}
+    first = parts[0].strip()
+    if ":" in first:
+        status_name, _, code = first.partition(":")
+        data["status"] = status_name.strip()
+        code = code.strip()
+        if code.isdigit():
+            data["codeStatus"] = int(code)
+    else:
+        data["status"] = first
+
+    for item in parts[1:]:
+        item = item.strip()
+        if ":" not in item:
+            continue
+        name, _, key = item.partition(":")
+        name = name.strip()
+        key = key.strip()
+        if not name:
+            continue
+        if name == "S":
+            m_val = str(data.get("M", key))
+            data["S"] = "0" if m_val == "5" else key
+        elif name in ("T", "G", "Ln"):
+            try:
+                data[name] = int(key)
+            except ValueError:
+                data[name] = key
+        elif name == "MS":
+            compact = re.sub(r"\s+", "", key)
+            for j, field in enumerate(_MS_FIELDS):
+                ch = compact[j] if j < len(compact) else "0"
+                try:
+                    data[field] = int(ch)
+                except ValueError:
+                    data[field] = ch
+            data["MS"] = compact
+        elif name == "Abnormal":
+            try:
+                data[name] = json.loads(key)
+            except json.JSONDecodeError:
+                data[name] = key
+        elif name in ("REV", "CL", "ZERO", "SCO"):
+            try:
+                data[name] = int(key)
+            except ValueError:
+                data[name] = key
+        else:
+            data[name] = key
+    return data
+
+
+def _meaning_for_ms_field(field: str, val: Any) -> str:
+    idx = _MS_FIELDS.index(field) if field in _MS_FIELDS else -1
+    if 0 <= idx < len(_MS_STATUS_DECODE_SPEC):
+        _name, mapping = _MS_STATUS_DECODE_SPEC[idx]
+        try:
+            return mapping.get(int(val), f"未定义值{val}")
+        except (TypeError, ValueError):
+            return str(val)
+    return ""
+
+
+def _split_coords(prefix: str, raw: Any, axes: tuple[str, ...]) -> list[tuple[str, str, str]]:
+    text = str(raw or "")
+    parts = [p.strip() for p in text.split(",")]
+    while len(parts) < len(axes):
+        parts.append("")
+    rows: list[tuple[str, str, str]] = []
+    for axis, val in zip(axes, parts):
+        rows.append((f"{prefix} {axis}", val or "—", "mm"))
+    return rows
+
+
+def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """生成 (字段, 当前值, 含义) 列表。"""
+    if not data:
+        return []
+
+    rows: list[tuple[str, str, str]] = []
+
+    rows.extend(_split_coords("机械坐标", data.get("MPos"), ("X", "Y", "Z", "A")))
+    rows.extend(_split_coords("工件坐标", data.get("WPos"), ("X", "Y", "Z", "A")))
+
+    if "DR" in data:
+        rows.append(("电磁阀状态", str(data["DR"]), ""))
+    elif "D" in data:
+        rows.append(("电磁阀状态", str(data["D"]), _meaning_for_ms_field("D", data["D"])))
+
+    if "M" in data:
+        m_val = str(data["M"])
+        rows.append(("主轴状态", m_val, _SPINDLE_STATUS.get(m_val, "")))
+
+    if "G" in data:
+        g = data["G"]
+        rows.append(("当前工件坐标系", str(g), f"G{g}" if str(g).isdigit() else ""))
+
+    if "ST" in data:
+        rows.append(("主轴温度", str(data["ST"]), "°C"))
+
+    # 产线小屏：FB=加工速率倍率，SF=主轴倍率（与 MS 位「主轴风扇」区分）
+    sf_override = _is_spindle_override_sf(data.get("SF"))
+    if "FB" in data:
+        rows.append(("加工速率倍率", str(data["FB"]), "%"))
+    elif "FR" in data:
+        rows.append(("加工速率倍率", str(data["FR"]), "%"))
+    if sf_override:
+        rows.append(("主轴倍率", str(data["SF"]), "%"))
+    elif "SR" in data:
+        rows.append(("主轴倍率", str(data["SR"]), "%"))
+
+    extras: tuple[tuple[str, str, str | None], ...] = (
+        ("当前刀号", "T", "T"),
+        ("进给速度", "F", None),
+        ("主轴转速", "S", None),
+        ("激光测距", "LD", "mm"),
+        ("左风扇温度", "LFT", "°C"),
+        ("右风扇温度", "RFT", "°C"),
+        ("实际进给与主轴速度", "FS", None),
+        ("缓冲剩余", "Bf", None),
+        ("当前执行行数", "Ln", None),
+    )
+    for label, key, unit in extras:
+        if key in data:
+            val = data[key]
+            meaning = unit or ""
+            if unit == "T":
+                meaning = f"T{val}"
+            rows.append((label, str(val), meaning))
+
+    ms_raw = data.get("MS")
+    if isinstance(ms_raw, str) and ms_raw:
+        _ = ms_raw  # MS 已展开为各字段，见下方循环
+
+    for field in _MS_FIELDS:
+        if field not in data:
+            continue
+        if field == "SF" and sf_override:
+            continue
+        val = data[field]
+        label = _MS_FIELD_LABELS.get(field, field)
+        rows.append((label, str(val), _meaning_for_ms_field(field, val)))
+
+    status = str(data.get("status", "")).strip()
+    if status:
+        rows.append(("设备状态", status, ""))
+
+    return rows

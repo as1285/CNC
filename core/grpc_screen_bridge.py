@@ -5,12 +5,15 @@ import queue
 import re
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 
 import grpc
 
+from config.config import FRAME_HEADER, FRAME_TAIL
 from core import grpcdata_pb2, grpcdata_pb2_grpc
 
-_HEX_LINE = re.compile(r"^[0-9A-Fa-f]+$")
+_HEX_CHARS = re.compile(r"[0-9A-Fa-f]")
 _CHANNEL_OPTIONS = (
     ("grpc.max_receive_message_length", 104857600),
     ("grpc.max_send_message_length", 104857600),
@@ -19,6 +22,7 @@ _CHANNEL_OPTIONS = (
     ("grpc.keepalive_permit_without_calls", 1),
     ("grpc.http2.max_pings_without_data", 0),
 )
+_HEARTBEAT_INTERVAL_SEC = 5.0
 
 
 class GrpcScreenBridge:
@@ -28,15 +32,22 @@ class GrpcScreenBridge:
         self._channel: grpc.Channel | None = None
         self._stub: grpcdata_pb2_grpc.GrpcDataStub | None = None
         self._metadata: tuple[tuple[str, str], ...] = ()
-        self._request_queue: queue.Queue = queue.Queue()
+        self._request_queue: queue.Queue[Any] = queue.Queue()
         self._rx = bytearray()
         self._rx_lock = threading.Lock()
         self._open = False
         self._stream_ready = threading.Event()
         self._stream_thread: threading.Thread | None = None
+        self._heartbeat_thread: threading.Thread | None = None
+        self._heartbeat_stop = threading.Event()
         self._last_error = ""
+        self._rx_callback: Callable[[bytes], None] | None = None
         self.host = ""
         self.port = 0
+
+    def set_rx_callback(self, callback: Callable[[bytes], None] | None) -> None:
+        """可选：收到主控字节流时回调（用于日志监控）。"""
+        self._rx_callback = callback
 
     def connect(
         self,
@@ -49,12 +60,13 @@ class GrpcScreenBridge:
         host = (host or "").strip()
         if not host:
             return False, "请填写小屏 IP 地址"
+        pwd = (password or "").strip()
         self.close()
         self.host = host
         self.port = int(port)
         self._metadata = (
             ("user-name", host),
-            ("user-password", (password or "").strip()),
+            ("user-password", pwd),
             ("user-from", "PC"),
             ("is-reconnect", "0"),
         )
@@ -65,17 +77,47 @@ class GrpcScreenBridge:
             )
             grpc.channel_ready_future(self._channel).result(timeout=timeout)
             self._stub = grpcdata_pb2_grpc.GrpcDataStub(self._channel)
+            try:
+                reg = self._stub.Register(
+                    grpcdata_pb2.User(name=host, password=pwd, **{"from": "PC"}),
+                    metadata=self._metadata,
+                    timeout=timeout,
+                )
+                if not reg.success:
+                    self.close()
+                    return False, f"小屏 gRPC 认证失败: {reg.message or '未知原因'}"
+            except grpc.RpcError as e:
+                code = e.code()
+                if code in (
+                    grpc.StatusCode.UNAUTHENTICATED,
+                    grpc.StatusCode.PERMISSION_DENIED,
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                ):
+                    self.close()
+                    return False, f"小屏 gRPC 认证失败: {e.details() or code.name}"
+                # 部分固件未实现 Register，仅依赖 sendMessage 元数据认证。
             self._open = True
             self._stream_ready.clear()
+            self._heartbeat_stop.clear()
             self._stream_thread = threading.Thread(
                 target=self._run_stream,
                 name="GrpcScreenStream",
                 daemon=True,
             )
             self._stream_thread.start()
+            self._heartbeat_thread = threading.Thread(
+                target=self._run_heartbeat,
+                name="GrpcScreenHeartbeat",
+                daemon=True,
+            )
+            self._heartbeat_thread.start()
             if not self._stream_ready.wait(timeout):
                 self.close()
                 return False, "小屏 gRPC 流建立超时"
+            if not self._open:
+                err = self._last_error or "流已断开"
+                self.close()
+                return False, f"小屏 gRPC 连接失败: {err}"
             return True, f"小屏 gRPC 已连接 {host}:{self.port}"
         except grpc.FutureTimeoutError:
             self.close()
@@ -86,6 +128,25 @@ class GrpcScreenBridge:
         except OSError as e:
             self.close()
             return False, f"小屏 gRPC 连接失败: {e}"
+
+    def _run_heartbeat(self) -> None:
+        assert self._stub is not None
+
+        def _iter():
+            while self._open and not self._heartbeat_stop.is_set():
+                yield grpcdata_pb2.HeartbeatRequest(
+                    client_timestamp_ms=int(time.time() * 1000),
+                )
+                if self._heartbeat_stop.wait(_HEARTBEAT_INTERVAL_SEC):
+                    break
+
+        try:
+            stream = self._stub.Heartbeat(_iter(), metadata=self._metadata)
+            for _resp in stream:
+                if self._heartbeat_stop.is_set():
+                    break
+        except grpc.RpcError:
+            pass
 
     def _run_stream(self) -> None:
         assert self._stub is not None
@@ -111,24 +172,83 @@ class GrpcScreenBridge:
                 break
             yield req
 
-    def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
-        if resp.type != grpcdata_pb2.Text:
+    @staticmethod
+    def _frame_bytes_from_raw(raw: bytes) -> bytes:
+        """从二进制或混杂缓冲中提取 FE FE … FA 帧。"""
+        if not raw:
+            return b""
+        if raw[:2] == FRAME_HEADER:
+            end = raw.rfind(FRAME_TAIL)
+            if end >= 0:
+                return raw[: end + 1]
+            return raw
+        out = bytearray()
+        i = 0
+        while i < len(raw) - 1:
+            if raw[i : i + 2] != FRAME_HEADER:
+                i += 1
+                continue
+            end = raw.find(FRAME_TAIL, i + 2)
+            if end < 0:
+                out.extend(raw[i:])
+                break
+            out.extend(raw[i : end + 1])
+            i = end + 1
+        return bytes(out)
+
+    @classmethod
+    def _bytes_from_hex_text(cls, text: str) -> bytes:
+        if not text:
+            return b""
+        text = text.strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1].strip()
+        if text.startswith("<") and text.endswith(">"):
+            return b""
+        clean = "".join(_HEX_CHARS.findall(text))
+        if len(clean) < 4 or len(clean) % 2 != 0:
+            return b""
+        try:
+            return bytes.fromhex(clean)
+        except ValueError:
+            return b""
+
+    def _ingest_bytes(self, data: bytes) -> None:
+        if not data:
             return
-        text = resp.content.decode("utf-8", errors="ignore")
+        with self._rx_lock:
+            self._rx.extend(data)
+        cb = self._rx_callback
+        if cb is not None:
+            try:
+                cb(bytes(data))
+            except Exception:
+                pass
+
+    def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
+        raw = bytes(resp.content or b"")
+        if not raw:
+            return
+
+        frame = self._frame_bytes_from_raw(raw)
+        if frame:
+            self._ingest_bytes(frame)
+            return
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            if b"\xfe\xfe" in raw.lower():
+                self._ingest_bytes(self._frame_bytes_from_raw(raw))
+            return
+
         for line in text.replace("\r\n", "\n").split("\n"):
             line = line.strip()
-            if not line or line.startswith("[") or line.startswith("<"):
+            if not line or line.startswith("<"):
                 continue
-            clean = "".join(line.split())
-            if len(clean) < 4 or len(clean) % 2 != 0 or not _HEX_LINE.match(clean):
-                continue
-            try:
-                data = bytes.fromhex(clean)
-            except ValueError:
-                continue
-            if data:
-                with self._rx_lock:
-                    self._rx.extend(data)
+            parsed = self._bytes_from_hex_text(line)
+            if parsed:
+                self._ingest_bytes(parsed)
 
     @property
     def is_open(self) -> bool:
@@ -151,12 +271,17 @@ class GrpcScreenBridge:
             del self._rx[:n]
             return out
 
+    @staticmethod
+    def _format_hex_payload(data: bytes) -> bytes:
+        # 产线小屏/Nest Studio 使用带空格的十六进制行，而非连续 hex。
+        return (" ".join(f"{b:02X}" for b in data) + "\n").encode("ascii")
+
     def write(self, data: bytes) -> int:
         if not self._open:
             raise OSError("小屏 gRPC 未连接")
         req = grpcdata_pb2.SendMessageRequest(
             timestamp=int(time.time() * 1000),
-            content=(data.hex().upper() + "\n").encode("ascii"),
+            content=self._format_hex_payload(data),
             type=grpcdata_pb2.Text,
             **{"from": f"{self.host}_PC"},
             to=f"{self.host}_CNC",
@@ -166,7 +291,11 @@ class GrpcScreenBridge:
 
     def close(self) -> None:
         self._open = False
+        self._heartbeat_stop.set()
         self._request_queue.put(None)
+        if self._heartbeat_thread and self._heartbeat_thread.is_alive():
+            self._heartbeat_thread.join(timeout=1.0)
+        self._heartbeat_thread = None
         if self._stream_thread and self._stream_thread.is_alive():
             self._stream_thread.join(timeout=1.0)
         self._stream_thread = None

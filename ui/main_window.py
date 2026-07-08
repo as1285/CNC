@@ -1469,8 +1469,11 @@ class MainWindow(QMainWindow):
         inner_layout.addWidget(log_frame, 1)
         inner_layout.addLayout(btn_row)
 
+    def _transport_label(self) -> str:
+        return "gRPC" if self.serial_comm.is_wifi_mode else "串口"
+
     def _try_start_log_realtime_monitor_if_enabled(self) -> None:
-        """串口已连接时默认启动实时监控。"""
+        """连接已建立时默认启动实时监控。"""
         if not self.serial_comm.is_connected():
             return
         self._start_serial_realtime_log()
@@ -1498,7 +1501,9 @@ class MainWindow(QMainWindow):
             target=self._serial_realtime_log_loop, daemon=True, name="SerialRealtimeLog"
         )
         self._serial_realtime_thread.start()
-        self.log("实时监控: 已开启（与指令收发共用串口锁，空闲时轮询上报数据）", "INFO")
+        label = self._transport_label()
+        lock_hint = "gRPC 通道锁" if self.serial_comm.is_wifi_mode else "串口锁"
+        self.log(f"实时监控: 已开启（与指令收发共用{lock_hint}，空闲时轮询上报数据）", "INFO")
 
     def _stop_serial_realtime_log(self) -> None:
         t = getattr(self, "_serial_realtime_thread", None)
@@ -1511,13 +1516,14 @@ class MainWindow(QMainWindow):
             self.log("实时监控: 已关闭", "INFO")
 
     def _serial_realtime_log_loop(self) -> None:
-        """后台线程：短周期读串口缓冲区，避免与 send_command 并发裸读。"""
+        """后台线程：短周期读连接缓冲区，避免与 send_command 并发裸读。"""
         while not self._serial_realtime_stop.is_set():
             if self._serial_realtime_stop.wait(0.05):
                 break
             if not self.serial_comm.is_connected():
                 continue
             data = b""
+            transport = self._transport_label()
             try:
                 with self.serial_comm.port_lock:
                     sp = self.serial_comm.serial_port
@@ -1533,7 +1539,7 @@ class MainWindow(QMainWindow):
                 if _exception_indicates_serial_io_failure(e):
                     self._request_serial_disconnect_on_io_error(str(e), "实时监控")
                     break
-                self.log(f"[实时监控] 读取串口失败: {e}", "WARNING")
+                self.log(f"[实时监控] 读取{transport}失败: {e}", "WARNING")
                 continue
             if not data:
                 continue
@@ -1545,14 +1551,15 @@ class MainWindow(QMainWindow):
             if len(hx) > max_chars:
                 hx = hx[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
             ota_mirror = self._should_mirror_serial_to_ota(data)
-            self.log(f"串口上报: {hx}", "MONITOR")
+            report_label = f"{transport}上报"
+            self.log(f"{report_label}: {hx}", "MONITOR")
             if ota_mirror:
-                self._append_ota_monitor_log(f"串口上报: {hx}", "MONITOR")
+                self._append_ota_monitor_log(f"{report_label}: {hx}", "MONITOR")
             # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
             if b"\xfe\xfe" in data:
-                self.log("协议解析: 开始解析串口上报…", "INFO")
+                self.log(f"协议解析: 开始解析{transport}上报…", "INFO")
                 if ota_mirror:
-                    self._append_ota_monitor_log("协议解析: 开始解析串口上报…", "INFO")
+                    self._append_ota_monitor_log(f"协议解析: 开始解析{transport}上报…", "INFO")
                 _, monitor_fc = self._scan_fe_fe_buffer(data, ota_mirror=ota_mirror)
                 if monitor_fc > 0:
                     done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
@@ -2173,10 +2180,58 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _ctx_view_machine_status(self) -> None:
-        self._switch_main_tab("机器信息")
+        self._show_machine_status_popup()
+
+    def _show_machine_status_popup(self) -> None:
+        popup = getattr(self, "_machine_status_popup", None)
+        if popup is not None and popup.isVisible():
+            popup.show_at_cursor()
+            self._request_machine_status_refresh()
+            return
+        from ui.machine_status_popup import MachineStatusPopup
+
+        popup = MachineStatusPopup(self)
+        self._machine_status_popup = popup
+        cached = getattr(self, "_last_machine_status_rows", None)
+        if cached:
+            popup.set_rows(cached)
+        else:
+            popup.set_rows([("—", "正在查询机器状态…", "")])
+        popup.show_at_cursor()
+        self._request_machine_status_refresh()
+
+    def _request_machine_status_refresh(self) -> None:
         mi = getattr(self, "machine_info_module", None)
         if mi is not None:
             mi._on_get_machine_info()
+            return
+        try:
+            seq = self._get_realtime_sequence_value()
+        except Exception:
+            seq = 0
+        frame = build_get_machine_info_frame(seq)
+        hex_cmd = " ".join(f"{b:02X}" for b in frame)
+        self._send_command_async(hex_cmd)
+
+    def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
+        if not response:
+            return
+        from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
+        from core.machine_status_parse import (
+            build_machine_status_table_rows,
+            parse_machine_status_text,
+        )
+
+        bracket = extract_cnc4_bracket_status_line_from_rx(response)
+        if not bracket:
+            return
+        rows = build_machine_status_table_rows(parse_machine_status_text(bracket))
+        if not rows:
+            return
+        self._last_machine_status_rows = rows
+        popup = getattr(self, "_machine_status_popup", None)
+        if popup is not None and popup.isVisible():
+            popup.set_rows(rows)
 
     def _ctx_clear_error_alarm_popups(self) -> None:
         self.unlock_status_var.set("")
@@ -6398,6 +6453,7 @@ class MainWindow(QMainWindow):
         mp = getattr(self, "machine_params_module", None)
         if mi is not None and result_widget is getattr(mi, "result_text", None):
             mi.schedule_ms_update_from_rx(response)
+        self._maybe_refresh_machine_status_popup(response)
         if (
             mp is not None
             and result_widget is getattr(mp, "result_text", None)

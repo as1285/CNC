@@ -62,6 +62,9 @@ class SerialCommunication:
     def is_wifi_mode(self) -> bool:
         return self.connection_mode == "wifi"
 
+    def _not_connected_message(self) -> str:
+        return "小屏 gRPC 未连接" if self.is_wifi_mode else "串口未连接"
+
     @property
     def port_lock(self):
         """供单板/OTA 等与 send_command 共享同一互斥，避免并发访问串口。"""
@@ -222,9 +225,9 @@ class SerialCommunication:
         return MESSAGE_TYPE_QUEUE
     
     def send_command(self, command, message_type=None, max_retries=3):
-        """发送命令。串口未打开时立即返回失败，避免空转循环刷日志。"""
+        """发送命令。未连接时立即返回失败，避免空转循环刷日志。"""
         if not self.is_connected():
-            return False, "串口未连接"
+            return False, self._not_connected_message()
         retries = 0
         while retries < max_retries:
             try:
@@ -245,7 +248,7 @@ class SerialCommunication:
                     response = b""
                     with self._port_lock:
                         if not self.is_connected():
-                            return False, "串口未连接"
+                            return False, self._not_connected_message()
                         self.serial_port.write(frame)
                         response = self._read_raw_response_after_send(port_lock_held=True)
 
@@ -319,7 +322,7 @@ class SerialCommunication:
                     response = b""
                     with self._port_lock:
                         if not self.is_connected():
-                            return False, "串口未连接"
+                            return False, self._not_connected_message()
                         self.serial_port.write(frame)
                         response = self._read_raw_response_after_send(port_lock_held=True)
 
