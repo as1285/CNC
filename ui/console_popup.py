@@ -1,7 +1,7 @@
 """右键弹出的浮动控制台（点动 / 回零 / 解锁 / 急停）。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QCursor, QFont
 from PySide6.QtWidgets import (
     QComboBox,
@@ -124,6 +124,7 @@ class ConsolePopup(QWidget):
         self._on_home = on_home
         self._on_unlock = on_unlock
         self._on_estop = on_estop
+        self._drag_offset: QPoint | None = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("ConsolePopupRoot")
 
@@ -144,21 +145,27 @@ class ConsolePopup(QWidget):
         lay.setContentsMargins(14, 10, 14, 12)
         lay.setSpacing(10)
 
-        header = QHBoxLayout()
+        header_widget = QWidget(panel)
+        header_widget.setCursor(Qt.CursorShape.SizeAllCursor)
+        header_widget.installEventFilter(self)
+        header = QHBoxLayout(header_widget)
+        header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
-        icon = QLabel("⚙", panel)
+        icon = QLabel("⚙", header_widget)
         icon.setStyleSheet("color: #e67e22; font-size: 16px;")
-        title = QLabel("控制台", panel)
+        icon.installEventFilter(self)
+        title = QLabel("控制台", header_widget)
         title.setObjectName("ConsolePopupTitle")
+        title.installEventFilter(self)
         header.addWidget(icon)
         header.addWidget(title)
         header.addStretch(1)
-        close_btn = QPushButton("×", panel)
+        close_btn = QPushButton("×", header_widget)
         close_btn.setObjectName("ConsoleCloseBtn")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.close)
         header.addWidget(close_btn)
-        lay.addLayout(header)
+        lay.addWidget(header_widget)
 
         jog_row = QHBoxLayout()
         jog_row.setSpacing(8)
@@ -236,6 +243,20 @@ class ConsolePopup(QWidget):
         rate = self._rate_value()
         delta = f"{axis}{'-' if sign < 0 else ''}{step}"
         self._on_jog(delta, rate)
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API name
+        if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return True
+        if event.type() == QEvent.Type.MouseMove and self._drag_offset is not None:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self.move(event.globalPosition().toPoint() - self._drag_offset)
+                event.accept()
+                return True
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            self._drag_offset = None
+        return super().eventFilter(obj, event)
 
     def show_at_cursor(self) -> None:
         pos = QCursor.pos()
