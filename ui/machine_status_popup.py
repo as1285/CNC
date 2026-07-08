@@ -1,7 +1,7 @@
 """右键弹出的机器状态表（字段 / 当前值 / 含义）。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QCursor, QFont
 from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizeGrip,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -83,6 +84,7 @@ class MachineStatusPopup(QWidget):
         super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self._host = host
         self._all_rows: list[tuple[str, str, str]] = []
+        self._drag_offset: QPoint | None = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         outer = QVBoxLayout(self)
@@ -102,20 +104,26 @@ class MachineStatusPopup(QWidget):
         lay.setContentsMargins(14, 10, 14, 12)
         lay.setSpacing(8)
 
-        header = QHBoxLayout()
-        icon = QLabel("⚙", panel)
+        header_widget = QWidget(panel)
+        header_widget.setCursor(Qt.CursorShape.SizeAllCursor)
+        header_widget.installEventFilter(self)
+        header = QHBoxLayout(header_widget)
+        header.setContentsMargins(0, 0, 0, 0)
+        icon = QLabel("⚙", header_widget)
         icon.setStyleSheet("color: #e67e22; font-size: 16px;")
-        title = QLabel("机器状态", panel)
+        icon.installEventFilter(self)
+        title = QLabel("机器状态", header_widget)
         title.setObjectName("MachineStatusTitle")
+        title.installEventFilter(self)
         header.addWidget(icon)
         header.addWidget(title)
         header.addStretch(1)
-        close_btn = QPushButton("×", panel)
+        close_btn = QPushButton("×", header_widget)
         close_btn.setObjectName("MachineStatusCloseBtn")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.close)
         header.addWidget(close_btn)
-        lay.addLayout(header)
+        lay.addWidget(header_widget)
 
         self._filter_edit = QLineEdit(panel)
         self._filter_edit.setObjectName("MachineStatusFilter")
@@ -139,7 +147,16 @@ class MachineStatusPopup(QWidget):
         self._table.setColumnWidth(0, 36)
         lay.addWidget(self._table, 1)
 
+        grip_row = QHBoxLayout()
+        grip_row.setContentsMargins(0, 0, 0, 0)
+        grip_row.addStretch(1)
+        grip = QSizeGrip(panel)
+        grip.setToolTip("拖动可缩放窗口")
+        grip_row.addWidget(grip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        lay.addLayout(grip_row)
+
         self.setFont(QFont(UI_FAMILY, 10))
+        self.setMinimumSize(460, 340)
         self.resize(620, 520)
 
     def set_rows(self, rows: list[tuple[str, str, str]]) -> None:
@@ -171,6 +188,20 @@ class MachineStatusPopup(QWidget):
                     | int(Qt.AlignmentFlag.AlignLeft if col else Qt.AlignmentFlag.AlignCenter)
                 )
                 self._table.setItem(i - 1, col, item)
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API name
+        if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return True
+        if event.type() == QEvent.Type.MouseMove and self._drag_offset is not None:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self.move(event.globalPosition().toPoint() - self._drag_offset)
+                event.accept()
+                return True
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            self._drag_offset = None
+        return super().eventFilter(obj, event)
 
     def show_at_cursor(self) -> None:
         pos = QCursor.pos()
