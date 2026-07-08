@@ -230,25 +230,30 @@ class GrpcScreenBridge:
         if not raw:
             return
 
-        frame = self._frame_bytes_from_raw(raw)
-        if frame:
-            self._ingest_bytes(frame)
-            return
+        if b"\xfe\xfe" in raw:
+            frame = self._frame_bytes_from_raw(raw)
+            if frame:
+                self._ingest_bytes(frame)
+                return
 
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            if b"\xfe\xfe" in raw.lower():
-                self._ingest_bytes(self._frame_bytes_from_raw(raw))
+            self._ingest_bytes(raw)
             return
 
         for line in text.replace("\r\n", "\n").split("\n"):
             line = line.strip()
-            if not line or line.startswith("<"):
+            if not line:
+                continue
+            if line.startswith("<"):
+                self._ingest_bytes(line.encode("utf-8") + b"\n")
                 continue
             parsed = self._bytes_from_hex_text(line)
             if parsed:
                 self._ingest_bytes(parsed)
+            else:
+                self._ingest_bytes((line + "\n").encode("utf-8"))
 
     @property
     def is_open(self) -> bool:
@@ -271,17 +276,12 @@ class GrpcScreenBridge:
             del self._rx[:n]
             return out
 
-    @staticmethod
-    def _format_hex_payload(data: bytes) -> bytes:
-        # 产线小屏/Nest Studio 使用带空格的十六进制行，而非连续 hex。
-        return (" ".join(f"{b:02X}" for b in data) + "\n").encode("ascii")
-
     def write(self, data: bytes) -> int:
         if not self._open:
             raise OSError("小屏 gRPC 未连接")
         req = grpcdata_pb2.SendMessageRequest(
             timestamp=int(time.time() * 1000),
-            content=self._format_hex_payload(data),
+            content=data,
             type=grpcdata_pb2.Text,
             **{"from": f"{self.host}_PC"},
             to=f"{self.host}_CNC",

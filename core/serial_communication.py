@@ -8,6 +8,7 @@ from config.config import (
     DEFAULT_WIFI_SCREEN_PORT,
 )
 from core.grpc_screen_bridge import GrpcScreenBridge
+from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log
 from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
     MAIN_CTRL_ERROR_CODE,
@@ -71,12 +72,16 @@ class SerialCommunication:
         return self._port_lock
 
     def write_frame_and_read_raw(self, frame: bytes) -> bytes:
-        """发送一帧并读取响应（与 send_command 共用 _port_lock）。"""
+        """发送载荷并读取响应（与 send_command 共用 _port_lock）。
+
+        串口模式发送完整 FE FE … FA 帧；小屏 gRPC 模式仅发送裸载荷（如 ``M138``、``0x18``）。
+        """
         with self._port_lock:
             if not (self.serial_port and self.serial_port.is_open):
                 return b""
+            wire = command_to_wifi_wire(frame) if self.is_wifi_mode else frame
             try:
-                self.serial_port.write(frame)
+                self.serial_port.write(wire)
             except Exception as e:
                 self._notify_io_failure(e, "write_frame")
                 return b""
@@ -224,6 +229,37 @@ class SerialCommunication:
                 return MESSAGE_TYPE_QUEUE
         return MESSAGE_TYPE_QUEUE
     
+    def _parse_wifi_response(self, response: bytes) -> dict:
+        """小屏 gRPC 应答：优先解析 FE FE 帧，否则按明文/二进制载荷处理。"""
+        if not response:
+            return {"raw": response, "error_code": None, "error_message": "无响应", "frames": []}
+        if len(response) >= 2 and response[:2] == FRAME_HEADER:
+            return self._parse_response(response, MESSAGE_TYPE_REALTIME, 0)
+        text = response.decode("utf-8", errors="replace")
+        err_code = 0x00
+        err_msg = ""
+        low = text.lower()
+        if "error:" in low:
+            err_code = None
+            err_msg = text.strip()
+        return {
+            "raw": response,
+            "error_code": err_code,
+            "error_message": err_msg,
+            "payload_text": text,
+            "frames": [
+                {
+                    "message_id": 0x06,
+                    "sequence": 0,
+                    "payload_length": len(response),
+                    "payload": response,
+                    "crc_valid": True,
+                    "error_code": err_code,
+                    "error_message": err_msg,
+                }
+            ],
+        }
+
     def send_command(self, command, message_type=None, max_retries=3):
         """发送命令。未连接时立即返回失败，避免空转循环刷日志。"""
         if not self.is_connected():
@@ -231,6 +267,26 @@ class SerialCommunication:
         retries = 0
         while retries < max_retries:
             try:
+                if self.is_wifi_mode:
+                    wire = command_to_wifi_wire(command)
+                    self._log(f"发送数据(gRPC): {format_wifi_wire_log(wire)}")
+                    with self._port_lock:
+                        if not self.is_connected():
+                            return False, self._not_connected_message()
+                        self.serial_port.write(wire)
+                        response = self._read_raw_response_after_send(port_lock_held=True)
+                    if response:
+                        self._log(f"直接读取到响应数据: {format_wifi_wire_log(response)}")
+                    else:
+                        self._log("未接收到响应数据")
+                    response_info = self._parse_wifi_response(response)
+                    response_info["frame_info"] = {
+                        "wire": wire,
+                        "payload": wire,
+                        "wifi_mode": True,
+                    }
+                    return True, response_info
+
                 # 检查是否已经是完整的帧（以FE FE开头，以FA结尾）
                 if isinstance(command, bytes) and len(command) >= 9 and command[:2] == FRAME_HEADER and command[-1:] == FRAME_TAIL:
                     # 已经是完整的帧，直接发送

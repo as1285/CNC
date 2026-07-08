@@ -86,6 +86,7 @@ from config.config import (
     MESSAGE_TYPE_REALTIME,
 )
 from config.config_manager import ConfigManager
+from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
@@ -2204,6 +2205,9 @@ class MainWindow(QMainWindow):
         mi = getattr(self, "machine_info_module", None)
         if mi is not None:
             mi._on_get_machine_info()
+            return
+        if self.serial_comm.is_wifi_mode:
+            self._send_command_async("?")
             return
         try:
             seq = self._get_realtime_sequence_value()
@@ -6656,6 +6660,53 @@ class MainWindow(QMainWindow):
         _clear_result_widget=True,
     ):
         """send_command 的实际逻辑（须在 _send_command_lock 内调用）。"""
+        if self.serial_comm.is_wifi_mode:
+            wire = command_to_wifi_wire(command)
+            wire_log = format_wifi_wire_log(wire)
+            self.log(f"发送外设指令(gRPC): {wire_log}", level=log_level)
+            self._last_send_command_frame_bytes = wire
+            self._last_peripheral_send_attempt = {"hex": wire_log, "cmd": command}
+            try:
+                response = self.serial_comm.write_frame_and_read_raw(wire)
+            except BaseException:
+                raise
+            else:
+                self._last_peripheral_send_attempt = None
+
+            rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
+            if response:
+                recv_log = format_wifi_wire_log(response)
+                self.log(f"直接读取到外设响应数据(gRPC): {recv_log}")
+            else:
+                self.log(f"未接收到外设响应数据(gRPC): {wire_log}")
+                if quick_debug_ui and rt is not None:
+                    if _clear_result_widget:
+                        self._clear_text_widget_safe(rt)
+                    block = f"已发送(gRPC): {wire_log}\n\n未收到响应\n"
+                    self._run_on_ui_thread(self.insert_test_result_block, rt, block)
+                return None
+
+            if quick_debug_ui and rt is not None:
+                if _clear_result_widget:
+                    self._clear_text_widget_safe(rt)
+                if b"\xfe\xfe" in response:
+                    self._parse_frame(
+                        response,
+                        "指令响应",
+                        result_widget=rt,
+                        prepend_frame_data=wire,
+                        outer_preamble=f"已发送(gRPC): {wire_log}\n\n",
+                    )
+                else:
+                    try:
+                        text = response.decode("utf-8")
+                    except UnicodeDecodeError:
+                        text = " ".join(f"{b:02X}" for b in response)
+                    block = f"已发送(gRPC): {wire_log}\n\n响应:\n{text}\n"
+                    self._run_on_ui_thread(self.insert_test_result_block, rt, block)
+                self._maybe_refresh_machine_status_popup(response)
+            return response
+
         raw_frame = _try_parse_raw_hex_protocol_frame(command)
         if raw_frame is not None:
             frame = bytearray(raw_frame)

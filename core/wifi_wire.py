@@ -1,0 +1,95 @@
+"""小屏 WiFi/gRPC 透传：载荷不经 FE FE … FA 封装，原样发送。"""
+from __future__ import annotations
+
+from config.config import FRAME_HEADER, FRAME_TAIL
+
+_REALTIME_SINGLE_CHARS = frozenset(
+    chr(c)
+    for c in (
+        0x85,
+        0x18,
+        0xE4,
+        0xE5,
+        0xE6,
+        ord("!"),
+        ord("~"),
+        ord("?"),
+    )
+)
+
+
+def extract_frame_payload(data: bytes) -> bytes:
+    """若已是完整主控帧，仅取载荷字节。"""
+    if len(data) >= 9 and data[:2] == FRAME_HEADER and data[-1:] == FRAME_TAIL:
+        plen = data[4]
+        if len(data) == 8 + plen:
+            return bytes(data[5 : 5 + plen])
+    return data
+
+
+def _is_realtime_wire_command(command: str | bytes) -> bool:
+    if isinstance(command, bytes):
+        return len(command) == 1
+    if isinstance(command, str):
+        if command in _REALTIME_SINGLE_CHARS:
+            return True
+        if len(command) == 1:
+            o = ord(command)
+            return 0xC0 <= o <= 0xCF or 0xD0 <= o <= 0xD7
+    return False
+
+
+def _append_grbl_line_terminator_if_needed(line: str) -> str:
+    if not line:
+        return line
+    if line.endswith("\n") or line.endswith("\r"):
+        return line
+    return line + "\n"
+
+
+def _encode_text_payload(command: str, *, realtime: bool) -> bytes:
+    if realtime:
+        return command.encode("latin-1")
+    return _append_grbl_line_terminator_if_needed(command).encode("utf-8")
+
+
+def _try_parse_hex_frame_string(command: str) -> bytes | None:
+    compact = "".join(command.strip().split())
+    if len(compact) < 18 or len(compact) % 2:
+        return None
+    if not all(c in "0123456789ABCDEFabcdef" for c in compact):
+        return None
+    try:
+        raw = bytes.fromhex(compact)
+    except ValueError:
+        return None
+    if len(raw) < 9 or raw[:2] != FRAME_HEADER or raw[-1] != 0xFA:
+        return None
+    return raw
+
+
+def command_to_wifi_wire(command: str | bytes) -> bytes:
+    """M138 → ``M138\\n``；``0x18`` → ``\\x18``；完整 FE FE 帧 → 仅载荷。"""
+    if isinstance(command, bytes):
+        return extract_frame_payload(command)
+
+    parsed = _try_parse_hex_frame_string(command)
+    if parsed is not None:
+        return extract_frame_payload(parsed)
+
+    realtime = _is_realtime_wire_command(command)
+    return _encode_text_payload(command, realtime=realtime)
+
+
+def format_wifi_wire_log(data: bytes) -> str:
+    if not data:
+        return ""
+    if len(data) == 1:
+        return f"0x{data[0]:02X}"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return " ".join(f"{b:02X}" for b in data)
+    if text.isprintable() or any(c in text for c in "\r\n\t"):
+        return repr(text)
+    return " ".join(f"{b:02X}" for b in data)

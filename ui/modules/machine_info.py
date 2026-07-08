@@ -199,6 +199,9 @@ class MachineInfoModule:
             self._ms_note_label.setText("")
 
     def _on_get_machine_info(self) -> None:
+        if getattr(self.parent, "serial_comm", None) is not None and self.parent.serial_comm.is_wifi_mode:
+            self.send_command_async("?")
+            return
         try:
             seq = self.parent._get_realtime_sequence_value()
         except Exception as e:
