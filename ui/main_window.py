@@ -787,6 +787,17 @@ class MainWindow(QMainWindow):
         top_row = QHBoxLayout(top_frame)
         top_row.setContentsMargins(PAD_PAGE[0], 4, PAD_PAGE[0], 2)
         top_row.setSpacing(4)
+
+        self._top_cmd_var = QtStringVar(value="")
+        self._top_cmd_edit = QLineEdit(top_frame, textvariable=self._top_cmd_var, width=28)
+        self._top_cmd_edit.setPlaceholderText("输入指令")
+        tune_form_control(self._top_cmd_edit, chars=22, max_chars=64)
+        self._top_cmd_edit.returnPressed.connect(self._send_top_toolbar_command)
+        top_row.addWidget(self._top_cmd_edit)
+        top_row.addWidget(
+            QPushButton(top_frame, text="发送", command=self._send_top_toolbar_command, toolbar=True)
+        )
+        top_row.addSpacing(12)
         top_row.addStretch(1)
 
         self.unlock_status_var = QtStringVar("")
@@ -3067,6 +3078,16 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log(f"机器参数查询失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"机器参数查询失败: {str(e)}")
+
+    def _send_top_toolbar_command(self) -> None:
+        """顶部指令框：直接发送 M/$/G 等指令（小屏 gRPC 模式不经 FE FE 封装）。"""
+        cmd = self._top_cmd_var.get().strip()
+        if not cmd:
+            return
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接串口或小屏 gRPC")
+            return
+        self._send_command_async(cmd)
 
     def unlock_machine(self):
         """发送固定解锁帧（后台线程发令，避免阻塞 UI）。"""
