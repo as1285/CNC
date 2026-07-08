@@ -118,7 +118,7 @@ class ConsolePopup(QWidget):
     """产线小屏风格的浮动控制台。"""
 
     def __init__(self, host: QWidget, *, on_jog, on_home, on_unlock, on_estop) -> None:
-        super().__init__(host, flags=Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self._host = host
         self._on_jog = on_jog
         self._on_home = on_home

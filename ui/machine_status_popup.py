@@ -80,7 +80,7 @@ class MachineStatusPopup(QWidget):
     """产线小屏风格的机器状态浮动表。"""
 
     def __init__(self, host: QWidget) -> None:
-        super().__init__(host, flags=Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self._host = host
         self._all_rows: list[tuple[str, str, str]] = []
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
