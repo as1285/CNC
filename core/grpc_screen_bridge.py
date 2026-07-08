@@ -23,6 +23,7 @@ _CHANNEL_OPTIONS = (
     ("grpc.http2.max_pings_without_data", 0),
 )
 _HEARTBEAT_INTERVAL_SEC = 5.0
+_CONNECT_PROBE_COMMAND = b"?"
 
 
 class GrpcScreenBridge:
@@ -118,6 +119,13 @@ class GrpcScreenBridge:
                 err = self._last_error or "流已断开"
                 self.close()
                 return False, f"小屏 gRPC 连接失败: {err}"
+            probe_timeout = min(max(float(timeout), 1.0), 3.0)
+            if not self._verify_data_channel(probe_timeout):
+                self.close()
+                return (
+                    False,
+                    "小屏 gRPC 已连通，但未收到主控数据；可能小屏已被其他设备连接或未转发数据",
+                )
             return True, f"小屏 gRPC 已连接 {host}:{self.port}"
         except grpc.FutureTimeoutError:
             self.close()
@@ -161,6 +169,23 @@ class GrpcScreenBridge:
         finally:
             self._open = False
             self._stream_ready.set()
+
+    def _verify_data_channel(self, timeout: float) -> bool:
+        """连接后轻量探测：发送 ``?``，确认小屏确实把主控数据转发回来。"""
+        try:
+            self.write(_CONNECT_PROBE_COMMAND)
+        except OSError:
+            return False
+
+        deadline = time.monotonic() + max(0.1, timeout)
+        while time.monotonic() < deadline:
+            if not self._open:
+                return False
+            with self._rx_lock:
+                if self._rx:
+                    return True
+            time.sleep(0.05)
+        return False
 
     def _request_iter(self):
         while self._open or not self._request_queue.empty():
