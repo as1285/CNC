@@ -3757,7 +3757,7 @@ class MainWindow(QMainWindow):
         """创建效率标签页"""
         from PySide6.QtWidgets import QSizePolicy
 
-        from ui.qt_style import make_scroll_page
+        from ui.qt_style import make_scroll_page, make_scroll_text
 
         tool_tab = QWidget(self.notebook)
         self.notebook.add(tool_tab, text="效率")
@@ -3769,32 +3769,43 @@ class MainWindow(QMainWindow):
 
         hex_ascii_frame = QGroupBox(scrollable_frame, text="16进制、10进制与ASCII码转换")
         hex_ascii_frame.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
-            QSizePolicy.Policy.Maximum,
         )
-        inner_layout.addWidget(hex_ascii_frame, 0, Qt.AlignmentFlag.AlignTop)
+        inner_layout.addWidget(hex_ascii_frame, 1, Qt.AlignmentFlag.AlignTop)
 
         hg = compact_group_grid(QGridLayout(hex_ascii_frame))
         hex_ascii_frame._qt_grid = hg
-        hg.setVerticalSpacing(1)
-        hg.setContentsMargins(6, 6, 6, 4)
+        hg.setVerticalSpacing(6)
+        hg.setContentsMargins(8, 10, 8, 8)
+        hg.setColumnStretch(1, 1)
 
         def _conv_row(row, label, var_attr, cmd, result_var_attr):
-            QLabel(hex_ascii_frame, text=label).grid(row=row, column=0, padx=1, pady=0, sticky="w")
+            QLabel(hex_ascii_frame, text=label).grid(
+                row=row, column=0, padx=2, pady=2, sticky="nw"
+            )
             var = QtStringVar()
             setattr(self, var_attr, var)
-            entry = QLineEdit(hex_ascii_frame, textvariable=var)
-            tune_form_control(entry, chars=28, max_chars=56)
-            entry.grid(row=row, column=1, padx=1, pady=0, sticky="w")
-            QPushButton(hex_ascii_frame, text="转换", command=cmd, compact=True).grid(
-                row=row, column=2, padx=1, pady=0, sticky="w"
+            in_wrap, in_edit = make_scroll_text(
+                hex_ascii_frame, height_lines=5, read_only=False, mono_size=10
             )
-            QLabel(hex_ascii_frame, text="结果:").grid(row=row + 1, column=0, padx=1, pady=0, sticky="w")
+            var._bind_widget(in_edit)
+            in_wrap.setMinimumWidth(420)
+            in_wrap.grid(row=row, column=1, padx=2, pady=2, sticky="ew")
+            QPushButton(hex_ascii_frame, text="转换", command=cmd, compact=True).grid(
+                row=row, column=2, padx=4, pady=2, sticky="nw"
+            )
+            QLabel(hex_ascii_frame, text="结果:").grid(
+                row=row + 1, column=0, padx=2, pady=2, sticky="nw"
+            )
             rvar = QtStringVar()
             setattr(self, result_var_attr, rvar)
-            result_entry = QLineEdit(hex_ascii_frame, textvariable=rvar, state="readonly")
-            tune_form_control(result_entry, chars=28, max_chars=56)
-            result_entry.grid(row=row + 1, column=1, columnspan=2, padx=1, pady=0, sticky="w")
+            out_wrap, out_edit = make_scroll_text(
+                hex_ascii_frame, height_lines=4, read_only=True, mono_size=10
+            )
+            rvar._bind_widget(out_edit)
+            out_wrap.setMinimumWidth(420)
+            out_wrap.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
 
         _conv_row(0, "16进制转ASCII:", "hex_to_ascii_var", self.hex_to_ascii, "hex_to_ascii_result_var")
         _conv_row(2, "ASCII转16进制:", "ascii_to_hex_var", self.ascii_to_hex, "ascii_to_hex_result_var")
@@ -3808,7 +3819,7 @@ class MainWindow(QMainWindow):
         """16进制转ASCII"""
         try:
             # 获取输入的16进制数据
-            input_data = self.hex_to_ascii_var.get().strip()
+            input_data = " ".join(self.hex_to_ascii_var.get().split())
             if not input_data:
                 self.hex_to_ascii_result_var.set("请输入16进制数据")
                 return

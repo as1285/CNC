@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel as _QLabel,
     QLineEdit as _QLineEdit,
+    QPlainTextEdit as _QPlainTextEdit,
     QProgressBar as _QProgressBar,
     QPushButton as _QPushButton,
     QRadioButton as _QRadioButton,
@@ -47,6 +48,10 @@ class QtStringVar:
                 w.blockSignals(True)
                 w.setText(self._value)
                 w.blockSignals(False)
+            elif isinstance(w, _QPlainTextEdit):
+                w.blockSignals(True)
+                w.setPlainText(self._value)
+                w.blockSignals(False)
             elif isinstance(w, _QComboBox):
                 w.blockSignals(True)
                 w.setCurrentText(self._value)
@@ -62,6 +67,9 @@ class QtStringVar:
         if isinstance(w, _QLineEdit):
             w.textChanged.connect(self.set)
             w.setText(self._value)
+        elif isinstance(w, _QPlainTextEdit):
+            w.textChanged.connect(lambda *_: self.set(w.toPlainText()))
+            w.setPlainText(self._value)
         elif isinstance(w, _QComboBox):
             w.currentTextChanged.connect(self.set)
             if w.count() == 0 or w.findText(self._value) < 0:
