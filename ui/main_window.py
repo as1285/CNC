@@ -189,74 +189,6 @@ def _raw_frame_with_sequence_byte(frame: bytes, seq: int) -> bytes:
     return bytes(buf)
 
 
-def validate_quick_debug_response(frame_data: bytes) -> tuple[bool, str]:
-    """校验快速调试单条指令的响应：各 FE FE 帧 CRC 通过；0x02 协议错误码为 0x00；0x03 失败；0x06 文本含 error: 时需为 error:0。"""
-    if not frame_data:
-        return False, "无响应数据"
-    index = 0
-    found_valid = False
-    while index < len(frame_data):
-        if index + 1 < len(frame_data) and frame_data[index] == 0xFE and frame_data[index + 1] == 0xFE:
-            if index + 8 > len(frame_data):
-                return False, "帧头后数据不足"
-            message_id = frame_data[index + 2]
-            payload_length = frame_data[index + 4]
-            expected_length = 8 + payload_length
-            if index + expected_length > len(frame_data):
-                return False, "帧长度不足"
-            frame = frame_data[index : index + expected_length]
-            payload = frame[5 : 5 + payload_length]
-            crc_received = (frame[5 + payload_length] << 8) | frame[5 + payload_length + 1]
-            frame_tail = frame[5 + payload_length + 2]
-            if frame_tail != 0xFA:
-                return False, f"帧尾错误 0x{frame_tail:02X}"
-            crc_calculated = calculate_crc(frame[0 : 5 + payload_length])
-            if crc_received != crc_calculated:
-                return False, "CRC校验失败"
-            found_valid = True
-            if message_id == 0x03:
-                ec = payload[0] if payload_length > 0 else 0xFF
-                return False, f"队列失败响应 错误码 0x{ec:02X}"
-            if message_id == 0x02 and payload_length > 0:
-                if payload[0] != 0x00:
-                    return False, f"错误码 0x{payload[0]:02X}"
-            if message_id == 0x06 and payload_length > 0 and _payload_is_printable_ascii(payload):
-                s = payload.decode("utf-8", errors="replace")
-                for line in s.replace("\r\n", "\n").split("\n"):
-                    line = line.strip()
-                    if line.lower().startswith("error:"):
-                        part = line.split(":", 1)[1].strip().split()
-                        if not part:
-                            return False, line
-                        try:
-                            num = int(part[0])
-                            if num != 0:
-                                return False, f"Grbl error:{num}"
-                        except ValueError:
-                            return False, line
-            index += expected_length
-        else:
-            index += 1
-    if not found_valid:
-        return False, "未解析到有效帧"
-    return True, ""
-
-
-# 快速调试左侧两列控制项（与界面一致；一键自检先全部「开」类指令，再全部「关」类指令；探针为先下移后上移）
-QUICK_DEBUG_CONTROLS_COL1 = [
-    ("加工除屑（左）", [("开", "M104"), ("关", "M107")]),
-    ("加工除屑（右）", [("开", "M106"), ("关", "M107")]),
-    ("台面吹洁", [("开", "M105"), ("关", "M107")]),
-    ("摄像头磁铁", [("开", "M125"), ("关", "M126")]),
-    ("照明灯", [("开", "M138"), ("关", "M139")]),
-    ("真空吸盘", [("开", "M125"), ("关", "M126")]),
-]
-
-QUICK_DEBUG_CONTROLS_COL2 = [
-    ("刀库门", [("开", "M117"), ("关", "M118")]),
-    ("探针", [("下移", "M122"), ("上移", "M121")]),
-]
-
 # GCODE 解释面板：大文件仅解析前 N 行，避免导入时阻塞 UI
 GCODE_EXPLANATION_MAX_LINES = 500
 GCODE_EDITOR_LARGE_THRESHOLD = 50_000
@@ -329,64 +261,6 @@ def build_gcode_explanation_text(
         )
     return text
 
-
-def _build_quick_debug_selftest_steps():
-    """(key, 展示名, 指令) — key 与界面按钮旁指示灯一一对应。
-
-    执行顺序：先按界面遍历顺序执行全部「开」侧（含 开01/开02、上移 等），
-    再执行全部「关」侧（含 下移）。探针例外：与其它行相反，为先下移(M122)再上移(M121)。"""
-    raw = []
-    for label, buttons in QUICK_DEBUG_CONTROLS_COL1:
-        for btn_text, cmd in buttons:
-            key = f"{label}|{btn_text}"
-            raw.append((key, f"{label} {btn_text}", cmd, btn_text))
-    for label, buttons in QUICK_DEBUG_CONTROLS_COL2:
-        for btn_text, cmd in buttons:
-            key = f"{label}|{btn_text}"
-            raw.append((key, f"{label} {btn_text}", cmd, btn_text))
-
-    def _is_open_phase(btn: str, row_label: str) -> bool:
-        if row_label == "探针":
-            return btn == "下移"
-        if btn == "开" or btn.startswith("开"):
-            return True
-        if btn == "上移":
-            return True
-        return False
-
-    def _is_close_phase(btn: str, row_label: str) -> bool:
-        if row_label == "探针":
-            return btn == "上移"
-        if btn == "关":
-            return True
-        if btn == "下移":
-            return True
-        return False
-
-    open_steps = [
-        (a, b, c)
-        for a, b, c, btn in raw
-        if _is_open_phase(btn, a.split("|", 1)[0])
-    ]
-    close_steps = [
-        (a, b, c)
-        for a, b, c, btn in raw
-        if _is_close_phase(btn, a.split("|", 1)[0])
-    ]
-    rest = [
-        (a, b, c)
-        for a, b, c, btn in raw
-        if not _is_open_phase(btn, a.split("|", 1)[0])
-        and not _is_close_phase(btn, a.split("|", 1)[0])
-    ]
-    steps = open_steps + close_steps + rest
-    return steps, len(open_steps)
-
-
-# 一键自检：全部「开」类步骤完成后，暂停多久再执行「关」类（毫秒）
-QUICK_DEBUG_SELFTEST_PHASE_GAP_MS = 4000
-
-QUICK_DEBUG_SELFTEST_STEPS, QUICK_DEBUG_SELFTEST_OPEN_COUNT = _build_quick_debug_selftest_steps()
 
 # 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本 M/G 载荷，单板为完整 FE FE … FA 十六进制帧）
 _STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
@@ -2102,7 +1976,6 @@ class MainWindow(QMainWindow):
     def _populate_tool_shortcut_menu(self, menu: QMenu) -> None:
         """工具栏/右键共用的快捷功能菜单项。"""
         menu.addAction("控制台", self._ctx_open_console)
-        menu.addAction("加工中心", lambda: self._switch_main_tab("快速调试"))
         menu.addAction("sn录入小屏", self._ctx_sn_entry_placeholder)
         menu.addSeparator()
         menu.addAction("填写测试结果", lambda: self._switch_main_tab("稳定性测试"))
@@ -3714,11 +3587,11 @@ class MainWindow(QMainWindow):
         between_prepend_and_response=None,
         tail_after_response=None,
     ):
-        """主控 / 外设 / 快速调试共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
+        """主控 / 外设 / 单板等共用的 FE FE…FA 协议解析与「测试结果」展示（后台线程解析，主线程写控件）。
 
         帧含义与节3.4 错码见 `core.cnc4_protocol`（CNC4.0 主控协议测试文档 3.2~3.4，与单板外设 `single_board_protocol` 独立）。
 
-        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如外设右侧栏、快速调试）。
+        `result_widget` 为 None 时写入主控「测试结果」；否则写入传入的 Text（如外设右侧栏）。
         外设发送时可传 `prepend_frame_data` 为已发送完整帧字节，并配合 `outer_preamble` / `between_prepend_and_response`
         在响应解析前展示「=== 已发送指令 ===」载荷分解。"""
         out = result_widget if result_widget is not None else self.main_control_result_text
@@ -4078,9 +3951,6 @@ class MainWindow(QMainWindow):
         
         # 创建控制台标签页
         self.create_console_tab()
-        
-        # 创建快速调试标签页
-        self.create_quick_debug_tab()
         
         # 创建效率标签页（放在外设测试后面）
         self.create_tool_tab()
@@ -4487,242 +4357,6 @@ class MainWindow(QMainWindow):
         run_l.addLayout(row1)
         run_l.addLayout(row2)
         right_l.addWidget(run_gb, alignment=Qt.AlignmentFlag.AlignTop)
-
-    def create_quick_debug_tab(self):
-        """创建快速调试标签页"""
-        quick_debug_tab = QWidget()
-        self.notebook.addTab(quick_debug_tab, "快速调试")
-        root = QHBoxLayout(quick_debug_tab)
-        apply_compact_layout(root)
-
-        left = QWidget()
-        left_l = QVBoxLayout(left)
-        left_l.setContentsMargins(0, 0, 0, 0)
-        left_l.setSpacing(6)
-        root.addWidget(left, stretch=2)
-
-        self._quick_debug_light_by_key = {}
-
-        aux_group = QGroupBox(left, text="外设辅助")
-        aux_group_l = QVBoxLayout(aux_group)
-        control_grid_host = QWidget()
-        control_grid = QGridLayout(control_grid_host)
-        self._quick_debug_prepare_control_grid(control_grid, relaxed=True)
-
-        self._quick_debug_selftest_busy = False
-        selftest_row = QWidget()
-        selftest_h = QHBoxLayout(selftest_row)
-        selftest_h.setContentsMargins(0, 0, 0, 0)
-        selftest_h.setSpacing(8)
-        selftest_h.addWidget(QLabel(selftest_row, text="一键自检:"))
-        selftest_h.addWidget(
-            QPushButton(selftest_row, text="开始自检", command=self.start_quick_debug_selftest)
-        )
-        self.quick_debug_selftest_indicator = QLabel(selftest_row)
-        self.quick_debug_selftest_indicator.setFixedSize(22, 22)
-        self.quick_debug_selftest_indicator.setStyleSheet(
-            "background-color: #888888; border-radius: 11px;"
-        )
-        selftest_h.addWidget(self.quick_debug_selftest_indicator)
-        selftest_h.addStretch(1)
-        control_grid.addWidget(selftest_row, 0, 0, 1, 8)
-
-        for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL1):
-            self._quick_debug_place_control_buttons(control_grid, i + 1, 0, label, buttons)
-        for i, (label, buttons) in enumerate(QUICK_DEBUG_CONTROLS_COL2):
-            self._quick_debug_place_control_buttons(control_grid, i + 1, 4, label, buttons)
-        aux_group_l.addWidget(control_grid_host)
-        left_l.addWidget(aux_group, stretch=1)
-
-        right_group = QGroupBox(quick_debug_tab, text="日志结果")
-        right_l = QVBoxLayout(right_group)
-        qd_wrap, self.quick_debug_result_text = make_scroll_text(
-            right_group, height_lines=20, mono_size=10, pin_scroll_top=True
-        )
-        right_l.addWidget(qd_wrap)
-        root.addWidget(right_group, stretch=1)
-
-    def _quick_debug_dispatch(self, cmd):
-        """快速调试按钮：直接走异步队列发送指令。"""
-        try:
-            self._send_command_async(cmd)
-        except Exception as e:
-            self.log(f"快速调试指令异常: {e!s}", level="ERROR")
-
-    def _quick_debug_prepare_control_grid(self, grid: QGridLayout, *, relaxed: bool = False) -> None:
-        """快速调试控制区网格：略增间距，左右两列之间留空列。"""
-        compact_group_grid(grid)
-        if relaxed:
-            grid.setHorizontalSpacing(12)
-            grid.setVerticalSpacing(8)
-            grid.setColumnMinimumWidth(0, 112)
-            grid.setColumnMinimumWidth(3, 40)
-            grid.setColumnMinimumWidth(4, 120)
-        else:
-            grid.setHorizontalSpacing(10)
-            grid.setVerticalSpacing(6)
-            grid.setColumnMinimumWidth(0, 104)
-            grid.setColumnMinimumWidth(3, 28)
-            grid.setColumnMinimumWidth(4, 112)
-
-    def _quick_debug_place_control_buttons(
-        self, grid: QGridLayout, row_idx: int, col_label: int, label: str, buttons
-    ):
-        """在网格中放置一行：标签 + 若干「按钮 + 指示灯」。"""
-        lbl = QLabel(label)
-        lbl.setMinimumWidth(104 if col_label == 0 else 112)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        grid.addWidget(lbl, row_idx, col_label)
-
-        btn_row = QWidget()
-        btn_h = QHBoxLayout(btn_row)
-        btn_h.setContentsMargins(0, 2, 0, 2)
-        btn_h.setSpacing(16)
-        for btn_text, cmd in buttons:
-            key = f"{label}|{btn_text}"
-            cell = QWidget()
-            cell_h = QHBoxLayout(cell)
-            cell_h.setContentsMargins(0, 0, 0, 0)
-            cell_h.setSpacing(8)
-            btn = QPushButton(
-                cell,
-                text=btn_text,
-                command=lambda c=cmd: self._quick_debug_dispatch(c),
-                compact=True,
-            )
-            tune_push_button(btn, role="compact")
-            btn_w = max(48, min(len(btn_text) * BTN_CHAR_WIDTH + 16, 80))
-            btn.setFixedWidth(btn_w)
-            cell_h.addWidget(btn)
-            ind = QLabel(cell)
-            ind.setFixedSize(18, 18)
-            ind.setStyleSheet("background-color: #888888; border-radius: 9px;")
-            cell_h.addWidget(ind)
-            self._quick_debug_light_by_key[key] = ind
-            btn_h.addWidget(cell)
-        btn_h.addStretch(1)
-        span = 2 if col_label == 0 else 3
-        grid.addWidget(btn_row, row_idx, col_label + 1, 1, span)
-
-    def _set_quick_debug_button_light(self, key: str, state: str):
-        """单个控制按钮旁指示灯：idle 灰 / ok 绿 / fail 红。"""
-        colors = {"idle": "#888888", "ok": "#22c55e", "fail": "#ef4444"}
-        c = colors.get(state, colors["idle"])
-        ind = self._quick_debug_light_by_key.get(key)
-        if ind is None:
-            return
-        try:
-            ind.setStyleSheet(f"background-color: {c}; border-radius: 9px;")
-        except RuntimeError:
-            pass
-
-    def _reset_all_quick_debug_button_lights(self):
-        for key in self._quick_debug_light_by_key:
-            self._set_quick_debug_button_light(key, "idle")
-
-    def _set_quick_debug_selftest_light(self, state: str):
-        """state: 'idle' | 'ok' | 'fail'"""
-        colors = {"idle": "#888888", "ok": "#22c55e", "fail": "#ef4444"}
-        c = colors.get(state, colors["idle"])
-        try:
-            self.quick_debug_selftest_indicator.setStyleSheet(
-                f"background-color: {c}; border-radius: 11px;"
-            )
-        except RuntimeError:
-            pass
-
-    def start_quick_debug_selftest(self):
-        """快速调试：顺序发送核心指令并校验响应，全部通过亮绿灯，否则红灯。"""
-        if getattr(self, "_quick_debug_selftest_busy", False):
-            return
-        self._quick_debug_selftest_busy = True
-        self._set_quick_debug_selftest_light("idle")
-        if getattr(self, "_quick_debug_light_by_key", None):
-            self._reset_all_quick_debug_button_lights()
-        self._quick_debug_selftest_idx = 0
-        self._quick_debug_selftest_results = []
-        rt = self.quick_debug_result_text
-        rt.clear()
-        gap_s = QUICK_DEBUG_SELFTEST_PHASE_GAP_MS / 1000.0
-        self.insert_test_result_block(
-            rt,
-            "=== 一键自检开始 ===\n"
-            f"共 {len(QUICK_DEBUG_SELFTEST_STEPS)} 条指令（先全部「开」类，间隔约 {gap_s:g} 秒后再全部「关」类；探针为先下移后上移）\n\n",
-        )
-        self._quick_debug_selftest_run_next()
-
-    def _quick_debug_selftest_run_next(self):
-        if not getattr(self, "_quick_debug_selftest_busy", False):
-            return
-        steps = QUICK_DEBUG_SELFTEST_STEPS
-        idx = self._quick_debug_selftest_idx
-        if idx >= len(steps):
-            self._quick_debug_selftest_finish()
-            return
-        key, name, cmd = steps[idx]
-
-        def worker():
-            ret = self.send_command(cmd, quick_debug_ui=False)
-            ok = False
-            reason = ""
-            if ret is None:
-                reason = "未收到响应或发送失败"
-            else:
-                try:
-                    resp = bytes.fromhex(ret)
-                except ValueError:
-                    reason = "响应格式异常"
-                else:
-                    ok, reason = validate_quick_debug_response(resp)
-
-            def apply_result():
-                if not getattr(self, "_quick_debug_selftest_busy", False):
-                    return
-                rt = self.quick_debug_result_text
-                line_tail = "通过\n" if ok else f"失败 — {reason}\n"
-                self.insert_test_result_block(
-                    rt,
-                    f"[{idx + 1}/{len(steps)}] {name} ({cmd}) ... " + line_tail,
-                )
-                self._quick_debug_selftest_results.append((name, cmd, ok, reason))
-                if getattr(self, "_quick_debug_light_by_key", None):
-                    self._set_quick_debug_button_light(key, "ok" if ok else "fail")
-                next_idx = idx + 1
-                self._quick_debug_selftest_idx = next_idx
-                gap_after_open = (
-                    next_idx == QUICK_DEBUG_SELFTEST_OPEN_COUNT
-                    and next_idx < len(steps)
-                )
-                if gap_after_open:
-                    self.insert_test_result_block(
-                        rt,
-                        f"「开」阶段已完成，等待 {QUICK_DEBUG_SELFTEST_PHASE_GAP_MS // 1000} 秒后执行「关」阶段...\n",
-                    )
-                delay_ms = (
-                    QUICK_DEBUG_SELFTEST_PHASE_GAP_MS if gap_after_open else 30
-                )
-                self.after(delay_ms, self._quick_debug_selftest_run_next)
-
-            self.run_on_ui(apply_result)
-
-        threading.Thread(target=worker, daemon=True, name="QuickDebugSelftestStep").start()
-
-    def _quick_debug_selftest_finish(self):
-        self._quick_debug_selftest_busy = False
-        results = getattr(self, "_quick_debug_selftest_results", [])
-        all_ok = bool(results) and all(r[2] for r in results)
-        self._set_quick_debug_selftest_light("ok" if all_ok else "fail")
-        rt = self.quick_debug_result_text
-        n_ok = sum(1 for r in results if r[2])
-        self.insert_test_result_block(
-            rt,
-            "\n=== 自检结束 ===\n"
-            + (
-                f"通过 {n_ok}/{len(results)} 项，通信校验正常。\n"
-                if all_ok
-                else f"通过 {n_ok}/{len(results)} 项，存在失败项（红灯已标于对应按钮）。\n"
-            ),
-        )
 
     def create_stability_test_tab(self):
         """创建稳定性测试标签页"""
@@ -6534,13 +6168,11 @@ class MainWindow(QMainWindow):
         self._run_on_ui_thread(clear)
 
     def _resolve_test_result_widget_for_send_command(self):
-        """按当前选中的顶层标签页，选择「测试结果」框（快速调试 / 外设 / 机器信息 / 单板测试）。"""
+        """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
         try:
             tab_text = self.notebook.tabText(self.notebook.currentIndex())
         except RuntimeError:
             return None
-        if tab_text == "快速调试" and getattr(self, "quick_debug_result_text", None):
-            return self.quick_debug_result_text
         if tab_text == "外设测试" and getattr(self, "peripheral_test_module", None):
             rt = getattr(self.peripheral_test_module, "result_text", None)
             if rt is not None:
@@ -6696,7 +6328,7 @@ class MainWindow(QMainWindow):
     def _append_peripheral_send_failure_to_test_result(
         self, quick_debug_ui: bool, command, exc: BaseException, ui_context=None
     ) -> None:
-        """WriteFile/串口异常时，把与日志一致的发送说明与失败原因写入「测试结果」（外设/快速调试/单板测试页）。"""
+        """WriteFile/串口异常时，把与日志一致的发送说明与失败原因写入「测试结果」（外设/单板测试页）。"""
         if not quick_debug_ui:
             return
         rt, _is_single_board = self._send_command_ui_context(quick_debug_ui, ui_context)
@@ -6728,7 +6360,7 @@ class MainWindow(QMainWindow):
         _clear_result_widget=True,
     ):
         """发送外设指令（与主控测试模块协议同步）。
-        quick_debug_ui=False 时不更新快速调试/外设结果框、不调用解析（供一键自检等批量场景）。
+        quick_debug_ui=False 时不更新当前测试结果框、不调用解析（供批量场景）。
 
         发送失败（异常等）时设置 ``self._last_send_command_failure``；
         成功则保持为 ``None``。GCODE 等可根据此字段立即中止。"""

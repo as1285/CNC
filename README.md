@@ -1,6 +1,6 @@
 # CNC4.0 串口 GUI 测试工具
 
-基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、快速调试、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
+基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
 
 ---
 
@@ -52,7 +52,7 @@ flowchart TB
 | 层级 | 职责 |
 |------|------|
 | **main.py** | 创建 `QApplication`，启动 `MainWindow`。 |
-| **ui/main_window.py** | 主窗口、多数标签页（串口/日志/主控/控制台/快速调试/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
+| **ui/main_window.py** | 主窗口、多数标签页（串口/日志/主控/控制台/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
 | **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
 | **ui/qt_style.py** | Qt 全局 QSS、字体与滚动文本控件工厂。 |
 | **ui/qt_widget_shims.py** | 兼容层：`QtStringVar` / `QtBooleanVar`、部分工厂方法与 `pack`/`grid` shim（新页面优先原生 `QVBoxLayout` 等）。 |
@@ -88,9 +88,8 @@ flowchart TB
 | 8 | **单板测试** | 刀库/主轴末端/副控/第四轴/电动虎钳等子页：轮询组帧、自动测试、解析与右侧「测试结果」（`single_board_protocol.py` + `ui/modules/single_board_fields_qt.py`）。 |
 | 9 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；**退出 Bootloader (0xEE) 重试直至 G-code lock**；Bootloader `0x05` 为**虎钳**升级；配置与记录见 **`ota_test.db`**。 |
 | 10 | **控制台** | 子标签 **控制台**（顶部 **回零** `$H`、主轴、点动默认 **步距 10 / F 5000**、**工件零位** `G10 L20 P1 X/Y/Z0`）与 **Gcode**（后台导入/检测分析/换刀清理、大文件分帧写入、解释限 500 行）；布局为原生 Qt。 |
-| 11 | **快速调试** | **外设辅助**（加工除屑、台面吹洁、照明/真空、刀库门、探针等；已移除冷却/水箱/喷笔行）+ 一键自检 + 右侧「日志结果」。 |
-| 12 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
-| 13 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
+| 11 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
+| 12 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
 
 ### 外设测试子标签
 
@@ -137,7 +136,7 @@ flowchart TB
 | 模块 | 类 / 入口 | 主要职责 |
 |------|-----------|----------|
 | `main.py` | — | `QApplication`、全局样式、可选 GitLab 更新检查 |
-| `ui/main_window.py` | `MainWindow` | 主窗口、13 个主标签页、`send_command`、`_send_command_async`、`SerialCommandWorker`、`run_on_ui` / `schedule_ui`、GCODE 执行、稳定性/快速调试 |
+| `ui/main_window.py` | `MainWindow` | 主窗口、12 个主标签页、`send_command`、`_send_command_async`、`SerialCommandWorker`、`run_on_ui` / `schedule_ui`、GCODE 执行、稳定性测试 |
 | `ui/modules/peripheral_test.py` | `PeripheralTestModule` | 外设各子页、`send_command` 封装、RFID/刀库/主轴/虎钳等 |
 | `ui/modules/realtime_cmd_test.py` | `RealtimeCmdTestModule` | 实时单字节指令分组按钮 |
 | `ui/modules/machine_info.py` | `MachineInfoModule` | `0x3F` 机器信息、状态行与 MS 位 |
@@ -232,10 +231,10 @@ flowchart TB
 
 ### 串口性能与防卡死
 
-- 外设测试、单板测试、控制台快捷按钮、快速调试按钮等交互式发送会提交到 `SerialCommandWorker` 单工作队列，由后台线程串行执行，避免 UI 主线程等待串口响应或超时。
+- 外设测试、单板测试、控制台快捷按钮等交互式发送会提交到 `SerialCommandWorker` 单工作队列，由后台线程串行执行，避免 UI 主线程等待串口响应或超时。
 - 所有实际串口写操作共用 `SerialCommunication.port_lock`，防止 Windows 上并发 `WriteFile` 导致拒绝访问；**写后读响应时释放 `port_lock`**，避免主线程与后台工作线程因锁顺序不一致导致死锁。
 - 需要更新界面的后台任务统一通过 `run_on_ui`（`Signal` + `QueuedConnection` 投递主线程）或 `schedule_ui` / `QTimer` 回到 Qt 主线程；**不要在后台线程直接操作** `QPlainTextEdit`、`QtStringVar` 等 UI 对象，也不要在后台线程调用 `QTimer.singleShot` 更新界面（日志页曾因此无输出）。
-- 快速调试一键自检与稳定性测试的单轮收发均在后台执行，主线程只负责刷新结果、统计和指示灯。
+- 稳定性测试的单轮收发在后台执行，主线程只负责刷新结果、统计和指示灯。
 - 串口发送后的固定等待已压缩为短暂让出后轮询，收到数据后以线路静默时间判断响应结束，以减少快速命令的固定延迟。
 - 实时控制类单字节命令（如 `0x85`、`0x18`、`0xE4`/`0xE5` 虎钳、**进给倍率 `0xC0`～`0xCF`、主轴倍率 `0xD0`～`0xD7`**、`!`、`~`、`?`）按实时消息封装，避免被队列消息阻塞。
 - **GCODE 大文件**：导入/检测分析/换刀清理在后台线程处理；编辑器 ≥50KB 时分帧 `insertText`；解释面板默认最多 **500** 行；重操作期间看门狗 `suspend_for` 避免误报卡死。
@@ -506,7 +505,7 @@ cnc4_test_tool/
 
 - **默认入口**：`main.py` → `ui.main_window.MainWindow`（窗口标题默认「串口工具」，见 `config.json` → `ui.window_title`）。
 - **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令** 等功能位于 `ui/modules/*.py`。
-- **控制台、快速调试、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位。
+- **控制台、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位。
 - **机器信息** 页：状态行与 MS 表左右分栏，协议解析区置底，分隔条可拖动。
 - **串口配置**：波特率 / 数据位默认 115200 / 8；`QComboBox` 设置 `values` 后会恢复当前选中项（修复下拉框空白）。
 - **日志**：后台日志线程经 `run_on_ui` 回主线程刷新 `QPlainTextEdit`；主控测试「协议定义」树关闭交替行色，避免 Fusion 主题下深蓝条纹。

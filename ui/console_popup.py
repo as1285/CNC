@@ -176,6 +176,8 @@ class ConsolePopup(QWidget):
             ("Y+", "Y", 1),
             ("Z-", "Z", -1),
             ("Z+", "Z", 1),
+            ("A-", "A", -1),
+            ("A+", "A", 1),
         ):
             btn = QPushButton(label, panel)
             btn.setObjectName("ConsoleJogBtn")
