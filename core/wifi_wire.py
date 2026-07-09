@@ -95,6 +95,58 @@ def format_wifi_wire_log(data: bytes) -> str:
     return " ".join(f"{b:02X}" for b in data)
 
 
+def _decode_display_text(data: bytes) -> str | None:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if all(ch.isprintable() or ch in "\r\n\t" for ch in text):
+        return text
+    return None
+
+
+def _iter_fe_fe_payloads(data: bytes):
+    index = 0
+    while index + 8 <= len(data):
+        if data[index : index + 2] != FRAME_HEADER:
+            index += 1
+            continue
+        payload_length = data[index + 4]
+        expected_length = 8 + payload_length
+        if index + expected_length > len(data):
+            index += 1
+            continue
+        frame = data[index : index + expected_length]
+        if frame[-1:] != FRAME_TAIL:
+            index += 1
+            continue
+        yield bytes(frame[5 : 5 + payload_length])
+        index += expected_length
+
+
+def format_wifi_response_text(data: bytes, *, max_chars: int = 4000) -> str:
+    """WiFi/gRPC 指令响应展示：优先把主控帧载荷转成可读 ASCII/UTF-8。"""
+    if not data:
+        return ""
+
+    payload_texts: list[str] = []
+    for payload in _iter_fe_fe_payloads(data):
+        text = _decode_display_text(payload)
+        if text is not None and text:
+            payload_texts.append(text)
+        elif payload:
+            payload_texts.append(" ".join(f"{b:02X}" for b in payload))
+
+    if payload_texts:
+        display = "\n".join(part.rstrip("\r\n") for part in payload_texts if part)
+    else:
+        display = _decode_display_text(data) or " ".join(f"{b:02X}" for b in data)
+
+    if len(display) > max_chars:
+        return display[:max_chars] + f" …(共 {len(display)} 字符，已截断显示)"
+    return display
+
+
 def format_wifi_monitor_log(data: bytes, *, max_chars: int = 4000) -> str:
     """日志页 gRPC 上报：优先显示可读 ASCII/UTF-8 文本，非文本回退 hex。"""
     if not data:

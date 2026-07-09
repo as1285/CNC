@@ -86,7 +86,12 @@ from config.config import (
     MESSAGE_TYPE_REALTIME,
 )
 from config.config_manager import ConfigManager
-from core.wifi_wire import command_to_wifi_wire, format_wifi_monitor_log, format_wifi_wire_log
+from core.wifi_wire import (
+    command_to_wifi_wire,
+    format_wifi_monitor_log,
+    format_wifi_response_text,
+    format_wifi_wire_log,
+)
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
@@ -1348,8 +1353,13 @@ class MainWindow(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
+        self._log_refresh_paused = False
         self.clear_log_button = QPushButton(inner, text="清空日志", command=self.clear_log, compact=True)
         self.export_log_button = QPushButton(inner, text="导出日志", command=self.export_log, compact=True)
+        self.toggle_log_refresh_button = QPushButton(
+            inner, text="停止刷新", command=self.toggle_log_refresh, compact=True
+        )
+        btn_row.addWidget(self.toggle_log_refresh_button)
         btn_row.addWidget(self.clear_log_button)
         btn_row.addWidget(self.export_log_button)
         btn_row.addStretch(1)
@@ -1698,7 +1708,11 @@ class MainWindow(QMainWindow):
                         self.original_log_content = self.original_log_content[-self.log_max_length:]
                     
                     # 根据当前显示级别过滤，批量更新UI
-                    if hasattr(self, 'log_level_var') and hasattr(self, 'log_text'):
+                    if (
+                        hasattr(self, 'log_level_var')
+                        and hasattr(self, 'log_text')
+                        and not getattr(self, "_log_refresh_paused", False)
+                    ):
                         current_level = self.log_level_var.get()
                         filtered_logs = [(msg, lvl) for msg, lvl in batch_logs if current_level == "全部" or lvl == current_level]
                         
@@ -1815,6 +1829,17 @@ class MainWindow(QMainWindow):
                 self.original_log_content = []
             except Exception:
                 pass
+
+    def toggle_log_refresh(self):
+        """暂停/恢复日志文本框自动刷新；后台日志缓存与实时保存不受影响。"""
+        self._log_refresh_paused = not getattr(self, "_log_refresh_paused", False)
+        btn = getattr(self, "toggle_log_refresh_button", None)
+        if btn is not None:
+            btn.setText("继续刷新" if self._log_refresh_paused else "停止刷新")
+        if not self._log_refresh_paused:
+            filtered = self._filter_logs()
+            if filtered is not None:
+                self._update_log_display(filtered)
     
     def _filter_logs(self):
         """通用日志过滤方法"""
@@ -6434,8 +6459,8 @@ class MainWindow(QMainWindow):
 
             rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
             if response:
-                recv_log = format_wifi_wire_log(response)
-                self.log(f"直接读取到外设响应数据(gRPC): {recv_log}")
+                response_text = format_wifi_response_text(response)
+                self.log(f"直接读取到外设响应数据(gRPC ASCII): {response_text}")
             else:
                 self.log(f"未接收到外设响应数据(gRPC): {wire_log}")
                 if quick_debug_ui and rt is not None:
@@ -6449,21 +6474,8 @@ class MainWindow(QMainWindow):
             if quick_debug_ui and rt is not None:
                 if _clear_result_widget:
                     self._clear_text_widget_safe(rt)
-                if b"\xfe\xfe" in response:
-                    self._parse_frame(
-                        response,
-                        "指令响应",
-                        result_widget=rt,
-                        prepend_frame_data=wire,
-                        outer_preamble=f"已发送(gRPC): {wire_log}\n\n",
-                    )
-                else:
-                    try:
-                        text = response.decode("utf-8")
-                    except UnicodeDecodeError:
-                        text = " ".join(f"{b:02X}" for b in response)
-                    block = f"已发送(gRPC): {wire_log}\n\n响应:\n{text}\n"
-                    self._run_on_ui_thread(self.insert_test_result_block, rt, block)
+                block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
+                self._run_on_ui_thread(self.insert_test_result_block, rt, block)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
             return response
 
