@@ -872,6 +872,7 @@ class MainWindow(QMainWindow):
 
     def _apply_serial_disconnected_ui(self, log_message: str) -> None:
         """主线程：串口断开后的统一 UI 与伴生逻辑。"""
+        self._stop_machine_status_popup_auto_refresh()
         self._stop_serial_realtime_log()
         if hasattr(self, "connect_button"):
             self.connect_button.setText("连接")
@@ -939,6 +940,7 @@ class MainWindow(QMainWindow):
                     self.status_bar.showMessage(f"已连接到 {port}")
                     self.log(f"自动连接串口: {message}")
                     self._try_start_log_realtime_monitor_if_enabled()
+                    self._start_machine_status_popup_auto_refresh()
                 else:
                     self.log(f"自动连接串口失败: {message}")
             else:
@@ -1004,6 +1006,7 @@ class MainWindow(QMainWindow):
                     self.log(f"{prefix}: {message}")
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
+                    self._start_machine_status_popup_auto_refresh()
                 else:
                     if hasattr(self, "connect_button"):
                         self.connect_button.setText("连接")
@@ -1562,7 +1565,8 @@ class MainWindow(QMainWindow):
             report_label = f"{transport}上报"
             if self.serial_comm.is_wifi_mode:
                 monitor_text = format_wifi_monitor_log(data)
-                self.log(f"{report_label}(ASCII): {monitor_text}", "MONITOR")
+                if self._should_emit_wifi_monitor_log(monitor_text):
+                    self.log(f"{report_label}(ASCII): {monitor_text}", "MONITOR")
             else:
                 max_chars = 4000
                 monitor_text = " ".join(f"{b:02X}" for b in data)
@@ -1687,6 +1691,7 @@ class MainWindow(QMainWindow):
             self.log(f"串口连接: {message}")
             self._save_connection_prefs()
             self._try_start_log_realtime_monitor_if_enabled()
+            self._start_machine_status_popup_auto_refresh()
         else:
             QMessageBox.critical(self, "错误", message)
     
@@ -2204,6 +2209,7 @@ class MainWindow(QMainWindow):
         if popup is not None and popup.isVisible():
             popup.show_at_cursor()
             self._request_machine_status_refresh()
+            self._start_machine_status_popup_auto_refresh()
             return
         from ui.machine_status_popup import MachineStatusPopup
 
@@ -2215,6 +2221,40 @@ class MainWindow(QMainWindow):
         else:
             popup.set_rows([("—", "正在查询机器状态…", "")])
         popup.show_at_cursor()
+        self._request_machine_status_refresh()
+        self._start_machine_status_popup_auto_refresh()
+
+    def _start_machine_status_popup_auto_refresh(self) -> None:
+        """连接已建立且机器状态弹框可见时，每 300ms 主动查询一次。"""
+        if not self.serial_comm.is_connected():
+            return
+        popup = getattr(self, "_machine_status_popup", None)
+        if popup is None or not popup.isVisible():
+            return
+        timer = getattr(self, "_machine_status_popup_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setInterval(300)
+            timer.timeout.connect(self._on_machine_status_popup_auto_refresh_tick)
+            self._machine_status_popup_timer = timer
+        if not timer.isActive():
+            timer.start()
+
+    def _stop_machine_status_popup_auto_refresh(self) -> None:
+        timer = getattr(self, "_machine_status_popup_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def _on_machine_status_popup_closed(self) -> None:
+        self._stop_machine_status_popup_auto_refresh()
+
+    def _on_machine_status_popup_auto_refresh_tick(self) -> None:
+        popup = getattr(self, "_machine_status_popup", None)
+        if popup is None or not popup.isVisible():
+            self._stop_machine_status_popup_auto_refresh()
+            return
+        if not self.serial_comm.is_connected():
+            return
         self._request_machine_status_refresh()
 
     def _request_machine_status_refresh(self) -> None:
@@ -2233,6 +2273,21 @@ class MainWindow(QMainWindow):
         hex_cmd = " ".join(f"{b:02X}" for b in frame)
         self._send_command_async(hex_cmd)
 
+    def _should_emit_wifi_monitor_log(self, monitor_text: str) -> bool:
+        """gRPC 状态上报频率高；限流避免主线程日志与 UI 回调积压导致看门狗误报。"""
+        import time
+
+        now = time.monotonic()
+        last_text = getattr(self, "_wifi_monitor_log_last_text", "")
+        last_emit = getattr(self, "_wifi_monitor_log_last_emit", 0.0)
+        if monitor_text == last_text:
+            return False
+        if now - last_emit < 0.4:
+            return False
+        self._wifi_monitor_log_last_text = monitor_text
+        self._wifi_monitor_log_last_emit = now
+        return True
+
     def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
         if not response:
             return
@@ -2248,10 +2303,32 @@ class MainWindow(QMainWindow):
         rows = build_machine_status_table_rows(parse_machine_status_text(bracket))
         if not rows:
             return
+        rows_key = tuple(tuple(row) for row in rows)
+        if rows_key == getattr(self, "_last_machine_status_rows_key", None):
+            return
         self._last_machine_status_rows = rows
+        self._last_machine_status_rows_key = rows_key
         popup = getattr(self, "_machine_status_popup", None)
         if popup is not None and popup.isVisible():
-            self.run_on_ui(lambda: popup.set_rows(rows))
+            self._pending_machine_status_rows = rows
+            self._schedule_machine_status_popup_ui_refresh()
+
+    def _schedule_machine_status_popup_ui_refresh(self) -> None:
+        if getattr(self, "_machine_status_popup_ui_scheduled", False):
+            return
+        self._machine_status_popup_ui_scheduled = True
+
+        def _flush() -> None:
+            self._machine_status_popup_ui_scheduled = False
+            popup = getattr(self, "_machine_status_popup", None)
+            rows = getattr(self, "_pending_machine_status_rows", None)
+            if popup is not None and popup.isVisible() and rows:
+                popup.set_rows(rows)
+                wd = getattr(self, "_ui_watchdog", None)
+                if wd is not None:
+                    wd.notify_activity()
+
+        self.schedule_ui(250, _flush)
 
     def _ctx_clear_error_alarm_popups(self) -> None:
         self.unlock_status_var.set("")

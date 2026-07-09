@@ -160,7 +160,10 @@ class MachineStatusPopup(QWidget):
         self.resize(620, 520)
 
     def set_rows(self, rows: list[tuple[str, str, str]]) -> None:
-        self._all_rows = list(rows)
+        normalized = [tuple(row) for row in rows]
+        if normalized == self._all_rows:
+            return
+        self._all_rows = normalized
         keyword = self._filter_edit.text().strip()
         self._render_rows(self._filter_rows(keyword))
 
@@ -179,15 +182,28 @@ class MachineStatusPopup(QWidget):
         self._render_rows(self._filter_rows(keyword))
 
     def _render_rows(self, rows: list[tuple[str, str, str]]) -> None:
-        self._table.setRowCount(len(rows))
-        for i, (field, value, meaning) in enumerate(rows, start=1):
-            for col, text in enumerate((str(i), field, value, meaning)):
-                item = QTableWidgetItem(text)
-                item.setTextAlignment(
-                    int(Qt.AlignmentFlag.AlignVCenter)
-                    | int(Qt.AlignmentFlag.AlignLeft if col else Qt.AlignmentFlag.AlignCenter)
-                )
-                self._table.setItem(i - 1, col, item)
+        table = self._table
+        table.setUpdatesEnabled(False)
+        try:
+            table.setRowCount(len(rows))
+            for i, (field, value, meaning) in enumerate(rows, start=1):
+                for col, text in enumerate((str(i), field, value, meaning)):
+                    item = table.item(i - 1, col)
+                    if item is None:
+                        item = QTableWidgetItem(text)
+                        item.setTextAlignment(
+                            int(Qt.AlignmentFlag.AlignVCenter)
+                            | int(
+                                Qt.AlignmentFlag.AlignLeft
+                                if col
+                                else Qt.AlignmentFlag.AlignCenter
+                            )
+                        )
+                        table.setItem(i - 1, col, item)
+                    elif item.text() != text:
+                        item.setText(text)
+        finally:
+            table.setUpdatesEnabled(True)
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API name
         if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
@@ -202,6 +218,13 @@ class MachineStatusPopup(QWidget):
         if event.type() == QEvent.Type.MouseButtonRelease:
             self._drag_offset = None
         return super().eventFilter(obj, event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        host = self._host
+        on_closed = getattr(host, "_on_machine_status_popup_closed", None)
+        if callable(on_closed):
+            on_closed()
+        super().closeEvent(event)
 
     def show_at_cursor(self) -> None:
         pos = QCursor.pos()
