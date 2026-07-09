@@ -192,6 +192,9 @@ class ConsolePopup(QWidget):
         step_lbl.setObjectName("ConsoleParamLabel")
         self._step_combo = QComboBox(panel)
         self._step_combo.setObjectName("ConsoleParamCombo")
+        self._step_combo.setEditable(True)
+        self._step_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._step_combo.setToolTip("可手动输入距离，例如 2.5 或 2.5mm")
         self._step_combo.addItems(_STEP_OPTIONS)
         self._step_combo.setCurrentText("5mm")
 
@@ -234,8 +237,16 @@ class ConsolePopup(QWidget):
         self.setFixedSize(self.sizeHint().expandedTo(self.minimumSizeHint()))
 
     def _step_value(self) -> str:
-        text = self._step_combo.currentText().replace("mm", "").strip()
-        return text or "5"
+        text = self._step_combo.currentText().lower().replace("mm", "").strip()
+        try:
+            value = float(text)
+        except ValueError:
+            self._step_combo.setCurrentText("5mm")
+            return "5"
+        if value <= 0:
+            self._step_combo.setCurrentText("5mm")
+            return "5"
+        return f"{value:g}"
 
     def _rate_value(self) -> str:
         return self._rate_combo.currentText().strip() or "1000"

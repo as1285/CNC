@@ -45,6 +45,23 @@ QPushButton#MachineStatusCloseBtn:hover {
     background: rgba(0, 0, 0, 0.06);
     border-radius: 4px;
 }
+QPushButton#MachineStatusPollBtn {
+    background: #ffffff;
+    color: #333333;
+    border: 1px solid #cccccc;
+    border-radius: 5px;
+    min-height: 24px;
+    padding: 2px 10px;
+    font-size: 12px;
+}
+QPushButton#MachineStatusPollBtn:checked {
+    background: #4a8f5f;
+    color: #ffffff;
+    border-color: #4a8f5f;
+}
+QPushButton#MachineStatusPollBtn:hover {
+    border-color: #999999;
+}
 QLineEdit#MachineStatusFilter {
     background: #ffffff;
     border: none;
@@ -85,6 +102,7 @@ class MachineStatusPopup(QWidget):
         self._host = host
         self._all_rows: list[tuple[str, str, str]] = []
         self._drag_offset: QPoint | None = None
+        self._polling_enabled = True
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         outer = QVBoxLayout(self)
@@ -118,6 +136,13 @@ class MachineStatusPopup(QWidget):
         header.addWidget(icon)
         header.addWidget(title)
         header.addStretch(1)
+        self._poll_btn = QPushButton("轮询查询：开启", header_widget)
+        self._poll_btn.setObjectName("MachineStatusPollBtn")
+        self._poll_btn.setCheckable(True)
+        self._poll_btn.setChecked(True)
+        self._poll_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._poll_btn.clicked.connect(self._toggle_polling)
+        header.addWidget(self._poll_btn)
         close_btn = QPushButton("×", header_widget)
         close_btn.setObjectName("MachineStatusCloseBtn")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -158,6 +183,19 @@ class MachineStatusPopup(QWidget):
         self.setFont(QFont(UI_FAMILY, 10))
         self.setMinimumSize(460, 340)
         self.resize(620, 520)
+
+    def is_polling_enabled(self) -> bool:
+        return self._polling_enabled
+
+    def _toggle_polling(self) -> None:
+        self._polling_enabled = self._poll_btn.isChecked()
+        self._poll_btn.setText(
+            "轮询查询：开启" if self._polling_enabled else "轮询查询：关闭"
+        )
+        host = self._host
+        on_changed = getattr(host, "_on_machine_status_popup_polling_changed", None)
+        if callable(on_changed):
+            on_changed(self._polling_enabled)
 
     def set_rows(self, rows: list[tuple[str, str, str]]) -> None:
         normalized = [tuple(row) for row in rows]

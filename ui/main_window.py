@@ -2081,7 +2081,7 @@ class MainWindow(QMainWindow):
         popup = getattr(self, "_machine_status_popup", None)
         if popup is not None and popup.isVisible():
             popup.show_at_cursor()
-            self._request_machine_status_refresh()
+            self._request_machine_status_refresh(silent=True)
             self._start_machine_status_popup_auto_refresh()
             return
         from ui.machine_status_popup import MachineStatusPopup
@@ -2094,7 +2094,7 @@ class MainWindow(QMainWindow):
         else:
             popup.set_rows([("—", "正在查询机器状态…", "")])
         popup.show_at_cursor()
-        self._request_machine_status_refresh()
+        self._request_machine_status_refresh(silent=True)
         self._start_machine_status_popup_auto_refresh()
 
     def _start_machine_status_popup_auto_refresh(self) -> None:
@@ -2103,6 +2103,9 @@ class MainWindow(QMainWindow):
             return
         popup = getattr(self, "_machine_status_popup", None)
         if popup is None or not popup.isVisible():
+            return
+        if hasattr(popup, "is_polling_enabled") and not popup.is_polling_enabled():
+            self._stop_machine_status_popup_auto_refresh()
             return
         timer = getattr(self, "_machine_status_popup_timer", None)
         if timer is None:
@@ -2121,22 +2124,32 @@ class MainWindow(QMainWindow):
     def _on_machine_status_popup_closed(self) -> None:
         self._stop_machine_status_popup_auto_refresh()
 
+    def _on_machine_status_popup_polling_changed(self, enabled: bool) -> None:
+        if enabled:
+            self._request_machine_status_refresh(silent=True)
+            self._start_machine_status_popup_auto_refresh()
+        else:
+            self._stop_machine_status_popup_auto_refresh()
+
     def _on_machine_status_popup_auto_refresh_tick(self) -> None:
         popup = getattr(self, "_machine_status_popup", None)
         if popup is None or not popup.isVisible():
             self._stop_machine_status_popup_auto_refresh()
             return
+        if hasattr(popup, "is_polling_enabled") and not popup.is_polling_enabled():
+            self._stop_machine_status_popup_auto_refresh()
+            return
         if not self.serial_comm.is_connected():
             return
-        self._request_machine_status_refresh()
+        self._request_machine_status_refresh(silent=True)
 
-    def _request_machine_status_refresh(self) -> None:
+    def _request_machine_status_refresh(self, *, silent: bool = False) -> None:
         mi = getattr(self, "machine_info_module", None)
-        if mi is not None:
+        if mi is not None and not silent:
             mi._on_get_machine_info()
             return
         if self.serial_comm.is_wifi_mode:
-            self._send_command_async("?")
+            self._send_command_async("?", quick_debug_ui=not silent)
             return
         try:
             seq = self._get_realtime_sequence_value()
@@ -2144,7 +2157,7 @@ class MainWindow(QMainWindow):
             seq = 0
         frame = build_get_machine_info_frame(seq)
         hex_cmd = " ".join(f"{b:02X}" for b in frame)
-        self._send_command_async(hex_cmd)
+        self._send_command_async(hex_cmd, quick_debug_ui=not silent)
 
     def _should_emit_wifi_monitor_log(self, monitor_text: str) -> bool:
         """gRPC 状态上报频率高；限流避免主线程日志与 UI 回调积压导致看门狗误报。"""
@@ -4025,7 +4038,7 @@ class MainWindow(QMainWindow):
         spindle_gb = QGroupBox(control_tab, text="主轴")
         spindle_g = compact_group_grid(QGridLayout(spindle_gb))
         spindle_g.addWidget(QLabel("转速:"), 0, 0)
-        self.spindle_speed_var = QtStringVar(value="2000")
+        self.spindle_speed_var = QtStringVar(value="100")
         spindle_edit = QLineEdit(control_tab, textvariable=self.spindle_speed_var, width=10)
         tune_form_control(spindle_edit, chars=6, fixed=True)
         spindle_g.addWidget(spindle_edit, 0, 1)
@@ -6432,6 +6445,7 @@ class MainWindow(QMainWindow):
                     self._run_on_ui_thread(self.insert_test_result_block, rt, block)
                 return None
 
+            self._maybe_refresh_machine_status_popup(response)
             if quick_debug_ui and rt is not None:
                 if _clear_result_widget:
                     self._clear_text_widget_safe(rt)
@@ -6653,6 +6667,8 @@ class MainWindow(QMainWindow):
                                 )
                                 return None
                 index += 1
+
+            self._maybe_refresh_machine_status_popup(response)
 
             # 单板测试页：仅用 single_board_protocol；其它页用主控 _parse_frame
             if quick_debug_ui:

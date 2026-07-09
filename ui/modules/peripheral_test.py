@@ -500,7 +500,7 @@ class PeripheralTestModule:
 
         speed_row = QHBoxLayout()
         speed_row.setSpacing(6)
-        self.spindle_speed_entry = QLineEdit("1000")
+        self.spindle_speed_entry = QLineEdit("100")
         self.spindle_speed_entry.setMaximumWidth(80)
         speed_row.addWidget(QLabel("转速:"))
         speed_row.addWidget(self.spindle_speed_entry)
