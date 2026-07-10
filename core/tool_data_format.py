@@ -37,6 +37,7 @@ def _jsish_literals_to_python(blob: str) -> str:
     out = re.sub(r"\bnull\b", "None", blob, flags=re.IGNORECASE)
     out = re.sub(r"\btrue\b", "True", out, flags=re.IGNORECASE)
     out = re.sub(r"\bfalse\b", "False", out, flags=re.IGNORECASE)
+    out = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r"\1'\2':", out)
     return out
 
 

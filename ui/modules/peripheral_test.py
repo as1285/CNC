@@ -2,6 +2,7 @@ import ast
 import random
 import re
 import threading
+import time
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -117,34 +118,50 @@ def _rfid_response_candidates(response: Any) -> list[bytes]:
 def _rfid_frame_payloads(data: bytes) -> list[bytes]:
     payloads: list[bytes] = []
     i = 0
-    while i + 7 <= len(data):
+    while i + 8 <= len(data):
         start = data.find(b"\xFE\xFE", i)
         if start < 0:
             break
-        if start + 6 > len(data):
+        if start + 8 > len(data):
             break
-        length = data[start + 5]
-        frame_end = start + 6 + length + 2
+        length = data[start + 4]
+        payload_start = start + 5
+        frame_end = payload_start + length + 3
         if frame_end > len(data):
             break
         if data[frame_end - 1] == 0xFA:
-            payloads.append(data[start + 6 : start + 6 + length])
+            payloads.append(data[payload_start : payload_start + length])
         i = frame_end
     return payloads
 
 
+def _rfid_response_byte_blobs(response: Any) -> list[bytes]:
+    byte_blobs: list[bytes] = []
+    for candidate in _rfid_response_candidates(response):
+        queue = [candidate]
+        while queue:
+            blob = queue.pop(0)
+            if not blob or blob in byte_blobs:
+                continue
+            byte_blobs.append(blob)
+            decoded = _decode_ascii_hex_dump(blob)
+            if decoded and decoded not in byte_blobs:
+                queue.append(decoded)
+            for payload in _rfid_frame_payloads(blob):
+                if payload and payload not in byte_blobs:
+                    queue.append(payload)
+    return byte_blobs
+
+
 def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
     for candidate in _rfid_response_candidates(response):
+        byte_blobs = _rfid_response_byte_blobs(candidate)
         text_blobs: list[str] = []
-        for payload in _rfid_frame_payloads(candidate):
+        for blob in byte_blobs:
             try:
-                text_blobs.append(payload.decode("utf-8", errors="replace"))
+                text_blobs.append(blob.decode("utf-8", errors="replace"))
             except Exception:
                 pass
-        try:
-            text_blobs.append(candidate.decode("utf-8", errors="replace"))
-        except Exception:
-            pass
         for text in text_blobs:
             if "toolData" not in text:
                 continue
@@ -156,6 +173,7 @@ def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
             blob = re.sub(r"\bnull\b", "None", blob, flags=re.IGNORECASE)
             blob = re.sub(r"\btrue\b", "True", blob, flags=re.IGNORECASE)
             blob = re.sub(r"\bfalse\b", "False", blob, flags=re.IGNORECASE)
+            blob = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r"\1'\2':", blob)
             try:
                 obj = ast.literal_eval(blob)
             except (ValueError, SyntaxError, MemoryError):
@@ -163,6 +181,25 @@ def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
             if isinstance(obj, dict) and isinstance(obj.get("toolData"), list):
                 return obj["toolData"]
     return None
+
+
+def _format_rfid_tool_slot(tool_data: list[Any] | None, tool_no: int) -> str | None:
+    if not tool_data:
+        return None
+    slot_idx = tool_no - 1
+    if slot_idx < 0 or slot_idx >= len(tool_data):
+        return f"刀号 {tool_no} 对应槽位 {slot_idx}，但读回 toolData 只有 {len(tool_data)} 个槽位\n"
+    row = tool_data[slot_idx]
+    if not isinstance(row, (list, tuple)):
+        return f"刀号 {tool_no} 对应槽位 {slot_idx}: 非列表数据 {row!r}\n"
+    lines = [f"  —— 刀号 {tool_no} / 槽位 {slot_idx} · toolData 解析 ——"]
+    for pos, key in enumerate(_RFID_TOOL_DATA_FIELD_KEYS):
+        label = _RFID_TOOL_DATA_FIELD_LABELS.get(key, key)
+        value = row[pos] if pos < len(row) else "—（载荷缺列）"
+        lines.append(f"      {label}({key}): {value}")
+    if len(row) > len(_RFID_TOOL_DATA_FIELD_KEYS):
+        lines.append(f"      （额外字段 {len(row) - len(_RFID_TOOL_DATA_FIELD_KEYS)} 列: {row[len(_RFID_TOOL_DATA_FIELD_KEYS):]!r}）")
+    return "\n".join(lines) + "\n"
 
 
 def _parse_rfid_write_fields(cmd: str) -> dict[str, str]:
@@ -198,41 +235,33 @@ def _compare_rfid_tool_data(cmd: str, tool_data: list[Any] | None) -> tuple[bool
         return False, "读回数据中没有 toolData"
 
     expected_values = [expected.get(key, "") for key in _RFID_TOOL_DATA_FIELD_KEYS]
-    candidate_indices = []
-    for idx in (tool_no, tool_no - 1):
-        if 0 <= idx < len(tool_data) and idx not in candidate_indices:
-            candidate_indices.append(idx)
-    candidate_indices.extend(idx for idx in range(len(tool_data)) if idx not in candidate_indices)
+    slot_idx = tool_no - 1
+    if slot_idx < 0:
+        return False, f"写入命令中刀号 N 无效: {tool_no}"
+    if slot_idx >= len(tool_data):
+        return False, f"刀号 {tool_no} 对应槽位 {slot_idx}，但读回 toolData 只有 {len(tool_data)} 个槽位"
 
-    best_idx: int | None = None
-    best_row: list[Any] | tuple[Any, ...] | None = None
-    best_mismatches: list[str] | None = None
-    for idx in candidate_indices:
-        row = tool_data[idx]
-        if not isinstance(row, (list, tuple)):
-            mismatches = [f"槽位 {idx} 不是列表数据: {row!r}"]
-        elif len(row) < len(_RFID_TOOL_DATA_FIELD_KEYS):
-            mismatches = [f"槽位 {idx} 数据列不足: 期望 {len(_RFID_TOOL_DATA_FIELD_KEYS)} 列，实际 {len(row)} 列"]
-        else:
-            mismatches = []
-            for pos, key in enumerate(_RFID_TOOL_DATA_FIELD_KEYS):
-                exp_val = expected_values[pos]
-                act_val = row[pos]
-                if not _rfid_values_equal(exp_val, act_val):
-                    label = _RFID_TOOL_DATA_FIELD_LABELS.get(key, key)
-                    mismatches.append(f"{label}({key}) 期望 {exp_val}，实际 {act_val}")
-        if best_mismatches is None or len(mismatches) < len(best_mismatches):
-            best_idx = idx
-            best_row = row if isinstance(row, (list, tuple)) else None
-            best_mismatches = mismatches
-        if not mismatches:
-            return True, f"刀号 {tool_no} 校验通过（匹配槽位 {idx}）"
+    row = tool_data[slot_idx]
+    if not isinstance(row, (list, tuple)):
+        return False, f"刀号 {tool_no} 对应槽位 {slot_idx} 不是列表数据: {row!r}"
+    if len(row) < len(_RFID_TOOL_DATA_FIELD_KEYS):
+        return False, f"刀号 {tool_no} 对应槽位 {slot_idx} 数据列不足: 期望 {len(_RFID_TOOL_DATA_FIELD_KEYS)} 列，实际 {len(row)} 列"
 
-    details = "\n".join(f"    - {item}" for item in (best_mismatches or ["未找到可比较的刀具数据"]))
-    actual = list(best_row[: len(_RFID_TOOL_DATA_FIELD_KEYS)]) if best_row is not None else "无"
+    mismatches = []
+    for pos, key in enumerate(_RFID_TOOL_DATA_FIELD_KEYS):
+        exp_val = expected_values[pos]
+        act_val = row[pos]
+        if not _rfid_values_equal(exp_val, act_val):
+            label = _RFID_TOOL_DATA_FIELD_LABELS.get(key, key)
+            mismatches.append(f"{label}({key}) 期望 {exp_val}，实际 {act_val}")
+    if not mismatches:
+        return True, f"刀号 {tool_no} 校验通过（刀位 {tool_no} 对应槽位 {slot_idx}）"
+
+    details = "\n".join(f"    - {item}" for item in mismatches)
+    actual = list(row[: len(_RFID_TOOL_DATA_FIELD_KEYS)])
     return (
         False,
-        f"刀号 {tool_no} 校验失败（最接近槽位 {best_idx}）\n"
+        f"刀号 {tool_no} 校验失败（刀位 {tool_no} 对应槽位 {slot_idx}）\n"
         f"    期望: {expected_values}\n"
         f"    实际: {actual}\n"
         f"{details}",
@@ -409,39 +438,21 @@ class PeripheralTestModule:
             grid.addWidget(self._pbtn(text, slot, max_width=max_width), r, c)
         return grid
 
-    def _auxiliary_page(self, title: str, items, *, cols: int = 2, max_width: int = 72) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(8, 8, 8, 8)
-        group = QGroupBox(title)
-        group_l = QVBoxLayout(group)
-        group_l.setContentsMargins(8, 14, 8, 8)
-        group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
-        lay.addWidget(group)
-        lay.addStretch(1)
-        return page
-
     def create_auxiliary_tab(self):
         tab = QWidget()
         self.peripheral_notebook.addTab(tab, "辅助设备")
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(4, 4, 4, 4)
-        tab_layout.setSpacing(0)
+        tab_layout.setContentsMargins(8, 8, 8, 8)
+        tab_layout.setSpacing(8)
 
-        sub = QTabWidget()
-        tab_layout.addWidget(sub)
-
-        sub.addTab(
-            self._auxiliary_page(
+        sections = (
+            (
                 "喷淋控制",
                 (("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关", "M9")),
-                cols=2,
-                max_width=72,
+                2,
+                72,
             ),
-            "喷淋",
-        )
-        sub.addTab(
-            self._auxiliary_page(
+            (
                 "吹渣控制",
                 (
                     ("前吹渣开", "M104"),
@@ -449,13 +460,10 @@ class PeripheralTestModule:
                     ("后吹渣开", "M106"),
                     ("吹渣关", "M107"),
                 ),
-                cols=2,
-                max_width=72,
+                2,
+                72,
             ),
-            "吹渣",
-        )
-        sub.addTab(
-            self._auxiliary_page(
+            (
                 "其他设备",
                 (
                     ("空气净化风扇开", "M102"),
@@ -465,11 +473,23 @@ class PeripheralTestModule:
                     ("照明灯开", "M138"),
                     ("照明灯关", "M139"),
                 ),
-                cols=2,
-                max_width=96,
+                2,
+                96,
             ),
-            "其他",
         )
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        for title, items, cols, max_width in sections:
+            group = QGroupBox(title)
+            group_l = QVBoxLayout(group)
+            group_l.setContentsMargins(8, 14, 8, 8)
+            group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
+            group_l.addStretch(1)
+            row.addWidget(group)
+        row.addStretch(1)
+        tab_layout.addLayout(row)
+        tab_layout.addStretch(1)
 
     def create_vise_tab(self):
         tab = QWidget()
@@ -625,7 +645,7 @@ class PeripheralTestModule:
         rfid_auto_row = QHBoxLayout()
         rfid_auto_row.setSpacing(4)
         rfid_auto_row.addWidget(QLabel("RFID自动写入"))
-        rfid_auto_row.addWidget(QLabel("(刀号1–5,T=1,其余随机)"))
+        rfid_auto_row.addWidget(QLabel("(刀号1–5,仅U使用时间随机)"))
         rfid_auto_row.addWidget(QLabel("间隔(ms):"))
         self._rfid_auto_interval_ms.setMaximumWidth(72)
         rfid_auto_row.addWidget(self._rfid_auto_interval_ms)
@@ -1162,18 +1182,19 @@ class PeripheralTestModule:
         self.log("RFID自动写入: 已请求停止", "INFO")
 
     def _random_rfid_write_line(self, n: int) -> str:
-        """生成刀号 n、刀类 1、其余字段随机的 RFID 写入行（与 _build_rfid_write_line 格式一致）。"""
-        t = 1
-        c = str(random.randint(1, 3))
-        a = str(random.randint(45, 135))
-        bd = f"{random.uniform(2.0, 8.0):.3f}"
-        hd = f"{random.uniform(2.0, 8.0):.3f}"
-        sd = f"{random.uniform(2.0, 8.0):.3f}"
-        p = f"{random.uniform(0.2, 2.0):.1f}"
-        bl = str(random.randint(6, 45))
-        sl = str(random.randint(8, 55))
-        o = str(random.randint(30, 100))
-        f = str(random.randint(2, 8))
+        """生成刀号 n、仅 U 使用时间随机，其余字段沿用界面当前输入值。"""
+        g = lambda v, d: (v or "").strip() or d
+        t = g(self._rfid_t.text(), "1")
+        c = g(self._rfid_c.text(), "1")
+        a = g(self._rfid_a.text(), "90")
+        bd = g(self._rfid_bd.text(), "3.175")
+        hd = g(self._rfid_hd.text(), "3.175")
+        sd = g(self._rfid_sd.text(), "3.175")
+        p = g(self._rfid_p.text(), "0.5")
+        bl = g(self._rfid_bl.text(), "10")
+        sl = g(self._rfid_sl.text(), "20")
+        o = g(self._rfid_o.text(), "50")
+        f = g(self._rfid_f.text(), "3")
         u = str(random.randint(0, 9999))
         return (
             f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|"
@@ -1181,7 +1202,7 @@ class PeripheralTestModule:
         )
 
     def _start_rfid_auto_write_test(self) -> None:
-        """依次对刀号 1–5 发送随机参数 RFID 写入（T 固定为 1）。"""
+        """依次对刀号 1–5 发送 RFID 写入（仅 U 使用时间随机）。"""
         if self._rfid_auto_thread is not None and self._rfid_auto_thread.is_alive():
             self.log("RFID自动写入已在运行中", "WARNING")
             return
@@ -1197,7 +1218,7 @@ class PeripheralTestModule:
             self.parent._clear_text_widget_safe(ui_ctx[0])
             self.parent.insert_test_result_block(
                 ui_ctx[0],
-                "=== RFID 自动写入（刀号 1–5，T=1，其余随机）===\n\n",
+                "=== RFID 自动写入（刀号 1–5，仅 U 使用时间随机，其余沿用界面输入）===\n\n",
             )
 
         self._rfid_auto_stop.clear()
@@ -1233,6 +1254,9 @@ class PeripheralTestModule:
                     )
                     if self._rfid_auto_stop.is_set():
                         break
+                    self._append_rfid_auto_result(ui_ctx, f"刀号 {n}/5 写入完成，等待 3 秒后查询校验\n")
+                    if self._rfid_auto_stop.wait(3.0):
+                        break
                     read_response = self.parent.send_command(
                         "$A",
                         quick_debug_ui=False,
@@ -1240,6 +1264,12 @@ class PeripheralTestModule:
                         _clear_result_widget=False,
                     )
                     tool_data = _extract_rfid_tool_data(read_response)
+                    parsed_readback = _format_rfid_tool_slot(tool_data, n)
+                    if parsed_readback:
+                        self._append_rfid_auto_result(
+                            ui_ctx,
+                            f"刀号 {n}/5 读回响应解析:\n{parsed_readback}",
+                        )
                     ok, reason = _compare_rfid_tool_data(cmd, tool_data)
                     status = "通过" if ok else "失败"
                     if ok:
@@ -1269,7 +1299,7 @@ class PeripheralTestModule:
         )
         self._rfid_auto_thread.start()
         self.log(
-            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 1–5，T=1，其余随机）",
+            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 1–5，仅 U 使用时间随机）",
             "INFO",
         )
     
@@ -1374,6 +1404,7 @@ class PeripheralTestModule:
         self._tool_change_auto_stop.clear()
 
         def worker() -> None:
+            durations: list[tuple[int, str, float]] = []
             try:
                 for i in range(n):
                     if self._tool_change_auto_stop.is_set():
@@ -1394,15 +1425,40 @@ class PeripheralTestModule:
                     except Exception:
                         pass
 
-                    self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
+                    start_ts = time.perf_counter()
+                    response = self.parent.send_command(
+                        cmd,
+                        quick_debug_ui=False,
+                        _ui_context=ui_ctx,
+                        _clear_result_widget=False,
+                    )
+                    elapsed = time.perf_counter() - start_ts
+                    durations.append((i + 1, cmd, elapsed))
+                    msg = f"第 {i + 1}/{n} 次 {cmd} 换刀耗时: {elapsed:.2f} 秒"
+                    self.log(f"反复换刀自动测试: {msg}", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"{msg}\n响应: {response or '无响应'}\n",
+                        )
                     if i < n - 1 and self._tool_change_auto_stop.wait(interval_sec):
                         break
                 else:
                     self.log("反复换刀自动测试: 全部次数已完成", "INFO")
                     if ui_ctx and ui_ctx[0] is not None:
+                        avg = sum(v for _, _, v in durations) / len(durations) if durations else 0.0
+                        fastest = min(durations, key=lambda item: item[2]) if durations else None
+                        slowest = max(durations, key=lambda item: item[2]) if durations else None
+                        stats = (
+                            f"平均耗时: {avg:.2f} 秒\n"
+                            f"最快: 第 {fastest[0]} 次 {fastest[1]} {fastest[2]:.2f} 秒\n"
+                            f"最慢: 第 {slowest[0]} 次 {slowest[1]} {slowest[2]:.2f} 秒\n"
+                            if fastest and slowest
+                            else "平均耗时: -- 秒\n"
+                        )
                         self.parent.insert_test_result_block(
                             ui_ctx[0],
-                            f"\n=== 反复换刀自动测试结束：共完成 {n} 次（T1→T2→T3→T4→T5 循环）===\n",
+                            f"\n=== 反复换刀自动测试结束：共完成 {len(durations)} 次（T1→T2→T3→T4→T5 循环）===\n{stats}",
                         )
             except Exception as e:
                 self.log(f"反复换刀自动测试异常: {e}", "ERROR")

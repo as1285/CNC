@@ -75,7 +75,7 @@ OTA_UPGRADE_TARGETS = (
         "key": "extended_vise",
         "label": "虎钳",
         "command": 0x05,
-        "version_field": "extended-vise-version",
+        "version_field": "vice-version",
     },
     {
         "key": "magazine_tool",
@@ -943,6 +943,35 @@ class OTAUpgradeModule:
                 self.ota_upgrade.exit_bootloader(should_stop=lambda: self.stop_test_flag)
             except Exception as e:
                 self.log_callback(f"第{round_index}次失败后恢复退出异常: {e}", "WARNING")
+
+        def _query_changed_version_after_upgrade(
+            round_index: int,
+            before_text: str,
+            expected_zone: str | None,
+        ) -> tuple[bool, str, str | None, str]:
+            last_response = ""
+            for attempt in range(1, 9):
+                if self.stop_test_flag:
+                    return False, last_response, None, "测试已停止"
+                self.log_callback(f"第{round_index}次升级后查询版本号（第 {attempt}/8 次）...")
+                success, response = self.ota_upgrade.send_app_command("$V")
+                last_response = response or ""
+                if not success:
+                    self.log_callback(f"第{round_index}次升级后查询版本号失败: {response}", "WARNING")
+                else:
+                    new_zone = parse_version_ab_zone(response, version_field)
+                    new_text = extract_version_text(response, version_field)
+                    if expected_zone is not None and new_zone == expected_zone:
+                        return True, response, new_zone, new_text
+                    if before_text and new_text and new_text != before_text:
+                        return True, response, new_zone, new_text
+                    self.log_callback(
+                        f"第{round_index}次版本暂未变化: {new_text or response[:120]}",
+                        "WARNING",
+                    )
+                if attempt < 8:
+                    time.sleep(2)
+            return False, last_response, None, "多次查询版本号未检测到变化"
     
         for i in range(loop_count):
             round_no = i + 1
@@ -1061,16 +1090,16 @@ class OTAUpgradeModule:
                 self.log_callback("测试已停止")
                 return
 
-            # 查询版本号，校验升级成功
-            self.log_callback("查询版本号，校验升级成功...")
-            success, response = self.ota_upgrade.send_app_command("$V")
-            if not success:
-                _record_round_failure(round_no, f"升级后查询版本号失败: {response}")
-                continue
-        
-            new_zone = parse_version_ab_zone(response, version_field)
-            new_version_text = extract_version_text(response, version_field)
             expected_zone = "b" if current_version == "a" else "a" if current_version == "b" else None
+            success, response, new_zone, new_version_text = _query_changed_version_after_upgrade(
+                round_no,
+                version_text,
+                expected_zone,
+            )
+            if not success:
+                _record_round_failure(round_no, f"{new_version_text}: {response or '无响应'}")
+                continue
+
             if expected_zone is None:
                 self.log_callback(
                     f"{target_label}升级到{target_version}完成，当前版本: "
