@@ -204,6 +204,18 @@ def response_text_indicates_gcode_lock(text: str) -> bool:
     )
 
 
+def response_text_indicates_letter_expected(text: str) -> bool:
+    """解析后的串口文本是否含 error:1 / Letter expected，表示 Boot 指令已被 APP 侧 G-code 解析器接收。"""
+    if not text:
+        return False
+    sl = text.lower()
+    return (
+        "error:1" in sl
+        or "letter expected" in sl
+        or "预期的命令字母" in text
+    )
+
+
 def response_hex_contains_grbl_error(response_hex: str | None, error_num: int) -> bool:
     """判断串口返回的原始十六进制串（如 send_command 的返回值）中是否含 Grbl ``error:N``（在原始字节中匹配，避免二进制帧破坏解码）。"""
     if not response_hex:

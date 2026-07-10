@@ -1,6 +1,8 @@
+import ast
 import random
 import re
 import threading
+from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -29,6 +31,21 @@ from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, ma
 _TOOL_SETTING_DOLLAR_LINE_RE = re.compile(
     rb"\$([0-9]{1,4})\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
 )
+_RFID_TOOL_DATA_FIELD_KEYS = ("T", "C", "A", "BD", "HD", "SD", "P", "BL", "SL", "O", "F", "U")
+_RFID_TOOL_DATA_FIELD_LABELS = {
+    "T": "刀类",
+    "C": "涂层",
+    "A": "角度",
+    "BD": "刀刃直径",
+    "HD": "刀柄直径",
+    "SD": "刀肩直径",
+    "P": "螺距",
+    "BL": "刃长",
+    "SL": "刀肩长",
+    "O": "总长",
+    "F": "刃数",
+    "U": "使用时间",
+}
 
 
 def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
@@ -59,6 +76,167 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
             val = m.group(2).decode("utf-8", errors="replace").strip()
             out[n] = val
     return out
+
+
+def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    compact = "".join(text.split())
+    if not compact or len(compact) % 2 != 0:
+        return None
+    if not all(c in "0123456789abcdefABCDEF" for c in compact):
+        return None
+    try:
+        decoded = bytes.fromhex(compact)
+    except ValueError:
+        return None
+    return decoded if decoded and decoded != data else None
+
+
+def _rfid_response_candidates(response: Any) -> list[bytes]:
+    if response is None:
+        return []
+    if isinstance(response, bytes):
+        raw = response
+    else:
+        text = str(response).strip()
+        try:
+            raw = bytes.fromhex("".join(text.split()))
+        except ValueError:
+            raw = text.encode("utf-8", errors="replace")
+
+    candidates: list[bytes] = []
+    for item in (raw, _decode_ascii_hex_dump(raw)):
+        if item and item not in candidates:
+            candidates.append(item)
+    return candidates
+
+
+def _rfid_frame_payloads(data: bytes) -> list[bytes]:
+    payloads: list[bytes] = []
+    i = 0
+    while i + 7 <= len(data):
+        start = data.find(b"\xFE\xFE", i)
+        if start < 0:
+            break
+        if start + 6 > len(data):
+            break
+        length = data[start + 5]
+        frame_end = start + 6 + length + 2
+        if frame_end > len(data):
+            break
+        if data[frame_end - 1] == 0xFA:
+            payloads.append(data[start + 6 : start + 6 + length])
+        i = frame_end
+    return payloads
+
+
+def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
+    for candidate in _rfid_response_candidates(response):
+        text_blobs: list[str] = []
+        for payload in _rfid_frame_payloads(candidate):
+            try:
+                text_blobs.append(payload.decode("utf-8", errors="replace"))
+            except Exception:
+                pass
+        try:
+            text_blobs.append(candidate.decode("utf-8", errors="replace"))
+        except Exception:
+            pass
+        for text in text_blobs:
+            if "toolData" not in text:
+                continue
+            start = text.find("{")
+            end = text.rfind("}")
+            if start < 0 or end <= start:
+                continue
+            blob = text[start : end + 1]
+            blob = re.sub(r"\bnull\b", "None", blob, flags=re.IGNORECASE)
+            blob = re.sub(r"\btrue\b", "True", blob, flags=re.IGNORECASE)
+            blob = re.sub(r"\bfalse\b", "False", blob, flags=re.IGNORECASE)
+            try:
+                obj = ast.literal_eval(blob)
+            except (ValueError, SyntaxError, MemoryError):
+                continue
+            if isinstance(obj, dict) and isinstance(obj.get("toolData"), list):
+                return obj["toolData"]
+    return None
+
+
+def _parse_rfid_write_fields(cmd: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for token in (cmd or "").split("|"):
+        token = token.strip()
+        if not token or token == "$":
+            continue
+        m = re.match(r"([A-Z]+)(.*)", token, flags=re.IGNORECASE)
+        if m:
+            fields[m.group(1).upper()] = m.group(2).strip()
+    return fields
+
+
+def _rfid_values_equal(expected: str, actual: Any) -> bool:
+    if actual is None:
+        return False
+    exp_text = str(expected).strip()
+    act_text = str(actual).strip()
+    try:
+        return abs(float(exp_text) - float(act_text)) <= 0.001
+    except (TypeError, ValueError):
+        return exp_text == act_text
+
+
+def _compare_rfid_tool_data(cmd: str, tool_data: list[Any] | None) -> tuple[bool, str]:
+    expected = _parse_rfid_write_fields(cmd)
+    try:
+        tool_no = int(float(expected.get("N", "0")))
+    except ValueError:
+        return False, "写入命令中刀号 N 无效"
+    if not tool_data:
+        return False, "读回数据中没有 toolData"
+
+    expected_values = [expected.get(key, "") for key in _RFID_TOOL_DATA_FIELD_KEYS]
+    candidate_indices = []
+    for idx in (tool_no, tool_no - 1):
+        if 0 <= idx < len(tool_data) and idx not in candidate_indices:
+            candidate_indices.append(idx)
+    candidate_indices.extend(idx for idx in range(len(tool_data)) if idx not in candidate_indices)
+
+    best_idx: int | None = None
+    best_row: list[Any] | tuple[Any, ...] | None = None
+    best_mismatches: list[str] | None = None
+    for idx in candidate_indices:
+        row = tool_data[idx]
+        if not isinstance(row, (list, tuple)):
+            mismatches = [f"槽位 {idx} 不是列表数据: {row!r}"]
+        elif len(row) < len(_RFID_TOOL_DATA_FIELD_KEYS):
+            mismatches = [f"槽位 {idx} 数据列不足: 期望 {len(_RFID_TOOL_DATA_FIELD_KEYS)} 列，实际 {len(row)} 列"]
+        else:
+            mismatches = []
+            for pos, key in enumerate(_RFID_TOOL_DATA_FIELD_KEYS):
+                exp_val = expected_values[pos]
+                act_val = row[pos]
+                if not _rfid_values_equal(exp_val, act_val):
+                    label = _RFID_TOOL_DATA_FIELD_LABELS.get(key, key)
+                    mismatches.append(f"{label}({key}) 期望 {exp_val}，实际 {act_val}")
+        if best_mismatches is None or len(mismatches) < len(best_mismatches):
+            best_idx = idx
+            best_row = row if isinstance(row, (list, tuple)) else None
+            best_mismatches = mismatches
+        if not mismatches:
+            return True, f"刀号 {tool_no} 校验通过（匹配槽位 {idx}）"
+
+    details = "\n".join(f"    - {item}" for item in (best_mismatches or ["未找到可比较的刀具数据"]))
+    actual = list(best_row[: len(_RFID_TOOL_DATA_FIELD_KEYS)]) if best_row is not None else "无"
+    return (
+        False,
+        f"刀号 {tool_no} 校验失败（最接近槽位 {best_idx}）\n"
+        f"    期望: {expected_values}\n"
+        f"    实际: {actual}\n"
+        f"{details}",
+    )
 
 
 def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
@@ -967,6 +1145,18 @@ class PeripheralTestModule:
         rt = self.result_text
         return (rt, False) if rt is not None else None
 
+    def _append_rfid_auto_result(self, ui_ctx, body: str) -> None:
+        if not ui_ctx or ui_ctx[0] is None:
+            return
+
+        def _append() -> None:
+            self.parent.insert_test_result_block(ui_ctx[0], body)
+
+        try:
+            self.parent.run_on_ui(_append)
+        except Exception:
+            pass
+
     def _stop_rfid_auto_write_test(self) -> None:
         self._rfid_auto_stop.set()
         self.log("RFID自动写入: 已请求停止", "INFO")
@@ -1020,11 +1210,12 @@ class PeripheralTestModule:
                         break
                     cmd = self._random_rfid_write_line(n)
                     self.log(f"RFID自动写入: 刀号 {n}/5 → {cmd}", "INFO")
+                    self._append_rfid_auto_result(ui_ctx, f"刀号 {n}/5 开始写入\n发送: {cmd}\n")
 
-                    def _show_line(c: str = cmd) -> None:
+                    def _show_line(c: str = cmd, tool_no: int = n) -> None:
                         try:
                             self._rfid_write_line_edit.setText(c)
-                            self._rfid_n.setText(str(n))
+                            self._rfid_n.setText(str(tool_no))
                             self._rfid_t.setText("1")
                         except RuntimeError:
                             pass
@@ -1034,17 +1225,42 @@ class PeripheralTestModule:
                     except Exception:
                         pass
 
-                    self.send_command(
+                    write_response = self.parent.send_command(
                         cmd,
-                        ui_context=ui_ctx,
-                        clear_result=False,
+                        quick_debug_ui=False,
+                        _ui_context=ui_ctx,
+                        _clear_result_widget=False,
                     )
+                    if self._rfid_auto_stop.is_set():
+                        break
+                    read_response = self.parent.send_command(
+                        "$A",
+                        quick_debug_ui=False,
+                        _ui_context=ui_ctx,
+                        _clear_result_widget=False,
+                    )
+                    tool_data = _extract_rfid_tool_data(read_response)
+                    ok, reason = _compare_rfid_tool_data(cmd, tool_data)
+                    status = "通过" if ok else "失败"
+                    if ok:
+                        body = f"刀号 {n}/5 写入校验{status}\n{reason}\n"
+                    else:
+                        body = (
+                            f"刀号 {n}/5 写入校验{status}\n"
+                            f"写入响应: {write_response or '无响应'}\n"
+                            f"读取响应: {read_response or '无响应'}\n"
+                            f"{reason}\n"
+                        )
+                    self._append_rfid_auto_result(ui_ctx, body)
+                    self.log(f"RFID自动写入: 刀号 {n}/5 校验{status} - {reason}", "INFO" if ok else "ERROR")
                     if n < 5 and self._rfid_auto_stop.wait(interval_sec):
                         break
                 else:
-                    self.log("RFID自动写入: 刀号 1–5 已全部发送", "INFO")
+                    self.log("RFID自动写入: 刀号 1–5 已全部写入并校验", "INFO")
+                    self._append_rfid_auto_result(ui_ctx, "RFID 自动写入: 刀号 1–5 已全部写入并校验\n")
             except Exception as e:
                 self.log(f"RFID自动写入异常: {e}", "ERROR")
+                self._append_rfid_auto_result(ui_ctx, f"RFID 自动写入异常: {e}\n")
             finally:
                 self._rfid_auto_stop.set()
 

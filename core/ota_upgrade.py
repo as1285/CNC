@@ -3,7 +3,11 @@ import time
 import threading
 import logging
 from config.config import SERIAL_TIMEOUT
-from utils.grbl_errors import enrich_grbl_error_lines, response_text_indicates_gcode_lock
+from utils.grbl_errors import (
+    enrich_grbl_error_lines,
+    response_text_indicates_gcode_lock,
+    response_text_indicates_letter_expected,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -581,7 +585,7 @@ class OTAUpgrade:
         return False, "当前不在升级模式"
     
     def exit_bootloader(self, max_attempts=10, interval_sec=2.0, should_stop=None):
-        """退出 Bootloader，重发 0xEE 直到收到 G-code lock（或 UPDATE_STOP）。"""
+        """退出 Bootloader，重发 0xEE 直到收到 APP 侧响应（Lock、Letter expected 或 UPDATE_STOP）。"""
         if self.current_mode not in ["Bootloader", "Ymodem"]:
             return False, "当前不在Bootloader模式"
 
@@ -598,16 +602,18 @@ class OTAUpgrade:
             result, response = self.send_bootloader_command(0xEE)
             last_response = response or ""
 
-            if result and (
+            got_app_response = (
                 response_text_indicates_gcode_lock(response)
+                or response_text_indicates_letter_expected(response)
                 or "[UPDATE_STOP]" in response
-            ):
+            )
+            if result and got_app_response:
                 self.set_mode("APP")
-                self._log("已收到 Lock，退出 Bootloader 成功")
+                self._log("已收到 APP 侧响应，退出 Bootloader 成功")
                 return True, response
 
             if result:
-                self._log(f"尚未收到 Lock，响应: {response or '(空)'}")
+                self._log(f"尚未收到 APP 侧退出确认，响应: {response or '(空)'}")
             else:
                 self._log(f"退出 Bootloader 发送失败: {last_response}", "WARNING")
 
@@ -621,8 +627,8 @@ class OTAUpgrade:
                     time.sleep(step)
                     elapsed += step
 
-        self._log("退出 Bootloader 失败：超时未收到 Lock", "ERROR")
-        return False, last_response or "超时：未收到 G-code lock"
+        self._log("退出 Bootloader 失败：超时未收到 APP 侧退出确认", "ERROR")
+        return False, last_response or "超时：未收到 APP 侧退出确认"
     
     def detect_mode(self):
         """自动检测模式"""

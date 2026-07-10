@@ -46,11 +46,58 @@ from ui.qt_style import (
 )
 
 
-def parse_main_version_ab_zone(response: str) -> str | None:
-    """从 $V 响应中解析主控固件 AB 区：返回 'a' 或 'b'，无法识别则 None。"""
+OTA_UPGRADE_TARGETS = (
+    {
+        "key": "main",
+        "label": "主控",
+        "command": 0x01,
+        "version_field": "main-version",
+    },
+    {
+        "key": "sub_controller",
+        "label": "图形",
+        "command": 0x02,
+        "version_field": "sub-version",
+    },
+    {
+        "key": "spindle_end",
+        "label": "主轴末端板",
+        "command": 0x03,
+        "version_field": "spindle_end-version",
+    },
+    {
+        "key": "extended_axis",
+        "label": "第4轴",
+        "command": 0x04,
+        "version_field": "extended-axis-version",
+    },
+    {
+        "key": "extended_vise",
+        "label": "虎钳",
+        "command": 0x05,
+        "version_field": "extended-vise-version",
+    },
+    {
+        "key": "magazine_tool",
+        "label": "刀库",
+        "command": 0x06,
+        "version_field": "magazine_tool-version",
+    },
+)
+
+
+def _target_by_key(key: str | None) -> dict:
+    for target in OTA_UPGRADE_TARGETS:
+        if target["key"] == key:
+            return target
+    return OTA_UPGRADE_TARGETS[0]
+
+
+def parse_version_ab_zone(response: str, version_field: str) -> str | None:
+    """从 $V 响应指定 version 字段中解析 AB 区：返回 'a' 或 'b'，无法识别则 None。"""
     if not response:
         return None
-    m = re.search(r"main-version:([^,\]|]+)", response, re.IGNORECASE)
+    m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
     if not m:
         return None
     ver = m.group(1).strip().lower()
@@ -67,9 +114,18 @@ def parse_main_version_ab_zone(response: str) -> str | None:
     return None
 
 
-def extract_main_version_text(response: str) -> str:
-    m = re.search(r"main-version:([^,\]|]+)", response, re.IGNORECASE)
+def parse_main_version_ab_zone(response: str) -> str | None:
+    """从 $V 响应中解析主控固件 AB 区：返回 'a' 或 'b'，无法识别则 None。"""
+    return parse_version_ab_zone(response, "main-version")
+
+
+def extract_version_text(response: str, version_field: str) -> str:
+    m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
     return m.group(1).strip() if m else ""
+
+
+def extract_main_version_text(response: str) -> str:
+    return extract_version_text(response, "main-version")
 
 
 class OTAUpgradeModule:
@@ -205,6 +261,29 @@ class OTAUpgradeModule:
         except Exception:
             pass
 
+    def _current_ab_upgrade_target(self) -> dict:
+        combo = getattr(self, "ab_upgrade_target_combo", None)
+        key = combo.currentData() if combo is not None else None
+        return _target_by_key(str(key) if key else None)
+
+    def _save_ota_target_pref(self) -> None:
+        try:
+            merged = self._load_ota_ui_prefs()
+            merged["ab_upgrade_target"] = self._current_ab_upgrade_target()["key"]
+            self._save_ota_ui_prefs(merged)
+        except Exception:
+            pass
+
+    def _restore_ota_target_pref(self, prefs: dict) -> None:
+        combo = getattr(self, "ab_upgrade_target_combo", None)
+        if combo is None:
+            return
+        target = _target_by_key(prefs.get("ab_upgrade_target"))
+        for i in range(combo.count()):
+            if combo.itemData(i) == target["key"]:
+                combo.setCurrentIndex(i)
+                return
+
     def _apply_ota_log_font(self, *_args):
         try:
             sz = int(self.ota_log_font_spin.value())
@@ -293,12 +372,11 @@ class OTAUpgradeModule:
         app_row.addStretch()
         command_frame.addLayout(app_row)
         boot_row = QHBoxLayout()
-        for txt, cmd in (
-            ("0x01 主控升级", 0x01), ("0x02 副控升级", 0x02),
-            ("0x03 主轴末端板升级", 0x03), ("0x04 第4轴升级", 0x04),
-            ("0x05 虎钳升级", 0x05), ("0x06 刀库升级", 0x06),
-            ("0xFF 停止升级", 0xFF), ("0xEE 退出Bootloader", 0xEE),
-        ):
+        for target in OTA_UPGRADE_TARGETS:
+            txt = f"0x{target['command']:02X} {target['label']}升级"
+            cmd = target["command"]
+            boot_row.addWidget(_ota_btn(txt, lambda c=cmd: self.send_bootloader_command(c)))
+        for txt, cmd in (("0xFF 停止升级", 0xFF), ("0xEE 退出Bootloader", 0xEE)):
             boot_row.addWidget(_ota_btn(txt, lambda c=cmd: self.send_bootloader_command(c)))
         boot_row.addStretch()
         command_frame.addLayout(boot_row)
@@ -352,18 +430,26 @@ class OTAUpgradeModule:
         self.test_item_combo.addItems(["2. AB区反复升级"])
         tune_form_control(self.test_item_combo, chars=14, fixed=True)
         test_grid.addWidget(self.test_item_combo, 0, 1, align_l)
-        test_grid.addWidget(_ota_btn("执行测试", self.execute_test), 0, 2, align_l)
+        test_grid.addWidget(QLabel("升级目标:"), 0, 2)
+        self.ab_upgrade_target_combo = QComboBox()
+        self.ab_upgrade_target_combo.setFont(ui_font(8))
+        for target in OTA_UPGRADE_TARGETS:
+            self.ab_upgrade_target_combo.addItem(target["label"], target["key"])
+        tune_form_control(self.ab_upgrade_target_combo, chars=10, fixed=True)
+        self.ab_upgrade_target_combo.currentIndexChanged.connect(lambda *_: self._save_ota_target_pref())
+        test_grid.addWidget(self.ab_upgrade_target_combo, 0, 3, align_l)
+        test_grid.addWidget(_ota_btn("执行测试", self.execute_test), 0, 4, align_l)
         self.stop_test_btn = _ota_btn("停止测试", self.stop_test)
         self.stop_test_btn.setEnabled(False)
-        test_grid.addWidget(self.stop_test_btn, 0, 3, align_l)
-        test_grid.addWidget(QLabel("循环次数:"), 0, 4)
+        test_grid.addWidget(self.stop_test_btn, 0, 5, align_l)
+        test_grid.addWidget(QLabel("循环次数:"), 0, 6)
         self.loop_count_edit = QLineEdit("1")
         self.loop_count_edit.setFont(ui_font(8))
         tune_form_control(self.loop_count_edit, chars=3, fixed=True)
-        test_grid.addWidget(self.loop_count_edit, 0, 5, align_l)
-        test_grid.addWidget(_ota_btn("历史记录", self.show_history), 0, 6, align_l)
-        test_grid.addWidget(_ota_btn("导出Excel", self.export_excel), 0, 7, align_l)
-        test_grid.setColumnStretch(8, 1)
+        test_grid.addWidget(self.loop_count_edit, 0, 7, align_l)
+        test_grid.addWidget(_ota_btn("历史记录", self.show_history), 0, 8, align_l)
+        test_grid.addWidget(_ota_btn("导出Excel", self.export_excel), 0, 9, align_l)
+        test_grid.setColumnStretch(10, 1)
         inner_layout.addWidget(test_frame)
 
         self.mode_label = QLabel("当前模式: APP")
@@ -407,6 +493,7 @@ class OTAUpgradeModule:
             except (TypeError, ValueError):
                 spos = None
         self.parent.schedule_ui(150, lambda p=spos: self._restore_ota_sash(p, 0))
+        self._restore_ota_target_pref(prefs)
         self.load_config()
         self.ota_upgrade.set_transfer_callback(self.update_progress)
         self._apply_ota_log_font()
@@ -582,12 +669,14 @@ class OTAUpgradeModule:
         self.stop_test_btn.setEnabled(True)
     
         self._set_stats_text("平均时间: --秒 | 成功次数: 0")
-        threading.Thread(target=self._execute_test, args=(test_item, loop_count)).start()
+        target_key = self._current_ab_upgrade_target()["key"]
+        self._save_ota_target_pref()
+        threading.Thread(target=self._execute_test, args=(test_item, loop_count, target_key)).start()
     
-    def _execute_test(self, test_item, loop_count):
+    def _execute_test(self, test_item, loop_count, target_key=None):
         """执行测试的线程函数"""
         if test_item == "2. AB区反复升级":
-            self._test_ab_area_repeated_upgrade(loop_count)
+            self._test_ab_area_repeated_upgrade(loop_count, target_key=target_key)
         else:
             self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
         self._run_ui(self.stop_test_btn.setEnabled, False)
@@ -810,8 +899,12 @@ class OTAUpgradeModule:
             "断电升级回滚", "主控", "", "", "PASS", "测试完成"
         )
     
-    def _test_ab_area_repeated_upgrade(self, loop_count):
+    def _test_ab_area_repeated_upgrade(self, loop_count, target_key=None):
         """测试AB区反复升级（loop_count：本次执行的 AB 切换次数）"""
+        target = _target_by_key(target_key)
+        target_label = target["label"]
+        target_command = target["command"]
+        version_field = target["version_field"]
         bin_path_a = self.bin_path_edit.text()
         bin_path_b = self.bin_path_edit_b.text()
         if not bin_path_a or not bin_path_b:
@@ -834,7 +927,7 @@ class OTAUpgradeModule:
                 self.log_callback("测试已停止")
                 return
         
-            self.log_callback(f"开始第{i+1}次AB区反复升级...")
+            self.log_callback(f"开始第{i+1}次AB区反复升级（目标: {target_label}）...")
         
             # 记录开始时间
             start_time = time.time()
@@ -846,29 +939,36 @@ class OTAUpgradeModule:
                 self.log_callback("查询版本号失败", "ERROR")
                 return
         
-            current_version = parse_main_version_ab_zone(response)
+            current_version = parse_version_ab_zone(response, version_field)
+            version_text = extract_version_text(response, version_field)
             if not current_version:
-                ver_text = extract_main_version_text(response) or response[:120]
+                ver_text = version_text or response[:120]
                 self.log_callback(
-                    f"无法识别当前 AB 区（main-version: {ver_text}），"
-                    "请确认版本号以 -a / -b 结尾",
-                    "ERROR",
+                    f"无法识别{target_label}当前 AB 区（{version_field}: {ver_text}），"
+                    "本轮按循环序号交替使用 A/B 固件并跳过 AB 后缀校验",
+                    "WARNING",
                 )
-                return
-            self.log_callback(
-                f"当前版本: {'A' if current_version == 'a' else 'B'}区 "
-                f"({extract_main_version_text(response)})"
-            )
+            else:
+                self.log_callback(
+                    f"{target_label}当前版本: {'A' if current_version == 'a' else 'B'}区 "
+                    f"({version_text})"
+                )
         
             # 确定要升级的固件
             if current_version == "a":
                 upgrade_path = bin_path_b
                 target_version = "B区"
-            else:
+            elif current_version == "b":
                 upgrade_path = bin_path_a
                 target_version = "A区"
+            elif i % 2 == 0:
+                upgrade_path = bin_path_a
+                target_version = "A区"
+            else:
+                upgrade_path = bin_path_b
+                target_version = "B区"
         
-            self.log_callback(f"准备升级到{target_version}")
+            self.log_callback(f"准备升级{target_label}到{target_version}: {upgrade_path}")
         
             # 第二步：进入Boot模式
             self.log_callback("进入Bootloader模式...")
@@ -880,9 +980,9 @@ class OTAUpgradeModule:
                 self.log_callback("测试已停止")
                 return
         
-            # 第三步：发送主控升级指令
-            self.log_callback("发送主控升级指令...")
-            success, response = self.ota_upgrade.send_bootloader_command(0x01)
+            # 第三步：发送目标升级指令
+            self.log_callback(f"发送{target_label}升级指令 0x{target_command:02X}...")
+            success, response = self.ota_upgrade.send_bootloader_command(target_command)
             if not success:
                 self.log_callback("发送升级指令失败", "ERROR")
                 return
@@ -894,7 +994,7 @@ class OTAUpgradeModule:
                 return
         
             # 第四步：Ymodem传输
-            self.log_callback(f"开始传输{target_version}固件...")
+            self.log_callback(f"开始传输{target_label}{target_version}固件...")
             success, message = self.ota_upgrade.ymodem_send_file(upgrade_path)
             if not success:
                 self.log_callback(f"固件传输失败: {message}", "ERROR")
@@ -941,16 +1041,22 @@ class OTAUpgradeModule:
                 self.log_callback("查询版本号失败", "ERROR")
                 return
         
-            new_zone = parse_main_version_ab_zone(response)
-            expected_zone = "b" if current_version == "a" else "a"
-            if new_zone == expected_zone:
+            new_zone = parse_version_ab_zone(response, version_field)
+            new_version_text = extract_version_text(response, version_field)
+            expected_zone = "b" if current_version == "a" else "a" if current_version == "b" else None
+            if expected_zone is None:
                 self.log_callback(
-                    f"升级到{target_version}成功 ({extract_main_version_text(response)})"
+                    f"{target_label}升级到{target_version}完成，当前版本: "
+                    f"{new_version_text or response[:120]}（未做 AB 后缀校验）"
+                )
+            elif new_zone == expected_zone:
+                self.log_callback(
+                    f"{target_label}升级到{target_version}成功 ({new_version_text})"
                 )
             else:
                 self.log_callback(
                     f"升级失败，版本号未切换到预期 {expected_zone.upper()} 区 "
-                    f"(当前: {extract_main_version_text(response) or response[:120]})",
+                    f"(当前: {new_version_text or response[:120]})",
                     "ERROR",
                 )
                 return
@@ -965,24 +1071,24 @@ class OTAUpgradeModule:
         if upgrade_times:
             average_time = sum(upgrade_times) / len(upgrade_times)
             success_count = len(upgrade_times)
-            self.log_callback(f"AB区反复升级测试成功")
+            self.log_callback(f"{target_label} AB区反复升级测试成功")
             self.log_callback(f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒")
             for i, upgrade_time in enumerate(upgrade_times):
                 self.db_manager.add_test_record(
-                    f"AB区反复升级(第{i+1}次)", "主控", "", "", "PASS", f"升级成功，耗时: {upgrade_time:.2f}秒",
+                    f"{target_label}AB区反复升级(第{i+1}次)", target_label, "", "", "PASS", f"升级成功，耗时: {upgrade_time:.2f}秒",
                     upgrade_time=upgrade_time, average_time=None
                 )
             # 添加平均时间记录
             self.db_manager.add_test_record(
-                "AB区反复升级(平均)", "主控", "", "", "PASS", f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒",
+                f"{target_label}AB区反复升级(平均)", target_label, "", "", "PASS", f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒",
                 upgrade_time=None, average_time=average_time
             )
             # 更新统计信息
             self._set_stats_text(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count}")
         else:
-            self.log_callback("AB区反复升级测试成功")
+            self.log_callback(f"{target_label}AB区反复升级测试成功")
             self.db_manager.add_test_record(
-                "AB区反复升级", "主控", "", "", "PASS", f"反复升级{loop_count}次成功"
+                f"{target_label}AB区反复升级", target_label, "", "", "PASS", f"反复升级{loop_count}次成功"
             )
             # 更新统计信息
             self._set_stats_text(f"平均时间: --秒 | 成功次数: {loop_count}")
