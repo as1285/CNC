@@ -36,13 +36,28 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
     out: dict[int, str] = {}
     if not rx:
         return out
-    for m in _TOOL_SETTING_DOLLAR_LINE_RE.finditer(rx):
+    candidates = [rx]
+    try:
+        text = rx.decode("utf-8")
+    except UnicodeDecodeError:
+        text = ""
+    compact = "".join(text.split())
+    if compact and len(compact) % 2 == 0 and all(c in "0123456789ABCDEFabcdef" for c in compact):
         try:
-            n = int(m.group(1))
+            decoded = bytes.fromhex(compact)
         except ValueError:
-            continue
-        val = m.group(2).decode("utf-8", errors="replace").strip()
-        out[n] = val
+            decoded = b""
+        if decoded and decoded != rx:
+            candidates.insert(0, decoded)
+
+    for candidate in candidates:
+        for m in _TOOL_SETTING_DOLLAR_LINE_RE.finditer(candidate):
+            try:
+                n = int(m.group(1))
+            except ValueError:
+                continue
+            val = m.group(2).decode("utf-8", errors="replace").strip()
+            out[n] = val
     return out
 
 
@@ -109,9 +124,6 @@ class PeripheralTestModule:
         self._rfid_p46 = QLineEdit("20")
         self._feed_ov_step_edit = QLineEdit("5")
         self._feed_ov_f_edit = QLineEdit("2000")
-        self._chip_front_pct = QLineEdit("100")
-        self._chip_left_pct = QLineEdit("100")
-        self._chip_right_pct = QLineEdit("100")
         self._probe_auto_interval_ms = QLineEdit("500")
         self._probe_auto_repeat_count = QLineEdit("500")
         self._tool_change_auto_interval_ms = QLineEdit("3000")
@@ -733,7 +745,7 @@ class PeripheralTestModule:
         run_l.setContentsMargins(8, 14, 8, 8)
         run_l.setSpacing(4)
         hint = QLabel(
-            "队列：M128/M130/M132.xxx 小数点后 000~100 为转速%；实时：单字节 0x04，默认 100% 开。"
+            "队列：M128/M130/M132 开，M129/M131/M133 关；实时：单字节 0x04。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -746,22 +758,17 @@ class PeripheralTestModule:
         run_grid.addWidget(QLabel("实时 (0x04，单字节)"), 0, 1, Qt.AlignmentFlag.AlignLeft)
 
         screws = (
-            ("前螺杆", 128, 129, self._chip_front_pct, 0xBB, 0xBC),
-            ("左螺杆", 130, 131, self._chip_left_pct, 0xBD, 0xBE),
-            ("右螺杆", 132, 133, self._chip_right_pct, 0xBF, 0xA0),
+            ("前螺杆", 128, 129, 0xBB, 0xBC),
+            ("左螺杆", 130, 131, 0xBD, 0xBE),
+            ("右螺杆", 132, 133, 0xBF, 0xA0),
         )
-        for row_idx, (name, m_on, m_off, pct_edit, hx_on, hx_off) in enumerate(screws, start=1):
+        for row_idx, (name, m_on, m_off, hx_on, hx_off) in enumerate(screws, start=1):
             q_part = QWidget()
             q_layout = QHBoxLayout(q_part)
             q_layout.setContentsMargins(0, 0, 0, 0)
             q_layout.setSpacing(4)
             q_layout.addWidget(QLabel(f"{name}:"))
-            q_layout.addWidget(QLabel("转速(%)"))
-            pct_edit.setMaximumWidth(56)
-            q_layout.addWidget(pct_edit)
-            q_layout.addWidget(
-                self._pbtn("开", lambda mo=m_on, pe=pct_edit: self._chip_screw_speed_open(mo, pe))
-            )
+            q_layout.addWidget(self._pbtn("开", lambda c=m_on: self.send_command(f"M{c}")))
             q_layout.addWidget(self._pbtn("关", lambda c=m_off: self.send_command(f"M{c}")))
             run_grid.addWidget(q_part, row_idx, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -770,7 +777,7 @@ class PeripheralTestModule:
             rt_layout.setContentsMargins(0, 0, 0, 0)
             rt_layout.setSpacing(4)
             rt_layout.addWidget(
-                self._pbtn(f"{name}开(100%)", lambda b=hx_on: self.send_command(bytes([b])))
+                self._pbtn(f"{name}开", lambda b=hx_on: self.send_command(bytes([b])))
             )
             rt_layout.addWidget(
                 self._pbtn(f"{name}关", lambda b=hx_off: self.send_command(bytes([b])))

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLineEdit as QtLineEdit,
     QMainWindow,
     QMenu,
@@ -1387,6 +1388,8 @@ class MainWindow(QMainWindow):
         """OTA 页需看到完整 $V/升级应答时：关键字匹配或当前在 OTA 标签页。"""
         if serial_data_is_ota_active_report(data):
             return True
+        if self.serial_comm.is_wifi_mode:
+            return False
         try:
             return self.notebook.tabText(self.notebook.currentIndex()) == "OTA升级"
         except RuntimeError:
@@ -2070,11 +2073,25 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
-        QMessageBox.information(
+        text, ok = QInputDialog.getText(
             self,
-            "提示",
-            "SN 录入请使用产线小屏软件；本工具为串口联调与固件测试。",
+            "SN录入小屏",
+            "请输入 SN 号：",
+            text=getattr(self, "_last_sn_entry_value", ""),
         )
+        if not ok:
+            return
+        sn = (text or "").strip()
+        prefix = "#NestworksSNCode="
+        if sn.startswith(prefix):
+            sn = sn[len(prefix) :].strip()
+        if not sn:
+            QMessageBox.warning(self, "提示", "SN号不能为空")
+            return
+        self._last_sn_entry_value = sn
+        cmd = f"{prefix}{sn}"
+        self._send_command_async(cmd)
+        self.log(f"SN录入小屏: 已发送 {cmd}", "INFO")
 
     def _ctx_view_test_results(self) -> None:
         widget = self._resolve_test_result_widget_for_send_command()
@@ -6477,6 +6494,7 @@ class MainWindow(QMainWindow):
                 block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
                 self._run_on_ui_thread(self.insert_test_result_block, rt, block)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
+                self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
             return response
 
         raw_frame = _try_parse_raw_hex_protocol_frame(command)
