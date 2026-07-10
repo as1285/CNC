@@ -55,7 +55,7 @@ OTA_UPGRADE_TARGETS = (
     },
     {
         "key": "sub_controller",
-        "label": "图形",
+        "label": "副控制器",
         "command": 0x02,
         "version_field": "sub-version",
     },
@@ -918,16 +918,40 @@ class OTAUpgradeModule:
         if loop_count < 1:
             loop_count = 1
 
-        # 用于存储每次升级的时间
-        upgrade_times = []
+        # 用于存储每次升级的时间与失败原因；单轮失败不中断后续循环。
+        upgrade_times: list[tuple[int, float]] = []
+        failed_rounds: list[tuple[int, str]] = []
+
+        def _record_round_failure(round_index: int, reason: str) -> None:
+            failed_rounds.append((round_index, reason))
+            self.log_callback(f"第{round_index}次升级失败，继续下一轮: {reason}", "ERROR")
+            self.db_manager.add_test_record(
+                f"{target_label}AB区反复升级(第{round_index}次)",
+                target_label,
+                "",
+                "",
+                "FAIL",
+                reason,
+            )
+
+        def _try_recover_bootloader(round_index: int) -> None:
+            if self.stop_test_flag:
+                return
+            try:
+                self.log_callback(f"第{round_index}次失败后尝试停止升级并退出 Bootloader...")
+                self.ota_upgrade.send_bootloader_command(0xFF)
+                self.ota_upgrade.exit_bootloader(should_stop=lambda: self.stop_test_flag)
+            except Exception as e:
+                self.log_callback(f"第{round_index}次失败后恢复退出异常: {e}", "WARNING")
     
         for i in range(loop_count):
+            round_no = i + 1
             # 检查是否需要停止测试
             if self.stop_test_flag:
                 self.log_callback("测试已停止")
                 return
         
-            self.log_callback(f"开始第{i+1}次AB区反复升级（目标: {target_label}）...")
+            self.log_callback(f"开始第{round_no}次AB区反复升级（目标: {target_label}）...")
         
             # 记录开始时间
             start_time = time.time()
@@ -936,8 +960,8 @@ class OTAUpgradeModule:
             self.log_callback("查询版本号...")
             success, response = self.ota_upgrade.send_app_command("$V")
             if not success:
-                self.log_callback("查询版本号失败", "ERROR")
-                return
+                _record_round_failure(round_no, f"升级前查询版本号失败: {response}")
+                continue
         
             current_version = parse_version_ab_zone(response, version_field)
             version_text = extract_version_text(response, version_field)
@@ -984,8 +1008,9 @@ class OTAUpgradeModule:
             self.log_callback(f"发送{target_label}升级指令 0x{target_command:02X}...")
             success, response = self.ota_upgrade.send_bootloader_command(target_command)
             if not success:
-                self.log_callback("发送升级指令失败", "ERROR")
-                return
+                _record_round_failure(round_no, f"发送升级指令失败: {response}")
+                _try_recover_bootloader(round_no)
+                continue
             time.sleep(2)
         
             # 检查是否需要停止测试
@@ -997,8 +1022,9 @@ class OTAUpgradeModule:
             self.log_callback(f"开始传输{target_label}{target_version}固件...")
             success, message = self.ota_upgrade.ymodem_send_file(upgrade_path)
             if not success:
-                self.log_callback(f"固件传输失败: {message}", "ERROR")
-                return
+                _record_round_failure(round_no, f"固件传输失败: {message}")
+                _try_recover_bootloader(round_no)
+                continue
         
             # 检查是否需要停止测试
             if self.stop_test_flag:
@@ -1016,8 +1042,9 @@ class OTAUpgradeModule:
             self.log_callback("发送停止升级指令 0xFF…")
             success, response = self.ota_upgrade.send_bootloader_command(0xFF)
             if not success:
-                self.log_callback(f"停止升级失败: {response}", "ERROR")
-                return
+                _record_round_failure(round_no, f"停止升级失败: {response}")
+                _try_recover_bootloader(round_no)
+                continue
 
             if self.stop_test_flag:
                 self.log_callback("测试已停止")
@@ -1027,8 +1054,8 @@ class OTAUpgradeModule:
                 should_stop=lambda: self.stop_test_flag,
             )
             if not success:
-                self.log_callback(f"退出 Bootloader 失败: {response}", "ERROR")
-                return
+                _record_round_failure(round_no, f"退出 Bootloader 失败: {response}")
+                continue
 
             if self.stop_test_flag:
                 self.log_callback("测试已停止")
@@ -1038,8 +1065,8 @@ class OTAUpgradeModule:
             self.log_callback("查询版本号，校验升级成功...")
             success, response = self.ota_upgrade.send_app_command("$V")
             if not success:
-                self.log_callback("查询版本号失败", "ERROR")
-                return
+                _record_round_failure(round_no, f"升级后查询版本号失败: {response}")
+                continue
         
             new_zone = parse_version_ab_zone(response, version_field)
             new_version_text = extract_version_text(response, version_field)
@@ -1054,44 +1081,49 @@ class OTAUpgradeModule:
                     f"{target_label}升级到{target_version}成功 ({new_version_text})"
                 )
             else:
-                self.log_callback(
-                    f"升级失败，版本号未切换到预期 {expected_zone.upper()} 区 "
+                _record_round_failure(
+                    round_no,
+                    f"版本号未切换到预期 {expected_zone.upper()} 区 "
                     f"(当前: {new_version_text or response[:120]})",
-                    "ERROR",
                 )
-                return
+                continue
         
             # 记录结束时间，计算升级时间
             end_time = time.time()
             upgrade_time = end_time - start_time
-            upgrade_times.append(upgrade_time)
-            self.log_callback(f"第{i+1}次升级耗时: {upgrade_time:.2f}秒")
+            upgrade_times.append((round_no, upgrade_time))
+            self.log_callback(f"第{round_no}次升级耗时: {upgrade_time:.2f}秒")
     
         # 计算平均升级时间
         if upgrade_times:
-            average_time = sum(upgrade_times) / len(upgrade_times)
+            average_time = sum(upgrade_time for _, upgrade_time in upgrade_times) / len(upgrade_times)
             success_count = len(upgrade_times)
-            self.log_callback(f"{target_label} AB区反复升级测试成功")
-            self.log_callback(f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒")
-            for i, upgrade_time in enumerate(upgrade_times):
+            fail_count = len(failed_rounds)
+            self.log_callback(f"{target_label} AB区反复升级完成")
+            self.log_callback(
+                f"共执行{loop_count}次，成功{success_count}次，失败{fail_count}次，"
+                f"成功平均升级时间: {average_time:.2f}秒"
+            )
+            for round_no, upgrade_time in upgrade_times:
                 self.db_manager.add_test_record(
-                    f"{target_label}AB区反复升级(第{i+1}次)", target_label, "", "", "PASS", f"升级成功，耗时: {upgrade_time:.2f}秒",
+                    f"{target_label}AB区反复升级(第{round_no}次)", target_label, "", "", "PASS", f"升级成功，耗时: {upgrade_time:.2f}秒",
                     upgrade_time=upgrade_time, average_time=None
                 )
             # 添加平均时间记录
             self.db_manager.add_test_record(
-                f"{target_label}AB区反复升级(平均)", target_label, "", "", "PASS", f"共升级{loop_count}次，平均升级时间: {average_time:.2f}秒",
+                f"{target_label}AB区反复升级(平均)", target_label, "", "", "PASS", f"共执行{loop_count}次，成功{success_count}次，失败{fail_count}次，成功平均升级时间: {average_time:.2f}秒",
                 upgrade_time=None, average_time=average_time
             )
             # 更新统计信息
-            self._set_stats_text(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count}")
+            self._set_stats_text(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count} | 失败次数: {fail_count}")
         else:
-            self.log_callback(f"{target_label}AB区反复升级测试成功")
+            fail_count = len(failed_rounds)
+            self.log_callback(f"{target_label}AB区反复升级完成，成功0次，失败{fail_count}次", "ERROR")
             self.db_manager.add_test_record(
-                f"{target_label}AB区反复升级", target_label, "", "", "PASS", f"反复升级{loop_count}次成功"
+                f"{target_label}AB区反复升级", target_label, "", "", "FAIL", f"共执行{loop_count}次，成功0次，失败{fail_count}次"
             )
             # 更新统计信息
-            self._set_stats_text(f"平均时间: --秒 | 成功次数: {loop_count}")
+            self._set_stats_text(f"平均时间: --秒 | 成功次数: 0 | 失败次数: {fail_count}")
     
     def _test_post_upgrade_function(self):
         """测试升级后功能正常"""

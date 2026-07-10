@@ -305,6 +305,9 @@ class OTAUpgrade:
                 self._log("升级失败")
             elif "[UPDATE_TIMEOUT]" in response_str:
                 self._log("升级超时")
+            elif "[UPDATE_STOP]" in response_str:
+                self.set_mode("Bootloader")
+                self._log("停止升级，保持 Bootloader 模式等待退出")
             
             # 检查是否收到Ymodem模式的特征响应（'C'字符，十六进制43）
             if b'C' in response or 0x43 in response:
@@ -312,7 +315,7 @@ class OTAUpgrade:
                 self._log("收到Ymodem特征响应，进入Ymodem模式")
             
             # 如果收到了Bootloader相关的响应，更新模式
-            if any(msg in response_str for msg in ["[BEGIN_UPDATE]", "[UPDATE_SUCCESS]", "[UPDATE_FAIL]", "[UPDATE_TIMEOUT]"]):
+            if any(msg in response_str for msg in ["[BEGIN_UPDATE]", "[UPDATE_SUCCESS]", "[UPDATE_FAIL]", "[UPDATE_TIMEOUT]", "[UPDATE_STOP]"]):
                 if self.current_mode not in ["Bootloader", "Ymodem"]:
                     self.set_mode("Bootloader")
                     self._log("自动切换到Bootloader模式")
@@ -587,7 +590,10 @@ class OTAUpgrade:
     def exit_bootloader(self, max_attempts=10, interval_sec=2.0, should_stop=None):
         """退出 Bootloader，重发 0xEE 直到收到 APP 侧响应（Lock、Letter expected 或 UPDATE_STOP）。"""
         if self.current_mode not in ["Bootloader", "Ymodem"]:
-            return False, "当前不在Bootloader模式"
+            self._log(
+                f"当前模式标记为 {self.current_mode}，仍尝试发送 0xEE 确认退出 Bootloader",
+                "WARNING",
+            )
 
         last_response = ""
         for attempt in range(1, max_attempts + 1):
