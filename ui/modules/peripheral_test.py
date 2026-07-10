@@ -114,8 +114,6 @@ class PeripheralTestModule:
         self._chip_right_pct = QLineEdit("100")
         self._probe_auto_interval_ms = QLineEdit("500")
         self._probe_auto_repeat_count = QLineEdit("500")
-        self._tool_change_auto_tool_a = QLineEdit("1")
-        self._tool_change_auto_tool_b = QLineEdit("2")
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
 
@@ -374,12 +372,7 @@ class PeripheralTestModule:
         tool_chg = QHBoxLayout()
         tool_chg.setSpacing(6)
         tool_chg.addWidget(QLabel("反复换刀自动测"))
-        tool_chg.addWidget(QLabel("刀号A:"))
-        self._tool_change_auto_tool_a.setMaximumWidth(48)
-        tool_chg.addWidget(self._tool_change_auto_tool_a)
-        tool_chg.addWidget(QLabel("刀号B:"))
-        self._tool_change_auto_tool_b.setMaximumWidth(48)
-        tool_chg.addWidget(self._tool_change_auto_tool_b)
+        tool_chg.addWidget(QLabel("刀号: 1-5循环"))
         tool_chg.addWidget(QLabel("间隔(ms):"))
         self._tool_change_auto_interval_ms.setMaximumWidth(72)
         tool_chg.addWidget(self._tool_change_auto_interval_ms)
@@ -1130,18 +1123,11 @@ class PeripheralTestModule:
         self.log("反复换刀自动测试: 已请求停止", "INFO")
 
     def _start_tool_change_auto_test(self) -> None:
-        """按间隔与次数交替发送 T{刀号A}、T{刀号B}（每轮换一把刀）。"""
+        """按间隔与次数循环发送 T1、T2、T3、T4、T5（每次换一把刀）。"""
         if self._tool_change_auto_thread is not None and self._tool_change_auto_thread.is_alive():
             self.log("反复换刀自动测试已在运行中", "WARNING")
             return
-        tool_a = (self._tool_change_auto_tool_a.text() or "1").strip()
-        tool_b = (self._tool_change_auto_tool_b.text() or "2").strip()
-        if not tool_a or not tool_b:
-            self.log("反复换刀自动测试: 刀号 A/B 不能为空", "WARNING")
-            return
-        if tool_a == tool_b:
-            self.log("反复换刀自动测试: 刀号 A 与 B 不能相同", "WARNING")
-            return
+        tools = ("1", "2", "3", "4", "5")
         try:
             interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "3000").strip()))
         except ValueError:
@@ -1159,7 +1145,7 @@ class PeripheralTestModule:
             self.parent._clear_text_widget_safe(ui_ctx[0])
             self.parent.insert_test_result_block(
                 ui_ctx[0],
-                f"=== 反复换刀自动测试（T{tool_a}↔T{tool_b}，共 {n} 次，间隔 {interval_ms} ms）===\n\n",
+                f"=== 反复换刀自动测试（T1→T2→T3→T4→T5 循环，共 {n} 次，间隔 {interval_ms} ms）===\n\n",
             )
 
         self._tool_change_auto_stop.clear()
@@ -1170,7 +1156,7 @@ class PeripheralTestModule:
                     if self._tool_change_auto_stop.is_set():
                         self.log(f"反复换刀自动测试: 在第 {i + 1}/{n} 次前已停止", "INFO")
                         break
-                    tool = tool_a if i % 2 == 0 else tool_b
+                    tool = tools[i % len(tools)]
                     cmd = f"T{tool}"
                     self.log(f"反复换刀自动测试: 第 {i + 1}/{n} 次 — {cmd}", "INFO")
 
@@ -1193,7 +1179,7 @@ class PeripheralTestModule:
                     if ui_ctx and ui_ctx[0] is not None:
                         self.parent.insert_test_result_block(
                             ui_ctx[0],
-                            f"\n=== 反复换刀自动测试结束：共完成 {n} 次（T{tool_a}↔T{tool_b}）===\n",
+                            f"\n=== 反复换刀自动测试结束：共完成 {n} 次（T1→T2→T3→T4→T5 循环）===\n",
                         )
             except Exception as e:
                 self.log(f"反复换刀自动测试异常: {e}", "ERROR")
@@ -1205,7 +1191,7 @@ class PeripheralTestModule:
         )
         self._tool_change_auto_thread.start()
         self.log(
-            f"反复换刀自动测试: 已启动（T{tool_a}↔T{tool_b}，间隔 {interval_ms} ms，共 {n} 次）",
+            f"反复换刀自动测试: 已启动（T1→T2→T3→T4→T5 循环，间隔 {interval_ms} ms，共 {n} 次）",
             "INFO",
         )
 

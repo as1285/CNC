@@ -105,6 +105,21 @@ def _decode_display_text(data: bytes) -> str | None:
     return None
 
 
+def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
+    text = _decode_display_text(data)
+    if not text:
+        return None
+    compact = "".join(text.split())
+    if len(compact) < 2 or len(compact) % 2:
+        return None
+    if not all(ch in "0123456789ABCDEFabcdef" for ch in compact):
+        return None
+    try:
+        return bytes.fromhex(compact)
+    except ValueError:
+        return None
+
+
 def _iter_fe_fe_payloads(data: bytes):
     index = 0
     while index + 8 <= len(data):
@@ -129,18 +144,30 @@ def format_wifi_response_text(data: bytes, *, max_chars: int = 4000) -> str:
     if not data:
         return ""
 
-    payload_texts: list[str] = []
-    for payload in _iter_fe_fe_payloads(data):
-        text = _decode_display_text(payload)
-        if text is not None and text:
-            payload_texts.append(text)
-        elif payload:
-            payload_texts.append(" ".join(f"{b:02X}" for b in payload))
+    decoded_hex = _decode_ascii_hex_dump(data)
+    candidates = [decoded_hex, data] if decoded_hex and decoded_hex != data else [data]
 
-    if payload_texts:
-        display = "\n".join(part.rstrip("\r\n") for part in payload_texts if part)
-    else:
-        display = _decode_display_text(data) or " ".join(f"{b:02X}" for b in data)
+    display = ""
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        payload_texts: list[str] = []
+        for payload in _iter_fe_fe_payloads(candidate):
+            text = _decode_display_text(payload)
+            if text is not None and text:
+                payload_texts.append(text)
+            elif payload:
+                payload_texts.append(" ".join(f"{b:02X}" for b in payload))
+        if payload_texts:
+            display = "\n".join(part.rstrip("\r\n") for part in payload_texts if part)
+            break
+        text = _decode_display_text(candidate)
+        if text:
+            display = text
+            break
+
+    if not display:
+        display = " ".join(f"{b:02X}" for b in data)
 
     if len(display) > max_chars:
         return display[:max_chars] + f" …(共 {len(display)} 字符，已截断显示)"
