@@ -2073,11 +2073,12 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
+        default_sn = "H01260601A0002A"
         text, ok = QInputDialog.getText(
             self,
             "SN录入小屏",
             "请输入 SN 号：",
-            text=getattr(self, "_last_sn_entry_value", ""),
+            text=getattr(self, "_last_sn_entry_value", default_sn),
         )
         if not ok:
             return
@@ -6495,6 +6496,11 @@ class MainWindow(QMainWindow):
                 self._run_on_ui_thread(self.insert_test_result_block, rt, block)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
                 self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
+                self._maybe_apply_peripheral_tool_setting_from_t_response(
+                    command,
+                    rt,
+                    response_text.encode("utf-8", errors="replace"),
+                )
             return response
 
         raw_frame = _try_parse_raw_hex_protocol_frame(command)

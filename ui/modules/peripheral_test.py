@@ -54,19 +54,53 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
     out: dict[int, str] = {}
     if not rx:
         return out
-    candidates = [rx]
-    try:
-        text = rx.decode("utf-8")
-    except UnicodeDecodeError:
-        text = ""
-    compact = "".join(text.split())
-    if compact and len(compact) % 2 == 0 and all(c in "0123456789ABCDEFabcdef" for c in compact):
+
+    def _ascii_hex_to_bytes(data: bytes) -> bytes | None:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        compact = "".join(text.split())
+        if not compact or len(compact) % 2 != 0:
+            return None
+        if not all(c in "0123456789ABCDEFabcdef" for c in compact):
+            return None
         try:
             decoded = bytes.fromhex(compact)
         except ValueError:
-            decoded = b""
-        if decoded and decoded != rx:
-            candidates.insert(0, decoded)
+            return None
+        return decoded if decoded and decoded != data else None
+
+    def _fe_fe_payloads(data: bytes) -> list[bytes]:
+        payloads: list[bytes] = []
+        i = 0
+        while i + 8 <= len(data):
+            start = data.find(b"\xFE\xFE", i)
+            if start < 0 or start + 8 > len(data):
+                break
+            length = data[start + 4]
+            payload_start = start + 5
+            frame_end = payload_start + length + 3
+            if frame_end > len(data):
+                break
+            if data[frame_end - 1] == 0xFA:
+                payloads.append(data[payload_start : payload_start + length])
+            i = frame_end
+        return payloads
+
+    candidates: list[bytes] = []
+    queue = [rx]
+    while queue:
+        candidate = queue.pop(0)
+        if not candidate or candidate in candidates:
+            continue
+        candidates.append(candidate)
+        decoded = _ascii_hex_to_bytes(candidate)
+        if decoded and decoded not in candidates:
+            queue.append(decoded)
+        for payload in _fe_fe_payloads(candidate):
+            if payload and payload not in candidates:
+                queue.append(payload)
 
     for candidate in candidates:
         for m in _TOOL_SETTING_DOLLAR_LINE_RE.finditer(candidate):
@@ -1098,19 +1132,15 @@ class PeripheralTestModule:
         self.send_command("$T")
 
     def schedule_tool_setting_from_t_response(self, rx: bytes) -> None:
-        """串口线程可调用：从原始回包解析 ``$N=value``，仅当当前子页为「对刀测试」时更新输入框。"""
+        """串口线程可调用：从原始回包解析 ``$N=value`` 并更新对刀测试输入框。"""
         if not rx:
             return
         mapping = parse_dollar_param_lines_from_controller_rx(rx)
+        if not mapping:
+            self.log("对刀测试: $T 回显未解析到刀库参数字段", "WARNING")
+            return
 
         def apply():
-            try:
-                sel = self.peripheral_notebook.currentIndex()
-                tab = self.peripheral_notebook.tabText(sel)
-            except RuntimeError:
-                return
-            if tab != "对刀测试":
-                return
             n = 0
             for param, val in mapping.items():
                 entry = self._tool_setting_entries.get(param)
