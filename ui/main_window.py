@@ -2073,26 +2073,28 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
-        default_sn = "H01260601A0002A"
-        text, ok = QInputDialog.getText(
+        default_sn_commands = "\n".join(
+            [
+                "HWTD:1|8|1|2|10|0|H01260601A0003A|0|20260709",
+                "HWTD:1|16|1|2|10|0|H01260601A0003A|0|20260709",
+            ]
+        )
+        text, ok = QInputDialog.getMultiLineText(
             self,
             "SN录入小屏",
-            "请输入 SN 号：",
-            text=getattr(self, "_last_sn_entry_value", default_sn),
+            "请输入 SN 写入指令（每行一条，确认后分开发送）：",
+            getattr(self, "_last_sn_entry_value", default_sn_commands),
         )
         if not ok:
             return
-        sn = (text or "").strip()
-        prefix = "#NestworksSNCode="
-        if sn.startswith(prefix):
-            sn = sn[len(prefix) :].strip()
-        if not sn:
+        commands = [line.strip() for line in (text or "").splitlines() if line.strip()]
+        if not commands:
             QMessageBox.warning(self, "提示", "SN号不能为空")
             return
-        self._last_sn_entry_value = sn
-        cmd = f"{prefix}{sn}"
-        self._send_command_async(cmd)
-        self.log(f"SN录入小屏: 已发送 {cmd}", "INFO")
+        self._last_sn_entry_value = "\n".join(commands)
+        for cmd in commands:
+            self._send_command_async(cmd)
+            self.log(f"SN录入小屏: 已发送 {cmd}", "INFO")
 
     def _ctx_view_test_results(self) -> None:
         widget = self._resolve_test_result_widget_for_send_command()
@@ -6288,6 +6290,19 @@ class MainWindow(QMainWindow):
             return
         pe.schedule_tool_setting_from_t_response(response)
 
+    def _maybe_apply_peripheral_rfid_params_from_sa_response(
+        self, command, result_widget, response: bytes
+    ) -> None:
+        """串口线程：发送 ``$SA`` 且结果写外设栏时，把 ``$43-$46`` 回填到 RFID 参数区。"""
+        if not isinstance(command, str) or not response:
+            return
+        if command.strip() != "$SA":
+            return
+        pe = getattr(self, "peripheral_test_module", None)
+        if pe is None or result_widget is not getattr(pe, "result_text", None):
+            return
+        pe.schedule_rfid_params_from_sa_response(response)
+
     def _active_tab_is_single_board_test(self) -> bool:
         try:
             return self.notebook.tabText(self.notebook.currentIndex()) == "单板测试"
@@ -6502,6 +6517,12 @@ class MainWindow(QMainWindow):
                 )
                 self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
                 self._maybe_apply_peripheral_tool_setting_from_t_response(
+                    command,
+                    rt,
+                    response_text.encode("utf-8", errors="replace"),
+                )
+                self._maybe_apply_peripheral_rfid_params_from_sa_response(command, rt, response)
+                self._maybe_apply_peripheral_rfid_params_from_sa_response(
                     command,
                     rt,
                     response_text.encode("utf-8", errors="replace"),
@@ -6740,6 +6761,7 @@ class MainWindow(QMainWindow):
                         )
                         self._maybe_refresh_machine_info_from_rx(command, rt, response)
                         self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
+                        self._maybe_apply_peripheral_rfid_params_from_sa_response(command, rt, response)
                 elif not is_single_board:
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")

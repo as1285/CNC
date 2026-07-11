@@ -1154,6 +1154,38 @@ class PeripheralTestModule:
             self.parent.run_on_ui(apply)
         except RuntimeError:
             pass
+
+    def schedule_rfid_params_from_sa_response(self, rx: bytes) -> None:
+        """从 ``$SA`` 回显解析 RFID 参数（$43-$46）并更新 RFID 参数输入框。"""
+        if not rx:
+            return
+        mapping = parse_dollar_param_lines_from_controller_rx(rx)
+        fields = {
+            43: self._rfid_p43,
+            44: self._rfid_p44,
+            45: self._rfid_p45,
+            46: self._rfid_p46,
+        }
+        parsed = {key: mapping[key] for key in fields if key in mapping}
+        if not parsed:
+            self.log("RFID参数: $SA 回显未解析到 $43-$46", "WARNING")
+            return
+
+        def apply():
+            for param, val in parsed.items():
+                fields[param].setText(val)
+            if self.result_text is not None:
+                lines = ["RFID 参数解析（$SA）:"]
+                for param in (43, 44, 45, 46):
+                    if param in parsed:
+                        lines.append(f"  ${param} = {parsed[param]}")
+                self.parent.insert_test_result_block(self.result_text, "\n".join(lines) + "\n")
+            self.log(f"RFID参数: 已从 $SA 回显更新 {len(parsed)} 个参数字段", "INFO")
+
+        try:
+            self.parent.run_on_ui(apply)
+        except RuntimeError:
+            pass
     def _chip_screw_speed_open(self, base_m: int, pct_edit: QLineEdit) -> None:
         """发送 M<base>.xxx：xxx 为 000~100，表示 0%~100%（排渣螺杆启停、主轴风扇 M108 等）。"""
         try:
