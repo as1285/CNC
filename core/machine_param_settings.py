@@ -134,8 +134,108 @@ def parse_dollar_settings_from_lines(lines: Iterable[str]) -> dict[int, str]:
 
 
 def parse_dollar_settings_from_rx(data: bytes) -> dict[int, str]:
-    """从原始串口缓冲（FE FE…FA）中提取并解析 ``$N=值``。"""
-    return parse_dollar_settings_from_lines(iter_fe_fe_payload_text_lines(data))
+    """从原始串口缓冲（FE FE…FA）、WiFi ASCII HEX 或混合显示文本中提取 ``$N=值``。"""
+    return parse_dollar_settings_from_lines(_iter_candidate_text_lines(data))
+
+
+def _ascii_hex_to_bytes(data: bytes) -> bytes | None:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    compact = "".join(text.split())
+    if not compact or len(compact) % 2 != 0:
+        return None
+    if not all(c in "0123456789ABCDEFabcdef" for c in compact):
+        return None
+    try:
+        decoded = bytes.fromhex(compact)
+    except ValueError:
+        return None
+    return decoded if decoded and decoded != data else None
+
+
+def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
+    try:
+        text = data.decode("utf-8", errors="ignore")
+    except Exception:
+        return []
+    blobs: list[bytes] = []
+    for m in re.finditer(
+        r"(?:(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?![0-9A-Fa-f])[\s\r\n]+){8,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])",
+        text,
+    ):
+        compact = "".join(m.group(0).split())
+        if len(compact) % 2 != 0:
+            continue
+        try:
+            decoded = bytes.fromhex(compact)
+        except ValueError:
+            continue
+        if decoded and decoded != data and decoded not in blobs:
+            blobs.append(decoded)
+    return blobs
+
+
+def _iter_fe_fe_payload_bytes(data: bytes) -> list[bytes]:
+    payloads: list[bytes] = []
+    index = 0
+    n = len(data)
+    while index < n:
+        if index + 1 < n and data[index] == 0xFE and data[index + 1] == 0xFE:
+            if index + 5 > n:
+                index += 1
+                continue
+            payload_length = data[index + 4]
+            expected_length = 8 + payload_length
+            if index + expected_length > n:
+                index += 1
+                continue
+            frame = data[index : index + expected_length]
+            if frame[-1] != 0xFA:
+                index += 1
+                continue
+            crc_calc = calculate_crc(frame[: 5 + payload_length])
+            crc_recv = (frame[5 + payload_length] << 8) | frame[5 + payload_length + 1]
+            if crc_calc != crc_recv:
+                index += 1
+                continue
+            payloads.append(frame[5 : 5 + payload_length])
+            index += expected_length
+        else:
+            index += 1
+    return payloads
+
+
+def _iter_candidate_text_lines(data: bytes) -> list[str]:
+    lines: list[str] = []
+    candidates: list[bytes] = []
+    queue = [data]
+    while queue:
+        candidate = queue.pop(0)
+        if not candidate or candidate in candidates:
+            continue
+        candidates.append(candidate)
+
+        try:
+            text = candidate.decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+        for ln in text.replace("\r\n", "\n").split("\n"):
+            t = ln.strip()
+            if t:
+                lines.append(t)
+
+        decoded = _ascii_hex_to_bytes(candidate)
+        if decoded and decoded not in candidates:
+            queue.append(decoded)
+        for decoded_blob in _embedded_ascii_hex_blobs(candidate):
+            if decoded_blob and decoded_blob not in candidates:
+                queue.append(decoded_blob)
+        for payload in _iter_fe_fe_payload_bytes(candidate):
+            if payload and payload not in candidates:
+                queue.append(payload)
+    return lines
 
 
 def iter_fe_fe_payload_text_lines(data: bytes) -> list[str]:

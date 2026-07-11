@@ -216,14 +216,20 @@ def response_text_indicates_letter_expected(text: str) -> bool:
     )
 
 
-def response_hex_contains_grbl_error(response_hex: str | None, error_num: int) -> bool:
-    """判断串口返回的原始十六进制串（如 send_command 的返回值）中是否含 Grbl ``error:N``（在原始字节中匹配，避免二进制帧破坏解码）。"""
+def response_hex_contains_grbl_error(response_hex: str | bytes | None, error_num: int) -> bool:
+    """判断 send_command 返回内容中是否含 Grbl ``error:N``。
+
+    串口模式返回原始十六进制字符串；WiFi/gRPC 模式返回 bytes，二者都按原始字节匹配。
+    """
     if not response_hex:
         return False
-    try:
-        data = bytes.fromhex(response_hex.replace(" ", ""))
-    except ValueError:
-        return False
+    if isinstance(response_hex, bytes):
+        data = response_hex
+    else:
+        try:
+            data = bytes.fromhex(response_hex.replace(" ", ""))
+        except ValueError:
+            data = response_hex.encode("utf-8", errors="replace")
     # 大小写不敏感：在 bytes 上匹配 ASCII 子串
     pat = re.compile(rf"(?i)error:\s*{error_num}(?![0-9])".encode("ascii"))
     return pat.search(data) is not None

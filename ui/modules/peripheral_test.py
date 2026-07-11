@@ -71,6 +71,29 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
             return None
         return decoded if decoded and decoded != data else None
 
+    def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
+        try:
+            text = data.decode("utf-8", errors="ignore")
+        except Exception:
+            return []
+        blobs: list[bytes] = []
+        # gRPC 测试结果里可能是「响应(ASCII):」等文字 + 大段 "3C 52 ..."
+        # 不能要求整段文本都是 HEX，只抽取足够长的连续十六进制字节串。
+        for m in re.finditer(
+            r"(?:(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?![0-9A-Fa-f])[\s\r\n]+){8,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])",
+            text,
+        ):
+            compact = "".join(m.group(0).split())
+            if len(compact) % 2 != 0:
+                continue
+            try:
+                decoded = bytes.fromhex(compact)
+            except ValueError:
+                continue
+            if decoded and decoded != data and decoded not in blobs:
+                blobs.append(decoded)
+        return blobs
+
     def _fe_fe_payloads(data: bytes) -> list[bytes]:
         payloads: list[bytes] = []
         i = 0
@@ -98,6 +121,9 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
         decoded = _ascii_hex_to_bytes(candidate)
         if decoded and decoded not in candidates:
             queue.append(decoded)
+        for decoded_blob in _embedded_ascii_hex_blobs(candidate):
+            if decoded_blob and decoded_blob not in candidates:
+                queue.append(decoded_blob)
         for payload in _fe_fe_payloads(candidate):
             if payload and payload not in candidates:
                 queue.append(payload)
@@ -359,14 +385,15 @@ class PeripheralTestModule:
         self._rfid_u = QLineEdit("6000")
         self._rfid_write_line_edit = QLineEdit()
         self._rfid_auto_interval_ms = QLineEdit("1500")
+        self._rfid_auto_tools_edit = QLineEdit("1-5")
+        self._rfid_auto_round_count = QLineEdit("1")
         self._rfid_p43 = QLineEdit("50")
         self._rfid_p44 = QLineEdit("20")
         self._rfid_p45 = QLineEdit("1.5")
         self._rfid_p46 = QLineEdit("20")
-        self._feed_ov_step_edit = QLineEdit("5")
-        self._feed_ov_f_edit = QLineEdit("2000")
         self._probe_auto_interval_ms = QLineEdit("500")
         self._probe_auto_repeat_count = QLineEdit("500")
+        self._tool_change_auto_tools_edit = QLineEdit("1-5")
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
 
@@ -616,7 +643,10 @@ class PeripheralTestModule:
         tool_chg = QHBoxLayout()
         tool_chg.setSpacing(6)
         tool_chg.addWidget(QLabel("反复换刀自动测"))
-        tool_chg.addWidget(QLabel("刀号: 1-5循环"))
+        tool_chg.addWidget(QLabel("刀号:"))
+        self._tool_change_auto_tools_edit.setMaximumWidth(72)
+        self._tool_change_auto_tools_edit.setToolTip("支持 1-5、1,3,5、2-4；仅允许 1 到 5 号刀")
+        tool_chg.addWidget(self._tool_change_auto_tools_edit)
         tool_chg.addWidget(QLabel("间隔(ms):"))
         self._tool_change_auto_interval_ms.setMaximumWidth(72)
         tool_chg.addWidget(self._tool_change_auto_interval_ms)
@@ -679,10 +709,17 @@ class PeripheralTestModule:
         rfid_auto_row = QHBoxLayout()
         rfid_auto_row.setSpacing(4)
         rfid_auto_row.addWidget(QLabel("RFID自动写入"))
-        rfid_auto_row.addWidget(QLabel("(刀号1–5,仅U使用时间随机)"))
+        rfid_auto_row.addWidget(QLabel("(仅U使用时间随机)"))
+        rfid_auto_row.addWidget(QLabel("刀号:"))
+        self._rfid_auto_tools_edit.setMaximumWidth(72)
+        self._rfid_auto_tools_edit.setToolTip("支持 1-5、1,3,5、2-4；仅允许 1 到 5 号刀")
+        rfid_auto_row.addWidget(self._rfid_auto_tools_edit)
         rfid_auto_row.addWidget(QLabel("间隔(ms):"))
         self._rfid_auto_interval_ms.setMaximumWidth(72)
         rfid_auto_row.addWidget(self._rfid_auto_interval_ms)
+        rfid_auto_row.addWidget(QLabel("轮数:"))
+        self._rfid_auto_round_count.setMaximumWidth(60)
+        rfid_auto_row.addWidget(self._rfid_auto_round_count)
         rfid_auto_row.addWidget(self._pbtn("开始", self._start_rfid_auto_write_test))
         rfid_auto_row.addWidget(self._pbtn("停止", self._stop_rfid_auto_write_test))
         rfid_auto_row.addStretch(1)
@@ -887,44 +924,6 @@ class PeripheralTestModule:
         feed_row.addWidget(feed_rt_host, alignment=Qt.AlignmentFlag.AlignLeft)
         feed_row.addStretch(1)
         ov_l.addLayout(feed_row)
-
-        ov_l.addWidget(
-            QLabel("增量移动 (G91 G1，切削进给，受进给倍率影响；非 $J 点动):")
-        )
-        g1_params = QHBoxLayout()
-        g1_params.setSpacing(6)
-        self._feed_ov_step_edit.setMaximumWidth(56)
-        self._feed_ov_f_edit.setMaximumWidth(64)
-        g1_params.addWidget(QLabel("步距(mm):"))
-        g1_params.addWidget(self._feed_ov_step_edit)
-        g1_params.addSpacing(8)
-        g1_params.addWidget(QLabel("F(mm/min):"))
-        g1_params.addWidget(self._feed_ov_f_edit)
-        g1_params.addStretch(1)
-        ov_l.addLayout(g1_params)
-
-        g1_host = QWidget()
-        g1_grid = QGridLayout(g1_host)
-        g1_grid.setContentsMargins(0, 0, 0, 0)
-        g1_grid.setHorizontalSpacing(2)
-        g1_grid.setVerticalSpacing(2)
-        g1_specs = (
-            (0, 1, "Y+", "Y", 1),
-            (0, 2, "Z+", "Z", 1),
-            (0, 3, "A+", "A", 1),
-            (1, 0, "X-", "X", -1),
-            (1, 2, "X+", "X", 1),
-            (2, 1, "Y-", "Y", -1),
-            (2, 2, "Z-", "Z", -1),
-            (2, 3, "A-", "A", -1),
-        )
-        for row, col, text, axis, sign in g1_specs:
-            g1_grid.addWidget(
-                self._pbtn(text, lambda a=axis, s=sign: self._send_feed_override_g1(a, s), max_width=40),
-                row,
-                col,
-            )
-        ov_l.addWidget(g1_host, alignment=Qt.AlignmentFlag.AlignLeft)
 
         ov_l.addWidget(QLabel("主轴转速倍率 (M225–M232 / 0xD0–0xD7):"))
         spin_hdr = QHBoxLayout()
@@ -1231,8 +1230,34 @@ class PeripheralTestModule:
             f"P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
         )
 
+    def _parse_tool_selection(self, raw: str) -> tuple[int, ...]:
+        raw = (raw or "1-5").strip()
+        tools: list[int] = []
+        for part in re.split(r"[,，\s]+", raw):
+            part = part.strip()
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+)\s*[-~至]\s*(\d+)", part)
+            if m:
+                start, end = int(m.group(1)), int(m.group(2))
+                if start > end:
+                    start, end = end, start
+                values = range(start, end + 1)
+            else:
+                try:
+                    values = (int(part),)
+                except ValueError:
+                    continue
+            for value in values:
+                if 1 <= value <= 5 and value not in tools:
+                    tools.append(value)
+        return tuple(tools) or (1, 2, 3, 4, 5)
+
+    def _parse_rfid_auto_tools(self) -> tuple[int, ...]:
+        return self._parse_tool_selection(self._rfid_auto_tools_edit.text())
+
     def _start_rfid_auto_write_test(self) -> None:
-        """依次对刀号 1–5 发送 RFID 写入（仅 U 使用时间随机）。"""
+        """依次对指定刀号发送 RFID 写入（仅 U 使用时间随机）。"""
         if self._rfid_auto_thread is not None and self._rfid_auto_thread.is_alive():
             self.log("RFID自动写入已在运行中", "WARNING")
             return
@@ -1242,82 +1267,103 @@ class PeripheralTestModule:
             interval_ms = 1500
         interval_ms = max(100, min(interval_ms, 600_000))
         interval_sec = interval_ms / 1000.0
+        tools = self._parse_rfid_auto_tools()
+        tools_text = ",".join(str(t) for t in tools)
+        try:
+            round_count = int(float((self._rfid_auto_round_count.text() or "1").strip()))
+        except ValueError:
+            round_count = 1
+        round_count = max(1, min(round_count, 100_000))
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
             self.parent.insert_test_result_block(
                 ui_ctx[0],
-                "=== RFID 自动写入（刀号 1–5，仅 U 使用时间随机，其余沿用界面输入）===\n\n",
+                f"=== RFID 自动写入（刀号 {tools_text}，轮数 {round_count}，仅 U 使用时间随机，其余沿用界面输入）===\n\n",
             )
 
         self._rfid_auto_stop.clear()
 
         def worker() -> None:
             try:
-                for n in range(1, 6):
+                total = len(tools)
+                completed = True
+                for round_no in range(1, round_count + 1):
                     if self._rfid_auto_stop.is_set():
-                        self.log(f"RFID自动写入: 在刀号 {n} 前已停止", "INFO")
+                        completed = False
                         break
-                    cmd = self._random_rfid_write_line(n)
-                    self.log(f"RFID自动写入: 刀号 {n}/5 → {cmd}", "INFO")
-                    self._append_rfid_auto_result(ui_ctx, f"刀号 {n}/5 开始写入\n发送: {cmd}\n")
+                    self._append_rfid_auto_result(ui_ctx, f"--- 第 {round_no}/{round_count} 轮开始 ---\n")
+                    for idx, n in enumerate(tools, start=1):
+                        if self._rfid_auto_stop.is_set():
+                            self.log(f"RFID自动写入: 第 {round_no} 轮刀号 {n} 前已停止", "INFO")
+                            completed = False
+                            break
+                        cmd = self._random_rfid_write_line(n)
+                        prefix = f"第 {round_no}/{round_count} 轮 刀号 {n}（{idx}/{total}）"
+                        self.log(f"RFID自动写入: {prefix} → {cmd}", "INFO")
+                        self._append_rfid_auto_result(ui_ctx, f"{prefix} 开始写入\n发送: {cmd}\n")
 
-                    def _show_line(c: str = cmd, tool_no: int = n) -> None:
+                        def _show_line(c: str = cmd, tool_no: int = n) -> None:
+                            try:
+                                self._rfid_write_line_edit.setText(c)
+                                self._rfid_n.setText(str(tool_no))
+                            except RuntimeError:
+                                pass
+
                         try:
-                            self._rfid_write_line_edit.setText(c)
-                            self._rfid_n.setText(str(tool_no))
-                            self._rfid_t.setText("1")
-                        except RuntimeError:
+                            self.parent.run_on_ui(_show_line)
+                        except Exception:
                             pass
 
-                    try:
-                        self.parent.run_on_ui(_show_line)
-                    except Exception:
-                        pass
-
-                    write_response = self.parent.send_command(
-                        cmd,
-                        quick_debug_ui=False,
-                        _ui_context=ui_ctx,
-                        _clear_result_widget=False,
-                    )
-                    if self._rfid_auto_stop.is_set():
-                        break
-                    self._append_rfid_auto_result(ui_ctx, f"刀号 {n}/5 写入完成，等待 3 秒后查询校验\n")
-                    if self._rfid_auto_stop.wait(3.0):
-                        break
-                    read_response = self.parent.send_command(
-                        "$A",
-                        quick_debug_ui=False,
-                        _ui_context=ui_ctx,
-                        _clear_result_widget=False,
-                    )
-                    tool_data = _extract_rfid_tool_data(read_response)
-                    parsed_readback = _format_rfid_tool_slot(tool_data, n)
-                    if parsed_readback:
-                        self._append_rfid_auto_result(
-                            ui_ctx,
-                            f"刀号 {n}/5 读回响应解析:\n{parsed_readback}",
+                        write_response = self.parent.send_command(
+                            cmd,
+                            quick_debug_ui=False,
+                            _ui_context=ui_ctx,
+                            _clear_result_widget=False,
                         )
-                    ok, reason = _compare_rfid_tool_data(cmd, tool_data)
-                    status = "通过" if ok else "失败"
-                    if ok:
-                        body = f"刀号 {n}/5 写入校验{status}\n{reason}\n"
-                    else:
-                        body = (
-                            f"刀号 {n}/5 写入校验{status}\n"
-                            f"写入响应: {write_response or '无响应'}\n"
-                            f"读取响应: {read_response or '无响应'}\n"
-                            f"{reason}\n"
+                        if self._rfid_auto_stop.is_set():
+                            completed = False
+                            break
+                        self._append_rfid_auto_result(ui_ctx, f"{prefix} 写入完成，等待 3 秒后查询校验\n")
+                        if self._rfid_auto_stop.wait(3.0):
+                            completed = False
+                            break
+                        read_response = self.parent.send_command(
+                            "$A",
+                            quick_debug_ui=False,
+                            _ui_context=ui_ctx,
+                            _clear_result_widget=False,
                         )
-                    self._append_rfid_auto_result(ui_ctx, body)
-                    self.log(f"RFID自动写入: 刀号 {n}/5 校验{status} - {reason}", "INFO" if ok else "ERROR")
-                    if n < 5 and self._rfid_auto_stop.wait(interval_sec):
+                        tool_data = _extract_rfid_tool_data(read_response)
+                        parsed_readback = _format_rfid_tool_slot(tool_data, n)
+                        if parsed_readback:
+                            self._append_rfid_auto_result(
+                                ui_ctx,
+                                f"{prefix} 读回响应解析:\n{parsed_readback}",
+                            )
+                        ok, reason = _compare_rfid_tool_data(cmd, tool_data)
+                        status = "通过" if ok else "失败"
+                        if ok:
+                            body = f"{prefix} 写入校验{status}\n{reason}\n"
+                        else:
+                            body = (
+                                f"{prefix} 写入校验{status}\n"
+                                f"写入响应: {write_response or '无响应'}\n"
+                                f"读取响应: {read_response or '无响应'}\n"
+                                f"{reason}\n"
+                            )
+                        self._append_rfid_auto_result(ui_ctx, body)
+                        self.log(f"RFID自动写入: {prefix} 校验{status} - {reason}", "INFO" if ok else "ERROR")
+                        if (idx < total or round_no < round_count) and self._rfid_auto_stop.wait(interval_sec):
+                            completed = False
+                            break
+                    if not completed:
                         break
-                else:
-                    self.log("RFID自动写入: 刀号 1–5 已全部写入并校验", "INFO")
-                    self._append_rfid_auto_result(ui_ctx, "RFID 自动写入: 刀号 1–5 已全部写入并校验\n")
+                    self._append_rfid_auto_result(ui_ctx, f"--- 第 {round_no}/{round_count} 轮完成 ---\n")
+                if completed:
+                    self.log(f"RFID自动写入: 刀号 {tools_text} 共 {round_count} 轮已全部写入并校验", "INFO")
+                    self._append_rfid_auto_result(ui_ctx, f"RFID 自动写入: 刀号 {tools_text} 共 {round_count} 轮已全部写入并校验\n")
             except Exception as e:
                 self.log(f"RFID自动写入异常: {e}", "ERROR")
                 self._append_rfid_auto_result(ui_ctx, f"RFID 自动写入异常: {e}\n")
@@ -1329,7 +1375,7 @@ class PeripheralTestModule:
         )
         self._rfid_auto_thread.start()
         self.log(
-            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 1–5，仅 U 使用时间随机）",
+            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 {tools_text}，轮数 {round_count}，仅 U 使用时间随机）",
             "INFO",
         )
     
@@ -1406,11 +1452,12 @@ class PeripheralTestModule:
         self.log("反复换刀自动测试: 已请求停止", "INFO")
 
     def _start_tool_change_auto_test(self) -> None:
-        """按间隔与次数循环发送 T1、T2、T3、T4、T5（每次换一把刀）。"""
+        """按间隔与次数循环发送自定义刀号列表（每次换一把刀）。"""
         if self._tool_change_auto_thread is not None and self._tool_change_auto_thread.is_alive():
             self.log("反复换刀自动测试已在运行中", "WARNING")
             return
-        tools = ("1", "2", "3", "4", "5")
+        tools = tuple(str(t) for t in self._parse_tool_selection(self._tool_change_auto_tools_edit.text()))
+        tools_text = ",".join(tools)
         try:
             interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "3000").strip()))
         except ValueError:
@@ -1428,13 +1475,15 @@ class PeripheralTestModule:
             self.parent._clear_text_widget_safe(ui_ctx[0])
             self.parent.insert_test_result_block(
                 ui_ctx[0],
-                f"=== 反复换刀自动测试（T1→T2→T3→T4→T5 循环，共 {n} 次，间隔 {interval_ms} ms）===\n\n",
+                f"=== 反复换刀自动测试（刀号 {tools_text} 循环，共 {n} 次，间隔 {interval_ms} ms）===\n\n",
             )
 
         self._tool_change_auto_stop.clear()
 
         def worker() -> None:
             durations: list[tuple[int, str, float]] = []
+            cycle_durations: list[tuple[int, float]] = []
+            cycle_start_ts: float | None = None
             try:
                 for i in range(n):
                     if self._tool_change_auto_stop.is_set():
@@ -1443,6 +1492,8 @@ class PeripheralTestModule:
                     tool = tools[i % len(tools)]
                     cmd = f"T{tool}"
                     self.log(f"反复换刀自动测试: 第 {i + 1}/{n} 次 — {cmd}", "INFO")
+                    if i % len(tools) == 0:
+                        cycle_start_ts = time.perf_counter()
 
                     def _sync_tool_field(t: str = tool) -> None:
                         try:
@@ -1471,6 +1522,18 @@ class PeripheralTestModule:
                             ui_ctx[0],
                             f"{msg}\n响应: {response or '无响应'}\n",
                         )
+                    if (i + 1) % len(tools) == 0 and cycle_start_ts is not None:
+                        cycle_no = (i + 1) // len(tools)
+                        cycle_elapsed = time.perf_counter() - cycle_start_ts
+                        cycle_durations.append((cycle_no, cycle_elapsed))
+                        cycle_msg = (
+                            f"第 {cycle_no} 轮（刀号 {tools_text}）换刀总耗时: "
+                            f"{cycle_elapsed:.2f} 秒"
+                        )
+                        self.log(f"反复换刀自动测试: {cycle_msg}", "INFO")
+                        if ui_ctx and ui_ctx[0] is not None:
+                            self.parent.insert_test_result_block(ui_ctx[0], f"{cycle_msg}\n")
+                        cycle_start_ts = None
                     if i < n - 1 and self._tool_change_auto_stop.wait(interval_sec):
                         break
                 else:
@@ -1486,9 +1549,21 @@ class PeripheralTestModule:
                             if fastest and slowest
                             else "平均耗时: -- 秒\n"
                         )
+                        if cycle_durations:
+                            cycle_avg = sum(v for _, v in cycle_durations) / len(cycle_durations)
+                            cycle_fastest = min(cycle_durations, key=lambda item: item[1])
+                            cycle_slowest = max(cycle_durations, key=lambda item: item[1])
+                            stats += (
+                                f"完整轮数: {len(cycle_durations)} 轮\n"
+                                f"每轮平均耗时: {cycle_avg:.2f} 秒\n"
+                                f"最快一轮: 第 {cycle_fastest[0]} 轮 {cycle_fastest[1]:.2f} 秒\n"
+                                f"最慢一轮: 第 {cycle_slowest[0]} 轮 {cycle_slowest[1]:.2f} 秒\n"
+                            )
+                        else:
+                            stats += f"完整轮数: 0 轮（刀号 {tools_text} 未完成一整轮）\n"
                         self.parent.insert_test_result_block(
                             ui_ctx[0],
-                            f"\n=== 反复换刀自动测试结束：共完成 {len(durations)} 次（T1→T2→T3→T4→T5 循环）===\n{stats}",
+                            f"\n=== 反复换刀自动测试结束：共完成 {len(durations)} 次（刀号 {tools_text} 循环）===\n{stats}",
                         )
             except Exception as e:
                 self.log(f"反复换刀自动测试异常: {e}", "ERROR")
@@ -1500,7 +1575,7 @@ class PeripheralTestModule:
         )
         self._tool_change_auto_thread.start()
         self.log(
-            f"反复换刀自动测试: 已启动（T1→T2→T3→T4→T5 循环，间隔 {interval_ms} ms，共 {n} 次）",
+            f"反复换刀自动测试: 已启动（刀号 {tools_text} 循环，间隔 {interval_ms} ms，共 {n} 次）",
             "INFO",
         )
 
@@ -1571,23 +1646,6 @@ class PeripheralTestModule:
             "INFO",
         )
     
-    def _send_feed_override_g1(self, axis: str, sign: int) -> None:
-        """进给倍率区：单轴增量直线切削 G91 G1（带 F，受进给倍率影响）。"""
-        step = self._feed_ov_step_edit.text().strip()
-        fv = self._feed_ov_f_edit.text().strip()
-        if not step or not fv:
-            return
-        try:
-            float(step)
-            float(fv)
-        except ValueError:
-            self.log("增量移动: 步距与 F 须为数字", "WARNING")
-            return
-        if axis not in ("X", "Y", "Z", "A"):
-            return
-        coord = f"{axis}{step}" if sign > 0 else f"{axis}-{step}"
-        self.send_command(f"G21 G91 G1 {coord} F{fv}")
-
     def spindle_forward(self):
         """主轴正转"""
         speed = self.spindle_speed_entry.text()

@@ -6495,6 +6495,11 @@ class MainWindow(QMainWindow):
                 block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
                 self._run_on_ui_thread(self.insert_test_result_block, rt, block)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
+                self._maybe_refresh_machine_info_from_rx(
+                    command,
+                    rt,
+                    response_text.encode("utf-8", errors="replace"),
+                )
                 self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
                 self._maybe_apply_peripheral_tool_setting_from_t_response(
                     command,
