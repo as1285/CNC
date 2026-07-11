@@ -367,6 +367,9 @@ class PeripheralTestModule:
         self._rfid_auto_stop = threading.Event()
         self._rfid_auto_stop.set()
         self._rfid_auto_thread = None
+        self._rfid_auto_result_lock = threading.Lock()
+        self._rfid_auto_result_pending: list[str] = []
+        self._rfid_auto_result_flush_scheduled = False
         self._tool_setting_entries: dict[int, QLineEdit] = {}
         self._peripheral_tab = None
         self._peripheral_splitter = None
@@ -1229,12 +1232,44 @@ class PeripheralTestModule:
     def _append_rfid_auto_result(self, ui_ctx, body: str) -> None:
         if not ui_ctx or ui_ctx[0] is None:
             return
+        if not body:
+            return
+        schedule_flush = False
+        try:
+            with self._rfid_auto_result_lock:
+                self._rfid_auto_result_pending.append(body)
+                if not self._rfid_auto_result_flush_scheduled:
+                    self._rfid_auto_result_flush_scheduled = True
+                    schedule_flush = True
+        except RuntimeError:
+            return
 
-        def _append() -> None:
-            self.parent.insert_test_result_block(ui_ctx[0], body)
+        if schedule_flush:
+            try:
+                self.parent.schedule_ui(120, self._flush_rfid_auto_results, ui_ctx)
+            except Exception:
+                pass
+
+    def _flush_rfid_auto_results(self, ui_ctx) -> None:
+        if not ui_ctx or ui_ctx[0] is None:
+            with self._rfid_auto_result_lock:
+                self._rfid_auto_result_pending.clear()
+                self._rfid_auto_result_flush_scheduled = False
+            return
+
+        with self._rfid_auto_result_lock:
+            pending = self._rfid_auto_result_pending
+            self._rfid_auto_result_pending = []
+            self._rfid_auto_result_flush_scheduled = False
+        if not pending:
+            return
 
         try:
-            self.parent.run_on_ui(_append)
+            self.parent.insert_test_result_block(ui_ctx[0], "".join(pending))
+            self.parent._trim_result_text_widget(ui_ctx[0], 1000)
+            wd = getattr(self.parent, "_ui_watchdog", None)
+            if wd is not None:
+                wd.notify_activity()
         except Exception:
             pass
 
@@ -1242,20 +1277,36 @@ class PeripheralTestModule:
         self._rfid_auto_stop.set()
         self.log("RFID自动写入: 已请求停止", "INFO")
 
-    def _random_rfid_write_line(self, n: int) -> str:
-        """生成刀号 n、仅 U 使用时间随机，其余字段沿用界面当前输入值。"""
-        g = lambda v, d: (v or "").strip() or d
-        t = g(self._rfid_t.text(), "1")
-        c = g(self._rfid_c.text(), "1")
-        a = g(self._rfid_a.text(), "90")
-        bd = g(self._rfid_bd.text(), "3.175")
-        hd = g(self._rfid_hd.text(), "3.175")
-        sd = g(self._rfid_sd.text(), "3.175")
-        p = g(self._rfid_p.text(), "0.5")
-        bl = g(self._rfid_bl.text(), "10")
-        sl = g(self._rfid_sl.text(), "20")
-        o = g(self._rfid_o.text(), "50")
-        f = g(self._rfid_f.text(), "3")
+    def _rfid_write_field_snapshot(self) -> dict[str, str]:
+        """UI 线程：快照 RFID 自动写入所需字段，后台线程不得直接访问 Qt 控件。"""
+        g = lambda edit, d: (edit.text() or "").strip() or d
+        return {
+            "T": g(self._rfid_t, "1"),
+            "C": g(self._rfid_c, "1"),
+            "A": g(self._rfid_a, "90"),
+            "BD": g(self._rfid_bd, "3.175"),
+            "HD": g(self._rfid_hd, "3.175"),
+            "SD": g(self._rfid_sd, "3.175"),
+            "P": g(self._rfid_p, "0.5"),
+            "BL": g(self._rfid_bl, "10"),
+            "SL": g(self._rfid_sl, "20"),
+            "O": g(self._rfid_o, "50"),
+            "F": g(self._rfid_f, "3"),
+        }
+
+    def _random_rfid_write_line(self, n: int, fields: dict[str, str]) -> str:
+        """生成刀号 n、仅 U 使用时间随机，其余字段使用开始测试时的快照。"""
+        t = fields.get("T", "1")
+        c = fields.get("C", "1")
+        a = fields.get("A", "90")
+        bd = fields.get("BD", "3.175")
+        hd = fields.get("HD", "3.175")
+        sd = fields.get("SD", "3.175")
+        p = fields.get("P", "0.5")
+        bl = fields.get("BL", "10")
+        sl = fields.get("SL", "20")
+        o = fields.get("O", "50")
+        f = fields.get("F", "3")
         u = str(random.randint(0, 9999))
         return (
             f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|"
@@ -1306,6 +1357,7 @@ class PeripheralTestModule:
         except ValueError:
             round_count = 1
         round_count = max(1, min(round_count, 100_000))
+        rfid_fields = self._rfid_write_field_snapshot()
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
@@ -1331,7 +1383,7 @@ class PeripheralTestModule:
                             self.log(f"RFID自动写入: 第 {round_no} 轮刀号 {n} 前已停止", "INFO")
                             completed = False
                             break
-                        cmd = self._random_rfid_write_line(n)
+                        cmd = self._random_rfid_write_line(n, rfid_fields)
                         prefix = f"第 {round_no}/{round_count} 轮 刀号 {n}（{idx}/{total}）"
                         self.log(f"RFID自动写入: {prefix} → {cmd}", "INFO")
                         self._append_rfid_auto_result(ui_ctx, f"{prefix} 开始写入\n发送: {cmd}\n")
