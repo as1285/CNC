@@ -6,12 +6,11 @@ import json
 import os
 import queue
 import re
-import sys
 import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QFont, QIcon, QKeySequence, QShortcut, QTextCharFormat, QTextCursor, QColor
+from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -54,8 +53,6 @@ from utils.grbl_errors import (
     get_grbl_error_explanation,
     response_hex_contains_grbl_error,
 )
-
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.serial_communication import SerialCommunication
 from core.single_board_protocol import (
@@ -100,7 +97,6 @@ from ui.modules.peripheral_test import PeripheralTestModule
 from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 from ui.qt_style import (
     BTN_CHAR_WIDTH,
-    FONT_HEADING,
     FONT_STATUS,
     FONT_UI_SMALL,
     PAD_PAGE,
@@ -118,15 +114,6 @@ from ui.qt_style import (
     tune_push_button,
     ui_font,
 )
-
-_LOG_LEVEL_COLORS = {
-    "INFO": "#000000",
-    "ERROR": "#ff0000",
-    "WARNING": "#ff8c00",
-    "DEBUG": "#0066cc",
-    "GCODE": "#008000",
-    "MONITOR": "#006064",
-}
 
 
 def _widget_alive(w) -> bool:
@@ -571,14 +558,6 @@ class MainWindow(QMainWindow):
     def after(self, ms, func, *args):
         """兼容原 Tk ``after`` 调用。"""
         return self.schedule_ui(ms, func, *args)
-
-    def update_idletasks(self) -> None:
-        """处理 Qt 事件队列以刷新当前界面状态。"""
-        QApplication.processEvents()
-
-    def _run_on_ui_thread(self, func, *args, **kwargs):
-        """兼容旧调用：确保控件访问在 UI 主线程执行。"""
-        return self.run_on_ui(func, *args, **kwargs)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """处理 Qt 窗口关闭事件并触发统一清理。"""
@@ -1660,18 +1639,17 @@ class MainWindow(QMainWindow):
     
     def bind_shortcuts(self):
         """绑定快捷键"""
-        # 全局快捷键
-        self.bind('<Control-q>', lambda event: self.quit())  # Ctrl+Q 退出
-        self.bind('<Control-t>', lambda event: self.switch_theme())  # Ctrl+T 切换主题
-        
-
-
-        
-        # 串口配置标签页快捷键
-        self.bind('<Control-7>', lambda event: self.toggle_connection())  # Ctrl+7 连接/断开串口
-        self.bind('<Control-8>', lambda event: self.refresh_ports())  # Ctrl+8 刷新串口列表
-        
-
+        shortcuts = (
+            ("Ctrl+Q", self.close),
+            ("Ctrl+T", self.switch_theme),
+            ("Ctrl+7", self.toggle_connection),
+            ("Ctrl+8", self.refresh_ports),
+        )
+        self._shortcuts = []
+        for key, handler in shortcuts:
+            sc = QShortcut(QKeySequence(key), self)
+            sc.activated.connect(handler)
+            self._shortcuts.append(sc)
 
     
     def load_config(self):
@@ -2509,85 +2487,6 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log(f"测试CRC校验失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"测试CRC校验失败: {str(e)}")
-    
-    def generate_main_control_protocol(self):
-        """生成协议指令"""
-        try:
-            # 获取测试配置
-            message_type = self.main_control_message_type_var.get()
-            # 从多行文本框获取所有载荷行
-            payloads = self.main_control_payload_text.toPlainText().strip().split('\n')
-            # 过滤空行
-            payloads = [p.strip() for p in payloads if p.strip()]
-            sequence = self._get_main_control_sequence_value()
-            ch = self._main_control_sequence_channel_label()
-            
-            # 确定消息ID
-            if message_type == "队列消息":
-                message_id = 0x01
-            else:
-                message_id = 0x04
-            
-            # 构建帧
-            frame_header = b'\xFE\xFE'
-            frame_tail = b'\xFA'
-            
-            # 生成所有帧
-            frames = []
-            for i, payload in enumerate(payloads):
-                # 处理载荷（队列消息：缺换行则补 \\n）
-                if message_type == "队列消息":
-                    payload = _append_grbl_line_terminator_if_needed(payload)
-                payload_bytes = payload.encode('utf-8')
-                payload_length = len(payload_bytes)
-                
-                # 构建帧内容
-                frame = frame_header
-                frame += message_id.to_bytes(1, byteorder='big')
-                current_sequence = (sequence + i) % 256
-                frame += current_sequence.to_bytes(1, byteorder='big')
-                frame += payload_length.to_bytes(1, byteorder='big')
-                frame += payload_bytes
-                
-                # 计算CRC
-                crc = calculate_crc(frame)
-                frame += crc.to_bytes(2, byteorder='big')
-                frame += frame_tail
-                
-                frames.append(frame)
-            
-            # 拼接所有帧
-            combined_frame = b''.join(frames)
-            
-            # 显示测试结果
-            self.main_control_result_text.clear()
-            
-            # 显示完整的拼接后的帧
-            hex_combined = ' '.join(f'{b:02X}' for b in combined_frame)
-            self.main_control_result_text.appendPlainText( f"生成的协议指令 (十六进制):\n{hex_combined}\n\n")
-            
-            # 显示每个帧的详细信息
-            for i, frame in enumerate(frames):
-                current_sequence = (sequence + i) % 256
-                # 解析帧信息
-                payload_length = frame[4]
-                payload = frame[5:5+payload_length].decode('utf-8')
-                crc = (frame[-3] << 8) | frame[-2]
-                
-                self.main_control_result_text.appendPlainText( f"帧 {i+1}:\n")
-                self.main_control_result_text.appendPlainText( f"  帧头: FE FE\n")
-                self.main_control_result_text.appendPlainText( f"  消息ID: 0x{message_id:02X}\n")
-                self.main_control_result_text.appendPlainText( f"  消息序号: 0x{current_sequence:02X}\n")
-                self.main_control_result_text.appendPlainText( f"  载荷长度: {payload_length}\n")
-                self.main_control_result_text.appendPlainText( f"  载荷: {payload}\n")
-                self.main_control_result_text.appendPlainText( f"  CRC: 0x{crc:04X}\n")
-                self.main_control_result_text.appendPlainText( f"  帧尾: FA\n\n")
-            
-            next_seq = (sequence + len(frames)) % 256
-            self.main_control_result_text.appendPlainText(f"\n协议指令生成成功（{ch}序号起 0x{sequence:02X}，下一序号 0x{next_seq:02X}），未发送\n",)
-        except Exception as e:
-            self.log(f"生成协议指令失败: {str(e)}")
-            QMessageBox.critical(self, "错误", f"生成协议指令失败: {str(e)}")
     
     def parse_main_control_input(self):
         """解析输入指令"""
@@ -3837,20 +3736,6 @@ class MainWindow(QMainWindow):
             threading.Thread(target=parse_task, daemon=True).start()
         else:
             parse_task()
-
-    def on_window_resize(self, event):
-        """窗口大小变化事件处理"""
-        # 获取新的窗口尺寸
-        width = event.width
-        height = event.height
-        
-        # 保存窗口尺寸到配置
-        self.config_manager.set("ui.window_geometry", f"{width}x{height}")
-        
-        # 可以在这里添加其他响应式布局调整逻辑
-        # 例如根据窗口尺寸调整控件大小、位置等
-    
-
 
     def create_tool_tab(self):
         """创建效率标签页"""
