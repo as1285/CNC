@@ -2047,7 +2047,11 @@ class MainWindow(QMainWindow):
     def _show_console_popup(self) -> None:
         popup = getattr(self, "_console_popup", None)
         if popup is not None and popup.isVisible():
+            cached = getattr(self, "_last_machine_status_rows", None)
+            if cached and hasattr(popup, "set_status_rows"):
+                popup.set_status_rows(cached)
             popup.show_at_cursor()
+            self._request_machine_status_refresh(silent=True)
             return
         from ui.console_popup import ConsolePopup
 
@@ -2061,7 +2065,11 @@ class MainWindow(QMainWindow):
             on_estop=self.send_main_control_emergency_stop,
         )
         self._console_popup = popup
+        cached = getattr(self, "_last_machine_status_rows", None)
+        if cached and hasattr(popup, "set_status_rows"):
+            popup.set_status_rows(cached)
         popup.show_at_cursor()
+        self._request_machine_status_refresh(silent=True)
 
     def _ctx_open_gcode(self) -> None:
         self._switch_main_tab("控制台")
@@ -2244,6 +2252,9 @@ class MainWindow(QMainWindow):
         if popup is not None and popup.isVisible():
             self._pending_machine_status_rows = rows
             self._schedule_machine_status_popup_ui_refresh()
+        console = getattr(self, "_console_popup", None)
+        if console is not None and console.isVisible() and hasattr(console, "set_status_rows"):
+            self.run_on_ui(console.set_status_rows, rows)
 
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
         if getattr(self, "_machine_status_popup_ui_scheduled", False):

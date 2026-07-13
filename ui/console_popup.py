@@ -6,6 +6,7 @@ from PySide6.QtGui import QCursor, QFont
 from PySide6.QtWidgets import (
     QComboBox,
     QGraphicsDropShadowEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -20,32 +21,55 @@ _RATE_OPTIONS = ("100", "500", "1000", "2000", "5000", "10000")
 
 _PANEL_STYLE = """
 QWidget#ConsolePopupPanel {
-    background: #f2f2f2;
-    border: 1px solid #d8d8d8;
-    border-radius: 10px;
+    background: #34393e;
+    border: 1px solid #24282c;
+    border-radius: 12px;
 }
 QLabel#ConsolePopupTitle {
-    color: #333333;
+    color: #f3f3f3;
     font-size: 13px;
     font-weight: 600;
 }
+QLabel#ConsolePopupIcon {
+    color: #f3f3f3;
+    font-size: 18px;
+    font-weight: 700;
+}
 QPushButton#ConsoleJogBtn {
-    background: #ffffff;
-    color: #222222;
-    border: 1px solid #cccccc;
-    border-radius: 6px;
-    min-width: 52px;
-    min-height: 34px;
-    font-size: 13px;
+    background: #777e86;
+    color: #ffffff;
+    border: 1px solid #6a7178;
+    border-radius: 8px;
+    min-width: 72px;
+    min-height: 58px;
+    font-size: 16px;
     font-weight: 600;
     padding: 4px 8px;
 }
 QPushButton#ConsoleJogBtn:hover {
-    background: #fafafa;
-    border-color: #b0b0b0;
+    background: #858c94;
+    border-color: #949ba3;
 }
 QPushButton#ConsoleJogBtn:pressed {
-    background: #ececec;
+    background: #666d74;
+}
+QPushButton#ConsoleCenterBtn {
+    background: #777e86;
+    color: #4cf45f;
+    border: 1px solid #6a7178;
+    border-radius: 8px;
+    min-width: 72px;
+    min-height: 58px;
+    font-size: 24px;
+    font-weight: 700;
+    padding: 4px 8px;
+}
+QPushButton#ConsoleCenterBtn:hover {
+    background: #858c94;
+    border-color: #949ba3;
+}
+QPushButton#ConsoleCenterBtn:pressed {
+    background: #666d74;
 }
 QPushButton#ConsoleHomeBtn {
     background: #9e9e9e;
@@ -85,7 +109,7 @@ QPushButton#ConsoleEstopBtn {
 QPushButton#ConsoleEstopBtn:hover { background: #d32f2f; }
 QPushButton#ConsoleCloseBtn {
     background: transparent;
-    color: #666666;
+    color: #dddddd;
     border: none;
     min-width: 24px;
     min-height: 24px;
@@ -94,8 +118,8 @@ QPushButton#ConsoleCloseBtn {
     padding: 0;
 }
 QPushButton#ConsoleCloseBtn:hover {
-    color: #222222;
-    background: rgba(0, 0, 0, 0.06);
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.12);
     border-radius: 4px;
 }
 QComboBox#ConsoleParamCombo {
@@ -108,8 +132,37 @@ QComboBox#ConsoleParamCombo {
     font-size: 12px;
 }
 QLabel#ConsoleParamLabel {
-    color: #444444;
+    color: #f3f3f3;
     font-size: 12px;
+}
+QWidget#ConsoleCoordPanel {
+    background: #dde2e6;
+    border-radius: 8px;
+}
+QLabel#ConsoleCoordSection {
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+}
+QLabel#ConsoleCoordAxis {
+    background: #858a90;
+    color: #ffffff;
+    border-radius: 5px;
+    min-width: 48px;
+    min-height: 22px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 6px;
+}
+QLabel#ConsoleCoordValue {
+    background: #777d83;
+    color: #ffffff;
+    border-radius: 5px;
+    min-width: 56px;
+    min-height: 22px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 6px;
 }
 """
 
@@ -125,6 +178,7 @@ class ConsolePopup(QWidget):
         self._on_unlock = on_unlock
         self._on_estop = on_estop
         self._drag_offset: QPoint | None = None
+        self._coord_labels: dict[tuple[str, str], QLabel] = {}
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("ConsolePopupRoot")
 
@@ -142,8 +196,8 @@ class ConsolePopup(QWidget):
         outer.addWidget(panel)
 
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(14, 10, 14, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(16, 12, 16, 16)
+        lay.setSpacing(12)
 
         header_widget = QWidget(panel)
         header_widget.setCursor(Qt.CursorShape.SizeAllCursor)
@@ -151,13 +205,17 @@ class ConsolePopup(QWidget):
         header = QHBoxLayout(header_widget)
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
-        icon = QLabel("⚙", header_widget)
-        icon.setStyleSheet("color: #e67e22; font-size: 16px;")
-        icon.installEventFilter(self)
+        back_icon = QLabel("‹", header_widget)
+        back_icon.setObjectName("ConsolePopupIcon")
+        back_icon.installEventFilter(self)
+        home_icon = QLabel("⌂", header_widget)
+        home_icon.setObjectName("ConsolePopupIcon")
+        home_icon.installEventFilter(self)
         title = QLabel("控制台", header_widget)
         title.setObjectName("ConsolePopupTitle")
         title.installEventFilter(self)
-        header.addWidget(icon)
+        header.addWidget(back_icon)
+        header.addWidget(home_icon)
         header.addWidget(title)
         header.addStretch(1)
         close_btn = QPushButton("×", header_widget)
@@ -167,27 +225,47 @@ class ConsolePopup(QWidget):
         header.addWidget(close_btn)
         lay.addWidget(header_widget)
 
-        jog_row = QHBoxLayout()
-        jog_row.setSpacing(8)
-        for label, axis, sign in (
-            ("X-", "X", -1),
-            ("X+", "X", 1),
-            ("Y-", "Y", -1),
-            ("Y+", "Y", 1),
-            ("Z-", "Z", -1),
-            ("Z+", "Z", 1),
-            ("A-", "A", -1),
-            ("A+", "A", 1),
+        body_row = QHBoxLayout()
+        body_row.setSpacing(10)
+
+        coord_panel = QWidget(panel)
+        coord_panel.setObjectName("ConsoleCoordPanel")
+        coord_l = QVBoxLayout(coord_panel)
+        coord_l.setContentsMargins(10, 10, 10, 10)
+        coord_l.setSpacing(8)
+        self._add_coord_section(coord_l, "机械坐标", "machine")
+        self._add_coord_section(coord_l, "工作坐标", "work")
+        body_row.addWidget(coord_panel)
+
+        jog_grid = QGridLayout()
+        jog_grid.setHorizontalSpacing(8)
+        jog_grid.setVerticalSpacing(8)
+        for label, axis, sign, row, col in (
+            ("A+", "A", 1, 0, 0),
+            ("Y-", "Y", -1, 0, 1),
+            ("Z+", "Z", 1, 0, 2),
+            ("X-", "X", -1, 1, 0),
+            ("X+", "X", 1, 1, 2),
+            ("A-", "A", -1, 2, 0),
+            ("Y+", "Y", 1, 2, 1),
+            ("Z-", "Z", -1, 2, 2),
         ):
             btn = QPushButton(label, panel)
             btn.setObjectName("ConsoleJogBtn")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, a=axis, s=sign: self._jog(a, s))
-            jog_row.addWidget(btn)
-        lay.addLayout(jog_row)
+            jog_grid.addWidget(btn, row, col)
+        center_btn = QPushButton("⊙", panel)
+        center_btn.setObjectName("ConsoleCenterBtn")
+        center_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        center_btn.setToolTip("回零")
+        center_btn.clicked.connect(self._on_home)
+        jog_grid.addWidget(center_btn, 1, 1)
+        body_row.addLayout(jog_grid)
+        lay.addLayout(body_row)
 
         action_row = QHBoxLayout()
-        action_row.setSpacing(8)
+        action_row.setSpacing(10)
         step_lbl = QLabel("给进:", panel)
         step_lbl.setObjectName("ConsoleParamLabel")
         self._step_combo = QComboBox(panel)
@@ -235,6 +313,50 @@ class ConsolePopup(QWidget):
         self.setFont(font)
         self.adjustSize()
         self.setFixedSize(self.sizeHint().expandedTo(self.minimumSizeHint()))
+
+    def _add_coord_section(self, layout: QVBoxLayout, title: str, key: str) -> None:
+        title_lbl = QLabel(title, self)
+        title_lbl.setObjectName("ConsoleCoordSection")
+        layout.addWidget(title_lbl)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for axis in ("X", "Y", "Z", "A"):
+            cell = QVBoxLayout()
+            cell.setSpacing(3)
+            axis_lbl = QLabel(axis, self)
+            axis_lbl.setObjectName("ConsoleCoordAxis")
+            axis_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            val_lbl = QLabel("0.00", self)
+            val_lbl.setObjectName("ConsoleCoordValue")
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._coord_labels[(key, axis)] = val_lbl
+            cell.addWidget(axis_lbl)
+            cell.addWidget(val_lbl)
+            row.addLayout(cell)
+        layout.addLayout(row)
+
+    def set_status_rows(self, rows: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...]) -> None:
+        coords: dict[tuple[str, str], str] = {}
+        for name, value, _meaning in rows or ():
+            text = str(name or "").strip()
+            parts = text.split()
+            if len(parts) != 2:
+                continue
+            prefix, axis = parts
+            if axis not in ("X", "Y", "Z", "A"):
+                continue
+            if prefix == "机械坐标":
+                coords[("machine", axis)] = str(value or "0")
+            elif prefix in ("工件坐标", "工作坐标"):
+                coords[("work", axis)] = str(value or "0")
+        for key, label in self._coord_labels.items():
+            raw = coords.get(key)
+            if raw is None:
+                continue
+            try:
+                label.setText(f"{float(raw):.2f}")
+            except ValueError:
+                label.setText(raw)
 
     def _step_value(self) -> str:
         text = self._step_combo.currentText().lower().replace("mm", "").strip()
