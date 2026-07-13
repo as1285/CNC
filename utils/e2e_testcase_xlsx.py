@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter
 
 
 def _load_cases(md_path: str):
+    """加载 Markdown 用例并复用 Word 导出解析器。"""
     from utils.e2e_testcase_docx import _parse_md_cases
 
     with open(md_path, encoding="utf-8") as f:
@@ -51,6 +52,7 @@ def write_e2e_testcase_xlsx(
     md_path: str,
     output_path: str | None = None,
 ) -> str:
+    """将 E2E Markdown 用例导出为 Excel 表格。"""
     _, cases = _load_cases(md_path)
     if output_path is None:
         output_path = os.path.splitext(md_path)[0] + ".xlsx"

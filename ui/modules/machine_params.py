@@ -23,6 +23,7 @@ from ui.qt_style import PAD_PAGE, make_scroll_text
 
 class MachineParamsModule:
     def __init__(self, parent, notebook, send_command_async, log):
+        """初始化机器参数页的依赖、结果区和参数缓存。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
@@ -35,10 +36,12 @@ class MachineParamsModule:
         self._applying_params = False
 
     def get_ui_context(self):
+        """返回机器参数页的测试结果写入上下文。"""
         rt = self.result_text
         return (rt, False) if rt is not None else None
 
     def create_tab(self) -> None:
+        """创建机器参数查询、编辑和协议解析标签页。"""
         tab = QWidget()
         self.notebook.addTab(tab, "机器参数")
         tab_layout = QVBoxLayout(tab)
@@ -93,6 +96,7 @@ class MachineParamsModule:
         outer.addWidget(right, 2)
 
     def _init_machine_param_tree(self) -> None:
+        """按协议表初始化机器参数树和默认显示值。"""
         if self._param_tree is None:
             return
         self._param_tree.clear()
@@ -113,6 +117,7 @@ class MachineParamsModule:
             self._applying_params = False
 
     def _param_num_from_item(self, item: QTreeWidgetItem) -> int | None:
+        """从参数树行中解析机器参数编号。"""
         if item is None:
             return None
         raw = (item.text(0) or "").strip().lstrip("$")
@@ -122,11 +127,13 @@ class MachineParamsModule:
             return None
 
     def _on_param_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        """双击数值列时进入参数编辑状态。"""
         if self._param_tree is None or item is None or column != 1:
             return
         self._param_tree.editItem(item, 1)
 
     def _on_param_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        """参数数值变更后自动发送对应的 $N=值 指令。"""
         if self._applying_params or item is None:
             return
         num = self._param_num_from_item(item)
@@ -155,6 +162,7 @@ class MachineParamsModule:
         self.send_command_async(cmd, ui_context=self.get_ui_context())
 
     def _on_write_selected(self) -> None:
+        """手动发送当前选中参数行的 $N=值 指令。"""
         if self._param_tree is None:
             return
         item = self._param_tree.currentItem()
@@ -176,6 +184,7 @@ class MachineParamsModule:
         self.send_command_async(cmd, ui_context=self.get_ui_context())
 
     def _reset_machine_param_values(self) -> None:
+        """重置参数树中的已读数值和提示文案。"""
         if self._param_tree is None:
             return
         self._applying_params = True
@@ -195,14 +204,17 @@ class MachineParamsModule:
             )
 
     def schedule_params_update_from_rx(self, rx: bytes) -> None:
+        """从串口回包解析机器参数并调度到 UI 线程刷新。"""
         values = parse_dollar_settings_from_rx(rx)
 
         def apply():
+            """在 UI 线程应用解析出的机器参数值。"""
             self._apply_machine_param_values(values)
 
         self.parent.run_on_ui(apply)
 
     def _apply_machine_param_values(self, values: dict[int, str]) -> None:
+        """将解析出的机器参数值写入参数树。"""
         if self._param_tree is None:
             return
         matched = 0
@@ -233,9 +245,11 @@ class MachineParamsModule:
                 )
 
     def _clear_result(self) -> None:
+        """清空协议结果并恢复参数树默认状态。"""
         if self.result_text is not None:
             self.result_text.clear()
         self._reset_machine_param_values()
 
     def _on_query(self) -> None:
+        """发送 $$ 查询机器参数并固定写入本页结果区。"""
         self.send_command_async("$$", ui_context=self.get_ui_context())

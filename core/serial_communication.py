@@ -18,6 +18,7 @@ from core.cnc4_protocol import (
 # 配置日志
 class MillisecondFormatter(logging.Formatter):
     def formatTime(self, record, datefmt=None):
+        """??????????????"""
         import datetime
         dt = datetime.datetime.fromtimestamp(record.created)
         if datefmt:
@@ -46,6 +47,7 @@ SERIAL_POLL_INTERVAL_SEC = 0.01
 
 class SerialCommunication:
     def __init__(self):
+        """???????????????????"""
         self.serial_port = None
         self.queue_sequence = 0
         self.realtime_sequence = 0
@@ -61,9 +63,11 @@ class SerialCommunication:
 
     @property
     def is_wifi_mode(self) -> bool:
+        """??????????? gRPC ?????"""
         return self.connection_mode == "wifi"
 
     def _not_connected_message(self) -> str:
+        """????????????????"""
         return "小屏 gRPC 未连接" if self.is_wifi_mode else "串口未连接"
 
     @property
@@ -96,6 +100,7 @@ class SerialCommunication:
         self._io_failure_callback = callback
 
     def _notify_io_failure(self, exc: BaseException, source: str) -> None:
+        """?? UI ??????????????"""
         cb = self._io_failure_callback
         if cb is None:
             return
@@ -188,6 +193,7 @@ class SerialCommunication:
         last_rx = start
 
         def _read_available() -> bytes:
+            """????????????????????"""
             if not (self.serial_port and self.serial_port.is_open):
                 return b""
             n = self.serial_port.in_waiting

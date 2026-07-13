@@ -92,6 +92,7 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
 
 class RealtimeCmdTestModule:
     def __init__(self, parent, notebook, send_command_async, log):
+        """初始化实时指令测试页的依赖和结果区引用。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
@@ -99,12 +100,15 @@ class RealtimeCmdTestModule:
         self.result_text = None
 
     def get_ui_context(self):
+        """返回实时指令页的测试结果写入上下文。"""
         return (self.result_text, False)
 
     def _send_byte(self, hx: int) -> None:
+        """通过实时通道发送单字节指令。"""
         self.send_command_async(bytes([hx & 0xFF]), ui_context=self.get_ui_context())
 
     def create_tab(self) -> None:
+        """创建实时指令按钮分组和测试结果区域。"""
         tab = QWidget()
         self.notebook.addTab(tab, "实时指令测试")
         content = QHBoxLayout(tab)
@@ -144,6 +148,7 @@ class RealtimeCmdTestModule:
         *,
         cols: int,
     ) -> None:
+        """按分组配置创建实时指令按钮网格。"""
         lf = QGroupBox(title)
         parent_layout.addWidget(lf)
         grid = QGridLayout(lf)

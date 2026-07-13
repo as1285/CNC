@@ -228,6 +228,7 @@ CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
 
 def _cell_str(val: Any) -> str:
+    """将单元格值规范化为去首尾空白的字符串。"""
     if val is None:
         return ""
     s = str(val).strip()
@@ -235,11 +236,13 @@ def _cell_str(val: Any) -> str:
 
 
 def _first_line(s: str, n: int = 48) -> str:
+    """截取文本首行并按指定长度省略显示。"""
     line = (s.split("\n")[0] if s else "").strip()
     return line[:n] + ("…" if len(line) > n else "")
 
 
 def _classify_domain(module: str, test_item: str, steps: str) -> str:
+    """根据模块、测试项和步骤推断固件责任域。"""
     mod = module.strip()
     if mod in MODULE_DOMAIN:
         d = MODULE_DOMAIN[mod]
@@ -255,6 +258,7 @@ def _classify_domain(module: str, test_item: str, steps: str) -> str:
 
 
 def _cnc4_for_domain(domain: str, module: str) -> str:
+    """根据固件责任域返回 CNC4 工具验证入口说明。"""
     base = DOMAIN_CNC4.get(domain, "日志/主控测试")
     if domain == "—":
         return "小屏 UI 为主；固件侧可用日志旁证"
@@ -264,11 +268,13 @@ def _cnc4_for_domain(domain: str, module: str) -> str:
 
 
 def _parse_case_rows(ws, source: str) -> list[dict[str, str]]:
+    """从一个 Excel sheet 解析固件测试用例行。"""
     rows_iter = ws.iter_rows(values_only=True)
     header = [_cell_str(c) for c in next(rows_iter)]
     col = {name: i for i, name in enumerate(header) if name}
 
     def idx(*names: str) -> int | None:
+        """按候选列名查找表头索引。"""
         for n in names:
             if n in col:
                 return col[n]
@@ -294,6 +300,7 @@ def _parse_case_rows(ws, source: str) -> list[dict[str, str]]:
         cells = list(row)
 
         def get(i: int | None) -> str:
+            """按列索引读取当前行单元格文本。"""
             if i is None or i >= len(cells):
                 return ""
             return _cell_str(cells[i])
@@ -340,6 +347,7 @@ def _parse_case_rows(ws, source: str) -> list[dict[str, str]]:
 
 
 def _parse_bug_sheets(wb) -> list[dict[str, str]]:
+    """从问题记录类 sheet 提取历史缺陷回归用例。"""
     bugs: list[dict[str, str]] = []
     for name in wb.sheetnames:
         if not any(k in name for k in BUG_SHEET_KEYWORDS):
@@ -387,6 +395,7 @@ def _parse_bug_sheets(wb) -> list[dict[str, str]]:
 
 
 def _dedupe_key(c: dict[str, str]) -> str:
+    """生成用于测试用例去重的稳定键。"""
     return "|".join(
         [
             c["固件域"],
@@ -398,6 +407,7 @@ def _dedupe_key(c: dict[str, str]) -> str:
 
 
 def build_firmware_full_cases(xlsx_path: str) -> list[dict[str, str]]:
+    """从实验室 Excel 汇总并生成固件全量测试用例列表。"""
     wb = load_workbook(xlsx_path, read_only=True, data_only=True)
     all_cases: list[dict[str, str]] = []
 
@@ -427,6 +437,7 @@ def build_firmware_full_cases(xlsx_path: str) -> list[dict[str, str]]:
     pri_order = {"P0": 0, "P1": 1, "P2": 2}
 
     def sort_key(c: dict[str, str]) -> tuple:
+        """按固件域、优先级、模块和测试项排序用例。"""
         d = c["固件域"]
         di = domain_order.index(d) if d in domain_order else 99
         return (di, pri_order.get(c["优先级"], 9), c["功能模块"], c["测试项"])
@@ -440,6 +451,7 @@ def build_firmware_full_cases(xlsx_path: str) -> list[dict[str, str]]:
 
 
 def write_firmware_full_testcase_md(cases: list[dict[str, str]], output_path: str) -> str:
+    """将固件全量测试用例写入 Markdown 文档。"""
     by_domain: dict[str, list[dict[str, str]]] = defaultdict(list)
     for c in cases:
         by_domain[c["固件域"]].append(c)
@@ -513,6 +525,7 @@ def write_firmware_full_testcase_xlsx(
     cases: list[dict[str, str]],
     output_path: str,
 ) -> str:
+    """将固件全量测试用例写入 Excel 表格。"""
     wb = Workbook()
     ws = wb.active
     ws.title = "固件全量测试用例"
@@ -578,6 +591,7 @@ def write_firmware_full_testcase_xlsx(
 
 
 def _add_summary_sheet(wb: Workbook, cases: list[dict[str, str]]) -> None:
+    """向工作簿追加按固件域统计的汇总 sheet。"""
     ws = wb.create_sheet("域统计")
     ws.append(["固件域", "P0", "P1", "P2", "合计"])
     by: dict[str, list] = defaultdict(list)
@@ -608,6 +622,7 @@ def generate_firmware_full_testcases(
     md_out: str | None = None,
     xlsx_out: str | None = None,
 ) -> tuple[str, str, list[dict[str, str]]]:
+    """生成固件全量测试用例 Markdown 与 Excel 文件。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     lab_xlsx = lab_xlsx or os.path.join(root, "cnc_lab小屏软件-测试用例20260601.xlsx")
     md_out = md_out or os.path.join(root, "固件全量测试用例.md")

@@ -34,6 +34,7 @@ MAIN_CTRL_MSG_ID: dict[int, str] = {
 
 
 def main_ctrl_error_line(first_byte: int) -> str:
+    """?????? 3.4 ???????"""
     b = int(first_byte) & 0xFF
     name = MAIN_CTRL_ERROR_CODE.get(b)
     if name:
@@ -42,6 +43,7 @@ def main_ctrl_error_line(first_byte: int) -> str:
 
 
 def main_ctrl_message_id_brief(message_id: int) -> str:
+    """?????? ID ????????"""
     return MAIN_CTRL_MSG_ID.get(int(message_id) & 0xFF, f"0x{int(message_id) & 0xFF:02X} 未在文档3.2~3.3列表")
 
 
@@ -333,6 +335,7 @@ def format_hex_payload_as_section34(message_id: int, payload: bytes) -> str | No
 
 
 def _payload_is_printable_ascii_bytes(payload: bytes) -> bool:
+    """???????? UTF-8 ????????"""
     try:
         s = payload.decode("utf-8", errors="strict")
     except UnicodeDecodeError:

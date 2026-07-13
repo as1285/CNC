@@ -11,6 +11,7 @@ from .config import (
 
 class ConfigManager:
     def __init__(self, config_file="config.json"):
+        """初始化配置管理器并加载当前配置。"""
         self.config_file = config_file
         self.config = self.load_config()
         self._modified = False

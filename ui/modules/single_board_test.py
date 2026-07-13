@@ -105,6 +105,7 @@ _TC_AUTO_LIGHT_PATTERNS_MIXED: tuple[tuple[int, int, int, int, int], ...] = (
 
 class SingleBoardTestModule:
     def __init__(self, parent, notebook, send_command, log):
+        """初始化单板测试页的依赖、控件引用和自动测试状态。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command = send_command
@@ -154,6 +155,7 @@ class SingleBoardTestModule:
         self._tc_btn_door_light = None
 
     def create_tab(self):
+        """创建单板测试主标签页和各单板子页。"""
         tab = QWidget()
         self.notebook.addTab(tab, "单板测试")
         grid = QGridLayout(tab)
@@ -184,6 +186,7 @@ class SingleBoardTestModule:
         self.create_reserve_tab6()
 
     def _scroll_tab(self, title: str):
+        """创建带滚动区域的单板子标签页布局。"""
         tab = QWidget()
         self.sb_notebook.addTab(tab, title)
         scroll, _inner, lay = make_scroll_page(tab)
@@ -193,6 +196,7 @@ class SingleBoardTestModule:
         return lay
 
     def _pbtn(self, text: str, slot, small: bool = True) -> QPushButton:
+        """创建单板页统一样式按钮并绑定回调。"""
         b = QPushButton(text)
         if small:
             b.setFont(ui_font(8))
@@ -211,10 +215,12 @@ class SingleBoardTestModule:
         return row
 
     def _end_result(self) -> None:
+        """解析结果写入后把结果文本框滚动到顶部。"""
         if self.result_text is not None:
             scroll_text_to_top(self.result_text)
 
     def _tc_write_tool_mode_value(self) -> str:
+        """读取刀库自动写刀模式的单选按钮取值。"""
         if self._tc_rb_poll is not None and self._tc_rb_poll.isChecked():
             return "poll"
         if self._tc_rb_random is not None and self._tc_rb_random.isChecked():
@@ -230,6 +236,7 @@ class SingleBoardTestModule:
         parse_fn,
         height: int = 4,
     ) -> None:
+        """添加带生成发送和解析按钮的十六进制帧文本区。"""
         seg = QGroupBox(title)
         seg_l = QVBoxLayout(seg)
         w, txt = make_scroll_text(seg, height_lines=height, read_only=False, max_width=420)
@@ -251,6 +258,7 @@ class SingleBoardTestModule:
         parse_fn,
         parse_label: str,
     ) -> None:
+        """添加备用原始十六进制发送输入区。"""
         raw_f = QGroupBox("备用发送")
         raw_l = QVBoxLayout(raw_f)
         raw_edit = QLineEdit()
@@ -266,6 +274,7 @@ class SingleBoardTestModule:
         lay.addWidget(raw_f)
 
     def create_tool_changer_tab(self):
+        """创建刀库单板组帧、解析和自动测试子页。"""
         lay = self._scroll_tab("刀库测试")
         lay.addWidget(
             QLabel("上方区域可滚动；拖动中间分隔条可增大「收发结果」高度。")
@@ -367,6 +376,7 @@ class SingleBoardTestModule:
         lay.addStretch()
 
     def create_spindle_end_tab(self):
+        """创建主轴末端板组帧、解析和示例子页。"""
         lay = self._scroll_tab("主轴末端")
         lay.addWidget(
             QLabel(
@@ -403,6 +413,7 @@ class SingleBoardTestModule:
         lay.addStretch()
 
     def create_sub_controller_tab(self):
+        """创建副控制器板组帧、解析和示例子页。"""
         lay = self._scroll_tab("副控制器板")
         lay.addWidget(
             QLabel(
@@ -446,6 +457,7 @@ class SingleBoardTestModule:
         lay.addStretch()
 
     def create_fourth_axis_tab(self):
+        """创建第四轴组帧、解析和示例子页。"""
         lay = self._scroll_tab("第四轴")
         lay.addWidget(
             QLabel(
@@ -496,6 +508,7 @@ class SingleBoardTestModule:
         lay.addStretch()
 
     def create_electric_vise_tab(self):
+        """创建电动虎钳组帧、解析和示例子页。"""
         lay = self._scroll_tab("电动虎钳")
         lay.addWidget(
             QLabel(
@@ -546,25 +559,31 @@ class SingleBoardTestModule:
         lay.addStretch()
 
     def create_reserve_tab5(self):
+        """创建第五个预留功能子页。"""
         tab = QWidget()
         self.sb_notebook.addTab(tab, "预留功能5")
         QVBoxLayout(tab).addWidget(QLabel("该功能暂未实现"))
 
     def create_reserve_tab6(self):
+        """创建第六个预留功能子页。"""
         tab = QWidget()
         self.sb_notebook.addTab(tab, "预留功能6")
         QVBoxLayout(tab).addWidget(QLabel("该功能暂未实现"))
 
     def _poll_get_combo_int(self, key: str) -> int:
+        """读取刀库轮询下拉框的整数取值。"""
         return combo_int(self._poll_combos[key])
 
     def _poll_get_spin_int(self, key: str) -> int:
+        """读取刀库轮询数值控件的整数取值。"""
         return spin_int(self._poll_spinboxes[key])
 
     def _poll_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        """设置刀库轮询下拉框到指定协议值。"""
         set_combo(self._poll_combos[key], value, pairs)
 
     def _poll_set_spin(self, key: str, value: int) -> None:
+        """设置刀库轮询数值控件到指定值。"""
         set_spin(self._poll_spinboxes[key], value)
 
     def _reset_tool_changer_poll_defaults(self) -> None:
@@ -729,6 +748,7 @@ class SingleBoardTestModule:
         self.log(f"已填入示例主轴末端轮询帧: {hex_s}")
 
     def _spindle_end_send_raw(self):
+        """发送主轴末端页输入的原始十六进制数据。"""
         raw_data = (
             (self.sb_se_raw_var.text() if self.sb_se_raw_var is not None else "") or ""
         ).strip()
@@ -839,6 +859,7 @@ class SingleBoardTestModule:
         self.log(f"已填入示例副控制器板帧: {hex_s}")
 
     def _sub_controller_send_raw(self):
+        """发送副控制器板页输入的原始十六进制数据。"""
         raw_data = (
             (self.sb_sc_raw_var.text() if self.sb_sc_raw_var is not None else "") or ""
         ).strip()
@@ -917,9 +938,11 @@ class SingleBoardTestModule:
         self.log("已从下方发送帧读回刀库轮询参数")
 
     def _tc_root(self):
+        """返回可用于调度刀库自动任务的根对象。"""
         return getattr(self.parent, "root", self.parent)
 
     def _tc_set_auto_ui(self, running: bool) -> None:
+        """按自动任务运行状态启用或禁用刀库自动测试按钮。"""
         st = not running
         if getattr(self, "_tc_btn_door", None) is not None:
             self._tc_btn_door.setEnabled(st)
@@ -933,6 +956,7 @@ class SingleBoardTestModule:
             self._tc_btn_door_light.setEnabled(st)
 
     def _tc_user_stop(self) -> None:
+        """停止当前刀库自动任务并恢复按钮状态。"""
         if self._tc_auto_after_id is not None:
             try:
                 self.parent.cancel_scheduled_ui(self._tc_auto_after_id)
@@ -947,6 +971,7 @@ class SingleBoardTestModule:
         self.log("刀库自动: 已停止。")
 
     def _tc_finish_auto(self, msg: str) -> None:
+        """结束刀库自动任务、清理状态并输出完成消息。"""
         if self._tc_auto_after_id is not None:
             try:
                 self.parent.cancel_scheduled_ui(self._tc_auto_after_id)
@@ -1011,6 +1036,7 @@ class SingleBoardTestModule:
         self._tc_door_light_combined_step()
 
     def _tc_door_light_combined_step(self) -> None:
+        """执行开关门和灯色联动自动测试的一步。"""
         st = self._tc_door_light_st
         if st is None:
             return
@@ -1064,6 +1090,7 @@ class SingleBoardTestModule:
         self._poll_set_spin("time_used", random.randint(0, 65535))
 
     def _tc_write_tool_resolve_slot(self, st: dict) -> int:
+        """按自动写刀模式解析本次写入刀号。"""
         mode = st["mode"]
         if mode == "fixed":
             return max(1, min(5, int(st["fixed_slot"])))
@@ -1072,6 +1099,7 @@ class SingleBoardTestModule:
         return random.randint(1, 5)
 
     def _tc_start_write_tool_auto(self) -> None:
+        """启动刀库自动写刀测试。"""
         if (
             self._tc_door_st is not None
             or self._tc_light_st is not None
@@ -1120,6 +1148,7 @@ class SingleBoardTestModule:
         self._tc_write_tool_auto_step()
 
     def _tc_write_tool_auto_step(self) -> None:
+        """执行自动写刀测试的一步组帧发送。"""
         st = self._tc_write_tool_st
         if st is None:
             return
@@ -1150,6 +1179,7 @@ class SingleBoardTestModule:
         )
 
     def _tc_start_door_auto(self) -> None:
+        """启动刀库自动开关门测试。"""
         if (
             self._tc_door_st is not None
             or self._tc_light_st is not None
@@ -1185,6 +1215,7 @@ class SingleBoardTestModule:
         self._tc_door_auto_step()
 
     def _tc_door_auto_step(self) -> None:
+        """执行刀库自动开关门测试的一步。"""
         if self._tc_door_st is None:
             return
         s = self._tc_door_st
@@ -1216,12 +1247,14 @@ class SingleBoardTestModule:
         )
 
     def _tc_start_light_same_auto(self) -> None:
+        """启动五灯同色变色自动测试。"""
         self._tc_start_light_auto_core(
             _TC_AUTO_LIGHT_PATTERNS_SAME,
             "5灯同色",
         )
 
     def _tc_start_light_mixed_auto(self) -> None:
+        """启动五灯不同色变色自动测试。"""
         self._tc_start_light_auto_core(
             _TC_AUTO_LIGHT_PATTERNS_MIXED,
             "5灯不同色",
@@ -1232,6 +1265,7 @@ class SingleBoardTestModule:
         patterns: tuple[tuple[int, int, int, int, int], ...],
         mode_name: str,
     ) -> None:
+        """按指定灯色模式启动刀库灯光自动测试。"""
         if (
             self._tc_door_st is not None
             or self._tc_light_st is not None
@@ -1270,6 +1304,7 @@ class SingleBoardTestModule:
         self._tc_light_auto_step()
 
     def _tc_light_auto_step(self) -> None:
+        """执行刀库灯光自动测试的一步。"""
         if self._tc_light_st is None:
             return
         s = self._tc_light_st
@@ -1300,6 +1335,7 @@ class SingleBoardTestModule:
         )
 
     def _spindle_end_frame_from_ui(self) -> bytes:
+        """根据当前主轴末端板界面参数生成轮询发送帧。"""
         light = combo_int(self._se_combos["se_light"]) & 1
         laser = combo_int(self._se_combos["se_laser_sw"]) & 1
         lights_byte = (light << 1) | laser
@@ -1317,12 +1353,15 @@ class SingleBoardTestModule:
         return build_frame(seg)
 
     def _se_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        """设置主轴末端板下拉框到指定协议值。"""
         set_combo(self._se_combos[key], value, pairs)
 
     def _se_set_spin(self, key: str, value: int) -> None:
+        """设置主轴末端板数值控件到指定值。"""
         set_spin(self._se_spinboxes[key], value)
 
     def _sub_controller_frame_from_ui(self) -> bytes:
+        """根据当前副控制器板界面参数生成轮询发送帧。"""
         n1 = spin_int(self._sc_spinboxes["sc_l1n"])
         n2 = spin_int(self._sc_spinboxes["sc_l2n"])
         if n1 + n2 != SUB_CTRL_LAMP_SUM:
@@ -1348,15 +1387,19 @@ class SingleBoardTestModule:
         return build_frame(seg)
 
     def _sc_set_combo(self, key: str, value: int, pairs: list[tuple[str, int]]) -> None:
+        """设置副控制器板下拉框到指定协议值。"""
         set_combo(self._sc_combos[key], value, pairs)
 
     def _sc_set_spin(self, key: str, value: int) -> None:
+        """设置副控制器板数值控件到指定值。"""
         set_spin(self._sc_spinboxes[key], value)
 
     def _fourth_axis_frame_from_ui(self) -> bytes:
+        """根据当前第四轴界面参数生成轮询发送帧。"""
         return build_fourth_axis_send_frame(combo_int(self._fa_combos["fa_enable"]))
 
     def _fourth_axis_generate_and_send(self):
+        """按第四轴参数组帧并写入帧数据后下发。"""
         try:
             frame = self._fourth_axis_frame_from_ui()
         except (ValueError, KeyError) as e:
@@ -1370,6 +1413,7 @@ class SingleBoardTestModule:
         self.log(f"已生成并发送第四轴轮询发送帧: {hex_s}")
 
     def _fourth_axis_load_params_from_hex(self):
+        """从帧数据文本框读入第四轴发送帧并回填参数。"""
         if self.sb_fa_segment_text is None:
             self.log("帧数据文本框未初始化", level="ERROR")
             return
@@ -1395,6 +1439,7 @@ class SingleBoardTestModule:
         self.log("已从下方帧数据读回第四轴步进使能控制")
 
     def _read_fourth_axis_hex(self) -> bytes:
+        """优先从第四轴帧数据文本框读取十六进制，失败则读取备用发送。"""
         if self.sb_fa_segment_text is not None:
             t = self.sb_fa_segment_text.toPlainText().strip()
             if t:
@@ -1406,6 +1451,7 @@ class SingleBoardTestModule:
         raise ValueError("请输入十六进制数据")
 
     def _fourth_axis_parse_to_result(self):
+        """按解析类型解析第四轴帧并写入测试结果。"""
         try:
             raw = self._read_fourth_axis_hex()
         except ValueError as e:
@@ -1427,6 +1473,7 @@ class SingleBoardTestModule:
             self._end_result()
 
     def _fourth_axis_fill_example(self):
+        """按当前解析类型填入第四轴示例帧。"""
         kind = (
             self.sb_fa_parse_kind.currentText()
             if self.sb_fa_parse_kind is not None
@@ -1445,6 +1492,7 @@ class SingleBoardTestModule:
         self.log(f"已填入第四轴示例（{label}）: {hex_s}")
 
     def _fourth_axis_send_raw(self):
+        """发送第四轴页输入的原始十六进制数据。"""
         raw_data = (
             (self.sb_fa_raw_var.text() if self.sb_fa_raw_var is not None else "") or ""
         ).strip()
@@ -1455,6 +1503,7 @@ class SingleBoardTestModule:
             self.log("请输入要发送的十六进制数据")
 
     def _electric_vise_frame_from_ui(self) -> bytes:
+        """根据当前电动虎钳界面参数生成轮询发送帧。"""
         return build_electric_vise_send_frame(
             combo_int(self._ev_combos["ev_motion"]),
             spin_int(self._ev_spinboxes["ev_steps"]),
@@ -1463,6 +1512,7 @@ class SingleBoardTestModule:
         )
 
     def _electric_vise_generate_and_send(self):
+        """按电动虎钳参数组帧并写入帧数据后下发。"""
         try:
             frame = self._electric_vise_frame_from_ui()
         except (ValueError, KeyError) as e:
@@ -1476,6 +1526,7 @@ class SingleBoardTestModule:
         self.log(f"已生成并发送电动虎钳帧: {hex_s}")
 
     def _electric_vise_load_params_from_hex(self):
+        """从帧数据文本框读入电动虎钳帧并回填参数。"""
         if self.sb_ev_segment_text is None:
             self.log("帧数据文本框未初始化", level="ERROR")
             return
@@ -1504,6 +1555,7 @@ class SingleBoardTestModule:
         self.log("已从下方帧数据读回电动虎钳轮询发送参数")
 
     def _read_electric_vise_hex(self) -> bytes:
+        """优先从电动虎钳帧数据文本框读取十六进制，失败则读取备用发送。"""
         if self.sb_ev_segment_text is not None:
             t = self.sb_ev_segment_text.toPlainText().strip()
             if t:
@@ -1515,6 +1567,7 @@ class SingleBoardTestModule:
         raise ValueError("请输入十六进制数据")
 
     def _electric_vise_parse_to_result(self):
+        """按解析类型解析电动虎钳帧并写入测试结果。"""
         try:
             raw = self._read_electric_vise_hex()
         except ValueError as e:
@@ -1542,6 +1595,7 @@ class SingleBoardTestModule:
             self._end_result()
 
     def _electric_vise_fill_example(self):
+        """按当前解析类型填入电动虎钳示例帧。"""
         kind = (
             self.sb_ev_parse_kind.currentText()
             if self.sb_ev_parse_kind is not None
@@ -1560,6 +1614,7 @@ class SingleBoardTestModule:
         self.log(f"已填入电动虎钳示例（{label}）: {hex_s}")
 
     def _electric_vise_send_raw(self):
+        """发送电动虎钳页输入的原始十六进制数据。"""
         raw_data = (
             (self.sb_ev_raw_var.text() if self.sb_ev_raw_var is not None else "") or ""
         ).strip()

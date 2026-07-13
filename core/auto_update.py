@@ -31,6 +31,7 @@ GITLAB_API_URL = "https://gitlab.com/api/v4"
 
 class AutoUpdater:
     def __init__(self, project_id, token=None):
+        """?? GitLab ??????????????????"""
         self.project_id = project_id
         self.token = token
         self.latest_version = None
@@ -102,6 +103,7 @@ class AutoUpdater:
             download_path = os.path.join(temp_dir, "CNCTestTool_new.exe")
 
             def reporthook(block_num, block_size, total_size):
+                """? urlretrieve ?????????????????"""
                 if progress_callback and total_size > 0:
                     downloaded = block_num * block_size
                     progress = min(100, int(downloaded * 100 / total_size))
@@ -150,6 +152,7 @@ class AutoUpdater:
         result = {"success": False, "download_path": None}
 
         def start_download():
+            """?????????????????"""
             status_lbl.setText("正在下载更新...")
             download_path = self.download_update(
                 dlg, lambda p: QTimer.singleShot(0, lambda: progress_bar.setValue(p))
@@ -182,6 +185,7 @@ class AutoUpdater:
 
 
 def _show_update_dialog_on_ui(parent, updater: AutoUpdater) -> None:
+    """? UI ???????????????????"""
     dlg = QDialog(parent)
     dlg.setWindowTitle("检查更新")
     dlg.resize(500, 350)
@@ -213,9 +217,11 @@ def _show_update_dialog_on_ui(parent, updater: AutoUpdater) -> None:
     layout.addWidget(status_lbl)
 
     def start_download():
+        """?????????????????????"""
         status_lbl.setText("正在下载更新...")
 
         def on_progress(p):
+            """???????????"""
             progress_bar.setValue(p)
 
         download_path = updater.download_update(dlg, on_progress)
@@ -247,11 +253,13 @@ def check_and_prompt_update(parent, project_id, token=None):
     """检查更新并在后台线程中运行；有新版本时在 UI 线程弹出对话框。"""
 
     def check_task():
+        """???? GitLab ????? UI ???"""
         try:
             updater = AutoUpdater(project_id, token)
             if updater.check_update() and updater.is_new_version_available():
 
                 def show():
+                    """? UI ?????????????"""
                     _show_update_dialog_on_ui(parent, updater)
 
                 run_on_ui = getattr(parent, "run_on_ui", None)

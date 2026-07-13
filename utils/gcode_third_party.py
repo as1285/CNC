@@ -185,6 +185,7 @@ def format_analyze_report_zh(a: dict[str, Any]) -> str:
     bx, by, bz = xyz.get("x"), xyz.get("y"), xyz.get("z")
 
     def _fmt_axis(tag: str, pair: tuple | None) -> str:
+        """格式化单个坐标轴的最小值和最大值。"""
         if not pair or pair[0] is None:
             return f"{tag}: 无"
         return f"{tag}: 最小 {pair[0]}  最大 {pair[1]}"
@@ -299,6 +300,7 @@ def analyze_gcode_text(text: str) -> dict[str, Any]:
                         pass
 
     def _bounds(arr: list[float]) -> tuple[float | None, float | None]:
+        """计算坐标数组的最小值和最大值。"""
         if not arr:
             return (None, None)
         return (min(arr), max(arr))
@@ -313,6 +315,7 @@ def analyze_gcode_text(text: str) -> dict[str, Any]:
 
 
 def _normalize_newlines(s: str) -> str:
+    """将文本换行统一规范为 LF。"""
     return s.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -322,6 +325,7 @@ def _simple_linear_g1_to_g91(s: str) -> str:
 
 
 def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
+    """使用 gscrib 按目标行数生成简易 G-code 程序。"""
     from utils.random_gcode_gen import (
         FEED_BODY_MAX,
         FEED_BODY_MIN,

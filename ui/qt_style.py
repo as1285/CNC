@@ -30,6 +30,7 @@ BTN_CHAR_WIDTH = 7
 
 
 def _default_ui_family() -> str:
+    """按当前平台返回默认中文界面字体族。"""
     if sys.platform == "win32":
         return "Microsoft YaHei UI"
     if sys.platform == "darwin":
@@ -170,6 +171,7 @@ def tune_spin_box(spin: QSpinBox, *, chars: int = 5) -> QSpinBox:
 
 
 def mono_font(size: int = 10, *, bold: bool = False) -> QFont:
+    """创建指定字号与粗细的等宽字体。"""
     f = QFont(FONT_MONO)
     f.setPointSize(size)
     f.setBold(bold)
@@ -177,6 +179,7 @@ def mono_font(size: int = 10, *, bold: bool = False) -> QFont:
 
 
 def ui_font(size: int = 10, *, bold: bool = False) -> QFont:
+    """创建指定字号与粗细的界面字体。"""
     f = QFont(FONT_UI)
     f.setPointSize(size)
     f.setBold(bold)
@@ -194,6 +197,7 @@ def scroll_text_to_end(edit: QPlainTextEdit) -> None:
 
 
 def scroll_text_to_top(edit: QPlainTextEdit) -> None:
+    """将纯文本控件滚动到顶部。"""
     sb = edit.verticalScrollBar()
     if sb is not None:
         sb.setValue(0)
@@ -209,6 +213,7 @@ class _PinTopPlainTextEdit(QPlainTextEdit):
     """追加文本后保持滚动条在顶部，便于从块首阅读测试结果。"""
 
     def appendPlainText(self, text: str) -> None:
+        """追加文本后保持结果文本框滚动到顶部。"""
         super().appendPlainText(text)
         scroll_text_to_top(self)
 
@@ -255,6 +260,7 @@ def make_scroll_page(parent: QWidget) -> tuple[QScrollArea, QWidget, QVBoxLayout
 
 
 def test_result_timestamp_line() -> str:
+    """生成测试结果区使用的毫秒级时间戳行。"""
     return datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3] + "]\n"
 
 

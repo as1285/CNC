@@ -5,6 +5,7 @@ from datetime import datetime
 
 class DatabaseManager:
     def __init__(self, db_path="ota_test.db"):
+        """???????????????????"""
         self.db_path = db_path
         self._init_database()
     

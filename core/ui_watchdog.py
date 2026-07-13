@@ -68,6 +68,7 @@ class UIWatchdog:
         startup_grace_seconds: float = 45.0,
         min_pulses_before_stall_check: int = 20,
     ) -> None:
+        """?? UI ?????????????"""
         self._widget = widget
         self._pulse_ms = pulse_ms
         self._stall_seconds = stall_seconds
@@ -126,6 +127,7 @@ class UIWatchdog:
                 self._start_pulse_timer()
 
     def _start_pulse_timer(self) -> None:
+        """????????????????????"""
         if self._stop.is_set():
             return
         try:
@@ -144,12 +146,14 @@ class UIWatchdog:
                 pass
 
     def _on_pulse(self) -> None:
+        """???? UI ????????????"""
         self._last = time.monotonic()
         self._pulse_seen = True
         self._latched = False
         self._pulse_count += 1
 
     def _pulse_fallback(self) -> None:
+        """???? after ???????????"""
         if self._stop.is_set():
             return
         self._on_pulse()
@@ -161,6 +165,7 @@ class UIWatchdog:
     # ---- 销毁绑定 ---------------------------------------------------------
 
     def _bind_destroy(self) -> None:
+        """?????????????????"""
         try:
             self._widget.bind("<Destroy>", self._on_destroy, add="+")
         except Exception:
@@ -170,6 +175,7 @@ class UIWatchdog:
                 pass
 
     def _on_destroy(self, event=None) -> None:
+        """???????????????"""
         if event is not None and getattr(event, "widget", None) not in (
             self._widget,
             getattr(self._widget, "root", self._widget),
@@ -180,6 +186,7 @@ class UIWatchdog:
     # ---- 监控线程 ---------------------------------------------------------
 
     def _start_watch_thread(self) -> None:
+        """???????? UI ?????"""
         threading.Thread(
             target=self._watch_loop,
             name="gui-ui-watchdog",
@@ -187,6 +194,7 @@ class UIWatchdog:
         ).start()
 
     def _watch_loop(self) -> None:
+        """???? UI ???????????"""
         while not self._stop.wait(1.0):
             if not self._pulse_seen:
                 continue

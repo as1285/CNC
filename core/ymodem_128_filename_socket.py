@@ -47,6 +47,7 @@ class ModemSocket128FilenameHeader(ModemSocket):
         paths: List[str],
         callback: Optional[Callable[[int, str, int, int], None]] = None,
     ) -> bool:
+        """??? 128 ?????????? YMODEM ???"""
         if (
             self.protocol_type == ProtocolType.XMODEM
             or self.protocol_type == ProtocolType.YMODEM

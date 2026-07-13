@@ -36,6 +36,7 @@ def serial_data_is_ota_active_report(data: bytes) -> bool:
 
 
 def _hex_spaced(raw: bytes) -> str:
+    """??????????????????????"""
     return " ".join(f"{b:02X}" for b in raw)
 
 
@@ -103,6 +104,7 @@ def format_serial_chunk_with_parse(label: str, raw: bytes, *, max_hex_chars: int
 
 class OTAUpgrade:
     def __init__(self, serial_comm):
+        """???????????? OTA ???"""
         self.serial_comm = serial_comm
         self.current_mode = "APP"  # APP, Bootloader, Ymodem
         self.ymodem = None
@@ -351,6 +353,7 @@ class OTAUpgrade:
                 """将库内 ModemSocket logger 的 DEBUG/INFO 等转发到 _log，并带上级别与源码位置。"""
 
                 def emit(self, record: logging.LogRecord) -> None:
+                    """? ymodem ?????? OTA ?????"""
                     try:
                         ota = self.ota_instance
                         if ota is None:
@@ -396,6 +399,7 @@ class OTAUpgrade:
             with open(file_path, "rb") as f:
 
                 def getc(size, timeout=10):
+                    """????? ymodem ??????????"""
                     if not self.serial_comm.serial_port:
                         return b""
                     with self.serial_comm.port_lock:
@@ -412,6 +416,7 @@ class OTAUpgrade:
                     return chunk
 
                 def putc(data, timeout=10):
+                    """????? ymodem ??????????"""
                     if not self.serial_comm.serial_port:
                         return 0
                     n = len(data)
@@ -497,6 +502,7 @@ class OTAUpgrade:
                 #   callback(task_index, task.name, task.total, task.sent)
                 # 第1个是文件序号(非百分比)，第3个为总字节数，第4个为已发送字节数 —— 勿与参数名 bytes_sent/total 顺序混淆
                 def progress_callback(task_index, filename, bytes_total, bytes_sent):
+                    """?? ymodem ????????????"""
                     nonlocal transfer_completed
                     
                     pct_f = (
@@ -534,6 +540,7 @@ class OTAUpgrade:
                 transfer_result = [False]
                 
                 def transfer_thread():
+                    """?????? ymodem ??????????"""
                     nonlocal transfer_result
                     try:
                         transfer_result[0] = modem.send([file_path], callback=progress_callback)

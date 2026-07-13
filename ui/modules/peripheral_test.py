@@ -56,6 +56,7 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
         return out
 
     def _ascii_hex_to_bytes(data: bytes) -> bytes | None:
+        """将整段 ASCII 十六进制文本解码为原始字节。"""
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -72,6 +73,7 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
         return decoded if decoded and decoded != data else None
 
     def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
+        """从混合文本中提取连续 ASCII 十六进制字节块。"""
         try:
             text = data.decode("utf-8", errors="ignore")
         except Exception:
@@ -95,6 +97,7 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
         return blobs
 
     def _fe_fe_payloads(data: bytes) -> list[bytes]:
+        """从 FE FE...FA 帧中提取载荷片段。"""
         payloads: list[bytes] = []
         i = 0
         while i + 8 <= len(data):
@@ -140,6 +143,7 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
 
 
 def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
+    """将 ASCII 十六进制转储解码为字节串。"""
     try:
         text = data.decode("ascii")
     except UnicodeDecodeError:
@@ -157,6 +161,7 @@ def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
 
 
 def _rfid_response_candidates(response: Any) -> list[bytes]:
+    """将 RFID 响应整理为可继续解析的字节候选列表。"""
     if response is None:
         return []
     if isinstance(response, bytes):
@@ -176,6 +181,7 @@ def _rfid_response_candidates(response: Any) -> list[bytes]:
 
 
 def _rfid_frame_payloads(data: bytes) -> list[bytes]:
+    """从 RFID 响应中的 FE FE...FA 帧提取载荷。"""
     payloads: list[bytes] = []
     i = 0
     while i + 8 <= len(data):
@@ -196,6 +202,7 @@ def _rfid_frame_payloads(data: bytes) -> list[bytes]:
 
 
 def _rfid_response_byte_blobs(response: Any) -> list[bytes]:
+    """递归展开 RFID 响应中的原始字节、十六进制和帧载荷。"""
     byte_blobs: list[bytes] = []
     for candidate in _rfid_response_candidates(response):
         queue = [candidate]
@@ -214,6 +221,7 @@ def _rfid_response_byte_blobs(response: Any) -> list[bytes]:
 
 
 def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
+    """从 RFID 读取响应中提取 toolData 列表。"""
     for candidate in _rfid_response_candidates(response):
         byte_blobs = _rfid_response_byte_blobs(candidate)
         text_blobs: list[str] = []
@@ -244,6 +252,7 @@ def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
 
 
 def _format_rfid_tool_slot(tool_data: list[Any] | None, tool_no: int) -> str | None:
+    """格式化指定刀号对应的 RFID toolData 槽位内容。"""
     if not tool_data:
         return None
     slot_idx = tool_no - 1
@@ -263,6 +272,7 @@ def _format_rfid_tool_slot(tool_data: list[Any] | None, tool_no: int) -> str | N
 
 
 def _parse_rfid_write_fields(cmd: str) -> dict[str, str]:
+    """解析 RFID 写入命令中的字段键值。"""
     fields: dict[str, str] = {}
     for token in (cmd or "").split("|"):
         token = token.strip()
@@ -275,6 +285,7 @@ def _parse_rfid_write_fields(cmd: str) -> dict[str, str]:
 
 
 def _rfid_values_equal(expected: str, actual: Any) -> bool:
+    """按数值容差或文本相等比较 RFID 字段值。"""
     if actual is None:
         return False
     exp_text = str(expected).strip()
@@ -286,6 +297,7 @@ def _rfid_values_equal(expected: str, actual: Any) -> bool:
 
 
 def _compare_rfid_tool_data(cmd: str, tool_data: list[Any] | None) -> tuple[bool, str]:
+    """比较 RFID 写入命令与读回 toolData 是否一致。"""
     expected = _parse_rfid_write_fields(cmd)
     try:
         tool_no = int(float(expected.get("N", "0")))
@@ -349,6 +361,7 @@ def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tupl
 
 class PeripheralTestModule:
     def __init__(self, parent, notebook, send_command, log):
+        """初始化外设测试页的依赖、控件引用和自动测试状态。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command = send_command
@@ -401,6 +414,7 @@ class PeripheralTestModule:
         self._tool_change_auto_repeat_count = QLineEdit("500")
 
     def _apply_peripheral_result_sash(self, retry: int = 0) -> None:
+        """首次显示后调整外设测试左右分隔条比例。"""
         splitter = getattr(self, "_peripheral_splitter", None)
         if splitter is None:
             return
@@ -416,12 +430,14 @@ class PeripheralTestModule:
         splitter.setSizes([left_w, right_w])
 
     def _on_main_tab_changed(self, _index: int) -> None:
+        """切换到外设测试页时重新应用结果区分隔比例。"""
         if self._peripheral_tab is None:
             return
         if self.notebook.currentWidget() is self._peripheral_tab:
             self._apply_peripheral_result_sash()
 
     def _pbtn(self, text, slot, small=True, max_width=0, min_width=0):
+        """创建外设页统一样式按钮并绑定回调。"""
         b = QPushButton(text)
         if small:
             b.setFont(ui_font(8))
@@ -436,6 +452,7 @@ class PeripheralTestModule:
         return b
 
     def _scroll_tab(self, title):
+        """创建带滚动区域的外设子标签页。"""
         tab = QWidget()
         self.peripheral_notebook.addTab(tab, title)
         scroll, inner, lay = make_scroll_page(tab)
@@ -490,6 +507,7 @@ class PeripheralTestModule:
         max_width: int = 88,
         byte_payload: bool = False,
     ) -> QGridLayout:
+        """按按钮配置生成外设指令网格。"""
         grid = QGridLayout()
         grid.setHorizontalSpacing(3)
         grid.setVerticalSpacing(3)
@@ -503,6 +521,7 @@ class PeripheralTestModule:
         return grid
 
     def create_auxiliary_tab(self):
+        """创建喷淋、吹渣和其他辅助设备控制页。"""
         tab = QWidget()
         self.peripheral_notebook.addTab(tab, "辅助设备")
         tab_layout = QVBoxLayout(tab)
@@ -556,6 +575,7 @@ class PeripheralTestModule:
         tab_layout.addStretch(1)
 
     def create_vise_tab(self):
+        """创建虎钳队列指令和实时指令测试页。"""
         tab = QWidget()
         self.peripheral_notebook.addTab(tab, "虎钳")
         layout = QVBoxLayout(tab)
@@ -768,6 +788,7 @@ class PeripheralTestModule:
         self._sync_rfid_write_line_from_fields()
 
     def create_spindle_tab(self):
+        """创建主轴、刀柄、探针和倍率控制测试页。"""
         _inner, lay = self._scroll_tab("主轴控制")
 
         sc = QGroupBox("主轴控制")
@@ -1056,6 +1077,7 @@ class PeripheralTestModule:
         lay.addStretch()
 
     def create_tool_setting_tab(self):
+        """创建对刀参数读取、编辑和写回测试页。"""
         _inner, lay = self._scroll_tab("对刀测试")
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -1069,6 +1091,7 @@ class PeripheralTestModule:
         lay.addLayout(top)
 
         def add_section(title: str, rows: list[tuple[int, str, str]]) -> None:
+            """创建一组对刀参数输入行和批量发送按钮。"""
             gf = QGroupBox(title)
             gl = QVBoxLayout(gf)
             gl.setContentsMargins(8, 14, 8, 8)
@@ -1098,6 +1121,7 @@ class PeripheralTestModule:
                 gl.addLayout(r)
 
             def send_group() -> None:
+                """发送当前对刀参数分组中的全部参数。"""
                 for p, _, _ in rows:
                     ent = self._tool_setting_entries.get(p)
                     if ent is not None:
@@ -1143,6 +1167,7 @@ class PeripheralTestModule:
             return
 
         def apply():
+            """在 UI 线程把 $T 回显参数填入对刀输入框。"""
             n = 0
             for param, val in mapping.items():
                 entry = self._tool_setting_entries.get(param)
@@ -1175,6 +1200,7 @@ class PeripheralTestModule:
             return
 
         def apply():
+            """在 UI 线程把 $SA 回显参数填入 RFID 输入框。"""
             for param, val in parsed.items():
                 fields[param].setText(val)
             if self.result_text is not None:
@@ -1218,9 +1244,11 @@ class PeripheralTestModule:
         return f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
     
     def _sync_rfid_write_line_from_fields(self) -> None:
+        """根据 RFID 字段输入同步生成写入命令行。"""
         self._rfid_write_line_edit.setText(self._build_rfid_write_line())
     
     def _send_rfid_data_write(self) -> None:
+        """生成并发送当前 RFID 数据写入命令。"""
         self._sync_rfid_write_line_from_fields()
         self.send_command(self._rfid_write_line_edit.text().strip())
 
@@ -1230,6 +1258,7 @@ class PeripheralTestModule:
         return (rt, False) if rt is not None else None
 
     def _append_rfid_auto_result(self, ui_ctx, body: str) -> None:
+        """缓存 RFID 自动写入结果并安排批量刷新。"""
         if not ui_ctx or ui_ctx[0] is None:
             return
         if not body:
@@ -1251,6 +1280,7 @@ class PeripheralTestModule:
                 pass
 
     def _flush_rfid_auto_results(self, ui_ctx) -> None:
+        """在 UI 线程批量写入 RFID 自动测试结果。"""
         if not ui_ctx or ui_ctx[0] is None:
             with self._rfid_auto_result_lock:
                 self._rfid_auto_result_pending.clear()
@@ -1274,6 +1304,7 @@ class PeripheralTestModule:
             pass
 
     def _stop_rfid_auto_write_test(self) -> None:
+        """停止 RFID 自动写入测试。"""
         self._rfid_auto_stop.set()
         self.log("RFID自动写入: 已请求停止", "INFO")
 
@@ -1314,6 +1345,7 @@ class PeripheralTestModule:
         )
 
     def _parse_tool_selection(self, raw: str) -> tuple[int, ...]:
+        """解析刀号选择文本并限制到 1 到 5 号刀。"""
         raw = (raw or "1-5").strip()
         tools: list[int] = []
         for part in re.split(r"[,，\s]+", raw):
@@ -1337,6 +1369,7 @@ class PeripheralTestModule:
         return tuple(tools) or (1, 2, 3, 4, 5)
 
     def _parse_rfid_auto_tools(self) -> tuple[int, ...]:
+        """读取 RFID 自动写入刀号选择。"""
         return self._parse_tool_selection(self._rfid_auto_tools_edit.text())
 
     def _start_rfid_auto_write_test(self) -> None:
@@ -1370,6 +1403,7 @@ class PeripheralTestModule:
         self._rfid_auto_stop.clear()
 
         def worker() -> None:
+            """后台执行 RFID 自动写入与读回校验循环。"""
             try:
                 total = len(tools)
                 completed = True
@@ -1389,6 +1423,7 @@ class PeripheralTestModule:
                         self._append_rfid_auto_result(ui_ctx, f"{prefix} 开始写入\n发送: {cmd}\n")
 
                         def _show_line(c: str = cmd, tool_no: int = n) -> None:
+                            """在 UI 线程显示当前自动写入命令和刀号。"""
                             try:
                                 self._rfid_write_line_edit.setText(c)
                                 self._rfid_n.setText(str(tool_no))
@@ -1501,6 +1536,7 @@ class PeripheralTestModule:
         self._door_auto_stop.clear()
 
         def worker() -> None:
+            """后台循环执行刀库门开关自动测试。"""
             try:
                 for i in range(n):
                     if self._door_auto_stop.is_set():
@@ -1565,6 +1601,7 @@ class PeripheralTestModule:
         self._tool_change_auto_stop.clear()
 
         def worker() -> None:
+            """后台循环执行反复换刀自动测试并统计耗时。"""
             durations: list[tuple[int, str, float]] = []
             cycle_durations: list[tuple[int, float]] = []
             cycle_start_ts: float | None = None
@@ -1580,6 +1617,7 @@ class PeripheralTestModule:
                         cycle_start_ts = time.perf_counter()
 
                     def _sync_tool_field(t: str = tool) -> None:
+                        """在 UI 线程同步当前换刀刀号输入框。"""
                         try:
                             self.tool_number_entry.setText(t)
                         except RuntimeError:
@@ -1696,6 +1734,7 @@ class PeripheralTestModule:
         self._probe_auto_stop.clear()
 
         def worker() -> None:
+            """后台循环执行探针下移和上移自动测试。"""
             try:
                 for i in range(n):
                     if self._probe_auto_stop.is_set():

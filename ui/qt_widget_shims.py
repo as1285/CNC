@@ -31,13 +31,16 @@ _SHIMS_INSTALLED = False
 
 class QtStringVar:
     def __init__(self, value: str = ""):
+        """初始化字符串变量桥接器并保存绑定控件列表。"""
         self._value = str(value)
         self._widgets: list[Any] = []
 
     def get(self) -> str:
+        """返回当前字符串值。"""
         return self._value
 
     def set(self, value) -> None:
+        """更新字符串值并同步所有已绑定控件。"""
         self._value = str(value)
         for rb, rv in getattr(self, "_radio_group", ()) or ():
             rb.blockSignals(True)
@@ -60,9 +63,11 @@ class QtStringVar:
                 w.setText(self._value)
 
     def trace_add(self, mode, callback):
+        """记录兼容 Tk 变量追踪的回调。"""
         self._trace = callback
 
     def _bind_widget(self, w) -> None:
+        """把 Qt 控件绑定到字符串变量并同步初始值。"""
         self._widgets.append(w)
         if isinstance(w, _QLineEdit):
             w.textChanged.connect(self.set)
@@ -81,13 +86,16 @@ class QtStringVar:
 
 class QtBooleanVar:
     def __init__(self, value: bool = False):
+        """初始化布尔变量桥接器并保存绑定复选框。"""
         self._value = bool(value)
         self._widgets: list[_QCheckBox] = []
 
     def get(self) -> bool:
+        """返回当前布尔值。"""
         return self._value
 
     def set(self, value) -> None:
+        """更新布尔值并同步所有已绑定复选框。"""
         self._value = bool(value)
         for w in self._widgets:
             w.blockSignals(True)
@@ -95,6 +103,7 @@ class QtBooleanVar:
             w.blockSignals(False)
 
     def _bind_widget(self, w: _QCheckBox) -> None:
+        """把复选框绑定到布尔变量并同步初始状态。"""
         self._widgets.append(w)
         w.setChecked(self._value)
         w.toggled.connect(self.set)
@@ -102,23 +111,28 @@ class QtBooleanVar:
 
 class QtDoubleVar:
     def __init__(self, value: float = 0.0):
+        """初始化浮点变量桥接器并保存绑定进度条。"""
         self._value = float(value)
         self._widgets: list[QProgressBar] = []
 
     def get(self) -> float:
+        """返回当前浮点值。"""
         return self._value
 
     def set(self, value) -> None:
+        """更新浮点值并同步所有已绑定进度条。"""
         self._value = float(value)
         for w in self._widgets:
             w.setValue(int(self._value))
 
     def _bind_widget(self, w: QProgressBar) -> None:
+        """把进度条绑定到浮点变量并同步当前值。"""
         self._widgets.append(w)
         w.setValue(int(self._value))
 
 
 def _side_to_align(side) -> Qt.AlignmentFlag:
+    """将 Tk 风格 side 参数转换为 Qt 对齐标志。"""
     s = str(side).lower()
     if "right" in s:
         return Qt.AlignmentFlag.AlignRight
@@ -130,6 +144,7 @@ def _side_to_align(side) -> Qt.AlignmentFlag:
 
 
 def _layout_for_parent(parent: QWidget, horizontal: bool):
+    """获取或创建父控件上的水平或垂直布局。"""
     key = "_qt_hlayout" if horizontal else "_qt_vlayout"
     lay = getattr(parent, key, None)
     if lay is not None:
@@ -181,6 +196,7 @@ def _apply_pack_size_policy(widget: QWidget, fill=None, expand: bool = False) ->
 
 
 def _margins(padx=0, pady=0):
+    """把 Tk 风格 padx/pady 参数转换为整数边距。"""
     if isinstance(padx, tuple):
         px = padx[0] if len(padx) > 0 else 0
     else:
@@ -195,6 +211,7 @@ def _margins(padx=0, pady=0):
 
 
 def _widget_pack(self: QWidget, side=None, fill=None, expand=False, padx=0, pady=0, **_) -> None:
+    """为控件模拟 Tk pack 布局行为。"""
     parent = self.parentWidget()
     if parent is None:
         return
@@ -208,6 +225,7 @@ def _widget_pack(self: QWidget, side=None, fill=None, expand=False, padx=0, pady
 
 
 def _widget_grid(self: QWidget, row=0, column=0, rowspan=1, columnspan=1, sticky=None, padx=0, pady=0, **_) -> None:
+    """为控件模拟 Tk grid 布局行为。"""
     parent = self.parentWidget()
     if parent is None:
         return
@@ -245,6 +263,7 @@ def _widget_grid(self: QWidget, row=0, column=0, rowspan=1, columnspan=1, sticky
 
 
 def _widget_configure(self, **kw) -> None:
+    """为控件模拟常用 Tk configure 参数。"""
     if "state" in kw:
         en = kw["state"] not in (False, "disabled", "readonly")
         self.setEnabled(en)
@@ -267,6 +286,7 @@ def _widget_configure(self, **kw) -> None:
 
 
 def _make_groupbox(parent, text="", **kw) -> _QGroupBox:
+    """创建兼容 Tk 调用风格的分组框。"""
     gb = _QGroupBox(str(text), parent)
     return gb
 
@@ -291,6 +311,7 @@ def _make_label(parent=None, text="", textvariable=None, font=None, foreground=N
 
 
 def _make_line_edit(parent, textvariable=None, width=0, font=None, **kw) -> _QLineEdit:
+    """创建兼容 Tk textvariable 与宽度参数的单行输入框。"""
     initial = textvariable.get() if textvariable else ""
     edit = _QLineEdit(initial, parent)
     if width:
@@ -304,11 +325,13 @@ def _make_line_edit(parent, textvariable=None, width=0, font=None, **kw) -> _QLi
 
 class _ShimComboBox(_QComboBox):
     def __getitem__(self, key):
+        """读取兼容 Tk 的下拉框配置项。"""
         if key == "values":
             return [self.itemText(i) for i in range(self.count())]
         raise KeyError(key)
 
     def __setitem__(self, key, val):
+        """写入兼容 Tk 的下拉框配置项。"""
         if key == "values":
             desired = self.currentText()
             self.clear()
@@ -326,22 +349,26 @@ class _ShimComboBox(_QComboBox):
         raise KeyError(key)
 
     def showPopup(self) -> None:
+        """显示下拉列表前执行延迟刷新回调。"""
         cb = getattr(self, "_before_show_popup", None)
         if callable(cb):
             cb()
         super().showPopup()
 
     def current(self, index=None):
+        """读取或设置兼容 Tk 的当前下拉索引。"""
         if index is not None:
             self.setCurrentIndex(int(index))
             return int(index)
         return self.currentIndex()
 
     def get(self) -> str:
+        """返回下拉框当前文本。"""
         return self.currentText()
 
 
 def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **kw) -> _ShimComboBox:
+    """创建兼容 Tk 取值接口的下拉框。"""
     combo = _ShimComboBox(parent)
     if values:
         combo.addItems([str(v) for v in values])
@@ -354,6 +381,7 @@ def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **k
         combo.setEditable(False)
 
     def _set_values(items):
+        """延迟更新兼容 Tk 的下拉选项列表。"""
         combo["values"] = items
 
     combo._shim_set_values = _set_values
@@ -361,6 +389,7 @@ def _make_combo(parent, textvariable=None, values=None, width=0, state=None, **k
 
 
 def _make_button(parent, text="", command=None, **kw) -> _QPushButton:
+    """创建兼容 Tk command 参数的按钮。"""
     btn = _QPushButton(str(text), parent)
     if command:
         btn.clicked.connect(lambda checked=False: command())
@@ -387,6 +416,7 @@ def _make_button(parent, text="", command=None, **kw) -> _QPushButton:
 
 
 def _make_radio(parent, text="", variable=None, value="", command=None, **kw) -> _QRadioButton:
+    """创建兼容 Tk 变量绑定的单选按钮。"""
     rb = _QRadioButton(str(text), parent)
     if variable is not None:
         if not hasattr(variable, "_radio_group"):
@@ -397,6 +427,7 @@ def _make_radio(parent, text="", variable=None, value="", command=None, **kw) ->
             rb.setChecked(True)
 
         def on_toggled(checked, v=value):
+            """在单选按钮选中时同步变量并触发回调。"""
             if checked:
                 variable.set(v)
                 if command:
@@ -407,6 +438,7 @@ def _make_radio(parent, text="", variable=None, value="", command=None, **kw) ->
 
 
 def _make_check(parent, text="", variable=None, command=None, **kw) -> _QCheckBox:
+    """创建兼容 Tk 变量绑定的复选框。"""
     cb = _QCheckBox(str(text), parent)
     if variable:
         variable._bind_widget(cb)
@@ -416,6 +448,7 @@ def _make_check(parent, text="", variable=None, command=None, **kw) -> _QCheckBo
 
 
 def _make_progressbar(parent, variable=None, maximum=100, **kw) -> _QProgressBar:
+    """创建兼容变量绑定的 Qt 进度条。"""
     bar = _QProgressBar(parent)
     bar.setRange(0, int(maximum))
     if variable is not None:
@@ -445,6 +478,7 @@ def _make_splitter(parent=None, orient="horizontal", **kw) -> _QSplitter:
 
 
 def _splitter_add(self: _QSplitter, widget, weight=0, **_) -> None:
+    """为 QSplitter 提供 Tk 风格 add 方法。"""
     self.addWidget(widget)
     if weight:
         idx = self.indexOf(widget)
@@ -453,10 +487,12 @@ def _splitter_add(self: _QSplitter, widget, weight=0, **_) -> None:
 
 
 def _tab_add(self: QTabWidget, widget, text="", **_) -> None:
+    """为 QTabWidget 提供 Tk 风格 add 方法。"""
     self.addTab(widget, text)
 
 
 def install_qt_widget_shims() -> None:
+    """安装 Tk 风格控件别名与布局方法。"""
     global _SHIMS_INSTALLED
     if _SHIMS_INSTALLED:
         return

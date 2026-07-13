@@ -98,6 +98,7 @@ class MachineStatusPopup(QWidget):
     """产线小屏风格的机器状态浮动表。"""
 
     def __init__(self, host: QWidget) -> None:
+        """初始化机器状态弹窗的表格、筛选框和轮询开关。"""
         super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self._host = host
         self._all_rows: list[tuple[str, str, str]] = []
@@ -185,9 +186,11 @@ class MachineStatusPopup(QWidget):
         self.resize(620, 520)
 
     def is_polling_enabled(self) -> bool:
+        """返回机器状态弹窗的轮询开关状态。"""
         return self._polling_enabled
 
     def _toggle_polling(self) -> None:
+        """切换轮询状态并通知宿主窗口。"""
         self._polling_enabled = self._poll_btn.isChecked()
         self._poll_btn.setText(
             "轮询查询：开启" if self._polling_enabled else "轮询查询：关闭"
@@ -198,6 +201,7 @@ class MachineStatusPopup(QWidget):
             on_changed(self._polling_enabled)
 
     def set_rows(self, rows: list[tuple[str, str, str]]) -> None:
+        """接收新的状态行数据并按当前关键字刷新表格。"""
         normalized = [tuple(row) for row in rows]
         if normalized == self._all_rows:
             return
@@ -206,6 +210,7 @@ class MachineStatusPopup(QWidget):
         self._render_rows(self._filter_rows(keyword))
 
     def _filter_rows(self, keyword: str) -> list[tuple[str, str, str]]:
+        """按关键字筛选字段、当前值和含义三列。"""
         if not keyword:
             return self._all_rows
         key = keyword.casefold()
@@ -216,10 +221,12 @@ class MachineStatusPopup(QWidget):
         ]
 
     def _apply_filter(self) -> None:
+        """应用输入框中的关键字筛选并重绘表格。"""
         keyword = self._filter_edit.text().strip()
         self._render_rows(self._filter_rows(keyword))
 
     def _render_rows(self, rows: list[tuple[str, str, str]]) -> None:
+        """将状态行渲染到机器状态表格中。"""
         table = self._table
         table.setUpdatesEnabled(False)
         try:
@@ -244,6 +251,7 @@ class MachineStatusPopup(QWidget):
             table.setUpdatesEnabled(True)
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API name
+        """处理机器状态弹窗标题区的鼠标拖动事件。"""
         if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
@@ -258,6 +266,7 @@ class MachineStatusPopup(QWidget):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        """关闭弹窗时通知宿主窗口清理引用。"""
         host = self._host
         on_closed = getattr(host, "_on_machine_status_popup_closed", None)
         if callable(on_closed):
@@ -265,6 +274,7 @@ class MachineStatusPopup(QWidget):
         super().closeEvent(event)
 
     def show_at_cursor(self) -> None:
+        """在鼠标附近显示状态弹窗并限制在屏幕可用区域内。"""
         pos = QCursor.pos()
         screen = self.screen() or self._host.screen()
         if screen is not None:

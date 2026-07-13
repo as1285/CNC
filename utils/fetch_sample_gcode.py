@@ -34,6 +34,7 @@ REMOTE_SOURCES = [
 
 
 def _download(url: str, dest: Path) -> bool:
+    """下载远程样例文件到指定路径并返回是否成功。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
     ctx = ssl.create_default_context()
     try:
@@ -53,6 +54,7 @@ def _inch_tap_to_mm_gcode(src: Path, dest: Path) -> None:
     text = re.sub(r"\(Inch Mode\)", "(Millimeter Mode)", text)
 
     def _scale(m: re.Match) -> str:
+        """将匹配到的英寸坐标值换算为毫米坐标文本。"""
         letter, val = m.group(1), float(m.group(2))
         return f"{letter}{val * 25.4:.4f}"
 
@@ -65,6 +67,7 @@ def _inch_tap_to_mm_gcode(src: Path, dest: Path) -> None:
 
 
 def _bounds_summary(path: Path) -> dict:
+    """读取 G-code 文件并返回行数与 XYZ 范围摘要。"""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
         a = analyze_gcode_text(text)
@@ -80,6 +83,7 @@ def _bounds_summary(path: Path) -> dict:
 
 
 def _fmt_bounds(b: dict) -> str:
+    """将 XYZ 范围摘要格式化为界面展示文本。"""
     parts = []
     for axis in "xyz":
         pair = b.get(axis)
@@ -89,6 +93,7 @@ def _fmt_bounds(b: dict) -> str:
 
 
 def build_manifest() -> list[dict]:
+    """扫描样例目录并生成 manifest 条目列表。"""
     entries: list[dict] = []
     if not SAMPLE_DIR.is_dir():
         return entries
@@ -108,6 +113,7 @@ def build_manifest() -> list[dict]:
 
 
 def main() -> None:
+    """下载远程样例、生成毫米版本并写入 manifest。"""
     SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
     print(f"样例目录: {SAMPLE_DIR}")
 

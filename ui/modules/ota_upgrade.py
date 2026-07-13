@@ -87,6 +87,7 @@ OTA_UPGRADE_TARGETS = (
 
 
 def _target_by_key(key: str | None) -> dict:
+    """按升级目标 key 查找 OTA 目标配置。"""
     for target in OTA_UPGRADE_TARGETS:
         if target["key"] == key:
             return target
@@ -120,16 +121,19 @@ def parse_main_version_ab_zone(response: str) -> str | None:
 
 
 def extract_version_text(response: str, version_field: str) -> str:
+    """从指定版本字段中提取版本文本。"""
     m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
     return m.group(1).strip() if m else ""
 
 
 def extract_main_version_text(response: str) -> str:
+    """从主控版本字段中提取版本文本。"""
     return extract_version_text(response, "main-version")
 
 
 class OTAUpgradeModule:
     def __init__(self, parent, notebook, serial_comm, log_callback):
+        """初始化 OTA 升级页的通信、日志、数据库和状态缓存。"""
         self.parent = parent
         self.notebook = notebook
         self.serial_comm = serial_comm
@@ -229,6 +233,7 @@ class OTAUpgradeModule:
 
     def _set_mode_text(self, text: str) -> None:
         def apply():
+            """在 UI 线程更新当前模式标签。"""
             if hasattr(self, "mode_label") and self.mode_label is not None:
                 self.mode_label.setText(text)
 
@@ -236,17 +241,20 @@ class OTAUpgradeModule:
 
     def _set_stats_text(self, text: str) -> None:
         def apply():
+            """在 UI 线程更新 OTA 统计标签。"""
             if hasattr(self, "stats_label") and self.stats_label is not None:
                 self.stats_label.setText(text)
 
         self._run_ui(apply)
 
     def _ota_prefs_path(self):
+        """返回 OTA 页面偏好配置文件路径。"""
         return os.path.abspath(
             os.path.join(os.path.dirname(__file__), "..", "..", "config", "ota_ui_prefs.json")
         )
 
     def _load_ota_ui_prefs(self):
+        """读取 OTA 页面偏好配置，失败时返回空字典。"""
         try:
             with open(self._ota_prefs_path(), "r", encoding="utf-8") as f:
                 return json.load(f)
@@ -254,6 +262,7 @@ class OTAUpgradeModule:
             return {}
 
     def _save_ota_ui_prefs(self, data):
+        """保存 OTA 页面偏好配置并忽略写入异常。"""
         try:
             os.makedirs(os.path.dirname(self._ota_prefs_path()), exist_ok=True)
             with open(self._ota_prefs_path(), "w", encoding="utf-8") as f:
@@ -262,11 +271,13 @@ class OTAUpgradeModule:
             pass
 
     def _current_ab_upgrade_target(self) -> dict:
+        """获取当前选择的 AB 反复升级目标配置。"""
         combo = getattr(self, "ab_upgrade_target_combo", None)
         key = combo.currentData() if combo is not None else None
         return _target_by_key(str(key) if key else None)
 
     def _save_ota_target_pref(self) -> None:
+        """保存当前 AB 升级目标偏好。"""
         try:
             merged = self._load_ota_ui_prefs()
             merged["ab_upgrade_target"] = self._current_ab_upgrade_target()["key"]
@@ -275,6 +286,7 @@ class OTAUpgradeModule:
             pass
 
     def _restore_ota_target_pref(self, prefs: dict) -> None:
+        """从偏好配置恢复 AB 升级目标下拉框选择。"""
         combo = getattr(self, "ab_upgrade_target_combo", None)
         if combo is None:
             return
@@ -285,6 +297,7 @@ class OTAUpgradeModule:
                 return
 
     def _apply_ota_log_font(self, *_args):
+        """应用 OTA 日志字体大小并保存到偏好配置。"""
         try:
             sz = int(self.ota_log_font_spin.value())
             sz = max(8, min(20, sz))
@@ -317,6 +330,7 @@ class OTAUpgradeModule:
             pass
 
     def _on_ota_splitter_moved(self, _pos, _index):
+        """记录 OTA 分隔器当前位置到页面偏好配置。"""
         try:
             sizes = self.ota_splitter.sizes()
             if not sizes:
@@ -359,6 +373,7 @@ class OTAUpgradeModule:
         inner_layout.addLayout(font_bar)
 
         def _ota_btn(text, slot):
+            """创建 OTA 页使用的紧凑按钮。"""
             b = QPushButton(text)
             b.setFont(ui_font(8))
             tune_push_button(b, role="compact")
@@ -600,6 +615,7 @@ class OTAUpgradeModule:
         threading.Thread(target=self._ymodem_transfer, args=(bin_path,)).start()
     
     def _ymodem_transfer_ui_begin(self) -> None:
+        """在 UI 线程标记 Ymodem 传输开始并重置进度。"""
         self.start_transfer_btn.setEnabled(False)
         self._set_progress_ui(0)
 
@@ -923,6 +939,7 @@ class OTAUpgradeModule:
         failed_rounds: list[tuple[int, str]] = []
 
         def _record_round_failure(round_index: int, reason: str) -> None:
+            """记录单轮升级失败原因并写入数据库。"""
             failed_rounds.append((round_index, reason))
             self.log_callback(f"第{round_index}次升级失败，继续下一轮: {reason}", "ERROR")
             self.db_manager.add_test_record(
@@ -935,6 +952,7 @@ class OTAUpgradeModule:
             )
 
         def _try_recover_bootloader(round_index: int) -> None:
+            """单轮失败后尝试停止升级并退出 Bootloader。"""
             if self.stop_test_flag:
                 return
             try:
@@ -949,6 +967,7 @@ class OTAUpgradeModule:
             before_text: str,
             expected_zone: str | None,
         ) -> tuple[bool, str, str | None, str]:
+            """升级后重复查询版本直到检测到 AB 区或版本文本变化。"""
             last_response = ""
             for attempt in range(1, 9):
                 if self.stop_test_flag:

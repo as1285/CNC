@@ -36,6 +36,7 @@ def build_get_machine_info_frame(sequence: int) -> bytes:
 
 class MachineInfoModule:
     def __init__(self, parent, notebook, send_command_async, log):
+        """初始化机器信息页的依赖、结果区和状态控件引用。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
@@ -49,6 +50,7 @@ class MachineInfoModule:
         self._top_splitter = None
 
     def create_tab(self) -> None:
+        """创建机器信息标签页及状态行、MS 表和协议结果区。"""
         tab = QWidget()
         self.notebook.addTab(tab, "机器信息")
         tab_layout = QVBoxLayout(tab)
@@ -150,12 +152,14 @@ class MachineInfoModule:
         )
 
         def apply():
+            """在 UI 线程刷新 MS 表和状态字段文本。"""
             self._apply_ms_table(ms, rows, note)
             self._apply_status_fields_block(status_block)
 
         self.parent.run_on_ui(apply)
 
     def _apply_status_fields_block(self, block: str) -> None:
+        """将解析出的状态行字段文本写入左侧结果框。"""
         tw = self._status_fields_text
         if tw is None:
             return
@@ -166,6 +170,7 @@ class MachineInfoModule:
         tw.setReadOnly(True)
 
     def _apply_ms_table(self, ms_raw: str | None, rows, note: str | None) -> None:
+        """刷新 MS 原始值、状态位表格和提示说明。"""
         if self._ms_tree is None:
             return
         self._ms_tree.clear()
@@ -186,6 +191,7 @@ class MachineInfoModule:
             self._ms_note_label.setText(note or "")
 
     def _clear_result(self) -> None:
+        """清空机器信息页的协议结果和状态解析显示。"""
         if self.result_text is not None:
             self.result_text.clear()
         if self._status_fields_text is not None:
@@ -199,6 +205,7 @@ class MachineInfoModule:
             self._ms_note_label.setText("")
 
     def _on_get_machine_info(self) -> None:
+        """按当前通信模式发送获取机器信息指令。"""
         if getattr(self.parent, "serial_comm", None) is not None and self.parent.serial_comm.is_wifi_mode:
             self.send_command_async("?")
             return

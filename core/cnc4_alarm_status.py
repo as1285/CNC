@@ -57,6 +57,7 @@ _BYTES_BRACKET_MSG_PLEASE_UNLOCK = b"[MSG:Please unlock]"
 
 
 def describe_alarm_code(code: int) -> Optional[str]:
+    """???????????????"""
     return ALARM_CODE_DESCRIPTION.get(code & 0xFF)
 
 

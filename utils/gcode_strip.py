@@ -60,11 +60,13 @@ def filter_executable_gcode_lines(lines: list[str]) -> tuple[list[str], int]:
 
 
 def _bare_code_for_check(code_main: str) -> str:
+    """去除括号注释并压缩空白，得到用于规则判断的主代码。"""
     s = _RE_PARENS.sub("", code_main)
     return re.sub(r"\s+", " ", s).strip()
 
 
 def _process_main(main: str, strip_m6: bool) -> str:
+    """按配置移除主代码中的换刀片段并规范空白。"""
     if strip_m6:
         main = _RE_M6_T.sub("", main)
     return re.sub(r"\s+", " ", main).strip()

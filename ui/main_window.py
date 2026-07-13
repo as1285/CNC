@@ -130,6 +130,7 @@ _LOG_LEVEL_COLORS = {
 
 
 def _widget_alive(w) -> bool:
+    """检查 Qt 控件对象是否仍有效，避免已销毁控件被后台回调访问。"""
     if w is None:
         return False
     try:
@@ -141,6 +142,7 @@ def _widget_alive(w) -> bool:
 
 
 def _plain_text_line_count(text_widget: QPlainTextEdit) -> int:
+    """安全读取多行文本控件的行数，控件已销毁时返回 0。"""
     try:
         return text_widget.document().blockCount()
     except RuntimeError:
@@ -148,6 +150,7 @@ def _plain_text_line_count(text_widget: QPlainTextEdit) -> int:
 
 
 def _unlock_frame_bytes() -> bytes:
+    """从通用命令配置中解析固定解锁帧字节。"""
     return bytes(int(b, 16) for b in COMMON_COMMANDS["解锁"].split())
 
 
@@ -309,10 +312,12 @@ STABILITY_FIRMWARE_OPTIONS: list[tuple[str, str]] = [
 
 
 def _bytes_to_hex_cmd_line(frame: bytes) -> str:
+    """将字节帧格式化为界面可粘贴的十六进制命令行。"""
     return " ".join(f"{b:02X}" for b in frame)
 
 
 def _build_stability_preset_cache() -> dict[str, list[str]]:
+    """构建稳定性测试固件场景预设缓存，避免重复生成示例帧。"""
     presets = dict(_STABILITY_MAIN_M_PRESETS)
     presets["tool_magazine"] = [_bytes_to_hex_cmd_line(default_poll_send_frame())]
     presets["spindle_end"] = [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())]
@@ -327,6 +332,7 @@ def build_stability_axis_move_commands(
     f_str = str(int(feed)) if feed == int(feed) else f"{feed:g}"
 
     def _axis_pair(axis: str, step: float) -> list[str]:
+        """为单个轴生成正反向 G91 增量移动指令。"""
         if step == 0:
             return []
         s = f"{step:g}"
@@ -343,6 +349,7 @@ def build_stability_axis_move_commands(
 
 
 def _stability_ui_prefs_path() -> str:
+    """返回稳定性测试界面偏好文件路径。"""
     return os.path.join(
         os.path.dirname(__file__), "..", "config", "stability_ui_prefs.json"
     )
@@ -475,6 +482,7 @@ class MainWindow(QMainWindow):
     _ui_dispatch = Signal()
 
     def _execute_ui_call(self, func, args, kwargs) -> None:
+        """主线程安全执行已派发的 UI 回调，忽略控件销毁导致的 RuntimeError。"""
         try:
             if kwargs:
                 func(*args, **kwargs)
@@ -500,6 +508,7 @@ class MainWindow(QMainWindow):
                 self._ui_dispatch.emit()
 
     def run_on_ui(self, func, *args, **kwargs):
+        """在主线程立即执行回调，或从后台线程排队回到 UI 线程执行。"""
         if threading.current_thread() is threading.main_thread():
             try:
                 if kwargs:
@@ -516,6 +525,7 @@ class MainWindow(QMainWindow):
     def schedule_ui(self, ms, func, *args, **kwargs):
         """在主线程注册 QTimer；后台线程调用时经 QueuedConnection 转发。"""
         def _install():
+            """主线程创建并启动一次性 QTimer，供后台线程安全调度 UI 回调。"""
             timer = QTimer(self)
             timer.setSingleShot(True)
             tid = id(timer)
@@ -523,6 +533,7 @@ class MainWindow(QMainWindow):
             self._ui_timers[tid] = timer
 
             def wrapped():
+                """执行定时回调并释放对应 QTimer 引用。"""
                 self._ui_timers.pop(tid, None)
                 try:
                     if kwargs:
@@ -544,7 +555,9 @@ class MainWindow(QMainWindow):
         return None
 
     def cancel_scheduled_ui(self, timer_id) -> None:
+        """取消通过 schedule_ui 注册的定时器，后台线程会转回 UI 线程处理。"""
         def _cancel() -> None:
+            """主线程停止并删除指定 UI 定时器。"""
             t = getattr(self, "_ui_timers", {}).pop(timer_id, None)
             if t:
                 t.stop()
@@ -560,16 +573,20 @@ class MainWindow(QMainWindow):
         return self.schedule_ui(ms, func, *args)
 
     def update_idletasks(self) -> None:
+        """处理 Qt 事件队列以刷新当前界面状态。"""
         QApplication.processEvents()
 
     def _run_on_ui_thread(self, func, *args, **kwargs):
+        """兼容旧调用：确保控件访问在 UI 主线程执行。"""
         return self.run_on_ui(func, *args, **kwargs)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        """处理 Qt 窗口关闭事件并触发统一清理。"""
         self.on_close()
         event.accept()
 
     def __init__(self):
+        """初始化主窗口、配置、串口通信、后台队列和各功能标签页。"""
         super().__init__()
         self._ui_dispatch_queue: list[tuple] = []
         self._ui_dispatch_lock = threading.Lock()
@@ -742,6 +759,7 @@ class MainWindow(QMainWindow):
         self.schedule_ui(500, self.auto_connect_serial)
 
     def _start_ui_watchdog(self) -> None:
+        """在 UI 事件循环稳定后启动主线程看门狗。"""
         if getattr(self, "_ui_watchdog", None) is not None:
             return
         self._ui_watchdog = UIWatchdog(
@@ -770,6 +788,7 @@ class MainWindow(QMainWindow):
         detail = reason if not source else f"{reason} ({source})"
 
         def _do() -> None:
+            """主线程执行延迟的串口断开和 UI 清理动作。"""
             self._serial_io_disconnect_pending = False
             if not self.serial_comm.is_connected():
                 return
@@ -787,6 +806,7 @@ class MainWindow(QMainWindow):
             self.run_on_ui(_do)
 
     def _on_serial_comm_io_failure(self, exc: BaseException, source: str) -> None:
+        """串口通信层读写失败回调，必要时转到主线程断开连接。"""
         if _exception_indicates_serial_io_failure(exc):
             self._request_serial_disconnect_on_io_error(str(exc), source)
 
@@ -869,6 +889,7 @@ class MainWindow(QMainWindow):
             wd.suspend_for(timeout + 6.0)
 
         def worker() -> None:
+            """后台建立小屏 gRPC 连接，完成后回到 UI 线程收尾。"""
             try:
                 success, message = self.serial_comm.connect_wifi(
                     ip, password, port=port, timeout=timeout
@@ -877,6 +898,7 @@ class MainWindow(QMainWindow):
                 success, message = False, str(e)
 
             def finish() -> None:
+                """主线程收尾小屏 gRPC 连接结果并恢复按钮状态。"""
                 self._wifi_connect_in_progress = False
                 if hasattr(self, "connect_button") and self.connect_button is not None:
                     self.connect_button.setEnabled(True)
@@ -1042,6 +1064,7 @@ class MainWindow(QMainWindow):
         paned.setStretchFactor(1, 0)
 
         def _init_main_control_sash(retry: int = 0) -> None:
+            """延迟初始化主控测试左右面板宽度，等待布局尺寸稳定。"""
             if paned.width() < 200:
                 if retry < 8:
                     self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
@@ -1126,6 +1149,7 @@ class MainWindow(QMainWindow):
             QTreeWidgetItem(tree, [item[0], item[1]])
 
         def copy_selected():
+            """复制协议树当前选中指令到剪贴板。"""
             try:
                 items = tree.selectedItems()
                 if not items:
@@ -1139,6 +1163,7 @@ class MainWindow(QMainWindow):
         tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         def show_menu(pos):
+            """在协议树选中项上弹出右键菜单。"""
             item = tree.itemAt(pos)
             if item:
                 tree.setCurrentItem(item)
@@ -1371,6 +1396,7 @@ class MainWindow(QMainWindow):
         inner_layout.addLayout(btn_row)
 
     def _transport_label(self) -> str:
+        """返回当前连接通道的显示名称。"""
         return "gRPC" if self.serial_comm.is_wifi_mode else "串口"
 
     def _try_start_log_realtime_monitor_if_enabled(self) -> None:
@@ -1397,6 +1423,7 @@ class MainWindow(QMainWindow):
             return False
 
     def _start_serial_realtime_log(self) -> None:
+        """启动实时监控后台线程，串口读取不直接阻塞 UI。"""
         if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
             return
         self._serial_realtime_stop.clear()
@@ -1409,6 +1436,7 @@ class MainWindow(QMainWindow):
         self.log(f"实时监控: 已开启（与指令收发共用{lock_hint}，空闲时轮询上报数据）", "INFO")
 
     def _stop_serial_realtime_log(self) -> None:
+        """停止实时监控后台线程并在需要时记录关闭日志。"""
         t = getattr(self, "_serial_realtime_thread", None)
         was_running = t is not None and t.is_alive()
         self._serial_realtime_stop.set()
@@ -1497,12 +1525,14 @@ class MainWindow(QMainWindow):
         self.log("已刷新串口列表")
     
     def _connection_mode_is_wifi(self) -> bool:
+        """判断当前连接方式是否为小屏 gRPC。"""
         try:
             return self.connection_mode_var.get() == "wifi"
         except Exception:
             return False
 
     def _on_connection_mode_changed(self, *_args) -> None:
+        """连接方式切换时启用或禁用串口/gRPC 配置控件。"""
         wifi = self._connection_mode_is_wifi()
         if getattr(self, "_wifi_settings_frame", None) is not None:
             self._wifi_settings_frame.setEnabled(wifi)
@@ -1527,6 +1557,7 @@ class MainWindow(QMainWindow):
                 w.setEnabled(not wifi)
 
     def _save_connection_prefs(self) -> None:
+        """保存当前串口或小屏 gRPC 连接偏好。"""
         cm = self.config_manager
         cm.set("connection.mode", self.connection_mode_var.get())
         cm.set("connection.wifi_ip", self.wifi_ip_var.get().strip())
@@ -1723,6 +1754,7 @@ class MainWindow(QMainWindow):
                         if filtered_logs:
                             # 使用after方法在主线程更新UI
                             def update_ui(logs):
+                                """主线程批量刷新日志控件，避免后台线程直接操作 UI。"""
                                 # 添加安全检查，确保log_text组件仍然存在
                                 if hasattr(self, 'log_text') and _widget_alive(self.log_text):
                                     try:
@@ -1779,6 +1811,7 @@ class MainWindow(QMainWindow):
                     self.log(f"实时日志保存已关闭: {hint}")
 
     def _write_log_realtime_save_chunk(self, lines: list[str]) -> None:
+        """将一批实时日志行追加写入当前日志文件。"""
         path = self._log_realtime_save_path
         if not path or not lines:
             return
@@ -1786,6 +1819,7 @@ class MainWindow(QMainWindow):
             f.writelines(lines)
 
     def _accumulate_log_realtime_save(self, batch_logs: list) -> None:
+        """累积实时日志并按批次写盘，避免每条日志都同步写文件。"""
         if not getattr(self, "log_realtime_save_var", None):
             return
         if not self.log_realtime_save_var.get() or not self._log_realtime_save_path:
@@ -2020,6 +2054,7 @@ class MainWindow(QMainWindow):
     def _setup_tool_context_menu(self) -> None:
         """主区域与顶部工具栏右键弹出快捷菜单。"""
         def attach(widget: QWidget) -> None:
+            """为指定控件绑定工具右键菜单入口。"""
             widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             widget.customContextMenuRequested.connect(
                 lambda pos, w=widget: self._show_tool_context_menu(w.mapToGlobal(pos))
@@ -2030,11 +2065,13 @@ class MainWindow(QMainWindow):
         attach(self._top_toolbar_frame)
 
     def _show_tool_context_menu(self, global_pos) -> None:
+        """显示主区域或工具栏的快捷功能右键菜单。"""
         menu = QMenu(self)
         self._populate_tool_shortcut_menu(menu)
         menu.exec(global_pos)
 
     def _switch_main_tab(self, tab_name: str) -> bool:
+        """按标签名切换主功能页并返回是否成功。"""
         for i in range(self.notebook.count()):
             if self.notebook.tabText(i) == tab_name:
                 self.notebook.setCurrentIndex(i)
@@ -2042,9 +2079,11 @@ class MainWindow(QMainWindow):
         return False
 
     def _ctx_open_console(self) -> None:
+        """处理工具菜单的控制台入口。"""
         self._show_console_popup()
 
     def _show_console_popup(self) -> None:
+        """显示控制台悬浮窗并触发机器状态刷新。"""
         popup = getattr(self, "_console_popup", None)
         if popup is not None and popup.isVisible():
             cached = getattr(self, "_last_machine_status_rows", None)
@@ -2072,6 +2111,7 @@ class MainWindow(QMainWindow):
         self._request_machine_status_refresh(silent=True)
 
     def _ctx_open_gcode(self) -> None:
+        """切换到控制台页中的 Gcode 子页。"""
         self._switch_main_tab("控制台")
         sub = getattr(self, "_console_sub_notebook", None)
         if sub is None:
@@ -2082,6 +2122,7 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
+        """弹出 SN 写入对话框并逐行发送输入指令。"""
         default_sn_commands = "\n".join(
             [
                 "HWTD:1|8|1|2|10|0|H01260601A0003A|0|20260709",
@@ -2106,6 +2147,7 @@ class MainWindow(QMainWindow):
             self.log(f"SN录入小屏: 已发送 {cmd}", "INFO")
 
     def _ctx_view_test_results(self) -> None:
+        """弹窗展示当前页面的测试结果文本。"""
         widget = self._resolve_test_result_widget_for_send_command()
         if widget is None:
             widget = getattr(self, "main_control_result_text", None)
@@ -2129,9 +2171,11 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _ctx_view_machine_status(self) -> None:
+        """处理工具菜单中的机器状态查看入口。"""
         self._show_machine_status_popup()
 
     def _show_machine_status_popup(self) -> None:
+        """显示机器状态悬浮窗并启动可见时自动刷新。"""
         popup = getattr(self, "_machine_status_popup", None)
         if popup is not None and popup.isVisible():
             popup.show_at_cursor()
@@ -2171,14 +2215,17 @@ class MainWindow(QMainWindow):
             timer.start()
 
     def _stop_machine_status_popup_auto_refresh(self) -> None:
+        """停止机器状态弹窗的自动刷新定时器。"""
         timer = getattr(self, "_machine_status_popup_timer", None)
         if timer is not None:
             timer.stop()
 
     def _on_machine_status_popup_closed(self) -> None:
+        """机器状态弹窗关闭时停止自动刷新。"""
         self._stop_machine_status_popup_auto_refresh()
 
     def _on_machine_status_popup_polling_changed(self, enabled: bool) -> None:
+        """处理机器状态弹窗轮询开关变化。"""
         if enabled:
             self._request_machine_status_refresh(silent=True)
             self._start_machine_status_popup_auto_refresh()
@@ -2186,6 +2233,7 @@ class MainWindow(QMainWindow):
             self._stop_machine_status_popup_auto_refresh()
 
     def _on_machine_status_popup_auto_refresh_tick(self) -> None:
+        """机器状态弹窗定时轮询回调，仅在连接且可见时发起刷新。"""
         popup = getattr(self, "_machine_status_popup", None)
         if popup is None or not popup.isVisible():
             self._stop_machine_status_popup_auto_refresh()
@@ -2198,6 +2246,7 @@ class MainWindow(QMainWindow):
         self._request_machine_status_refresh(silent=True)
 
     def _request_machine_status_refresh(self, *, silent: bool = False) -> None:
+        """请求刷新机器状态，必要时通过串口队列异步发送查询。"""
         mi = getattr(self, "machine_info_module", None)
         if mi is not None and not silent:
             mi._on_get_machine_info()
@@ -2229,6 +2278,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
+        """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
         if not response:
             return
         from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
@@ -2257,11 +2307,13 @@ class MainWindow(QMainWindow):
             self.run_on_ui(console.set_status_rows, rows)
 
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
+        """合并机器状态弹窗刷新请求，延迟回到 UI 线程更新。"""
         if getattr(self, "_machine_status_popup_ui_scheduled", False):
             return
         self._machine_status_popup_ui_scheduled = True
 
         def _flush() -> None:
+            """主线程刷新已合并的机器状态弹窗数据。"""
             self._machine_status_popup_ui_scheduled = False
             popup = getattr(self, "_machine_status_popup", None)
             rows = getattr(self, "_pending_machine_status_rows", None)
@@ -2274,6 +2326,7 @@ class MainWindow(QMainWindow):
         self.schedule_ui(250, _flush)
 
     def _ctx_clear_error_alarm_popups(self) -> None:
+        """清空工具栏报警状态并关闭当前可见的错误/报警弹窗。"""
         self.unlock_status_var.set("")
         self.estop_status_var.set("")
         app = QApplication.instance()
@@ -2719,22 +2772,27 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "错误", f"发送输入指令失败: {str(e)}")
 
     def _is_main_control_realtime_message(self) -> bool:
+        """判断主控测试当前选择的消息类型是否为实时消息。"""
         return (self.main_control_message_type_var.get() or "").strip() == "实时消息"
 
     def _main_control_sequence_channel_label(self) -> str:
+        """返回当前主控消息序号通道的中文标签。"""
         return "实时" if self._is_main_control_realtime_message() else "队列"
 
     def _get_main_control_sequence_var(self) -> QtStringVar:
+        """返回当前主控消息类型对应的序号变量。"""
         if self._is_main_control_realtime_message():
             return self.real_time_sequence_var
         return self.main_control_sequence_var
 
     def _get_main_control_sequence_value(self) -> int:
+        """读取当前主控消息类型对应的序号值。"""
         if self._is_main_control_realtime_message():
             return self._get_realtime_sequence_value()
         return self._get_queue_sequence_value()
 
     def _set_main_control_sequence_value(self, seq: int) -> None:
+        """写回当前主控消息类型对应的序号值。"""
         if self._is_main_control_realtime_message():
             self._set_realtime_sequence_value(seq)
         else:
@@ -2803,21 +2861,27 @@ class MainWindow(QMainWindow):
             self.run_on_ui(fn)
 
     def _mc_append(self, text: str) -> None:
+        """线程安全地向主控测试结果框追加文本。"""
         def apply():
+            """主线程追加主控测试结果文本。"""
             if _widget_alive(self.main_control_result_text):
                 self.main_control_result_text.appendPlainText(text)
 
         self._mc_ui(apply)
 
     def _mc_clear(self) -> None:
+        """线程安全地清空主控测试结果框。"""
         def apply():
+            """主线程清空主控测试结果文本。"""
             if _widget_alive(self.main_control_result_text):
                 self.main_control_result_text.clear()
 
         self._mc_ui(apply)
 
     def _mc_set_var(self, var, value: str) -> None:
+        """线程安全地更新主控相关 Qt 变量。"""
         def apply():
+            """主线程写入 Qt 变量值。"""
             try:
                 var.set(value)
             except RuntimeError:
@@ -2835,6 +2899,7 @@ class MainWindow(QMainWindow):
         self._estop_busy = True
 
         def worker():
+            """后台发送急停指令，避免主线程等待串口响应。"""
             try:
                 self._send_main_control_emergency_stop_worker()
             finally:
@@ -2849,6 +2914,7 @@ class MainWindow(QMainWindow):
             self._mc_set_var(self.unlock_status_var, "")
 
             def build_estop_frame(seq_byte):
+                """按实时序号构建急停协议帧并重算 CRC。"""
                 seq_byte &= 0xFF
                 head = bytes([0xFE, 0xFE, 0x04, seq_byte, 0x01, 0x18])
                 crc = calculate_crc(head)
@@ -2916,6 +2982,7 @@ class MainWindow(QMainWindow):
             self.log(f"急停发送失败: {str(e)}")
 
             def show_err():
+                """主线程弹出急停发送失败提示。"""
                 QMessageBox.critical(self, "错误", f"急停发送失败: {str(e)}")
 
             self._mc_ui(show_err)
@@ -3124,6 +3191,7 @@ class MainWindow(QMainWindow):
         self._unlock_busy = True
 
         def worker():
+            """后台发送解锁指令，避免主线程等待串口响应。"""
             try:
                 self._unlock_machine_worker()
             finally:
@@ -3186,6 +3254,7 @@ class MainWindow(QMainWindow):
             self.log(f"发送解锁指令失败: {str(e)}")
 
             def show_err():
+                """主线程弹出解锁发送失败提示。"""
                 QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
 
             self._mc_ui(show_err)
@@ -3345,6 +3414,7 @@ class MainWindow(QMainWindow):
         """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, frame_count)。"""
 
         def _emit(msg, level="INFO"):
+            """按普通日志或 OTA 镜像日志输出协议解析消息。"""
             self.log(msg, level)
             if ota_mirror:
                 self._append_ota_monitor_log(msg, level)
@@ -3477,6 +3547,7 @@ class MainWindow(QMainWindow):
                         correct_sequence = sequence & 0xFF
 
                         def update_sequence(seq=correct_sequence, mid=message_id):
+                            """主线程同步设备期望的队列或实时消息序号。"""
                             if mid == 0x05:
                                 self.real_time_sequence_var.set(f"{seq:X}")
                                 self.serial_comm.realtime_sequence = seq
@@ -3671,6 +3742,7 @@ class MainWindow(QMainWindow):
             self.log("协议解析: 数据为空")
 
             def _empty_msg():
+                """主线程显示协议解析空数据提示。"""
                 try:
                     if out and _widget_alive(out):
                         self.insert_test_result_block(out, "解析失败: 数据为空\n")
@@ -3681,6 +3753,7 @@ class MainWindow(QMainWindow):
             return
 
         def parse_task():
+            """后台解析协议帧，完成后通过 UI 线程写入结果框。"""
             parts = []
             if prep:
                 parts.append(" ".join(f"{b:02X}" for b in prep))
@@ -3742,6 +3815,7 @@ class MainWindow(QMainWindow):
 
             if ui_updates:
                 def update_ui():
+                    """主线程追加协议解析结果并限制结果框长度。"""
                     try:
                         if not out or not _widget_alive(out):
                             return
@@ -3806,6 +3880,7 @@ class MainWindow(QMainWindow):
         hg.setColumnStretch(1, 1)
 
         def _conv_row(row, label, var_attr, cmd, result_var_attr):
+            """创建一组转换输入、按钮和结果输出控件。"""
             QLabel(hex_ascii_frame, text=label).grid(
                 row=row, column=0, padx=2, pady=2, sticky="nw"
             )
@@ -4607,9 +4682,11 @@ class MainWindow(QMainWindow):
         stats_grid.setVerticalSpacing(2)
 
         def _stat_label(text: str, row: int, col: int) -> None:
+            """在稳定性测试统计区添加右对齐标签。"""
             stats_grid.addWidget(QLabel(stats_group, text=text), row, col, Qt.AlignmentFlag.AlignRight)
 
         def _stat_value(var: QtStringVar, row: int, col: int) -> None:
+            """在稳定性测试统计区添加左对齐变量值。"""
             stats_grid.addWidget(QLabel(stats_group, textvariable=var), row, col, Qt.AlignmentFlag.AlignLeft)
 
         _stat_label("测试次数:", 0, 0)
@@ -4662,6 +4739,7 @@ class MainWindow(QMainWindow):
         lower_l.addLayout(btn_row)
 
         def _init_stability_paned_sash(_evt=None):
+            """延迟设置稳定性测试上下分隔比例，等待控件高度稳定。"""
             try:
                 h = max(paned.height(), 360)
                 paned.setSizes([int(h * 0.38), int(h * 0.62)])
@@ -4726,6 +4804,7 @@ class MainWindow(QMainWindow):
         }
 
     def _parse_stability_axis_move_params(self) -> tuple[float, float, float, float]:
+        """读取稳定性测试 XYZ 步距与进给参数。"""
         return (
             float(self.stability_axis_step_x_var.get()),
             float(self.stability_axis_step_y_var.get()),
@@ -4734,6 +4813,7 @@ class MainWindow(QMainWindow):
         )
 
     def _build_stability_axis_move_commands(self) -> list[str]:
+        """根据当前界面参数生成稳定性测试 XYZ 移动指令。"""
         sx, sy, sz, feed = self._parse_stability_axis_move_params()
         return build_stability_axis_move_commands(sx, sy, sz, feed)
 
@@ -4786,6 +4866,7 @@ class MainWindow(QMainWindow):
         return merged
 
     def _load_stability_ui_prefs(self) -> None:
+        """加载稳定性测试界面偏好并填回控件。"""
         path = _stability_ui_prefs_path()
         if not os.path.isfile(path):
             return
@@ -4822,6 +4903,7 @@ class MainWindow(QMainWindow):
             txt.appendPlainText( cmds.strip())
 
     def _save_stability_ui_prefs(self) -> None:
+        """保存稳定性测试界面偏好到项目配置文件。"""
         combo = getattr(self, "stability_firmware_combo", None)
         txt = getattr(self, "stability_test_cmd_text", None)
         data = {
@@ -4849,6 +4931,7 @@ class MainWindow(QMainWindow):
             pass
 
     def clear_stability_test_commands(self) -> None:
+        """清空稳定性测试命令输入框。"""
         txt = getattr(self, "stability_test_cmd_text", None)
         if txt is not None:
             txt.clear()
@@ -4876,6 +4959,7 @@ class MainWindow(QMainWindow):
             txt.appendPlainText( block)
 
     def _cancel_stability_status_tick(self) -> None:
+        """取消稳定性测试运行状态倒计时刷新。"""
         aid = getattr(self, "_stability_countdown_after_id", None)
         if aid is not None:
             try:
@@ -4885,6 +4969,7 @@ class MainWindow(QMainWindow):
             self._stability_countdown_after_id = None
 
     def _format_stability_remaining_seconds(self, sec: float) -> str:
+        """将剩余秒数格式化为稳定性测试状态文本。"""
         sec = max(0, int(sec))
         h, rem = divmod(sec, 3600)
         m, s = divmod(rem, 60)
@@ -4895,6 +4980,7 @@ class MainWindow(QMainWindow):
         return f"{s}秒"
 
     def _update_stability_run_status(self) -> None:
+        """更新稳定性测试运行状态摘要。"""
         var = getattr(self, "stability_run_status_var", None)
         if var is None:
             return
@@ -4917,6 +5003,7 @@ class MainWindow(QMainWindow):
         var.set(" · ".join(parts))
 
     def _schedule_stability_status_tick(self) -> None:
+        """安排下一次稳定性测试运行状态刷新。"""
         self._cancel_stability_status_tick()
         if not getattr(self, "stability_test_running", False):
             return
@@ -5070,6 +5157,7 @@ class MainWindow(QMainWindow):
         self._stability_safety_halt_reason = reason
 
         def _do_stop() -> None:
+            """主线程按安全原因停止稳定性测试并记录日志。"""
             if not getattr(self, "stability_test_running", False):
                 self._stability_safety_halt_armed = False
                 return
@@ -5113,8 +5201,10 @@ class MainWindow(QMainWindow):
         self._stability_step_in_flight = True
 
         def worker():
+            """后台执行一次稳定性测试指令，避免串口等待阻塞 UI。"""
             if not self.serial_comm.is_connected():
                 def _on_disconnect():
+                    """主线程处理稳定性测试步骤中检测到的串口断开。"""
                     self._stability_step_in_flight = False
                     self._halt_stability_test_for_serial_disconnect()
 
@@ -5167,6 +5257,7 @@ class MainWindow(QMainWindow):
                 }
 
             def apply_result():
+                """主线程应用一次稳定性测试发送结果并安排下一步。"""
                 self._stability_step_in_flight = False
                 if not self.stability_test_running:
                     return
@@ -5509,6 +5600,7 @@ class MainWindow(QMainWindow):
         self.log("导入GCODE：后台读取文件…", level="GCODE")
 
         def worker() -> None:
+            """后台读取并可选清理 GCODE 文件内容。"""
             err: BaseException | None = None
             content = ""
             strip_msg = ""
@@ -5530,6 +5622,7 @@ class MainWindow(QMainWindow):
                 err = e
 
             def apply() -> None:
+                """主线程写入导入后的 GCODE 内容并收尾状态。"""
                 if err is not None:
                     self._finish_gcode_heavy_op()
                     self.log(f"导入GCODE文件失败: {err}", level="ERROR")
@@ -5541,6 +5634,7 @@ class MainWindow(QMainWindow):
                     return
 
                 def _done() -> None:
+                    """导入写入完成后记录清理和导入结果。"""
                     if strip_msg:
                         self.log(strip_msg, level="GCODE")
                     self.log(f"导入GCODE文件成功: {file_path}", level="GCODE")
@@ -5563,6 +5657,7 @@ class MainWindow(QMainWindow):
         self.schedule_ui(0, self._strip_tool_change_start)
 
     def _strip_tool_change_start(self) -> None:
+        """主线程读取编辑器内容并启动后台换刀清理。"""
         try:
             text = self._get_gcode_text_for_processing()
         except Exception as e:
@@ -5576,6 +5671,7 @@ class MainWindow(QMainWindow):
         self.log("换刀清理：后台处理中…", level="GCODE")
 
         def worker() -> None:
+            """后台执行换刀清理，避免大文件处理阻塞 UI。"""
             err: BaseException | None = None
             new_t = ""
             n_rem = n_mod = 0
@@ -5592,6 +5688,7 @@ class MainWindow(QMainWindow):
                 err = e
 
             def apply() -> None:
+                """主线程写回换刀清理结果并恢复重操作状态。"""
                 if err is not None:
                     self._finish_gcode_heavy_op()
                     QMessageBox.critical(self, "错误", str(err))
@@ -5604,6 +5701,7 @@ class MainWindow(QMainWindow):
                     return
 
                 def _done() -> None:
+                    """换刀清理写入完成后记录结果并提示用户。"""
                     self.log(
                         f"换刀相关清理完成：删除 {n_rem} 行，改写 {n_mod} 行",
                         level="GCODE",
@@ -5651,6 +5749,7 @@ class MainWindow(QMainWindow):
         self.log("生成简单GCODE：后台计算中…", level="GCODE")
 
         def worker():
+            """后台生成简单 GCODE，避免生成过程阻塞 UI。"""
             err: BaseException | None = None
             gcode: str | None = None
             count = 0
@@ -5663,6 +5762,7 @@ class MainWindow(QMainWindow):
                 err = e
 
             def apply():
+                """主线程写入生成的 GCODE 并恢复生成按钮。"""
                 self._simple_gcode_gen_busy = False
                 if btn is not None:
                     btn.setEnabled(True)
@@ -5690,12 +5790,14 @@ class MainWindow(QMainWindow):
         self.log("GCODE 校验：后台计算中…", level="GCODE")
 
         def worker():
+            """后台校验编辑器中的 GCODE 文本。"""
             try:
                 from utils.gcode_third_party import validate_gcode_text
 
                 r = validate_gcode_text(text)
 
                 def apply():
+                    """主线程展示 GCODE 校验结果。"""
                     if r.ok:
                         QMessageBox.information(
                             self,
@@ -5713,6 +5815,7 @@ class MainWindow(QMainWindow):
                 self._run_on_ui_thread(apply)
             except Exception as e:
                 def on_err():
+                    """主线程展示 GCODE 校验异常。"""
                     QMessageBox.critical(self, "错误", str(e))
                     self.log(f"GCODE 校验异常: {e}", level="ERROR")
 
@@ -5728,6 +5831,7 @@ class MainWindow(QMainWindow):
         self.schedule_ui(0, self._analyze_gcode_start)
 
     def _analyze_gcode_start(self) -> None:
+        """主线程读取编辑器内容并启动后台 GCODE 检测分析。"""
         try:
             text = self._get_gcode_text_for_processing()
         except Exception as e:
@@ -5739,6 +5843,7 @@ class MainWindow(QMainWindow):
         self.log("GCODE 检测分析：后台计算中…", level="GCODE")
 
         def worker() -> None:
+            """后台分析 GCODE 文本并生成中文报告。"""
             err: BaseException | None = None
             msg = ""
             try:
@@ -5756,6 +5861,7 @@ class MainWindow(QMainWindow):
                 is_error = True
 
             def apply() -> None:
+                """主线程展示 GCODE 检测分析结果并恢复状态。"""
                 self._finish_gcode_heavy_op()
                 if err is not None:
                     QMessageBox.critical(self, "错误", str(err))
@@ -5778,6 +5884,7 @@ class MainWindow(QMainWindow):
         self.gcode_remaining_time_var.set(f"剩余: {_gcode_format_hms(remaining_sec)}")
 
     def _gcode_ui_set_stop_reason(self, text: str):
+        """主线程更新 GCODE 停止原因显示。"""
         self.gcode_stop_reason_var.set(f"停止原因: {text}")
 
     def _gcode_ui_begin_execution(self, total_lines: int, estimated_total_sec: float) -> None:
@@ -5951,6 +6058,7 @@ class MainWindow(QMainWindow):
             
     
     def _begin_gcode_heavy_op(self) -> bool:
+        """标记 GCODE 重操作开始并临时禁用相关按钮。"""
         if self._gcode_heavy_op_busy:
             self.log("GCODE 操作进行中，请稍候", level="GCODE")
             return False
@@ -5962,18 +6070,21 @@ class MainWindow(QMainWindow):
         return True
 
     def _finish_gcode_heavy_op(self) -> None:
+        """结束 GCODE 重操作并恢复相关按钮状态。"""
         if getattr(self, "_gcode_chunk_write_active", False):
             return
         self._gcode_heavy_op_busy = False
         self._set_gcode_heavy_buttons_enabled(True)
 
     def _pump_ui_responsive(self) -> None:
+        """处理 UI 事件并喂狗，避免大文件操作期间界面假死。"""
         QApplication.processEvents()
         wd = getattr(self, "_ui_watchdog", None)
         if wd is not None:
             wd.notify_activity()
 
     def _set_gcode_heavy_buttons_enabled(self, enabled: bool) -> None:
+        """统一启用或禁用 GCODE 重操作相关按钮。"""
         for btn in (
             getattr(self, "analyze_gcode_btn", None),
             getattr(self, "strip_tool_change_btn", None),
@@ -5983,6 +6094,7 @@ class MainWindow(QMainWindow):
                 btn.setEnabled(enabled)
 
     def _get_gcode_text_for_processing(self) -> str:
+        """读取待处理 GCODE 文本，优先使用缓存避免重复扫编辑器。"""
         cached = self._gcode_content_cache
         if cached is not None:
             return cached
@@ -6037,6 +6149,7 @@ class MainWindow(QMainWindow):
         self.schedule_ui(0, self._write_next_gcode_chunk)
 
     def _write_next_gcode_chunk(self) -> None:
+        """分帧写入下一批 GCODE 文本，保持 UI 响应。"""
         if not self._gcode_chunk_write_active:
             return
         lines = self._gcode_chunk_lines
@@ -6052,6 +6165,7 @@ class MainWindow(QMainWindow):
             self._finish_gcode_editor_chunked_write()
 
     def _finish_gcode_editor_chunked_write(self) -> None:
+        """完成 GCODE 分块写入并恢复信号、按钮和回调。"""
         self._gcode_chunk_write_active = False
         content = self._gcode_chunk_source
         self.gcode_text.blockSignals(False)
@@ -6067,6 +6181,7 @@ class MainWindow(QMainWindow):
     def _schedule_gcode_explanation_update(
         self, *, force: bool = False, source_text: str | None = None
     ) -> None:
+        """防抖安排 GCODE 解释刷新，避免频繁编辑触发重算。"""
         delay_ms = 0 if force else 300
         tid = getattr(self, "_gcode_explanation_debounce_id", None)
         if tid is not None:
@@ -6074,6 +6189,7 @@ class MainWindow(QMainWindow):
         self._gcode_explanation_pending_text = source_text
 
         def _fire() -> None:
+            """触发已防抖的 GCODE 解释后台刷新。"""
             self._gcode_explanation_debounce_id = None
             pending = getattr(self, "_gcode_explanation_pending_text", None)
             self._gcode_explanation_pending_text = None
@@ -6082,6 +6198,7 @@ class MainWindow(QMainWindow):
         self._gcode_explanation_debounce_id = self.schedule_ui(delay_ms, _fire)
 
     def _refresh_gcode_explanation_async(self, source_text: str | None = None) -> None:
+        """后台生成 GCODE 解释并回到 UI 线程写入结果。"""
         if source_text is not None:
             content = source_text
         else:
@@ -6093,12 +6210,14 @@ class MainWindow(QMainWindow):
         self._gcode_explanation_version = version
 
         def worker() -> None:
+            """后台生成 GCODE 解释文本，避免大文件解析阻塞 UI。"""
             try:
                 text = build_gcode_explanation_text(content)
             except Exception as e:
                 text = f"更新GCODE解释失败: {e}"
 
             def apply() -> None:
+                """主线程写入最新版本的 GCODE 解释文本。"""
                 if version != self._gcode_explanation_version:
                     return
                 if not _widget_alive(getattr(self, "gcode_explanation_text", None)):
@@ -6184,6 +6303,7 @@ class MainWindow(QMainWindow):
                 return None
 
         def apply():
+            """主线程安全执行后台传入的 UI 回调。"""
             try:
                 func(*args, **kwargs)
             except RuntimeError:
@@ -6196,16 +6316,19 @@ class MainWindow(QMainWindow):
         return None
 
     def _set_queue_sequence_value(self, seq: int) -> None:
+        """更新队列消息序号并同步到 UI 输入框。"""
         seq &= 0xFF
         self.serial_comm.queue_sequence = seq
         self._run_on_ui_thread(self.main_control_sequence_var.set, f"{seq:X}")
 
     def _set_realtime_sequence_value(self, seq: int) -> None:
+        """更新实时消息序号并同步到 UI 输入框。"""
         seq &= 0xFF
         self.serial_comm.realtime_sequence = seq
         self._run_on_ui_thread(self.real_time_sequence_var.set, f"{seq:X}")
 
     def _get_queue_sequence_value(self) -> int:
+        """读取队列消息序号，后台线程使用 serial_comm 缓存值。"""
         if threading.current_thread() is not threading.main_thread():
             return int(getattr(self.serial_comm, "queue_sequence", 0)) & 0xFF
         try:
@@ -6217,6 +6340,7 @@ class MainWindow(QMainWindow):
                 return int(getattr(self.serial_comm, "queue_sequence", 0)) & 0xFF
 
     def _get_realtime_sequence_value(self) -> int:
+        """读取实时消息序号，后台线程使用 serial_comm 缓存值。"""
         if threading.current_thread() is not threading.main_thread():
             return int(getattr(self.serial_comm, "realtime_sequence", 0)) & 0xFF
         try:
@@ -6228,10 +6352,12 @@ class MainWindow(QMainWindow):
                 return int(getattr(self.serial_comm, "realtime_sequence", 0)) & 0xFF
 
     def _clear_text_widget_safe(self, text_widget) -> None:
+        """线程安全地清空指定文本控件。"""
         if text_widget is None:
             return
 
         def clear():
+            """主线程清空仍然有效的文本控件。"""
             if _widget_alive(text_widget):
                 text_widget.clear()
 
@@ -6372,6 +6498,7 @@ class MainWindow(QMainWindow):
         self._run_on_ui_thread(self.insert_test_result_block, result_widget, body)
 
     def _active_tab_is_single_board_test(self) -> bool:
+        """判断当前顶层标签页是否为单板测试页。"""
         try:
             return self.notebook.tabText(self.notebook.currentIndex()) == "单板测试"
         except RuntimeError:
@@ -6404,6 +6531,7 @@ class MainWindow(QMainWindow):
         """单板页：用 ``single_board_protocol`` 解析收发，不写主控「协议解析」日志。"""
 
         def task() -> None:
+            """后台按单板协议解析收发数据，再调度 UI 写入结果。"""
             from core.single_board_protocol import (
                 format_single_board_peripheral_exchange,
                 summarize_spindle_end_poll_response_for_log,
@@ -6431,6 +6559,7 @@ class MainWindow(QMainWindow):
             text = "".join(chunks)
 
             def apply_ui() -> None:
+                """主线程写入单板协议解析结果并限制结果框长度。"""
                 try:
                     if out is not None and _widget_alive(out):
                         self.insert_test_result_block(out, text)
@@ -6449,6 +6578,7 @@ class MainWindow(QMainWindow):
     def _notify_serial_access_denied(self) -> None:
         """在主线程弹出提示：串口拒绝访问 / 未连接 / 被占用（可从任意线程经 after 调度）。"""
         def box():
+            """主线程显示串口拒绝访问或端口占用提示。"""
             try:
                 QMessageBox.warning(
                     self,

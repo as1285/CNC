@@ -30,6 +30,7 @@ class GrpcScreenBridge:
     """经小屏 gRPC 桥接主控，提供 ``write`` / ``read`` / ``in_waiting`` / ``is_open``。"""
 
     def __init__(self) -> None:
+        """????? gRPC ??????????????"""
         self._channel: grpc.Channel | None = None
         self._stub: grpcdata_pb2_grpc.GrpcDataStub | None = None
         self._metadata: tuple[tuple[str, str], ...] = ()
@@ -58,6 +59,7 @@ class GrpcScreenBridge:
         port: int = 65002,
         timeout: float = 5.0,
     ) -> tuple[bool, str]:
+        """???? gRPC ?????????????"""
         host = (host or "").strip()
         if not host:
             return False, "请填写小屏 IP 地址"
@@ -138,9 +140,11 @@ class GrpcScreenBridge:
             return False, f"小屏 gRPC 连接失败: {e}"
 
     def _run_heartbeat(self) -> None:
+        """??????? gRPC ????"""
         assert self._stub is not None
 
         def _iter():
+            """????????????"""
             while self._open and not self._heartbeat_stop.is_set():
                 yield grpcdata_pb2.HeartbeatRequest(
                     client_timestamp_ms=int(time.time() * 1000),
@@ -157,6 +161,7 @@ class GrpcScreenBridge:
             pass
 
     def _run_stream(self) -> None:
+        """?? sendMessage ???????????"""
         assert self._stub is not None
         try:
             stream = self._stub.sendMessage(self._request_iter(), metadata=self._metadata)
@@ -188,6 +193,7 @@ class GrpcScreenBridge:
         return False
 
     def _request_iter(self):
+        """????????? gRPC ???"""
         while self._open or not self._request_queue.empty():
             try:
                 req = self._request_queue.get(timeout=0.1)
@@ -223,6 +229,7 @@ class GrpcScreenBridge:
 
     @classmethod
     def _bytes_from_hex_text(cls, text: str) -> bytes:
+        """??????????????????"""
         if not text:
             return b""
         text = text.strip()
@@ -239,6 +246,7 @@ class GrpcScreenBridge:
             return b""
 
     def _ingest_bytes(self, data: bytes) -> None:
+        """????????????????????"""
         if not data:
             return
         with self._rx_lock:
@@ -251,6 +259,7 @@ class GrpcScreenBridge:
                 pass
 
     def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
+        """?? sendMessage ????????????"""
         raw = bytes(resp.content or b"")
         if not raw:
             return
@@ -282,17 +291,21 @@ class GrpcScreenBridge:
 
     @property
     def is_open(self) -> bool:
+        """???? gRPC ?????????"""
         return self._open
 
     def flush(self) -> None:
+        """????????? flush ???"""
         return
 
     @property
     def in_waiting(self) -> int:
+        """????????????????"""
         with self._rx_lock:
             return len(self._rx)
 
     def read(self, size: int = 1) -> bytes:
+        """????????????????"""
         with self._rx_lock:
             if not self._rx:
                 return b""
@@ -302,6 +315,7 @@ class GrpcScreenBridge:
             return out
 
     def write(self, data: bytes) -> int:
+        """????????? sendMessage ??????"""
         if not self._open:
             raise OSError("小屏 gRPC 未连接")
         req = grpcdata_pb2.SendMessageRequest(
@@ -315,6 +329,7 @@ class GrpcScreenBridge:
         return len(data)
 
     def close(self) -> None:
+        """?? gRPC ?????????????"""
         self._open = False
         self._heartbeat_stop.set()
         self._request_queue.put(None)

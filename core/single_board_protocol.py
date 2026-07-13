@@ -80,6 +80,7 @@ def crc_segment_len_from_length_byte(lb: int) -> int:
 
 
 def _length_field_matches_segment(lb: int, seg_len: int) -> bool:
+    """???????????????????????"""
     if lb == POLL_LENGTH_BYTE:
         return seg_len == POLL_CRC_SEGMENT_LEN
     if lb == POLL_RESPONSE_LENGTH_BYTE:
@@ -116,18 +117,22 @@ class SingleBoardFrame:
 
     @property
     def length_byte(self) -> int:
+        """??????????????"""
         return self.segment[0] if self.segment else 0
 
     @property
     def device_id(self) -> Optional[int]:
+        """????????? ID?"""
         return self.segment[1] if len(self.segment) > 1 else None
 
     @property
     def cmd(self) -> Optional[int]:
+        """????????????"""
         return self.segment[2] if len(self.segment) > 2 else None
 
     @property
     def data_after_cmd(self) -> bytes:
+        """???????????????"""
         return self.segment[3:] if len(self.segment) > 3 else b""
 
 
@@ -200,6 +205,7 @@ def _try_parse_lenient_trailing_fa(
 
 
 def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, int]]:
+    """??????????????????"""
     if start + 2 + 1 + 2 + 1 > len(data):
         return None
     if data[start : start + 2] != FRAME_HEADER:
@@ -230,6 +236,7 @@ def _try_parse_one(data: bytes, start: int) -> Optional[tuple[SingleBoardFrame, 
 
 
 def iter_frames(data: bytes) -> Generator[SingleBoardFrame, None, None]:
+    """????????????????????"""
     i = 0
     while i < len(data):
         parsed = _try_parse_one(data, i)
@@ -242,6 +249,7 @@ def iter_frames(data: bytes) -> Generator[SingleBoardFrame, None, None]:
 
 
 def parse_all(data: bytes) -> List[SingleBoardFrame]:
+    """???????????????"""
     return list(iter_frames(data))
 
 
@@ -278,11 +286,13 @@ def parse_hex_bytes(text: str) -> bytes:
 
 
 def _light_color_name(v: int) -> str:
+    """??????????????"""
     m = {0: "不亮", 1: "绿", 2: "红", 3: "蓝", 4: "白"}
     return m.get(v, f"值{v}")
 
 
 def _door_name(v: int) -> str:
+    """????????????????"""
     m = {0: "关", 1: "开", 2: "不控制"}
     return m.get(v, f"值{v}")
 
@@ -320,12 +330,14 @@ def describe_poll_send_payload(data: bytes) -> str:
 
 
 def _tool_mag_poll_response_door_name(v: int) -> str:
+    """?????????????????"""
     m = {0: "关门", 1: "开门", 2: "半开"}
     return m.get(v, f"未文档值{v}")
 
 
 def _tool_mag_poll_response_mount_name(v: int) -> str:
     # 协议：1/0 — 竖/横
+    """???????????????"""
     m = {1: "竖装", 0: "横装"}
     return m.get(v, f"未文档值{v}")
 
@@ -423,6 +435,7 @@ def describe_poll_response_payload(data: bytes) -> str:
 
 
 def _f32_le(buf: bytes, off: int) -> float:
+    """??? IEEE754 ?????? float32?"""
     return struct.unpack_from("<f", buf, off)[0]
 
 
@@ -577,6 +590,7 @@ def format_single_board_peripheral_exchange(
     """单板 MODBUS（FE FE … FA）：一次外设收发写入「测试结果」的正文（与主控 ``_parse_frame`` 独立）。"""
 
     def _format_side(buf: bytes) -> str:
+        """???????????????????"""
         if not buf:
             return "（空）\n"
         frames = parse_all(buf)
@@ -629,6 +643,7 @@ def format_single_board_peripheral_exchange(
 
 
 def format_frame_lines(frame: SingleBoardFrame, index: int) -> str:
+    """??????????????"""
     seg = frame.segment
     hex_full = seg.hex().upper()
     dev = frame.device_id
@@ -675,14 +690,17 @@ OFF_USAGE_TIME = 26  # uint16 LE，数据区最后 2 字节（相对 segment[3] 
 
 
 def _u16_le(data: bytes, off: int) -> int:
+    """????????? 16 ???????"""
     return int.from_bytes(data[off : off + 2], "little")
 
 
 def _u32_le(data: bytes, off: int) -> int:
+    """????????? 32 ???????"""
     return int.from_bytes(data[off : off + 4], "little")
 
 
 def _set_u16_le(buf: bytearray, off: int, v: int) -> None:
+    """???? 16 ?????????????"""
     buf[off : off + 2] = (int(v) & 0xFFFF).to_bytes(2, "little")
 
 
@@ -713,9 +731,11 @@ class PollSendPayload:
     total_length: int = 0
 
     def to_bytes(self) -> bytes:
+        """?????????? 28 ??????"""
         b = bytearray(POLL_DATA_LEN)
 
         def _u8(name: str, v: int) -> int:
+            """?????????????"""
             x = int(v) & 0xFF
             return x
 
@@ -767,6 +787,7 @@ class PollSendPayload:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PollSendPayload":
+        """? 28 ????????????????"""
         if len(data) != POLL_DATA_LEN:
             raise ValueError(f"数据区须为 {POLL_DATA_LEN} 字节")
         d = data
@@ -1021,6 +1042,7 @@ def build_spindle_end_example_feedback() -> bytes:
 
 
 def _fmt_spindle_motion(v: int, table: tuple[str, ...]) -> str:
+    """?????????????????"""
     if 0 <= v < len(table):
         return table[v]
     return f"未定义值 {v}"
@@ -1282,11 +1304,13 @@ def build_sub_controller_poll_send_segment(
 
 
 def _fmt_lamp_color(v: int) -> str:
+    """????????????????"""
     m = {0: "不亮", 1: "绿色", 2: "红色", 3: "蓝色", 4: "白色"}
     return m.get(v, f"值{v}")
 
 
 def _fmt_screw_mode(v: int) -> str:
+    """???????????????"""
     m = {0: "停", 1: "正转", 2: "反转"}
     return m.get(v, f"值{v}")
 
@@ -1351,6 +1375,7 @@ _SUB_FB_SIGNAL_NAMES = (
 
 
 def _fmt_sub_controller_feedback_signals(byte_val: int) -> str:
+    """????????????????????"""
     parts = []
     for i in range(min(7, len(_SUB_FB_SIGNAL_NAMES))):
         st = "触发" if (byte_val >> i) & 1 else "未触发"

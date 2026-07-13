@@ -19,12 +19,14 @@ from ui.qt_style import tune_form_control, tune_spin_box
 
 
 def _combo_labels(pairs: list[tuple[str, int]]) -> tuple[list[str], dict[int, str]]:
+    """把协议选项转换为下拉框显示文本和取值映射。"""
     labels = [f"{v} {t}" for t, v in pairs]
     val_to_label = {v: f"{v} {t}" for t, v in pairs}
     return labels, val_to_label
 
 
 def _tune_combo(cb: QComboBox, pairs: list[tuple[str, int]]) -> None:
+    """按选项文本长度调整下拉框宽度。"""
     labels, _ = _combo_labels(pairs)
     max_len = max(len(label) for label in labels)
     tune_form_control(
@@ -42,6 +44,7 @@ def _tune_spin_widget(
     max_v: int,
     wide: bool = False,
 ) -> None:
+    """按取值范围和显示需求调整数值输入控件宽度。"""
     if isinstance(w, QSpinBox):
         digits = len(str(max(max_v, abs(min_v))))
         tune_spin_box(w, chars=max(3, min(digits, 6)))
@@ -50,16 +53,19 @@ def _tune_spin_widget(
 
 
 def combo_int(cb: QComboBox) -> int:
+    """从下拉框当前文本前缀读取整数值。"""
     return int(cb.currentText().strip().split()[0])
 
 
 def spin_int(w: QSpinBox | QLineEdit) -> int:
+    """从数值框或输入框读取整数值。"""
     if isinstance(w, QLineEdit):
         return int((w.text() or "0").strip())
     return w.value()
 
 
 def set_combo(cb: QComboBox, value: int, pairs: list[tuple[str, int]]) -> None:
+    """按整数值选择下拉框中的协议选项。"""
     _, val_to_label = _combo_labels(pairs)
     if value in val_to_label:
         cb.setCurrentText(val_to_label[value])
@@ -69,6 +75,7 @@ def set_combo(cb: QComboBox, value: int, pairs: list[tuple[str, int]]) -> None:
 
 
 def set_spin(w: QSpinBox | QLineEdit, value: int) -> None:
+    """将整数值写入数值框或输入框。"""
     if isinstance(w, QLineEdit):
         w.setText(str(value))
     else:
@@ -84,6 +91,7 @@ def add_combo_row(
     default_val: int,
     hbox: QHBoxLayout | None = None,
 ) -> QComboBox:
+    """新增一行带标签的协议下拉框并保存引用。"""
     row = QWidget()
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
@@ -115,6 +123,7 @@ def add_spin_row(
     hbox: QHBoxLayout | None = None,
     wide: bool = False,
 ) -> QSpinBox | QLineEdit:
+    """新增一行带标签的协议数值输入控件并保存引用。"""
     row = QWidget()
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
@@ -139,6 +148,7 @@ def add_spin_row(
 
 
 def build_poll_fields(mod, lay: QVBoxLayout) -> None:
+    """构建刀库轮询发送参数字段。"""
     outer = QWidget()
     outer_v = QVBoxLayout(outer)
     outer_v.setSpacing(4)
@@ -212,6 +222,7 @@ def build_poll_fields(mod, lay: QVBoxLayout) -> None:
 
 
 def build_spindle_end_poll_fields(mod, lay: QVBoxLayout) -> None:
+    """构建主轴末端板轮询发送参数字段。"""
     mod._se_probe_pairs = [
         ("不运动", 0), ("上升转到限位", 1), ("下降转到限位", 2),
         ("上升转指定步数", 3), ("下降转指定步数", 4),
@@ -271,6 +282,7 @@ def build_spindle_end_poll_fields(mod, lay: QVBoxLayout) -> None:
 
 
 def build_sub_controller_poll_fields(mod, lay: QVBoxLayout) -> None:
+    """构建副控制器板轮询发送参数字段。"""
     mod._sc_color_pairs = [
         ("不亮", 0), ("绿色", 1), ("红色", 2), ("蓝色", 3), ("白色", 4),
     ]
@@ -327,6 +339,7 @@ def build_sub_controller_poll_fields(mod, lay: QVBoxLayout) -> None:
 
 
 def build_fourth_axis_poll_fields(mod, lay: QVBoxLayout) -> None:
+    """构建第四轴轮询发送参数字段。"""
     mod._fa_enable_pairs = [("失能", 0), ("使能", 1)]
     g = QGroupBox("轮询发送（协议表 byte5）")
     gl = QVBoxLayout(g)
@@ -335,6 +348,7 @@ def build_fourth_axis_poll_fields(mod, lay: QVBoxLayout) -> None:
 
 
 def build_electric_vise_poll_fields(mod, lay: QVBoxLayout) -> None:
+    """构建电动虎钳轮询发送参数字段。"""
     mod._ev_motion_pairs = [
         ("不运动", 0), ("松开到堵转", 1), ("紧锁到堵转", 2),
         ("松到指定步数", 3), ("紧到指定步数", 4),

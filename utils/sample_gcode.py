@@ -27,6 +27,7 @@ def list_sample_gcode() -> list[dict]:
 
 
 def sample_display_names() -> list[str]:
+    """返回带范围信息的样例下拉显示名列表。"""
     items = list_sample_gcode()
     names = []
     for it in items:
@@ -58,6 +59,7 @@ def resolve_sample_path(display_or_file: str) -> Path | None:
 
 
 def read_sample_gcode(display_or_file: str) -> tuple[str, Path]:
+    """按显示名或文件名读取样例 G-code 文本和路径。"""
     path = resolve_sample_path(display_or_file)
     if path is None:
         raise FileNotFoundError(f"未找到样例: {display_or_file}")

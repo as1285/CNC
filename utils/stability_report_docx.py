@@ -13,6 +13,7 @@ from docx.shared import Cm, Pt
 
 
 def _style_doc(doc: Document) -> None:
+    """设置稳定性报告 Word 文档的默认中文字体。"""
     normal = doc.styles["Normal"]
     normal.font.name = "宋体"
     normal.font.size = Pt(10.5)
@@ -20,6 +21,7 @@ def _style_doc(doc: Document) -> None:
 
 
 def _heading(doc: Document, text: str, level: int = 1) -> None:
+    """添加使用黑体样式的报告标题。"""
     h = doc.add_heading(text, level=level)
     for run in h.runs:
         run.font.name = "黑体"
@@ -27,6 +29,7 @@ def _heading(doc: Document, text: str, level: int = 1) -> None:
 
 
 def _kv_table(doc: Document, rows: list[tuple[str, str]]) -> None:
+    """向报告写入键值信息表格。"""
     if not rows:
         return
     table = doc.add_table(rows=len(rows), cols=2)

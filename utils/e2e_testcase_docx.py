@@ -15,6 +15,7 @@ from docx.shared import Cm, Pt
 
 
 def _set_cell_text(cell, text: str, *, bold: bool = False) -> None:
+    """设置 Word 表格单元格文本并应用中文字体样式。"""
     cell.text = ""
     p = cell.paragraphs[0]
     run = p.add_run(text.replace("<br>", "\n"))
@@ -25,6 +26,7 @@ def _set_cell_text(cell, text: str, *, bold: bool = False) -> None:
 
 
 def _style_doc(doc: Document) -> None:
+    """设置 Word 文档默认中文字体与字号。"""
     normal = doc.styles["Normal"]
     normal.font.name = "宋体"
     normal.font.size = Pt(10.5)
@@ -32,6 +34,7 @@ def _style_doc(doc: Document) -> None:
 
 
 def _add_heading(doc: Document, text: str, level: int = 1) -> None:
+    """添加带中文字体样式的 Word 标题。"""
     h = doc.add_heading(text, level=level)
     for run in h.runs:
         run.font.name = "黑体"
@@ -39,6 +42,7 @@ def _add_heading(doc: Document, text: str, level: int = 1) -> None:
 
 
 def _parse_md_cases(md_text: str) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """从 Markdown 文本解析元信息和 E2E 用例列表。"""
     meta_lines = []
     for line in md_text.splitlines()[:12]:
         if line.startswith("> **"):
@@ -93,6 +97,7 @@ def write_e2e_testcase_docx(
     md_path: str,
     output_path: str | None = None,
 ) -> str:
+    """将 E2E Markdown 用例导出为 Word 文档。"""
     with open(md_path, encoding="utf-8") as f:
         md_text = f.read()
 

@@ -182,6 +182,7 @@ class ConsolePopup(QWidget):
     """产线小屏风格的浮动控制台。"""
 
     def __init__(self, host: QWidget, *, on_jog, on_home, on_unlock, on_estop) -> None:
+        """初始化控制台弹窗的控件、回调和拖动状态。"""
         super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self._host = host
         self._on_jog = on_jog
@@ -327,6 +328,7 @@ class ConsolePopup(QWidget):
         self.setFixedSize(self.sizeHint().expandedTo(self.minimumSizeHint()))
 
     def _add_coord_section(self, layout: QVBoxLayout, title: str, key: str) -> None:
+        """创建一组机械或工作坐标显示行。"""
         title_lbl = QLabel(title, self)
         title_lbl.setObjectName("ConsoleCoordSection")
         layout.addWidget(title_lbl)
@@ -348,6 +350,7 @@ class ConsolePopup(QWidget):
         layout.addLayout(row)
 
     def set_status_rows(self, rows: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...]) -> None:
+        """从机器状态行中提取坐标并刷新弹窗显示。"""
         coords: dict[tuple[str, str], str] = {}
         for name, value, _meaning in rows or ():
             text = str(name or "").strip()
@@ -371,6 +374,7 @@ class ConsolePopup(QWidget):
                 label.setText(raw)
 
     def _step_value(self) -> str:
+        """读取并校验控制台点动步距。"""
         text = self._step_combo.currentText().lower().replace("mm", "").strip()
         try:
             value = float(text)
@@ -383,15 +387,18 @@ class ConsolePopup(QWidget):
         return f"{value:g}"
 
     def _rate_value(self) -> str:
+        """读取控制台点动速率。"""
         return self._rate_combo.currentText().strip() or "1000"
 
     def _jog(self, axis: str, sign: int) -> None:
+        """按轴向、步距和速率触发一次点动。"""
         step = self._step_value()
         rate = self._rate_value()
         delta = f"{axis}{'-' if sign < 0 else ''}{step}"
         self._on_jog(delta, rate)
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API name
+        """处理浮动控制台标题区的鼠标拖动事件。"""
         if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
@@ -406,6 +413,7 @@ class ConsolePopup(QWidget):
         return super().eventFilter(obj, event)
 
     def show_at_cursor(self) -> None:
+        """在鼠标附近显示控制台并限制在屏幕可用区域内。"""
         pos = QCursor.pos()
         screen = self.screen() or self._host.screen()
         if screen is not None:

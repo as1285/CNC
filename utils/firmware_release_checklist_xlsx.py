@@ -26,6 +26,7 @@ CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
 
 def _parse_md_table(md_text: str) -> list[list[str]]:
+    """从 Markdown 文本中解析固件发版清单表格行。"""
     rows: list[list[str]] = []
     in_table = False
     for line in md_text.splitlines():
@@ -50,6 +51,7 @@ def write_firmware_release_checklist_xlsx(
     md_path: str,
     output_path: str | None = None,
 ) -> str:
+    """将固件发版前必测清单 Markdown 导出为 Excel 表格。"""
     if output_path is None:
         output_path = os.path.splitext(md_path)[0] + ".xlsx"
 
@@ -125,6 +127,7 @@ def write_firmware_release_checklist_xlsx(
 
 
 def _add_meta_sheet(wb: Workbook, md_text: str) -> None:
+    """向发版清单工作簿追加判定与签字信息 sheet。"""
     ws = wb.create_sheet("发版判定与签字")
     rows = [
         ["发版判定", ""],

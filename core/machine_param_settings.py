@@ -139,6 +139,7 @@ def parse_dollar_settings_from_rx(data: bytes) -> dict[int, str]:
 
 
 def _ascii_hex_to_bytes(data: bytes) -> bytes | None:
+    """????? ASCII ????????????"""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -156,6 +157,7 @@ def _ascii_hex_to_bytes(data: bytes) -> bytes | None:
 
 
 def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
+    """??????????? ASCII ??????"""
     try:
         text = data.decode("utf-8", errors="ignore")
     except Exception:
@@ -178,6 +180,7 @@ def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
 
 
 def _iter_fe_fe_payload_bytes(data: bytes) -> list[bytes]:
+    """????????? CRC ??? FE FE ????"""
     payloads: list[bytes] = []
     index = 0
     n = len(data)
@@ -208,6 +211,7 @@ def _iter_fe_fe_payload_bytes(data: bytes) -> list[bytes]:
 
 
 def _iter_candidate_text_lines(data: bytes) -> list[str]:
+    """?????HEX ???????????????"""
     lines: list[str] = []
     candidates: list[bytes] = []
     queue = [data]
