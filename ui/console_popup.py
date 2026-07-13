@@ -35,6 +35,10 @@ QLabel#ConsolePopupIcon {
     font-size: 18px;
     font-weight: 700;
 }
+QWidget#ConsolePopupHeader {
+    background: #34393e;
+    border-radius: 6px;
+}
 QPushButton#ConsoleJogBtn {
     background: #777e86;
     color: #ffffff;
@@ -108,19 +112,20 @@ QPushButton#ConsoleEstopBtn {
 }
 QPushButton#ConsoleEstopBtn:hover { background: #d32f2f; }
 QPushButton#ConsoleCloseBtn {
-    background: transparent;
-    color: #dddddd;
-    border: none;
-    min-width: 24px;
-    min-height: 24px;
-    font-size: 16px;
+    background: #5f666d;
+    color: #ffffff;
+    border: 1px solid #767d84;
+    border-radius: 4px;
+    min-width: 26px;
+    min-height: 22px;
+    font-size: 15px;
     font-weight: 600;
     padding: 0;
 }
 QPushButton#ConsoleCloseBtn:hover {
     color: #ffffff;
-    background: rgba(255, 255, 255, 0.12);
-    border-radius: 4px;
+    background: #d9534f;
+    border-color: #e57373;
 }
 QComboBox#ConsoleParamCombo {
     background: #ffffff;
@@ -132,17 +137,23 @@ QComboBox#ConsoleParamCombo {
     font-size: 12px;
 }
 QLabel#ConsoleParamLabel {
-    color: #f3f3f3;
+    color: #222222;
+    background: #dde2e6;
+    border-radius: 4px;
+    min-height: 30px;
+    padding: 2px 8px;
     font-size: 12px;
+    font-weight: 600;
 }
 QWidget#ConsoleCoordPanel {
     background: #dde2e6;
     border-radius: 8px;
 }
 QLabel#ConsoleCoordSection {
-    color: #ffffff;
+    color: #4a4f55;
     font-size: 12px;
     font-weight: 700;
+    padding: 0 2px;
 }
 QLabel#ConsoleCoordAxis {
     background: #858a90;
@@ -200,12 +211,13 @@ class ConsolePopup(QWidget):
         lay.setSpacing(12)
 
         header_widget = QWidget(panel)
+        header_widget.setObjectName("ConsolePopupHeader")
         header_widget.setCursor(Qt.CursorShape.SizeAllCursor)
         header_widget.installEventFilter(self)
         header = QHBoxLayout(header_widget)
-        header.setContentsMargins(0, 0, 0, 0)
+        header.setContentsMargins(8, 2, 4, 2)
         header.setSpacing(6)
-        back_icon = QLabel("‹", header_widget)
+        back_icon = QLabel("◀", header_widget)
         back_icon.setObjectName("ConsolePopupIcon")
         back_icon.installEventFilter(self)
         home_icon = QLabel("⌂", header_widget)
