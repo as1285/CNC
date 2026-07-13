@@ -120,6 +120,47 @@ def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
         return None
 
 
+def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
+    text = _decode_display_text(data)
+    if not text:
+        return []
+    import re
+
+    blobs: list[bytes] = []
+    for m in re.finditer(
+        r"(?:(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}(?![0-9A-Fa-f])[\s\r\n]+){8,}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])",
+        text,
+    ):
+        compact = "".join(m.group(0).split())
+        if len(compact) % 2 != 0:
+            continue
+        try:
+            decoded = bytes.fromhex(compact)
+        except ValueError:
+            continue
+        if decoded and decoded != data and decoded not in blobs:
+            blobs.append(decoded)
+    return blobs
+
+
+def wifi_response_decode_candidates(data: bytes) -> list[bytes]:
+    """返回 WiFi 响应的可解析候选：原始、整段 ASCII HEX 解码、内嵌 HEX 块解码。"""
+    candidates: list[bytes] = []
+    queue = [data]
+    while queue:
+        candidate = queue.pop(0)
+        if not candidate or candidate in candidates:
+            continue
+        candidates.append(candidate)
+        decoded_hex = _decode_ascii_hex_dump(candidate)
+        if decoded_hex and decoded_hex not in candidates:
+            queue.append(decoded_hex)
+        for blob in _embedded_ascii_hex_blobs(candidate):
+            if blob and blob not in candidates:
+                queue.append(blob)
+    return candidates
+
+
 def _iter_fe_fe_payloads(data: bytes):
     index = 0
     while index + 8 <= len(data):
@@ -144,13 +185,8 @@ def format_wifi_response_text(data: bytes, *, max_chars: int = 4000) -> str:
     if not data:
         return ""
 
-    decoded_hex = _decode_ascii_hex_dump(data)
-    candidates = [decoded_hex, data] if decoded_hex and decoded_hex != data else [data]
-
     display = ""
-    for candidate in candidates:
-        if candidate is None:
-            continue
+    for candidate in wifi_response_decode_candidates(data):
         payload_texts: list[str] = []
         for payload in _iter_fe_fe_payloads(candidate):
             text = _decode_display_text(payload)

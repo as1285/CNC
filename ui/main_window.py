@@ -92,6 +92,7 @@ from core.wifi_wire import (
     format_wifi_monitor_log,
     format_wifi_response_text,
     format_wifi_wire_log,
+    wifi_response_decode_candidates,
 )
 from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
 from ui.modules.machine_params import MachineParamsModule
@@ -6303,6 +6304,62 @@ class MainWindow(QMainWindow):
             return
         pe.schedule_rfid_params_from_sa_response(response)
 
+    def _append_wifi_peripheral_response_parse(
+        self, command, result_widget, wire: bytes, wire_log: str, response: bytes
+    ) -> None:
+        """WiFi/gRPC 外设响应：在结果框追加可读解析，覆盖刀库 $A/$T/$SA 和 FE FE 帧。"""
+        if result_widget is None or not response:
+            return
+        candidates = wifi_response_decode_candidates(response)
+        parsed_text_blocks: list[str] = []
+        seen_text: set[str] = set()
+        for candidate in candidates:
+            if b"\xFE\xFE" in candidate:
+                self._parse_frame(
+                    candidate,
+                    "gRPC响应解析",
+                    result_widget=result_widget,
+                    prepend_frame_data=None,
+                    outer_preamble="=== WiFi/gRPC 响应协议解析 ===\n",
+                )
+                return
+            try:
+                text = candidate.decode("utf-8", errors="replace").strip()
+            except Exception:
+                continue
+            if not text or text in seen_text:
+                continue
+            seen_text.add(text)
+            lines: list[str] = []
+            if text.startswith("<") and text.endswith(">"):
+                status = format_cnc4_status_full(text)
+                if status:
+                    lines.append("状态上报解析:")
+                    lines.append(status.rstrip())
+            tool_data = format_tool_data_response(text)
+            if tool_data:
+                lines.append(tool_data.rstrip())
+            dollar_params = re.findall(
+                r"(?m)^\s*\$([0-9]{1,4})\s*=\s*([^\r\n]+?)\s*$",
+                text,
+            )
+            if dollar_params:
+                title = "参数回显解析"
+                if isinstance(command, str) and command.strip() == "$T":
+                    title = "刀库信息参数解析（$T）"
+                elif isinstance(command, str) and command.strip() == "$SA":
+                    title = "RFID 参数解析（$SA）"
+                lines.append(title + ":")
+                for key, value in dollar_params:
+                    lines.append(f"  ${key} = {value.strip()}")
+            if lines:
+                parsed_text_blocks.append("\n".join(lines))
+
+        if not parsed_text_blocks:
+            return
+        body = "=== WiFi/gRPC 响应解析 ===\n" + "\n\n".join(parsed_text_blocks) + "\n"
+        self._run_on_ui_thread(self.insert_test_result_block, result_widget, body)
+
     def _active_tab_is_single_board_test(self) -> bool:
         try:
             return self.notebook.tabText(self.notebook.currentIndex()) == "单板测试"
@@ -6509,6 +6566,8 @@ class MainWindow(QMainWindow):
                     self._clear_text_widget_safe(rt)
                 block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
                 self._run_on_ui_thread(self.insert_test_result_block, rt, block)
+                if not is_single_board:
+                    self._append_wifi_peripheral_response_parse(command, rt, wire, wire_log, response)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
                 self._maybe_refresh_machine_info_from_rx(
                     command,
