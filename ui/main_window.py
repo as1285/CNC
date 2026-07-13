@@ -55,11 +55,6 @@ from utils.grbl_errors import (
 )
 
 from core.serial_communication import SerialCommunication
-from core.single_board_protocol import (
-    build_spindle_end_example_feedback,
-    build_sub_controller_example_frame,
-    default_poll_send_frame,
-)
 from core.cnc4_protocol import (
     main_ctrl_message_id_brief,
     main_ctrl_frame_error_string_for_test_result,
@@ -95,6 +90,7 @@ from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_fr
 from ui.modules.machine_params import MachineParamsModule
 from ui.modules.peripheral_test import PeripheralTestModule
 from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
+from ui.modules.efficiency_tools import EfficiencyToolsModule
 from ui.qt_style import (
     BTN_CHAR_WIDTH,
     FONT_STATUS,
@@ -113,6 +109,19 @@ from ui.qt_style import (
     tune_form_control,
     tune_push_button,
     ui_font,
+)
+from utils.gcode_explanation import (
+    GCODE_EDITOR_CHUNK_LINES,
+    GCODE_EDITOR_LARGE_THRESHOLD,
+    build_gcode_explanation_text,
+    gcode_format_hms,
+)
+from utils.stability_presets import (
+    STABILITY_FIRMWARE_OPTIONS,
+    build_stability_axis_move_commands,
+    build_stability_report_preset_catalog,
+    get_stability_preset_commands,
+    stability_ui_prefs_path,
 )
 
 
@@ -186,205 +195,9 @@ def _raw_frame_with_sequence_byte(frame: bytes, seq: int) -> bytes:
     return bytes(buf)
 
 
-# GCODE 解释面板：大文件仅解析前 N 行，避免导入时阻塞 UI
-GCODE_EXPLANATION_MAX_LINES = 500
-GCODE_EDITOR_LARGE_THRESHOLD = 50_000
-GCODE_EDITOR_CHUNK_LINES = 120
-
-_GCODE_KNOWN_COMMANDS = {
-    "G21": "设置单位为毫米",
-    "G54": "使用工件坐标系1",
-    "G90": "使用绝对坐标",
-    "M06": "换刀",
-    "T1": "选择刀具1",
-    "M03": "主轴正转",
-    "S1000": "主轴转速设置为1000rpm",
-    "M09": "冷却液关闭",
-    "G0": "快速移动",
-    "G1": "线性进给",
-    "G91": "增量/简单生成中替代直线的运动字",
-    "F100": "进给速度设置为100mm/min",
-    "F400": "进给速度设置为400mm/min",
-    "M05": "主轴停止",
-    "M30": "程序结束并复位",
-}
-
-
-def build_gcode_explanation_text(
-    gcode_content: str,
-    *,
-    max_lines: int = GCODE_EXPLANATION_MAX_LINES,
-) -> str:
-    """纯函数：由 G 代码文本生成解释（可在后台线程调用）。"""
-    explanation: list[str] = []
-    shown = 0
-    total_nonempty = 0
-    for i, raw in enumerate(gcode_content.splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith(";"):
-            continue
-        total_nonempty += 1
-        if shown >= max_lines:
-            continue
-        shown += 1
-        commands = line.split()
-        line_explanation = f"第{i}行: {line}\n"
-        for cmd in commands:
-            if cmd in _GCODE_KNOWN_COMMANDS:
-                line_explanation += f"  - {cmd}: {_GCODE_KNOWN_COMMANDS[cmd]}\n"
-            elif cmd.startswith("X"):
-                line_explanation += f"  - X坐标: {cmd[1:]}\n"
-            elif cmd.startswith("Y"):
-                line_explanation += f"  - Y坐标: {cmd[1:]}\n"
-            elif cmd.startswith("Z"):
-                line_explanation += f"  - Z坐标: {cmd[1:]}\n"
-            elif cmd.startswith("A"):
-                line_explanation += f"  - A轴: {cmd[1:]}\n"
-            elif cmd.startswith("F"):
-                line_explanation += f"  - 进给速度: {cmd[1:]}mm/min\n"
-            elif cmd.startswith("S"):
-                line_explanation += f"  - 主轴转速: {cmd[1:]}rpm\n"
-            elif cmd.startswith("T"):
-                line_explanation += f"  - 刀具号: {cmd[1:]}\n"
-        explanation.append(line_explanation)
-
-    if not explanation:
-        return "请输入GCODE代码以查看解释"
-    text = "\n".join(explanation)
-    if total_nonempty > shown:
-        text += (
-            f"\n… 共 {total_nonempty} 行有效指令，"
-            f"仅显示前 {shown} 行解释（大文件请用「校验GCODE」或「检测分析」）。"
-        )
-    return text
-
-
-# 稳定性测试 · 按固件场景预设（命令框内每行一条；主控为文本 M/G 载荷，单板为完整 FE FE … FA 十六进制帧）
-_STABILITY_PRESET_CACHE: dict[str, list[str]] | None = None
-
-# 主控队列：按外设部件拆分，M 字与「外设测试」各子页一致
-_STABILITY_MAIN_M_PRESETS: dict[str, list[str]] = {
-    "main_queue": ["$X"],
-    "peripheral_tool_door": ["M117", "M118"],
-    "peripheral_probe": ["M122", "M121"],
-    "peripheral_spindle": ["M108.100", "M109", "M110", "M233", "M234"],
-    "peripheral_spray": ["M7", "M8", "M9"],
-    "peripheral_chip_blow": ["M104", "M105", "M106", "M107"],
-    "peripheral_aux": ["M125", "M126", "M138", "M139"],
-    "peripheral_sub_screw": [
-        "M128.100",
-        "M129",
-        "M130.100",
-        "M131",
-        "M132.100",
-        "M133",
-    ],
-    "peripheral_sub_dir": ["M235", "M236", "M237", "M238", "M239", "M240"],
-}
-
-STABILITY_FIRMWARE_OPTIONS: list[tuple[str, str]] = [
-    ("main_queue", "主控 · 解锁/复位 ($X)"),
-    ("peripheral_tool_door", "主控 · 刀库门 (M117/M118)"),
-    ("peripheral_probe", "主控 · 探针 (M122/M121)"),
-    ("peripheral_spindle", "主控 · 主轴风扇/刀柄 (M108–M110/M233/M234)"),
-    ("peripheral_spray", "主控 · 喷淋 (M7/M8/M9)"),
-    ("peripheral_chip_blow", "主控 · 吹渣 (M104–M107)"),
-    ("peripheral_aux", "主控 · 照明/真空吸盘 (M125/M126/M138/M139)"),
-    ("peripheral_sub_screw", "主控 · 排渣螺杆启停 (M128–M133)"),
-    ("peripheral_sub_dir", "主控 · 排渣螺杆方向 (M235–M240)"),
-    ("tool_magazine", "单板 · 刀库轮询 (HEX)"),
-    ("spindle_end", "单板 · 主轴末端板 (HEX)"),
-    ("sub_controller", "单板 · 副控制器板 (HEX)"),
-]
-
-
-def _bytes_to_hex_cmd_line(frame: bytes) -> str:
-    """将字节帧格式化为界面可粘贴的十六进制命令行。"""
-    return " ".join(f"{b:02X}" for b in frame)
-
-
-def _build_stability_preset_cache() -> dict[str, list[str]]:
-    """构建稳定性测试固件场景预设缓存，避免重复生成示例帧。"""
-    presets = dict(_STABILITY_MAIN_M_PRESETS)
-    presets["tool_magazine"] = [_bytes_to_hex_cmd_line(default_poll_send_frame())]
-    presets["spindle_end"] = [_bytes_to_hex_cmd_line(build_spindle_end_example_feedback())]
-    presets["sub_controller"] = [_bytes_to_hex_cmd_line(build_sub_controller_example_frame())]
-    return presets
-
-
-def build_stability_axis_move_commands(
-    step_x: float, step_y: float, step_z: float, feed: float
-) -> list[str]:
-    """稳定性测试：按步距生成 G91 增量直线移动（每轴正负各一条）。"""
-    f_str = str(int(feed)) if feed == int(feed) else f"{feed:g}"
-
-    def _axis_pair(axis: str, step: float) -> list[str]:
-        """为单个轴生成正反向 G91 增量移动指令。"""
-        if step == 0:
-            return []
-        s = f"{step:g}"
-        return [
-            f"G21 G91 G1 {axis}{s} F{f_str}",
-            f"G21 G91 G1 {axis}{-step:g} F{f_str}",
-        ]
-
-    cmds: list[str] = []
-    cmds.extend(_axis_pair("X", step_x))
-    cmds.extend(_axis_pair("Y", step_y))
-    cmds.extend(_axis_pair("Z", step_z))
-    return cmds
-
-
-def _stability_ui_prefs_path() -> str:
-    """返回稳定性测试界面偏好文件路径。"""
-    return os.path.join(
-        os.path.dirname(__file__), "..", "config", "stability_ui_prefs.json"
-    )
-
-
-def build_stability_report_preset_catalog() -> tuple[list[dict], list[str]]:
-    """Word 报告：全部固件场景预设 + 主控 M/G 指令去重列表。"""
-    catalog = [
-        {"label": label, "commands": list(get_stability_preset_commands(key))}
-        for key, label in STABILITY_FIRMWARE_OPTIONS
-    ]
-    return catalog, list(_collect_stability_main_m_commands())
-
-
-def _collect_stability_main_m_commands() -> list[str]:
-    """稳定性/报告：合并全部主控预设场景中的 M/G 文本指令（去重、保持预设顺序）。"""
-    seen: set[str] = set()
-    all_main: list[str] = []
-    for cmds in _STABILITY_MAIN_M_PRESETS.values():
-        for c in cmds:
-            if c not in seen:
-                seen.add(c)
-                all_main.append(c)
-    return all_main
-
-
-def get_stability_preset_commands(preset_key: str) -> list[str]:
-    """返回指定场景下一组预设命令行（副本）。"""
-    global _STABILITY_PRESET_CACHE
-    if _STABILITY_PRESET_CACHE is None:
-        _STABILITY_PRESET_CACHE = _build_stability_preset_cache()
-    lines = _STABILITY_PRESET_CACHE.get(preset_key)
-    if not lines:
-        lines = _STABILITY_PRESET_CACHE["main_queue"]
-    return list(lines)
-
-
 # 控制台「执行GCODE」：行间发送间隔；全部行发出后再等待一段时间再置「完成」（设备运动常滞后于上位机）
 GCODE_EXEC_LINE_DELAY_SEC = 0.5
 GCODE_EXEC_FINISH_SETTLE_SEC = 3.0
-
-
-def _gcode_format_hms(total_seconds: float) -> str:
-    """界面显示用 时:分:秒（加工进度预计/剩余）。"""
-    s = max(0, int(round(total_seconds)))
-    h, r = divmod(s, 3600)
-    m, sec = divmod(r, 60)
-    return f"{h:02d}:{m:02d}:{sec:02d}"
 
 
 def _append_grbl_line_terminator_if_needed(line: str) -> str:
@@ -3737,220 +3550,6 @@ class MainWindow(QMainWindow):
         else:
             parse_task()
 
-    def create_tool_tab(self):
-        """创建效率标签页"""
-        from PySide6.QtWidgets import QSizePolicy
-
-        from ui.qt_style import make_scroll_page, make_scroll_text
-
-        tool_tab = QWidget(self.notebook)
-        self.notebook.add(tool_tab, text="效率")
-        tab_layout = QVBoxLayout(tool_tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        scroll, scrollable_frame, inner_layout = make_scroll_page(tool_tab)
-        tab_layout.addWidget(scroll)
-        inner_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        hex_ascii_frame = QGroupBox(scrollable_frame, text="16进制、10进制与ASCII码转换")
-        hex_ascii_frame.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Preferred,
-        )
-        inner_layout.addWidget(hex_ascii_frame, 1, Qt.AlignmentFlag.AlignTop)
-
-        hg = compact_group_grid(QGridLayout(hex_ascii_frame))
-        hex_ascii_frame._qt_grid = hg
-        hg.setVerticalSpacing(6)
-        hg.setContentsMargins(8, 10, 8, 8)
-        hg.setColumnStretch(1, 1)
-
-        def _conv_row(row, label, var_attr, cmd, result_var_attr):
-            """创建一组转换输入、按钮和结果输出控件。"""
-            QLabel(hex_ascii_frame, text=label).grid(
-                row=row, column=0, padx=2, pady=2, sticky="nw"
-            )
-            var = QtStringVar()
-            setattr(self, var_attr, var)
-            in_wrap, in_edit = make_scroll_text(
-                hex_ascii_frame, height_lines=5, read_only=False, mono_size=10
-            )
-            var._bind_widget(in_edit)
-            in_wrap.setMinimumWidth(420)
-            in_wrap.grid(row=row, column=1, padx=2, pady=2, sticky="ew")
-            QPushButton(hex_ascii_frame, text="转换", command=cmd, compact=True).grid(
-                row=row, column=2, padx=4, pady=2, sticky="nw"
-            )
-            QLabel(hex_ascii_frame, text="结果:").grid(
-                row=row + 1, column=0, padx=2, pady=2, sticky="nw"
-            )
-            rvar = QtStringVar()
-            setattr(self, result_var_attr, rvar)
-            out_wrap, out_edit = make_scroll_text(
-                hex_ascii_frame, height_lines=4, read_only=True, mono_size=10
-            )
-            rvar._bind_widget(out_edit)
-            out_wrap.setMinimumWidth(420)
-            out_wrap.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
-
-        _conv_row(0, "16进制转ASCII:", "hex_to_ascii_var", self.hex_to_ascii, "hex_to_ascii_result_var")
-        _conv_row(2, "ASCII转16进制:", "ascii_to_hex_var", self.ascii_to_hex, "ascii_to_hex_result_var")
-        _conv_row(4, "16进制转10进制:", "hex_to_dec_var", self.hex_to_decimal, "hex_to_dec_result_var")
-        _conv_row(6, "10进制转16进制:", "dec_to_hex_var", self.decimal_to_hex, "dec_to_hex_result_var")
-        hg.setRowStretch(8, 1)
-        inner_layout.addStretch(1)
-
-    
-    def hex_to_ascii(self):
-        """16进制转ASCII"""
-        try:
-            # 获取输入的16进制数据
-            input_data = " ".join(self.hex_to_ascii_var.get().split())
-            if not input_data:
-                self.hex_to_ascii_result_var.set("请输入16进制数据")
-                return
-            
-            # 解析16进制数据
-            data = bytearray()
-            if ' ' in input_data:
-                # 有空格分隔的情况
-                hex_bytes = input_data.split()
-                for hex_byte in hex_bytes:
-                    data.append(int(hex_byte, 16))
-            else:
-                # 没有空格分隔的情况，每两个字符分割
-                if len(input_data) % 2 != 0:
-                    self.hex_to_ascii_result_var.set("16进制数据长度必须为偶数")
-                    return
-                for i in range(0, len(input_data), 2):
-                    hex_byte = input_data[i:i+2]
-                    data.append(int(hex_byte, 16))
-            
-            # 尝试识别和去除帧头、帧尾、CRC等信息
-            processed_data = bytearray()
-            index = 0
-            while index < len(data):
-                # 寻找FE FE帧头
-                if index + 1 < len(data) and data[index] == 0xFE and data[index + 1] == 0xFE:
-                    # 检查最小帧长度
-                    if index + 8 >= len(data):
-                        index += 2  # 跳过当前FE FE
-                        continue
-                    
-                    # 提取各个字段
-                    message_id = data[index + 2]
-                    sequence = data[index + 3]
-                    payload_length = data[index + 4]
-                    
-                    # 计算期望的帧长度
-                    expected_length = 8 + payload_length
-                    
-                    # 检查帧长度
-                    if index + expected_length > len(data):
-                        index += 2  # 跳过当前FE FE
-                        continue
-                    
-                    # 提取载荷
-                    payload = data[index + 5:index + 5 + payload_length]
-                    frame_tail = data[index + 5 + payload_length + 2]
-                    
-                    # 验证帧尾
-                    if frame_tail == 0xFA:
-                        # 添加载荷到处理后的数据
-                        processed_data.extend(payload)
-                        # 移动到下一个帧
-                        index += expected_length
-                    else:
-                        index += 2  # 跳过当前FE FE
-                else:
-                    # 不是帧头，直接添加到处理后的数据
-                    processed_data.append(data[index])
-                    index += 1
-            
-            # 如果没有找到帧结构，使用原始数据
-            if not processed_data:
-                processed_data = data
-            
-            # 转换为ASCII
-            ascii_str = processed_data.decode('utf-8', errors='replace')
-            
-            # 显示结果
-            self.hex_to_ascii_result_var.set(ascii_str)
-            self.log(f"16进制转ASCII成功: 输入={input_data}, 结果={ascii_str}")
-        except Exception as e:
-            self.hex_to_ascii_result_var.set(f"转换失败: {str(e)}")
-            self.log(f"16进制转ASCII失败: {str(e)}")
-    
-    def ascii_to_hex(self):
-        """ASCII转16进制"""
-        try:
-            # 获取输入的ASCII数据
-            input_data = self.ascii_to_hex_var.get().strip()
-            if not input_data:
-                self.ascii_to_hex_result_var.set("请输入ASCII数据")
-                return
-            
-            # 转换为16进制
-            hex_str = ' '.join(f'{ord(c):02X}' for c in input_data)
-            
-            # 显示结果
-            self.ascii_to_hex_result_var.set(hex_str)
-            self.log(f"ASCII转16进制成功: 输入={input_data}, 结果={hex_str}")
-        except Exception as e:
-            self.ascii_to_hex_result_var.set(f"转换失败: {str(e)}")
-            self.log(f"ASCII转16进制失败: {str(e)}")
-
-    def hex_to_decimal(self):
-        """16进制转10进制：空格或逗号分隔多段；单段可为连续十六进制（含 0x 前缀）。"""
-        try:
-            raw = self.hex_to_dec_var.get().strip()
-            if not raw:
-                self.hex_to_dec_result_var.set("请输入16进制")
-                return
-            parts = [p for p in re.split(r"[\s,]+", raw.replace("，", ",")) if p.strip()]
-            if not parts:
-                self.hex_to_dec_result_var.set("请输入16进制")
-                return
-            decimals = []
-            for p in parts:
-                token = p.strip()
-                if token.lower().startswith("0x"):
-                    token = token[2:]
-                if not re.fullmatch(r"[0-9A-Fa-f]+", token):
-                    self.hex_to_dec_result_var.set(f"非法十六进制: {p!r}")
-                    return
-                decimals.append(str(int(token, 16)))
-            out = " ".join(decimals)
-            self.hex_to_dec_result_var.set(out)
-            self.log(f"16进制转10进制: 输入={raw}, 结果={out}")
-        except Exception as e:
-            self.hex_to_dec_result_var.set(f"转换失败: {str(e)}")
-            self.log(f"16进制转10进制失败: {str(e)}")
-    
-    def decimal_to_hex(self):
-        """10进制转16进制：空格或逗号分隔多段。"""
-        try:
-            raw = self.dec_to_hex_var.get().strip()
-            if not raw:
-                self.dec_to_hex_result_var.set("请输入10进制")
-                return
-            parts = [p for p in re.split(r"[\s,]+", raw.replace("，", ",")) if p.strip()]
-            if not parts:
-                self.dec_to_hex_result_var.set("请输入10进制")
-                return
-            hex_values = []
-            for p in parts:
-                token = p.strip()
-                if not re.fullmatch(r"[0-9]+", token):
-                    self.dec_to_hex_result_var.set(f"非法十进制: {p!r}")
-                    return
-                hex_values.append(f"{int(token):02X}")
-            out = " ".join(hex_values)
-            self.dec_to_hex_result_var.set(out)
-            self.log(f"10进制转16进制: 输入={raw}, 结果={out}")
-        except Exception as e:
-            self.dec_to_hex_result_var.set(f"转换失败: {str(e)}")
-            self.log(f"10进制转16进制失败: {str(e)}")
-
     def init_test_modules(self):
         """初始化测试模块"""
         # 外设/单板按钮类发送走串口工作队列，避免 UI 主线程等待串口响应
@@ -3983,7 +3582,8 @@ class MainWindow(QMainWindow):
         self.create_console_tab()
         
         # 创建效率标签页（放在外设测试后面）
-        self.create_tool_tab()
+        self.efficiency_tools_module = EfficiencyToolsModule(self, self.notebook, self.log)
+        self.efficiency_tools_module.create_tab()
         
         # 创建稳定性测试标签页
         self.create_stability_test_tab()
@@ -4752,7 +4352,9 @@ class MainWindow(QMainWindow):
 
     def _load_stability_ui_prefs(self) -> None:
         """加载稳定性测试界面偏好并填回控件。"""
-        path = _stability_ui_prefs_path()
+        path = stability_ui_prefs_path(
+            os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        )
         if not os.path.isfile(path):
             return
         try:
@@ -4807,7 +4409,9 @@ class MainWindow(QMainWindow):
             "axis_feed": getattr(self, "stability_axis_feed_var", QtStringVar()).get(),
             "commands_text": txt.toPlainText().strip() if txt else "",
         }
-        path = _stability_ui_prefs_path()
+        path = stability_ui_prefs_path(
+            os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        )
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
@@ -5765,8 +5369,8 @@ class MainWindow(QMainWindow):
     
     def _gcode_ui_set_eta(self, remaining_sec: float, estimated_total_sec: float):
         """主线程安全更新加工进度区预计/剩余时间。"""
-        self.gcode_estimated_time_var.set(f"预计时间: {_gcode_format_hms(estimated_total_sec)}")
-        self.gcode_remaining_time_var.set(f"剩余: {_gcode_format_hms(remaining_sec)}")
+        self.gcode_estimated_time_var.set(f"预计时间: {gcode_format_hms(estimated_total_sec)}")
+        self.gcode_remaining_time_var.set(f"剩余: {gcode_format_hms(remaining_sec)}")
 
     def _gcode_ui_set_stop_reason(self, text: str):
         """主线程更新 GCODE 停止原因显示。"""
