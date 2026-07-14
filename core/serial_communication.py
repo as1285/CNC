@@ -42,7 +42,33 @@ POST_SEND_SETTLE_SEC = 0.02
 RESPONSE_TOTAL_TIMEOUT_SEC = 1.5
 # 收到数据后若一段时间内无新字节则认为一帧/多帧已发完（避免仅读到首帧 FA 就 break 丢后续 FE FE…FA）
 RESPONSE_RX_IDLE_SEC = 0.08
+# `$A` 读取全部刀信息：toolData 多帧、帧间间隔较长，需更长静默与总超时
+RESPONSE_LONG_TOTAL_TIMEOUT_SEC = 5.0
+RESPONSE_LONG_RX_IDLE_SEC = 0.4
 SERIAL_POLL_INTERVAL_SEC = 0.01
+
+
+def _response_buffer_has_incomplete_fe_fe(data: bytes) -> bool:
+    """缓冲区末尾是否仍有未收齐的 FE FE…FA 帧（按载荷长度推算）。"""
+    if not data or len(data) < 2:
+        return False
+    index = 0
+    last_incomplete = False
+    while index + 1 < len(data):
+        if data[index] != 0xFE or data[index + 1] != 0xFE:
+            index += 1
+            last_incomplete = False
+            continue
+        if index + 5 > len(data):
+            return True
+        payload_length = data[index + 4]
+        expected_length = 8 + payload_length
+        if index + expected_length > len(data):
+            return True
+        frame_tail = data[index + expected_length - 1]
+        last_incomplete = frame_tail != 0xFA
+        index += expected_length if frame_tail == 0xFA else 2
+    return last_incomplete
 
 
 class SerialCommunication:
@@ -75,10 +101,17 @@ class SerialCommunication:
         """供单板/OTA 等与 send_command 共享同一互斥，避免并发访问串口。"""
         return self._port_lock
 
-    def write_frame_and_read_raw(self, frame: bytes) -> bytes:
+    def write_frame_and_read_raw(
+        self,
+        frame: bytes,
+        *,
+        total_timeout: float | None = None,
+        idle_sec: float | None = None,
+    ) -> bytes:
         """发送载荷并读取响应（与 send_command 共用 _port_lock）。
 
         串口模式发送完整 FE FE … FA 帧；小屏 gRPC 模式仅发送裸载荷（如 ``M138``、``0x18``）。
+        ``total_timeout`` / ``idle_sec`` 可覆盖默认读包时序（如 ``$A`` 长响应）。
         """
         with self._port_lock:
             if not (self.serial_port and self.serial_port.is_open):
@@ -89,7 +122,11 @@ class SerialCommunication:
             except Exception as e:
                 self._notify_io_failure(e, "write_frame")
                 return b""
-            return self._read_raw_response_after_send(port_lock_held=True)
+            return self._read_raw_response_after_send(
+                port_lock_held=True,
+                total_timeout=total_timeout,
+                idle_sec=idle_sec,
+            )
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -182,18 +219,27 @@ class SerialCommunication:
         """检查串口是否连接"""
         return self.serial_port and self.serial_port.is_open
 
-    def _read_raw_response_after_send(self, *, port_lock_held: bool = False):
-        """发送后读取响应：总超时内读满缓冲区，收到字节后若线路静默 RESPONSE_RX_IDLE_SEC 则结束。
+    def _read_raw_response_after_send(
+        self,
+        *,
+        port_lock_held: bool = False,
+        total_timeout: float | None = None,
+        idle_sec: float | None = None,
+    ):
+        """发送后读取响应：总超时内读满缓冲区，收到字节后若线路静默 idle_sec 则结束。
 
         ``port_lock_held=True`` 时调用方已持有 ``port_lock``，避免实时监控线程抢读应答。
+        若缓冲区末尾仍有未收齐的 FE FE 帧，即使短暂静默也会继续等，避免 ``$A`` 等长包截断。
         """
         time.sleep(POST_SEND_SETTLE_SEC)
         response = bytearray()
         start = time.time()
         last_rx = start
+        total = float(total_timeout) if total_timeout is not None else RESPONSE_TOTAL_TIMEOUT_SEC
+        idle = float(idle_sec) if idle_sec is not None else RESPONSE_RX_IDLE_SEC
 
         def _read_available() -> bytes:
-            """????????????????????"""
+            """读取串口当前可读缓冲。"""
             if not (self.serial_port and self.serial_port.is_open):
                 return b""
             n = self.serial_port.in_waiting
@@ -201,7 +247,7 @@ class SerialCommunication:
                 return self.serial_port.read(n)
             return b""
 
-        while time.time() - start < RESPONSE_TOTAL_TIMEOUT_SEC:
+        while time.time() - start < total:
             try:
                 if port_lock_held:
                     chunk = _read_available()
@@ -211,7 +257,10 @@ class SerialCommunication:
                 if chunk:
                     response.extend(chunk)
                     last_rx = time.time()
-                elif response and (time.time() - last_rx) >= RESPONSE_RX_IDLE_SEC:
+                elif response and (time.time() - last_rx) >= idle:
+                    if _response_buffer_has_incomplete_fe_fe(response):
+                        # 帧没收齐：继续等到总超时，避免 toolData 半截返回
+                        continue
                     break
             except Exception as e:
                 self._notify_io_failure(e, "read_response")

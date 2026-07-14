@@ -67,7 +67,7 @@ from core.cnc4_alarm_status import (
     detect_device_safety_halt_in_bytes,
     explain_cnc4_alarm_status_payload,
 )
-from core.tool_data_format import format_tool_data_response
+from core.tool_data_format import format_tool_data_from_rx, format_tool_data_response
 from core.ota_upgrade import serial_data_is_ota_active_report
 from core.ui_watchdog import UIWatchdog
 from config.config import (
@@ -3278,6 +3278,23 @@ class MainWindow(QMainWindow):
                 index += 1  # 移动到下一个字节
         return frames_info, frame_count
 
+    def _joined_payload_text_from_frames(self, frames_info: list) -> str:
+        """拼接多帧载荷文本。`$A` 的 toolData 常超过单帧 255 字节，需拼接后再解析。"""
+        parts: list[str] = []
+        for frame_info in frames_info or []:
+            pl_raw = frame_info.get("payload") or b""
+            if not pl_raw:
+                continue
+            payload_info = frame_info.get("payload_info") or {}
+            if payload_info.get("type") == "text" and payload_info.get("content"):
+                parts.append(str(payload_info["content"]))
+                continue
+            try:
+                parts.append(pl_raw.decode("utf-8", errors="replace"))
+            except Exception:
+                parts.append(pl_raw.decode("latin-1", errors="replace"))
+        return "".join(parts)
+
     def _build_payload_summary_ui_block(self, *sections: tuple[str, list]) -> str | None:
         """从多段帧列表抽取可展示载荷，生成顶部「载荷汇总」文本；无载荷时返回 None。
 
@@ -3287,6 +3304,7 @@ class MainWindow(QMainWindow):
         for label, frames_info in sections:
             if not frames_info:
                 continue
+            saw_tool_data = False
             for i, frame_info in enumerate(frames_info):
                 if frame_info.get("payload_length", 0) <= 0:
                     continue
@@ -3316,6 +3334,7 @@ class MainWindow(QMainWindow):
                             lines.append(f"【{label}·帧{i + 1}】 {pl_disp}")
                     _tdd = format_tool_data_response(raw)
                     if _tdd:
+                        saw_tool_data = True
                         lines.append(_tdd.rstrip("\n"))
                 elif typ == "hex":
                     s34 = (
@@ -3332,6 +3351,12 @@ class MainWindow(QMainWindow):
                         lines.append(
                             f"【{label}·帧{i + 1}】 [十六进制] {payload_info.get('content', '')}"
                         )
+            # `$A` 读取全部刀信息：多帧拼接后再解析 toolData
+            if not saw_tool_data:
+                joined = self._joined_payload_text_from_frames(frames_info)
+                _td_joined = format_tool_data_response(joined)
+                if _td_joined:
+                    lines.append(f"【{label}·拼接载荷】\n{_td_joined.rstrip()}")
         if not lines:
             return None
         return "=== 载荷汇总 ===\n" + "\n".join(lines) + "\n\n"
@@ -3425,6 +3450,12 @@ class MainWindow(QMainWindow):
             
             # 空行
             ui_updates.append("\n")
+
+            # `$A` 等长 toolData：逐帧无法解析时，尝试拼接载荷；原始缓冲解析已在外层补充
+            joined = self._joined_payload_text_from_frames(frames_info)
+            _td_joined = format_tool_data_response(joined)
+            if _td_joined and not any("toolData 解析" in (x or "") for x in ui_updates):
+                ui_updates.append(_td_joined)
         
         if sequence_error_notice:
             ui_updates.append(sequence_error_notice)
@@ -3489,6 +3520,8 @@ class MainWindow(QMainWindow):
                 ("已发送", p_frames),
                 ("接收", r_frames),
             )
+            # `$A`：协议逐帧常会因长度/帧尾误判丢掉 toolData；按效率页算法从原始缓冲再解析一次
+            tool_data_from_rx = format_tool_data_from_rx(fd) if fd else None
             # 须保留「=== 所有帧 ===」逐帧字段（含 CRC、完整 HEX 等）；
             # 勿因有「载荷汇总」就省略，否则仅见简短一行易误以为未解析
             omit_inline = False
@@ -3496,6 +3529,12 @@ class MainWindow(QMainWindow):
             ui_updates = []
             if payload_summary:
                 ui_updates.append(payload_summary)
+            if tool_data_from_rx and "toolData 解析" not in (payload_summary or ""):
+                ui_updates.append(
+                    "=== 读取全部刀信息 · 原始缓冲解析 ===\n"
+                    + tool_data_from_rx.rstrip()
+                    + "\n\n"
+                )
 
             if outer_preamble:
                 ui_updates.append(outer_preamble)
@@ -6164,6 +6203,19 @@ class MainWindow(QMainWindow):
         _clear_result_widget=True,
     ):
         """send_command 的实际逻辑（须在 _send_command_lock 内调用）。"""
+        from core.serial_communication import (
+            RESPONSE_LONG_RX_IDLE_SEC,
+            RESPONSE_LONG_TOTAL_TIMEOUT_SEC,
+        )
+
+        read_kw: dict = {}
+        if isinstance(command, str) and command.strip().upper() == "$A":
+            # `$A` toolData 多帧、间歇较长：拉长收包静默与总超时，避免截断后续刀信息
+            read_kw = {
+                "total_timeout": RESPONSE_LONG_TOTAL_TIMEOUT_SEC,
+                "idle_sec": RESPONSE_LONG_RX_IDLE_SEC,
+            }
+
         if self.serial_comm.is_wifi_mode:
             wire = command_to_wifi_wire(command)
             wire_log = format_wifi_wire_log(wire)
@@ -6171,7 +6223,7 @@ class MainWindow(QMainWindow):
             self._last_send_command_frame_bytes = wire
             self._last_peripheral_send_attempt = {"hex": wire_log, "cmd": command}
             try:
-                response = self.serial_comm.write_frame_and_read_raw(wire)
+                response = self.serial_comm.write_frame_and_read_raw(wire, **read_kw)
             except BaseException:
                 raise
             else:
@@ -6279,7 +6331,7 @@ class MainWindow(QMainWindow):
         # 与 SerialCommunication.send_command 共用同一端口锁，避免多线程 WriteFile 冲突 (PermissionError)
         self._last_peripheral_send_attempt = {"hex": hex_frame, "cmd": command}
         try:
-            response = self.serial_comm.write_frame_and_read_raw(bytes(frame))
+            response = self.serial_comm.write_frame_and_read_raw(bytes(frame), **read_kw)
         except BaseException:
             raise
         else:

@@ -222,10 +222,17 @@ def _rfid_response_byte_blobs(response: Any) -> list[bytes]:
 
 def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
     """从 RFID 读取响应中提取 toolData 列表。"""
+    from core.tool_data_format import extract_ascii_via_fe_fe_payloads
+
     for candidate in _rfid_response_candidates(response):
         byte_blobs = _rfid_response_byte_blobs(candidate)
         text_blobs: list[str] = []
         for blob in byte_blobs:
+            try:
+                # 与效率页/原始缓冲解析一致：失败帧后透传字节，保证 toolData 可拼回
+                text_blobs.append(extract_ascii_via_fe_fe_payloads(blob))
+            except Exception:
+                pass
             try:
                 text_blobs.append(blob.decode("utf-8", errors="replace"))
             except Exception:
@@ -1404,6 +1411,8 @@ class PeripheralTestModule:
 
         def worker() -> None:
             """后台执行 RFID 自动写入与读回校验循环。"""
+            pass_count = 0
+            fail_count = 0
             try:
                 total = len(tools)
                 completed = True
@@ -1444,30 +1453,61 @@ class PeripheralTestModule:
                         if self._rfid_auto_stop.is_set():
                             completed = False
                             break
-                        self._append_rfid_auto_result(ui_ctx, f"{prefix} 写入完成，等待 3 秒后查询校验\n")
-                        if self._rfid_auto_stop.wait(3.0):
+                        self._append_rfid_auto_result(ui_ctx, f"{prefix} 写入完成，等待 1 秒后查询校验\n")
+                        if self._rfid_auto_stop.wait(1.0):
                             completed = False
                             break
-                        read_response = self.parent.send_command(
-                            "$A",
-                            quick_debug_ui=False,
-                            _ui_context=ui_ctx,
-                            _clear_result_widget=False,
-                        )
-                        tool_data = _extract_rfid_tool_data(read_response)
-                        parsed_readback = _format_rfid_tool_slot(tool_data, n)
-                        if parsed_readback:
-                            self._append_rfid_auto_result(
-                                ui_ctx,
-                                f"{prefix} 读回响应解析:\n{parsed_readback}",
+                        ok = False
+                        reason = ""
+                        read_response = None
+                        tool_data = None
+                        max_query_attempts = 3  # 首次查询 + 失败后再重试 2 次
+                        for attempt in range(1, max_query_attempts + 1):
+                            if self._rfid_auto_stop.is_set():
+                                completed = False
+                                break
+                            if attempt > 1:
+                                self._append_rfid_auto_result(
+                                    ui_ctx,
+                                    f"{prefix} 校验失败，第 {attempt}/{max_query_attempts} 次重试查询 $A\n",
+                                )
+                                if self._rfid_auto_stop.wait(1.0):
+                                    completed = False
+                                    break
+                            read_response = self.parent.send_command(
+                                "$A",
+                                quick_debug_ui=False,
+                                _ui_context=ui_ctx,
+                                _clear_result_widget=False,
                             )
-                        ok, reason = _compare_rfid_tool_data(cmd, tool_data)
-                        status = "通过" if ok else "失败"
+                            tool_data = _extract_rfid_tool_data(read_response)
+                            parsed_readback = _format_rfid_tool_slot(tool_data, n)
+                            if parsed_readback:
+                                self._append_rfid_auto_result(
+                                    ui_ctx,
+                                    f"{prefix} 第 {attempt}/{max_query_attempts} 次读回响应解析:\n{parsed_readback}",
+                                )
+                            ok, reason = _compare_rfid_tool_data(cmd, tool_data)
+                            if ok:
+                                if attempt > 1:
+                                    reason = f"{reason}（第 {attempt} 次查询通过）"
+                                break
+                            if attempt < max_query_attempts:
+                                self._append_rfid_auto_result(
+                                    ui_ctx,
+                                    f"{prefix} 第 {attempt}/{max_query_attempts} 次校验失败，将重试查询\n{reason}\n",
+                                )
+                        if not completed:
+                            break
                         if ok:
+                            pass_count += 1
+                            status = "通过"
                             body = f"{prefix} 写入校验{status}\n{reason}\n"
                         else:
+                            fail_count += 1
+                            status = "失败"
                             body = (
-                                f"{prefix} 写入校验{status}\n"
+                                f"{prefix} 写入校验{status}（已查询 {max_query_attempts} 次）\n"
                                 f"写入响应: {write_response or '无响应'}\n"
                                 f"读取响应: {read_response or '无响应'}\n"
                                 f"{reason}\n"
@@ -1480,9 +1520,22 @@ class PeripheralTestModule:
                     if not completed:
                         break
                     self._append_rfid_auto_result(ui_ctx, f"--- 第 {round_no}/{round_count} 轮完成 ---\n")
+                checked = pass_count + fail_count
+                rate = (pass_count / checked * 100.0) if checked else 0.0
+                summary = (
+                    f"RFID 自动写入统计: 刀号 {tools_text}，计划 {round_count} 轮，"
+                    f"已校验 {checked} 次，通过 {pass_count}，失败 {fail_count}，"
+                    f"成功率 {rate:.1f}%"
+                )
                 if completed:
-                    self.log(f"RFID自动写入: 刀号 {tools_text} 共 {round_count} 轮已全部写入并校验", "INFO")
-                    self._append_rfid_auto_result(ui_ctx, f"RFID 自动写入: 刀号 {tools_text} 共 {round_count} 轮已全部写入并校验\n")
+                    summary = (
+                        f"RFID 自动写入: 刀号 {tools_text} 共 {round_count} 轮已全部写入并校验\n"
+                        f"{summary}"
+                    )
+                else:
+                    summary = f"RFID 自动写入已停止\n{summary}"
+                self.log(summary.replace("\n", " | "), "INFO")
+                self._append_rfid_auto_result(ui_ctx, f"{summary}\n")
             except Exception as e:
                 self.log(f"RFID自动写入异常: {e}", "ERROR")
                 self._append_rfid_auto_result(ui_ctx, f"RFID 自动写入异常: {e}\n")
