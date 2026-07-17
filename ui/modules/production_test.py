@@ -457,9 +457,11 @@ class ProductionTestModule:
         self.grating_status = QLabel(page, text="未连接")
         lay.addWidget(self.grating_status)
         read_row = QHBoxLayout()
-        QPushButton(page, text="读取XYZ", command=self._read_grating_xyz, compact=True).pack_in(read_row)
+        read_row.addWidget(QPushButton(page, text="读取XYZ", command=self._read_grating_xyz, compact=True))
         for axis in "XYZ":
-            QPushButton(page, text=f"{axis}清零", command=lambda a=axis: self._zero_grating(a), compact=True).pack_in(read_row)
+            read_row.addWidget(
+                QPushButton(page, text=f"{axis}清零", command=lambda a=axis: self._zero_grating(a), compact=True)
+            )
         read_row.addStretch()
         lay.addLayout(read_row)
         lay.addStretch()
@@ -513,8 +515,8 @@ class ProductionTestModule:
         ctrl_row.addWidget(self.precision_axis)
         ctrl_row.addWidget(QLabel(page, text="F"))
         ctrl_row.addWidget(self.precision_feed)
-        QPushButton(page, text="G53重复精度", command=self._start_xabs, compact=True).pack_in(ctrl_row)
-        QPushButton(page, text="回程间隙", command=self._start_backlash, compact=True).pack_in(ctrl_row)
+        ctrl_row.addWidget(QPushButton(page, text="G53重复精度", command=self._start_xabs, compact=True))
+        ctrl_row.addWidget(QPushButton(page, text="回程间隙", command=self._start_backlash, compact=True))
         ctrl_row.addStretch()
         lay.addLayout(ctrl_row)
         hint = QLabel(
@@ -637,15 +639,15 @@ class ProductionTestModule:
         self.probe_times_var = QtStringVar(value="20")
         row1.addWidget(QLabel(page, text="对刀次数"))
         row1.addWidget(QLineEdit(page, textvariable=self.probe_times_var, width=6))
-        QPushButton(page, text="对刀重复测试(M124)", command=self._start_probe, compact=True).pack_in(row1)
+        row1.addWidget(QPushButton(page, text="对刀重复测试(M124)", command=self._start_probe, compact=True))
         row1.addStretch()
         lay.addLayout(row1)
         row2 = QHBoxLayout()
-        QPushButton(page, text="RFID读取10次", command=self._start_rfid_read, compact=True).pack_in(row2)
+        row2.addWidget(QPushButton(page, text="RFID读取10次", command=self._start_rfid_read, compact=True))
         self.rfid_wr_rounds = QtStringVar(value="10")
         row2.addWidget(QLabel(page, text="读写轮数"))
         row2.addWidget(QLineEdit(page, textvariable=self.rfid_wr_rounds, width=6))
-        QPushButton(page, text="RFID一键读写测试", command=self._start_rfid_wr, compact=True).pack_in(row2)
+        row2.addWidget(QPushButton(page, text="RFID一键读写测试", command=self._start_rfid_wr, compact=True))
         row2.addStretch()
         lay.addLayout(row2)
         row3 = QHBoxLayout()
@@ -655,7 +657,7 @@ class ProductionTestModule:
         row3.addWidget(QLineEdit(page, textvariable=self.tool_change_no, width=4))
         row3.addWidget(QLabel(page, text="次数"))
         row3.addWidget(QLineEdit(page, textvariable=self.tool_change_count, width=4))
-        QPushButton(page, text="装取刀RFID稳定性", command=self._start_tool_change, compact=True).pack_in(row3)
+        row3.addWidget(QPushButton(page, text="装取刀RFID稳定性", command=self._start_tool_change, compact=True))
         row3.addStretch()
         lay.addLayout(row3)
         lay.addStretch()
@@ -720,9 +722,9 @@ class ProductionTestModule:
         self.z_probe_times = QtStringVar(value="30")
         row.addWidget(QLabel(page, text="来回次数"))
         row.addWidget(QLineEdit(page, textvariable=self.z_probe_times, width=6))
-        QPushButton(page, text="探针上移(M115)", command=lambda: self._send_simple("M115"), compact=True).pack_in(row)
-        QPushButton(page, text="探针下移(M116)", command=lambda: self._send_simple("M116"), compact=True).pack_in(row)
-        QPushButton(page, text="开始往复测试", command=self._start_z_probe, compact=True).pack_in(row)
+        row.addWidget(QPushButton(page, text="探针上移(M115)", command=lambda: self._send_simple("M115"), compact=True))
+        row.addWidget(QPushButton(page, text="探针下移(M116)", command=lambda: self._send_simple("M116"), compact=True))
+        row.addWidget(QPushButton(page, text="开始往复测试", command=self._start_z_probe, compact=True))
         row.addStretch()
         lay.addLayout(row)
         lay.addStretch()
@@ -758,8 +760,8 @@ class ProductionTestModule:
         self.fa_speed_var = QtStringVar(value="3600")
         row2.addWidget(QLabel(page, text="速度(deg/min)"))
         row2.addWidget(QLineEdit(page, textvariable=self.fa_speed_var, width=10))
-        QPushButton(page, text="旋转A轴", command=self._rotate_fourth_axis, compact=True).pack_in(row2)
-        QPushButton(page, text="A回零", command=lambda: self._send_simple("$HA"), compact=True).pack_in(row2)
+        row2.addWidget(QPushButton(page, text="旋转A轴", command=self._rotate_fourth_axis, compact=True))
+        row2.addWidget(QPushButton(page, text="A回零", command=lambda: self._send_simple("$HA"), compact=True))
         self.fa_elapsed = QLabel(page, text="用时：--")
         row2.addWidget(self.fa_elapsed)
         row2.addStretch()
@@ -811,7 +813,7 @@ class ProductionTestModule:
         row.addWidget(QLineEdit(page, textvariable=self.center_h_var, width=6))
         row.addWidget(QLabel(page, text="重复"))
         row.addWidget(QLineEdit(page, textvariable=self.center_repeat_var, width=4))
-        QPushButton(page, text="开始分中", command=self._start_centering, compact=True).pack_in(row)
+        row.addWidget(QPushButton(page, text="开始分中", command=self._start_centering, compact=True))
         row.addStretch()
         lay.addLayout(row)
         lay.addStretch()
@@ -855,15 +857,3 @@ class ProductionTestModule:
             lambda ok, msg: self._append_log(msg)
         )
         self._default_params_worker.start()
-
-
-# QPushButton pack helper
-def _patch_pushbutton_pack():
-    def pack_in(self, layout: QHBoxLayout):
-        layout.addWidget(self)
-
-    if not hasattr(QPushButton, "pack_in"):
-        QPushButton.pack_in = pack_in  # type: ignore[attr-defined]
-
-
-_patch_pushbutton_pack()
