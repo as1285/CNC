@@ -1,4 +1,4 @@
-# Byte-compiled / optimized / DLL files
+﻿# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
@@ -155,5 +155,5 @@ config/stability_ui_prefs.json
 *.bak
 *_backup.py
 ~$*.xlsx
-~$*.docx
+~$*.docx`n*.docx
 _xlsx_*.json
