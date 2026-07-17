@@ -154,7 +154,13 @@ config/ota_ui_prefs.json
 config/stability_ui_prefs.json
 *.bak
 *_backup.py
-~$*.xlsx
-~$*.docx
+# Office documents (keep local only; do not commit)
+*.doc
 *.docx
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb
+~$*.doc*
+~$*.xls*
 _xlsx_*.json
