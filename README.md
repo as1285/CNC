@@ -1,6 +1,6 @@
 # CNC4.0 串口 GUI 测试工具
 
-基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过串口与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**OTA（Ymodem）**、GCODE 控制台、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
+基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过**串口**或**小屏 WiFi/gRPC** 与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**生产测试**（从 `auto_test` 迁移的行程摸底/限位老化/精度/刀库 RFID 等）、**OTA（Ymodem）**、GCODE 控制台、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
 
 ---
 
@@ -18,15 +18,20 @@ flowchart TB
         MP[MachineParamsModule]
         SB[SingleBoardTestModule]
         OTA_UI[OTAUpgradeModule]
+        PTST[ProductionTestModule]
         MW --> Q
         MW --> PT
         MW --> MI
         MW --> MP
         MW --> SB
         MW --> OTA_UI
+        MW --> PTST
+        PTST --> AT[auto_test controllers]
     end
     subgraph core [core 层]
         SC[SerialCommunication]
+        GSB[grpc_screen_bridge]
+        WW[wifi_wire]
         OTA[ota_upgrade Ymodem]
         DB[database ota_test.db]
         SBP[single_board_protocol]
@@ -40,6 +45,8 @@ flowchart TB
     end
     Q --> SC
     MW --> SC
+    SC --> GSB
+    SC --> WW
     OTA_UI --> OTA
     OTA_UI --> DB
     SB --> SBP
@@ -53,7 +60,8 @@ flowchart TB
 |------|------|
 | **main.py** | 创建 `QApplication`，启动 `MainWindow`。 |
 | **ui/main_window.py** | 主窗口、多数标签页（串口/日志/主控/控制台/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
-| **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA 界面等独立模块（与主窗口解耦）。 |
+| **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA、**生产测试** 等独立模块（与主窗口解耦）。 |
+| **auto_test/** | 从 `auto_test3` 迁移的生产测试逻辑：控制器、光栅尺、限位老化 G-code 模板、串口回调分发等；配置见 `config.template.json`（本地可覆盖 `config.json`）。 |
 | **ui/qt_style.py** | Qt 全局 QSS、字体与滚动文本控件工厂。 |
 | **ui/qt_widget_shims.py** | 兼容层：`QtStringVar` / `QtBooleanVar`、部分工厂方法与 `pack`/`grid` shim（新页面优先原生 `QVBoxLayout` 等）。 |
 | **core/serial_communication.py** | 串口连接、队列/实时双序号、读响应缓冲、发送后静默判帧与超时。 |
@@ -63,7 +71,9 @@ flowchart TB
 | **core/cnc4_protocol.py** | 主控状态行 `<...>` 字段分解、MS 位解码等。 |
 | **core/cnc4_alarm_status.py** | `Alarm:N`、Hold、锁定/急停等文本释义；稳定性测试安全停机检测。 |
 | **core/machine_param_settings.py** | `$$` / `$N=` 机器参数协议表与解析。 |
-| **core/tool_data_format.py** | `$A` 载荷 `{toolData:[…]}` 逐槽位释义。 |
+| **core/tool_data_format.py** | `$A` 载荷 `{toolData:[…]}` 逐槽位释义；支持分条 `{'toolData':[…], 'T':n}` 合并解析。 |
+| **core/wifi_wire.py** | 小屏 gRPC 载荷编解码、ASCII-HEX/Base64 多层解码、监控日志格式化。 |
+| **core/grpc_screen_bridge.py** | 小屏 gRPC 收发桥接，与 `SerialCommunication` 共用读缓冲。 |
 | **core/gui_diagnostic_log.py** | 未捕获异常与 GUI 卡死事件写入 `gui_diagnostics.db`。 |
 | **core/ui_watchdog.py** | 主线程 QTimer 心跳；超时打印全线程栈；`suspend_for` / `notify_activity`。 |
 | **core/auto_update.py** | 可选：从 GitLab Releases 检查/下载更新（依赖 `config` 中版本与项目 ID 等常量）。 |
@@ -78,7 +88,7 @@ flowchart TB
 
 | 顺序 | 标签页 | 说明 |
 |------|--------|------|
-| 1 | **串口配置** | 端口、波特率（默认 **115200**）、数据位（默认 **8**）、停止位、校验、流控、超时；连接/断开；启动时可自动连接首个可用端口。 |
+| 1 | **串口配置** | 端口、波特率（默认 **115200**）、数据位（默认 **8**）、停止位、校验、流控、超时；连接/断开；**连接方式**可选串口或 **小屏 WiFi/gRPC**（IP、密码、端口）；启动时可自动连接。 |
 | 2 | **日志** | 收发与调试日志；搜索、过滤、级别、导出；**实时监控**（连接后默认开启，自动轮询上报）；**实时日志保存**（勾选后每 50 行追加写入项目根目录 `log/cnc4_realtime_时间戳.txt`）。 |
 | 3 | **主控测试** | 生成/解析主控协议帧、发送、CRC、批量与专项测试；**队列/实时消息序号分离**（选「实时消息」时使用实时序号）；机器参数 `$$` 查询等。 |
 | 4 | **外设测试** | 多子标签外设场景（见下表）；含**虎钳**（M241/M242 与 0xE4/0xE5）、对刀测试、`$T` 回显填表、RFID 自动写入解析到测试结果等。 |
@@ -90,6 +100,23 @@ flowchart TB
 | 10 | **控制台** | 子标签 **控制台**（顶部 **回零** `$H`、主轴、点动默认 **步距 10 / F 5000**、**工件零位** `G10 L20 P1 X/Y/Z0`）与 **Gcode**（后台导入/检测分析/换刀清理、大文件分帧写入、解释限 500 行）；布局为原生 Qt。 |
 | 11 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
 | 12 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
+| 13 | **生产测试** | 从 `auto_test` 迁移的产线测试集合（见下表）；底部统一测试日志；串口断开时自动停止；依赖 `auto_test/config.template.json` 中的限位老化模板与默认 `$` 参数列表。 |
+
+### 生产测试子标签（`ui/modules/production_test.py`）
+
+| 子标签 | 说明 |
+|--------|------|
+| **三模组** | 限位老化 / 急停冲击 G-code 生成；选择文件后通过命令队列运行 G-code |
+| **行程摸底** | 回零后以 F50 触发 X/Y/Z 两侧硬限位，多次取平均并判定行程（X≥238、Y>200、Z>123 mm） |
+| **光栅尺** | Modbus RTU 串口读 XYZ、单轴清零（精度/回程/回零测试的前置条件） |
+| **XYZ精度** | G53 重复定位精度、回程间隙、回零精度（光栅尺读数 + `$HX/$HY/$HZ`） |
+| **刀库** | 对刀重复（M124）、RFID 读取、RFID 读写校验、装取刀 RFID 稳定性 |
+| **Z轴探针** | 探针升降（M115/M116）与 G38.2 往复疲劳测试 |
+| **第四轴** | A 轴按角度/速度旋转与回零 |
+| **分中** | 自动分中（PROBE 回调驱动） |
+| **维护** | 批量恢复主控默认 `$` 参数 |
+
+逻辑位于 `auto_test/controllers.py`、`auto_test/common/`（状态、命令队列）、`auto_test/limit_aging.py`、`auto_test/grating.py` 等。原 `auto_test3_app/` 完整 GUI 仍保留在本地目录作参考，**未纳入版本库**。
 
 ### 外设测试子标签
 
@@ -143,6 +170,8 @@ flowchart TB
 | `ui/modules/machine_params.py` | `MachineParamsModule` | `$$` 查询、参数表编辑与 `$N=` 写入 |
 | `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
 | `ui/modules/ota_upgrade.py` | `OTAUpgradeModule` | OTA 界面、自动化测试、Ymodem 进度 |
+| `ui/modules/production_test.py` | `ProductionTestModule` | 生产测试各子页、光栅尺、RFID/PROBE 回调分发 |
+| `ui/modules/travel_survey_test.py` | `TravelSurveyTestModule` | 独立行程摸底页（可选；主入口已并入生产测试） |
 | `ui/qt_style.py` | — | 全局 QSS、`make_scroll_text` 等 |
 | `ui/qt_widget_shims.py` | — | `QtStringVar`、Tk 布局 shim |
 
@@ -192,7 +221,7 @@ flowchart TB
 | `cnc4_protocol.py` | `format_cnc4_status_full()`、`decode_ms_status_field_for_ui()` | 主控 `<…>` 状态行 |
 | `cnc4_alarm_status.py` | `detect_device_safety_halt_from_log_message()` | 稳定性/GCODE 安全停机 |
 | `machine_param_settings.py` | `parse_dollar_settings_from_rx()` | `$$` / `$N=value` 解析 |
-| `tool_data_format.py` | `format_tool_data_response()` | `$A` 刀库 JSON |
+| `tool_data_format.py` | `format_tool_data_response()`、`merge_tool_data_messages()` | `$A` 刀库 JSON（含分条合并） |
 | `grbl_errors.py` | `response_text_indicates_gcode_lock()` | OTA 退出 Bootloader 成功判定 |
 | `database.py` | `DatabaseManager.get_config()` / `save_config()` / `add_test_record()` / `export_to_excel()` | `ota_test.db` 读写与 OTA 历史导出 |
 
@@ -345,7 +374,7 @@ cd cnc4_test_tool
 ```
 cnc4_test_tool/
 ├── main.py                      # 应用入口
-├── config.json                  # 运行时 JSON（串口、协议、UI、主题、测试参数等）
+├── config.json                  # 运行时 JSON（串口/WiFi、协议、UI 等；含密钥，勿提交 Git）
 ├── requirements.txt
 ├── CNC4TestTool.spec            # PyInstaller 打包规格（目录分发）
 ├── build_exe.ps1                # Windows：安装依赖并执行打包、复制配置与分发说明
@@ -365,7 +394,9 @@ cnc4_test_tool/
 │   ├── cnc4_protocol.py         # 主控状态行 / MS 位
 │   ├── cnc4_alarm_status.py     # 报警码与安全停机检测
 │   ├── machine_param_settings.py# 机器参数 $$ 表与解析
-│   ├── tool_data_format.py      # $A 载荷解析：{toolData:[…]} 逐槽位释义
+│   ├── tool_data_format.py      # $A 载荷解析：{toolData:[…]} 与分条 T 格式
+│   ├── wifi_wire.py             # 小屏 gRPC 编解码与监控日志
+│   ├── grpc_screen_bridge.py    # gRPC 与小屏通信桥
 │   ├── gui_diagnostic_log.py    # 未捕获异常 / GUI 卡死事件
 │   ├── ui_watchdog.py           # 主线程心跳看门狗
 │   ├── auto_update.py           # 可选：GitLab Release 检查/更新
@@ -382,8 +413,20 @@ cnc4_test_tool/
 │   │   ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
 │   │   ├── machine_params.py    # 机器参数（$$）
 │   │   ├── ota_upgrade.py       # OTA 界面
+│   │   ├── production_test.py   # 生产测试（auto_test 迁移）
+│   │   ├── travel_survey_test.py# 行程摸底（独立页，可选）
 │   │   ├── single_board_test.py # 单板测试逻辑与标签页
 │   │   └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
+│
+├── auto_test/                   # 生产测试逻辑（已纳入版本库的部分）
+│   ├── common/                  # 机器状态、命令队列、串口发送适配
+│   ├── travel_survey/           # 行程摸底控制器
+│   ├── controllers.py           # 分中、精度、RFID、Z 探针等控制器
+│   ├── config_loader.py         # 读取 config.json / config.template.json
+│   ├── config.template.json     # 限位老化 G-code、默认 $ 参数（无密钥）
+│   ├── limit_aging.py           # 限位老化 / 急停冲击 G-code 生成
+│   ├── grating.py               # 光栅尺 Modbus 设备
+│   └── dispatch.py              # PROBE / toolData 串口文本分发
 │
 ├── utils/                       # 与界面弱耦合的工具函数
 │   ├── crc_utils.py             # 主控侧 CRC16
@@ -440,6 +483,7 @@ cnc4_test_tool/
 | **`gui_diagnostics.db`** | GUI 卡死/异常诊断记录（看门狗触发时写入）。 |
 | **`config/ota_ui_prefs.json`** | OTA 界面偏好（若存在；默认 **`.gitignore`**）。 |
 | **`log/`** | 开启「实时日志保存」后生成的 `cnc4_realtime_*.txt`（默认 **`.gitignore`**）。 |
+| **`auto_test/config.template.json`** | 生产测试默认模板（限位老化、默认 `$` 参数）；本地 `auto_test/config.json` 可覆盖且勿提交密钥。 |
 
 ---
 
@@ -498,13 +542,15 @@ cnc4_test_tool/
 10. 稳定性测试与日志实时监控共用串口锁；长测时建议关注设备锁定/急停提示，必要时在主控或稳定性页 **解锁** 后再继续。
 11. 主控虎钳实时指令（`0xE4`/`0xE5`）与队列 M 字（`M241`/`M242`）为不同通道；联调时对照「测试结果」十六进制确认消息 ID 与载荷长度。
 12. 进给/主轴倍率同样分队列（`M200`～`M215`、`M225`～`M232`）与实时（`0xC0`～`0xCF`、`0xD0`～`0xD7`）；倍率联调优先用实时单字节，避免长队列延迟。
+13. **生产测试** 精度类子页需先在「光栅尺」子页打开光栅尺串口；PROBE / `toolData` 回调依赖主控应答，WiFi 模式下请确认监控日志已正确解析（见 `core/wifi_wire.py`）。
+14. `config.json` 与 `auto_test/config.json` 可能含 WiFi 密码、小屏 access_code 等，**勿提交到 Git**；克隆后复制 `config.template.json` 或自行填写本地配置。
 
 ---
 
 ## PySide6 界面说明
 
 - **默认入口**：`main.py` → `ui.main_window.MainWindow`（窗口标题默认「串口工具」，见 `config.json` → `ui.window_title`）。
-- **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令** 等功能位于 `ui/modules/*.py`。
+- **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令 / 生产测试** 等功能位于 `ui/modules/*.py`。
 - **控制台、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位。
 - **机器信息** 页：状态行与 MS 表左右分栏，协议解析区置底，分隔条可拖动。
 - **串口配置**：波特率 / 数据位默认 115200 / 8；`QComboBox` 设置 `values` 后会恢复当前选中项（修复下拉框空白）。
