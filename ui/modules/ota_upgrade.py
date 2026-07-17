@@ -32,6 +32,8 @@ from core.ota_upgrade import OTAUpgrade
 from ui.qt_style import (
     FONT_OTA_HEADING,
     PAD_PAGE,
+    apply_compact_layout,
+    compact_group_grid,
     make_scroll_page,
     make_scroll_text,
     mono_font,
@@ -329,11 +331,11 @@ class OTAUpgradeModule:
             pass
     
     def create_ota_tab(self):
-        """创建OTA升级标签页（上区可滚动，下区日志；分隔条可调）"""
+        """创建 OTA 升级标签页（分区布局：上区可滚动，下区日志；分隔条可调）。"""
         ota_tab = QWidget()
         self.notebook.addTab(ota_tab, "OTA升级")
         tab_layout = QVBoxLayout(ota_tab)
-        tab_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], 0)
+        apply_compact_layout(tab_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], 4))
 
         prefs = self._load_ota_ui_prefs()
         fs = int(prefs.get("log_font_size", 8))
@@ -344,9 +346,169 @@ class OTAUpgradeModule:
 
         scroll, inner, inner_layout = make_scroll_page(self.ota_splitter)
         self.ota_splitter.addWidget(scroll)
+        apply_compact_layout(inner_layout)
 
-        font_bar = QHBoxLayout()
-        font_lbl = QLabel("日志字体:")
+        def _ota_btn(text, slot, *, role="compact", tip: str | None = None):
+            """创建 OTA 页按钮；可选 tooltip 承载完整说明。"""
+            b = QPushButton(text)
+            b.setFont(ui_font(8))
+            tune_push_button(b, role=role)
+            if tip:
+                b.setToolTip(tip)
+            b.clicked.connect(lambda checked=False: slot())
+            return b
+
+        align_l = Qt.AlignmentFlag.AlignLeft
+
+        # --- 版本 / Bootloader 入口 ---
+        ver_frame = QGroupBox("版本与 Bootloader")
+        ver_layout = QVBoxLayout(ver_frame)
+        apply_compact_layout(ver_layout, margins=(8, 14, 8, 8))
+        ver_row = QHBoxLayout()
+        ver_row.addWidget(_ota_btn("$V 查询版本", lambda: self.send_app_command("$V")))
+        ver_row.addWidget(
+            _ota_btn(
+                "$REBOOT 进入 Bootloader",
+                lambda: self.send_app_command("$REBOOT"),
+                tip="应用模式下发送 $REBOOT，设备进入 Bootloader 后可执行下方升级命令",
+            )
+        )
+        ver_row.addStretch()
+        ver_layout.addLayout(ver_row)
+        inner_layout.addWidget(ver_frame)
+
+        # --- 六目标 Bootloader 命令（3×2 网格 + 控制行）---
+        boot_frame = QGroupBox("Bootloader 升级命令")
+        boot_grid = QGridLayout(boot_frame)
+        compact_group_grid(boot_grid)
+        for idx, target in enumerate(OTA_UPGRADE_TARGETS):
+            row, col = divmod(idx, 3)
+            cmd = target["command"]
+            label = target["label"]
+            boot_grid.addWidget(
+                _ota_btn(
+                    f"0x{cmd:02X} {label}",
+                    lambda c=cmd: self.send_bootloader_command(c),
+                    tip=f"Bootloader 目标 0x{cmd:02X}：{label}",
+                ),
+                row,
+                col,
+                align_l,
+            )
+        ctrl_row = len(OTA_UPGRADE_TARGETS) // 3 + (1 if len(OTA_UPGRADE_TARGETS) % 3 else 0)
+        boot_grid.addWidget(
+            _ota_btn("0xFF 停止升级", lambda: self.send_bootloader_command(0xFF), role="wide"),
+            ctrl_row,
+            0,
+            align_l,
+        )
+        boot_grid.addWidget(
+            _ota_btn("0xEE 退出 Bootloader", lambda: self.send_bootloader_command(0xEE), role="wide"),
+            ctrl_row,
+            1,
+            align_l,
+        )
+        inner_layout.addWidget(boot_frame)
+
+        # --- Ymodem 固件传输 ---
+        ymodem_frame = QGroupBox("Ymodem 固件传输")
+        ymodem_layout = QVBoxLayout(ymodem_frame)
+        apply_compact_layout(ymodem_layout, margins=(8, 14, 8, 8))
+
+        row_a = QHBoxLayout()
+        lbl_a = QLabel("固件 A:")
+        lbl_a.setFont(ui_font(8))
+        row_a.addWidget(lbl_a)
+        self.bin_path_edit = QLineEdit()
+        self.bin_path_edit.setFont(ui_font(8))
+        tune_form_control(self.bin_path_edit, chars=24, max_chars=56)
+        row_a.addWidget(self.bin_path_edit, 1)
+        row_a.addWidget(_ota_btn("浏览…", self.select_bin_file))
+        ymodem_layout.addLayout(row_a)
+
+        row_b = QHBoxLayout()
+        lbl_b = QLabel("固件 B:")
+        lbl_b.setFont(ui_font(8))
+        row_b.addWidget(lbl_b)
+        self.bin_path_edit_b = QLineEdit()
+        self.bin_path_edit_b.setFont(ui_font(8))
+        tune_form_control(self.bin_path_edit_b, chars=24, max_chars=56)
+        row_b.addWidget(self.bin_path_edit_b, 1)
+        row_b.addWidget(_ota_btn("浏览…", lambda: self.select_bin_file(bin_type="b")))
+        ymodem_layout.addLayout(row_b)
+
+        transfer_row = QHBoxLayout()
+        self.start_transfer_btn = _ota_btn("开始传输", self.start_ymodem_transfer, role="primary")
+        transfer_row.addWidget(self.start_transfer_btn)
+        prog_lbl = QLabel("传输进度:")
+        prog_lbl.setFont(ui_font(8))
+        transfer_row.addWidget(prog_lbl)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFixedHeight(16)
+        self.progress_bar.setMinimumWidth(200)
+        transfer_row.addWidget(self.progress_bar, 1)
+        self.transfer_percent_label = QLabel("0.0%")
+        self.transfer_percent_label.setFont(ui_font(8))
+        self.transfer_percent_label.setMinimumWidth(44)
+        self.transfer_percent_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        transfer_row.addWidget(self.transfer_percent_label)
+        ymodem_layout.addLayout(transfer_row)
+        inner_layout.addWidget(ymodem_frame)
+
+        # --- 自动化测试 ---
+        test_frame = QGroupBox("自动化测试")
+        test_grid = QGridLayout(test_frame)
+        compact_group_grid(test_grid)
+        test_grid.addWidget(QLabel("测试项:"), 0, 0)
+        self.test_item_combo = QComboBox()
+        self.test_item_combo.setFont(ui_font(8))
+        self.test_item_combo.addItems(["2. AB区反复升级"])
+        tune_form_control(self.test_item_combo, chars=16, fixed=True)
+        test_grid.addWidget(self.test_item_combo, 0, 1, align_l)
+        test_grid.addWidget(QLabel("升级目标:"), 0, 2)
+        self.ab_upgrade_target_combo = QComboBox()
+        self.ab_upgrade_target_combo.setFont(ui_font(8))
+        for target in OTA_UPGRADE_TARGETS:
+            self.ab_upgrade_target_combo.addItem(target["label"], target["key"])
+        tune_form_control(self.ab_upgrade_target_combo, chars=12, fixed=True)
+        self.ab_upgrade_target_combo.currentIndexChanged.connect(lambda *_: self._save_ota_target_pref())
+        test_grid.addWidget(self.ab_upgrade_target_combo, 0, 3, align_l)
+
+        self.stop_test_btn = _ota_btn("停止测试", self.stop_test)
+        self.stop_test_btn.setEnabled(False)
+        test_grid.addWidget(_ota_btn("执行测试", self.execute_test, role="primary"), 1, 0, align_l)
+        test_grid.addWidget(self.stop_test_btn, 1, 1, align_l)
+        test_grid.addWidget(QLabel("循环次数:"), 1, 2)
+        self.loop_count_edit = QLineEdit("1")
+        self.loop_count_edit.setFont(ui_font(8))
+        tune_form_control(self.loop_count_edit, chars=4, fixed=True)
+        test_grid.addWidget(self.loop_count_edit, 1, 3, align_l)
+        test_grid.addWidget(_ota_btn("历史记录", self.show_history), 1, 4, align_l)
+        test_grid.addWidget(_ota_btn("导出 Excel", self.export_excel), 1, 5, align_l)
+        test_grid.setColumnStretch(6, 1)
+        inner_layout.addWidget(test_frame)
+
+        # --- 运行状态 ---
+        status_row = QHBoxLayout()
+        self.mode_label = QLabel("当前模式: APP")
+        self.mode_label.setFont(ui_font(8))
+        status_row.addWidget(self.mode_label)
+        status_row.addStretch()
+        self.stats_label = QLabel("平均时间: --秒 | 成功次数: 0")
+        self.stats_label.setFont(QFont(FONT_OTA_HEADING, 8, QFont.Weight.Bold))
+        self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        status_row.addWidget(self.stats_label)
+        inner_layout.addLayout(status_row)
+        inner_layout.addStretch()
+
+        # --- 日志区 ---
+        log_frame = QGroupBox("日志显示")
+        log_layout = QVBoxLayout(log_frame)
+        apply_compact_layout(log_layout, margins=(8, 14, 8, 8))
+        log_toolbar = QHBoxLayout()
+        log_toolbar.addStretch()
+        font_lbl = QLabel("字体:")
         font_lbl.setFont(ui_font(8))
         self.ota_log_font_spin = QSpinBox()
         self.ota_log_font_spin.setRange(8, 20)
@@ -354,136 +516,40 @@ class OTAUpgradeModule:
         self.ota_log_font_spin.setFont(ui_font(8))
         tune_spin_box(self.ota_log_font_spin, chars=3)
         self.ota_log_font_spin.valueChanged.connect(self._apply_ota_log_font)
-        font_bar.addWidget(font_lbl)
-        font_bar.addWidget(self.ota_log_font_spin)
-        font_bar.addStretch()
-        inner_layout.addLayout(font_bar)
-
-        def _ota_btn(text, slot):
-            """创建 OTA 页使用的紧凑按钮。"""
-            b = QPushButton(text)
-            b.setFont(ui_font(8))
-            tune_push_button(b, role="compact")
-            b.clicked.connect(lambda checked=False: slot())
-            return b
-
-        command_frame = QVBoxLayout()
-        app_row = QHBoxLayout()
-        app_row.addWidget(_ota_btn("$V 查询版本", lambda: self.send_app_command("$V")))
-        app_row.addWidget(_ota_btn("$REBOOT 进入Bootloader", lambda: self.send_app_command("$REBOOT")))
-        app_row.addStretch()
-        command_frame.addLayout(app_row)
-        boot_row = QHBoxLayout()
-        for target in OTA_UPGRADE_TARGETS:
-            txt = f"0x{target['command']:02X} {target['label']}升级"
-            cmd = target["command"]
-            boot_row.addWidget(_ota_btn(txt, lambda c=cmd: self.send_bootloader_command(c)))
-        for txt, cmd in (("0xFF 停止升级", 0xFF), ("0xEE 退出Bootloader", 0xEE)):
-            boot_row.addWidget(_ota_btn(txt, lambda c=cmd: self.send_bootloader_command(c)))
-        boot_row.addStretch()
-        command_frame.addLayout(boot_row)
-        inner_layout.addLayout(command_frame)
-
-        align_l = Qt.AlignmentFlag.AlignLeft
-        ymodem_frame = QVBoxLayout()
-        ymodem_frame.setSpacing(4)
-
-        row_a = QHBoxLayout()
-        row_a.addWidget(QLabel("固件文件A:"))
-        self.bin_path_edit = QLineEdit()
-        self.bin_path_edit.setFont(ui_font(8))
-        tune_form_control(self.bin_path_edit, chars=20, max_chars=48)
-        row_a.addWidget(self.bin_path_edit)
-        row_a.addWidget(_ota_btn("浏览", self.select_bin_file))
-        row_a.addStretch()
-        ymodem_frame.addLayout(row_a)
-
-        row_b = QHBoxLayout()
-        row_b.addWidget(QLabel("固件文件B:"))
-        self.bin_path_edit_b = QLineEdit()
-        self.bin_path_edit_b.setFont(ui_font(8))
-        tune_form_control(self.bin_path_edit_b, chars=20, max_chars=48)
-        row_b.addWidget(self.bin_path_edit_b)
-        row_b.addWidget(_ota_btn("浏览", lambda: self.select_bin_file(bin_type="b")))
-        row_b.addStretch()
-        ymodem_frame.addLayout(row_b)
-
-        transfer_row = QHBoxLayout()
-        self.start_transfer_btn = _ota_btn("开始传输", self.start_ymodem_transfer)
-        transfer_row.addWidget(self.start_transfer_btn)
-        self.transfer_percent_label = QLabel("0.0%")
-        self.transfer_percent_label.setFont(ui_font(8))
-        transfer_row.addWidget(self.transfer_percent_label)
-        transfer_row.addWidget(QLabel("传输进度:"))
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setFixedHeight(14)
-        self.progress_bar.setMaximumWidth(280)
-        transfer_row.addWidget(self.progress_bar, 0, align_l)
-        transfer_row.addStretch()
-        ymodem_frame.addLayout(transfer_row)
-        inner_layout.addLayout(ymodem_frame)
-
-        test_frame = QGroupBox("自动化测试")
-        test_grid = QGridLayout(test_frame)
-        test_grid.addWidget(QLabel("测试项:"), 0, 0)
-        self.test_item_combo = QComboBox()
-        self.test_item_combo.setFont(ui_font(8))
-        self.test_item_combo.addItems(["2. AB区反复升级"])
-        tune_form_control(self.test_item_combo, chars=14, fixed=True)
-        test_grid.addWidget(self.test_item_combo, 0, 1, align_l)
-        test_grid.addWidget(QLabel("升级目标:"), 0, 2)
-        self.ab_upgrade_target_combo = QComboBox()
-        self.ab_upgrade_target_combo.setFont(ui_font(8))
-        for target in OTA_UPGRADE_TARGETS:
-            self.ab_upgrade_target_combo.addItem(target["label"], target["key"])
-        tune_form_control(self.ab_upgrade_target_combo, chars=10, fixed=True)
-        self.ab_upgrade_target_combo.currentIndexChanged.connect(lambda *_: self._save_ota_target_pref())
-        test_grid.addWidget(self.ab_upgrade_target_combo, 0, 3, align_l)
-        test_grid.addWidget(_ota_btn("执行测试", self.execute_test), 0, 4, align_l)
-        self.stop_test_btn = _ota_btn("停止测试", self.stop_test)
-        self.stop_test_btn.setEnabled(False)
-        test_grid.addWidget(self.stop_test_btn, 0, 5, align_l)
-        test_grid.addWidget(QLabel("循环次数:"), 0, 6)
-        self.loop_count_edit = QLineEdit("1")
-        self.loop_count_edit.setFont(ui_font(8))
-        tune_form_control(self.loop_count_edit, chars=3, fixed=True)
-        test_grid.addWidget(self.loop_count_edit, 0, 7, align_l)
-        test_grid.addWidget(_ota_btn("历史记录", self.show_history), 0, 8, align_l)
-        test_grid.addWidget(_ota_btn("导出Excel", self.export_excel), 0, 9, align_l)
-        test_grid.setColumnStretch(10, 1)
-        inner_layout.addWidget(test_frame)
-
-        self.mode_label = QLabel("当前模式: APP")
-        self.mode_label.setFont(ui_font(8))
-        inner_layout.addWidget(self.mode_label)
-        self.stats_label = QLabel("平均时间: --秒 | 成功次数: 0")
-        self.stats_label.setFont(QFont(FONT_OTA_HEADING, 8, QFont.Weight.Bold))
-        self.stats_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-        inner_layout.addWidget(self.stats_label)
-        inner_layout.addStretch()
-
-        log_frame = QGroupBox("日志显示")
-        log_layout = QVBoxLayout(log_frame)
+        log_toolbar.addWidget(font_lbl)
+        log_toolbar.addWidget(self.ota_log_font_spin)
+        log_layout.addLayout(log_toolbar)
         log_outer, self.log_text = make_scroll_text(log_frame, read_only=False, mono_size=fs)
-        log_layout.addWidget(log_outer)
+        log_layout.addWidget(log_outer, 1)
         self.ota_splitter.addWidget(log_frame)
         self.ota_splitter.setStretchFactor(0, 5)
         self.ota_splitter.setStretchFactor(1, 1)
         self.ota_splitter.splitterMoved.connect(self._on_ota_splitter_moved)
 
-        dev_boot_frame = QGroupBox("开发板进入升级模式指令")
-        dev_row = QHBoxLayout(dev_boot_frame)
-        for txt, cmd, name in (
-            ("刀库进入升级模式", b'\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA', "刀库"),
-            ("右龙门接口板进入升级模式", b'\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA', "右龙门接口板"),
-            ("主轴末端板进入升级模式", b'\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA', "主轴末端板"),
-            ("第四轴进入升级模式", b'\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA', "第四轴"),
-            ("电动虎钳进入升级模式", b'\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA', "电动虎钳"),
-            ("副控制器进入升级模式", b'\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA', "副控制器"),
-        ):
-            dev_row.addWidget(_ota_btn(txt, lambda c=cmd, n=name: self.send_dev_boot_command(c, n)))
-        dev_row.addStretch()
+        # --- 开发板进入升级模式（底部固定，短标签 + tooltip）---
+        dev_boot_frame = QGroupBox("开发板进入升级模式")
+        dev_grid = QGridLayout(dev_boot_frame)
+        compact_group_grid(dev_grid)
+        dev_entries = (
+            ("刀库", "刀库进入升级模式", b"\xFE\xFE\x06\x01\x0A\xAA\xB3\xD7\xFA", "刀库"),
+            ("右龙门", "右龙门接口板进入升级模式", b"\xFE\xFE\x06\x02\x0B\xBB\x2F\xE6\xFA", "右龙门接口板"),
+            ("主轴末端", "主轴末端板进入升级模式", b"\xFE\xFE\x06\x03\x0C\xCC\xF9\xF5\xFA", "主轴末端板"),
+            ("第四轴", "第四轴进入升级模式", b"\xFE\xFE\x06\x04\x0D\xDD\xA4\x85\xFA", "第四轴"),
+            ("电动虎钳", "电动虎钳进入升级模式", b"\xFE\xFE\x06\x05\x0E\xEE\x81\x94\xFA", "电动虎钳"),
+            ("副控制器", "副控制器进入升级模式", b"\xFE\xFE\x06\x06\xAB\xCD\x08\x5E\xFA", "副控制器"),
+        )
+        for idx, (short, full, cmd, name) in enumerate(dev_entries):
+            row, col = divmod(idx, 3)
+            dev_grid.addWidget(
+                _ota_btn(
+                    short,
+                    lambda c=cmd, n=name: self.send_dev_boot_command(c, n),
+                    tip=full,
+                ),
+                row,
+                col,
+                align_l,
+            )
         tab_layout.addWidget(dev_boot_frame)
 
         spos = prefs.get("sash_pos")
