@@ -569,6 +569,17 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("未连接")
         self.log(log_message)
         self._halt_stability_test_for_serial_disconnect()
+        self._halt_production_test_for_serial_disconnect()
+
+    def _halt_production_test_for_serial_disconnect(self) -> None:
+        """串口断开时停止生产测试并恢复状态。"""
+        module = getattr(self, "production_test_module", None)
+        if module is not None:
+            module.halt_for_serial_disconnect()
+
+    def _halt_travel_survey_for_serial_disconnect(self) -> None:
+        """兼容旧调用：委托给生产测试模块。"""
+        self._halt_production_test_for_serial_disconnect()
 
     def _request_serial_disconnect_on_io_error(self, reason: str, source: str = "") -> None:
         """后台/串口层检测到读写失败时，回主线程主动断开（防重复触发）。"""
@@ -1272,7 +1283,7 @@ class MainWindow(QMainWindow):
             if self.serial_comm.is_wifi_mode:
                 monitor_text = format_wifi_monitor_log(data)
                 if self._should_emit_wifi_monitor_log(monitor_text):
-                    self.log(f"{report_label}(ASCII): {monitor_text}", "MONITOR")
+                    self.log(f"{report_label}(解析): {monitor_text}", "MONITOR")
             else:
                 max_chars = 4000
                 monitor_text = " ".join(f"{b:02X}" for b in data)
@@ -2079,7 +2090,20 @@ class MainWindow(QMainWindow):
         bracket = extract_cnc4_bracket_status_line_from_rx(response)
         if not bracket:
             return
-        rows = build_machine_status_table_rows(parse_machine_status_text(bracket))
+        parsed = parse_machine_status_text(bracket)
+        try:
+            from auto_test.common.state import update_machstate_from_parsed
+
+            update_machstate_from_parsed(parsed)
+        except Exception:
+            pass
+        module = getattr(self, "production_test_module", None)
+        if module is not None:
+            try:
+                module.handle_serial_rx(response)
+            except Exception:
+                pass
+        rows = build_machine_status_table_rows(parsed)
         if not rows:
             return
         rows_key = tuple(tuple(row) for row in rows)
@@ -3624,6 +3648,17 @@ class MainWindow(QMainWindow):
         
         # 创建稳定性测试标签页
         self.create_stability_test_tab()
+
+        from ui.modules.production_test import ProductionTestModule
+
+        self.production_test_module = ProductionTestModule(
+            self,
+            self.notebook,
+            self._send_command_async,
+            self.serial_comm.is_connected,
+            self.log,
+        )
+        self.production_test_module.create_tab()
 
 
     
@@ -5913,6 +5948,10 @@ class MainWindow(QMainWindow):
                 return rt
         if tab_text == "单板测试" and getattr(self, "single_board_module", None):
             rt = getattr(self.single_board_module, "result_text", None)
+            if rt is not None:
+                return rt
+        if tab_text == "生产测试" and getattr(self, "production_test_module", None):
+            rt = getattr(self.production_test_module, "result_text", None)
             if rt is not None:
                 return rt
         return None

@@ -1,0 +1,2843 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, Signal, QTimer,QThread
+
+from auto_test.common.executor import CommandExecutor, executor_is_connected
+from auto_test.common.state import machstate
+from auto_test.config_loader import DEFAULT_MAIN_CONTROLLER_PARAMS
+import time
+
+class CenteringController(QObject):
+    """
+    当前逻辑：
+
+    前提：
+    - 人工已经把探针移动到工件中心正上方
+    - 当前XY就是工件中心
+    - 当前Z经过Z探测后得到工件表面
+
+    运动逻辑：
+    - 全程使用 G91 相对运动
+    - 不使用 G53
+    - 不使用绝对坐标
+    - 所有移动围绕“当前中心点”展开
+
+    探测逻辑：
+    - 全部使用 双段探测（FAST + SLOW）
+    - FAST:
+        快探
+        回退
+        慢探
+    - SLOW:
+        记录结果
+        回退
+        抬刀
+        进入下一步
+    """
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    class State:
+        IDLE = "IDLE"
+
+        Z = "Z"
+
+        LEFT = "LEFT"
+        RIGHT = "RIGHT"
+
+        UP = "UP"
+        DOWN = "DOWN"
+
+        FINISH = "FINISH"
+
+    class Stage:
+        FAST = "FAST"
+        SLOW = "SLOW"
+
+    def __init__(self, executor:CommandExecutor):
+        super().__init__()
+
+        # 与界面共用的命令执行器
+        self.executor = executor
+
+        # 分中状态机当前阶段（Z/LEFT/…）
+        self.state = self.State.IDLE
+        # 双段探针：FAST 快探 / SLOW 慢探记录
+        self.stage = self.Stage.FAST
+
+        # 是否正在跑分中流程
+        self.running = False
+
+        # 各边探测结果 xl/xr/yu/yd 等
+        self.data = {}
+
+        # 重复分中：慢探次数与各面慢探读数历史
+        self.repeat_count = 1
+        self.current_round = 0
+        self.slow_probe_history: dict[str, list[float]] = {}
+        self.start_x = 0.0
+        self.start_y = 0.0
+        self.start_z = 0.0
+
+        # =========================
+        # 参数
+        # =========================
+
+        self.margin = 15
+
+        # 抬刀高度
+        self.safe_z = 6
+
+        # 侧边探测深度
+        self.z_below = 2
+
+        # 快探速度
+        self.fast_feed = 300
+
+        # 慢探速度
+        self.slow_feed = 30
+
+        # 回退距离
+        self.backoff = 1
+
+        # 主轴探针直径，XY 分中时侧边触发坐标是探针中心坐标。
+        self.probe_diameter = 2
+        self.probe_radius = self.probe_diameter / 2
+
+    # =========================================================
+    # 启动
+    # =========================================================
+    def start(self, width, height, repeat_count: int = 5):
+        """开始分中：width/height 为工件名义尺寸；repeat_count 为重复慢探（整轮分中）次数。"""
+        if self.running:
+            return
+
+        self.running = True
+
+        self.width = width
+        self.height = height
+        self.repeat_count = max(1, int(repeat_count))
+        self.current_round = 0
+        self.slow_probe_history = {
+            "z": [],
+            "xl": [],
+            "xr": [],
+            "yu": [],
+            "yd": [],
+        }
+
+        self.start_x = machstate.mpos_x
+        self.start_y = machstate.mpos_y
+        self.start_z = machstate.mpos_z
+        self.progress.emit(
+            f"记录分中起点：X{self.start_x:.4f} "
+            f"Y{self.start_y:.4f} Z{self.start_z:.4f}"
+        )
+
+        self._begin_round()
+
+    def _begin_round(self):
+        """启动一轮分中：Z → 左 → 右 → 前 → 后。"""
+        self.data = {}
+        self.state = self.State.Z
+        self.stage = self.Stage.FAST
+
+        self.progress.emit(
+            f"开始第 {self.current_round + 1}/{self.repeat_count} 次分中 Z探测"
+        )
+
+        self.executor.enqueue(
+            f"G91 G38.2 Z-100 F{self.fast_feed}"
+        )
+
+    # =========================================================
+    # Probe回调
+    # =========================================================
+    def on_probe(self, x, y, z):
+        """外部在收到探针触发坐标时调用，按 state 分发到 Z 或 XY 处理。"""
+        if not self.running:
+            return
+        # =========================
+        # Z
+        # =========================
+        if self.state == self.State.Z:
+            self._handle_probe_z(z)
+
+        # =========================
+        # LEFT
+        # =========================
+        elif self.state == self.State.LEFT:
+            self._handle_probe_xy(
+                key="xl",
+                value=x,
+                axis="X",
+                direction=+1
+            )
+
+        # =========================
+        # RIGHT
+        # =========================
+        elif self.state == self.State.RIGHT:
+            self._handle_probe_xy(
+                key="xr",
+                value=x,
+                axis="X",
+                direction=-1
+            )
+
+        # =========================
+        # UP
+        # =========================
+        elif self.state == self.State.UP:
+            self._handle_probe_xy(
+                key="yu",
+                value=y,
+                axis="Y",
+                direction=-1
+            )
+
+        # =========================
+        # DOWN
+        # =========================
+        elif self.state == self.State.DOWN:
+            self._handle_probe_xy(
+                key="yd",
+                value=y,
+                axis="Y",
+                direction=+1
+            )
+
+    # =========================================================
+    # Z探测
+    # =========================================================
+    def _handle_probe_z(self, z):
+        """Z 向双段探针：快探→慢探记录 zero_z，再切到测左。"""
+        # ---------------------------------
+        # 快探结束
+        # ---------------------------------
+        if self.stage == self.Stage.FAST:
+
+            self.executor.enqueue_list([
+
+                # 回退
+                f"G91 G0 Z{self.backoff}",
+
+                # 慢探
+                f"G91 G38.2 Z-20 F{self.slow_feed}"
+            ])
+
+            self.stage = self.Stage.SLOW
+
+        # ---------------------------------
+        # 慢探结束
+        # ---------------------------------
+        elif self.stage == self.Stage.SLOW:
+
+            # 工件表面高度
+            self.zero_z = z
+            self.slow_probe_history["z"].append(z)
+            self.progress.emit(f"分中测量 上表面Z值：{z}")
+
+            self.executor.enqueue(
+                # 抬高
+                f"G91 G0 Z{self.safe_z}",
+            )
+
+            self.state = self.State.LEFT
+            self.stage = self.Stage.FAST
+
+            self._move_to_left() #移动到左侧，z向下（self.safe_z + self.z_below），然后探测左边
+
+    # =========================================================
+    # XY探测统一处理
+    # =========================================================
+    def _handle_probe_xy(self, key, value, axis, direction):
+        """XY 边双段探针；慢探结束写入 self.data[key] 并 _next_step。"""
+        # ---------------------------------
+        # 快探结束
+        # ---------------------------------
+        if self.stage == self.Stage.FAST:
+
+            self.executor.enqueue_list([
+
+                # 回退
+                f"G91 G0 {axis}{-direction * self.backoff}",
+
+                # 慢探
+                f"G91 G38.2 {axis}{direction * 20} F{self.slow_feed}"
+            ])
+
+            self.stage = self.Stage.SLOW
+
+        # ---------------------------------
+        # 慢探结束
+        # ---------------------------------
+        elif self.stage == self.Stage.SLOW:
+
+            # 保存边缘位置
+            self.data[key] = value
+            self.slow_probe_history[key].append(value)
+            probe_label = {
+                "xl": "左侧X值",
+                "xr": "右侧X值",
+                "yu": "前侧Y值",
+                "yd": "后侧Y值",
+            }.get(key, key)
+            self.progress.emit(f"分中测量 {probe_label}：{value}")
+
+            self.executor.enqueue_list([
+
+                # 回退
+                f"G91 G0 {axis}{-direction * self.backoff}",
+
+                # 抬刀
+                f"G91 G0 Z{self.safe_z+self.z_below}"
+            ])
+
+            self.stage = self.Stage.FAST
+
+            self._next_step()
+
+    # =========================================================
+    # 下一步
+    # =========================================================
+    def _next_step(self):
+        """LEFT→RIGHT→UP→DOWN→_finish 顺序切换。"""
+        # LEFT -> RIGHT
+        if self.state == self.State.LEFT:
+
+            self.state = self.State.RIGHT
+            self._move_to_right()
+
+        # RIGHT -> UP
+        elif self.state == self.State.RIGHT:
+
+            self.state = self.State.UP
+            self._move_to_up()
+
+        # UP -> DOWN
+        elif self.state == self.State.UP:
+
+            self.state = self.State.DOWN
+            self._move_to_down()
+
+        # DOWN -> FINISH
+        elif self.state == self.State.DOWN:
+
+            self._finish()
+
+    # =========================================================
+    # 移动：LEFT
+    # =========================================================
+    def _move_to_left(self):
+        """相对移动到工件左侧并下刀，发起快探 X。"""
+        self.progress.emit("测左边")
+
+        dx = -(self.width / 2 + self.margin)
+
+        self.executor.enqueue_list([
+            # 到左侧
+            f"G91 G0 X{dx}",
+            # 下探
+            f"G91 G0 Z-{self.safe_z + self.z_below}"
+        ])
+
+        # 快探
+        self.executor.enqueue(
+            f"G91 G38.2 X100 F{self.fast_feed}"
+        )
+
+    # =========================================================
+    # 移动：RIGHT
+    # =========================================================
+    def _move_to_right(self):
+        """移到对侧并下探、快探 X 反向。"""
+        self.progress.emit("测右边")
+
+        dx = self.width + self.margin * 2
+
+        self.executor.enqueue_list([
+
+            # 横向移动到右边
+            f"G91 G0 X{dx}",
+
+            # 下探
+            f"G91 G0 Z-{self.safe_z + self.z_below}"
+        ])
+
+        self.executor.enqueue(
+            f"G91 G38.2 X-100 F{self.fast_feed}"
+        )
+
+    # =========================================================
+    # 移动：UP
+    # =========================================================
+    def _move_to_up(self):
+        """回 X 中点并移到上边，快探 Y。"""
+        self.progress.emit("测上边")
+
+        # 回到X中心
+        center_offset = -(
+            (self.width + self.margin * 2) / 2
+        )
+
+        dy = self.height / 2 + self.margin
+
+        self.executor.enqueue_list([
+
+            # 回中心X
+            f"G91 G0 X{center_offset} Y{dy}",
+
+            # 下探
+            f"G91 G0 Z-{self.safe_z + self.z_below}"
+        ])
+
+        self.executor.enqueue(
+            f"G91 G38.2 Y-100 F{self.fast_feed}"
+        )
+
+    # =========================================================
+    # 移动：DOWN
+    # =========================================================
+    def _move_to_down(self):
+        """移到下边并下探、快探 Y。"""
+        self.progress.emit("测下边")
+
+        dy = -(self.height + self.margin * 2)
+
+        self.executor.enqueue_list([
+
+            # 到下边
+            f"G91 G0 Y{dy}",
+
+            # 下探
+            f"G91 G0 Z-{self.safe_z + self.z_below}"
+        ])
+
+        self.executor.enqueue(
+            f"G91 G38.2 Y100 F{self.fast_feed}"
+        )
+
+    # =========================================================
+    # 完成
+    # =========================================================
+    def _return_to_start_position(self):
+        """分中一轮结束后：先抬刀，再回到点击开始分中时记录的起点。"""
+        lift_z = self.start_z + self.safe_z
+        self.progress.emit(
+            f"回到分中起点：先抬至 Z{lift_z:.4f}，"
+            f"再移动 X{self.start_x:.4f} Y{self.start_y:.4f} Z{self.start_z:.4f}"
+        )
+        self.executor.enqueue_list([
+            f"G53 G90 G0 Z{lift_z:.4f}",
+            f"G53 G90 G0 X{self.start_x:.4f} Y{self.start_y:.4f}",
+            f"G53 G90 G0 Z{self.start_z:.4f}",
+        ])
+
+    def _compute_detected_center(self) -> tuple[float, float, float] | None:
+        """由本轮四边慢探与 Z 慢探结果计算工件中心 XY 与上表面 Z。"""
+        required_xy = ("xl", "xr", "yu", "yd")
+        if not all(key in self.data for key in required_xy):
+            return None
+        if not hasattr(self, "zero_z"):
+            return None
+
+        center_x = (self.data["xl"] + self.data["xr"]) / 2
+        center_y = (self.data["yu"] + self.data["yd"]) / 2
+        return center_x, center_y, self.zero_z
+
+    def _move_to_detected_center(self):
+        """分中结束后移动到探测到的中心 XY 与物体上表面 Z。"""
+        center = self._compute_detected_center()
+        if center is None:
+            self.progress.emit("分中结果不完整，无法移动到探测中心")
+            return
+
+        center_x, center_y, surface_z = center
+        lift_z = self.start_z + self.safe_z
+        self.progress.emit(
+            f"移动到探测中心：先抬至 Z{lift_z:.4f}，"
+            f"再移动 X{center_x-56:.4f} Y{center_y:.4f} Z{surface_z:.4f}"
+        )
+        self.executor.enqueue_list([
+            f"G53 G90 G0 Z{lift_z:.4f}",
+            f"G53 G90 G0 X{center_x-56:.4f} Y{center_y:.4f}",
+            f"G53 G90 G0 Z{surface_z+10:.4f}",
+        ])
+
+
+    def _finish(self):
+        """一轮分中结束；未达重复次数则回位后继续，否则汇总各面慢探极差。"""
+        self.current_round += 1
+        self.progress.emit(f"第 {self.current_round}/{self.repeat_count} 次分中完成")
+
+        if self.current_round < self.repeat_count:
+            self._return_to_start_position()
+            QTimer.singleShot(50, self._wait_and_begin_next_round)
+            return
+
+        result = self._compute_repeat_errors()
+        self.finished.emit(result)
+        self.progress.emit("分中完成")
+
+        if self.repeat_count == 1:
+            self.executor.client.send_text("M115")
+            self._move_to_detected_center()
+        else:
+            self._return_to_start_position()
+        self.running = False
+        self.state = self.State.FINISH
+
+    def _wait_and_begin_next_round(self):
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_and_begin_next_round)
+            return
+        self._begin_round()
+
+    def _compute_repeat_errors(self) -> dict:
+        """汇总各面慢探读数的最大值与最小值之差（极差）。"""
+        face_labels = {
+            "z": "上",
+            "xl": "左",
+            "xr": "右",
+            "yu": "前",
+            "yd": "后",
+        }
+        summary: dict[str, dict] = {}
+        all_ok = True
+
+        self.progress.emit("—— 重复分中极差统计 ——")
+        for key, label in face_labels.items():
+            values = self.slow_probe_history.get(key, [])
+            if not values:
+                summary[key] = {
+                    "values": [],
+                    "max": None,
+                    "min": None,
+                    "range_error": None,
+                    "result": "NG",
+                }
+                self.progress.emit(f"{label}面：无慢探数据")
+                all_ok = False
+                continue
+
+            max_v = max(values)
+            min_v = min(values)
+            range_error = max_v - min_v
+            face_ok = range_error < 0.005
+            all_ok = all_ok and face_ok
+            summary[key] = {
+                "values": values,
+                "max": max_v,
+                "min": min_v,
+                "range_error": range_error,
+                "result": "OK" if face_ok else "NG",
+            }
+            values_text = ", ".join(f"{v:.4f}" for v in values)
+            self.progress.emit(
+                f"{label}面 慢探{len(values)}次 [{values_text}] "
+                f"最大={max_v:.4f} 最小={min_v:.4f} 极差={range_error:.4f}mm "
+                f"({'OK' if face_ok else 'NG'})"
+            )
+
+        overall = "OK" if all_ok else "NG"
+        self.progress.emit(f"重复分中极差总判定(标准<0.005mm)：{overall}")
+        return {"faces": summary, "result": overall}
+
+
+#刀库测试控制器：精确取第二次的probe
+class ToolProbeTestController(QObject):
+    """刀库换刀探针重复性测试：多次循环，只采纳第 2 次 probe 触发的坐标。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    class State:
+        IDLE = "IDLE"
+        WAIT_PROBE = "WAIT_PROBE"
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+
+        # ===== 状态控制 =====
+        self.running = False
+        self.total_times = 0
+        self.current_index = 0
+
+        self.state = self.State.IDLE
+
+        # ===== 数据 =====
+        self.results = []
+
+        # ===== PROBE计数（关键）=====
+        self.probe_count = 0
+
+    # =============================
+    # 启动测试（非阻塞）
+    # =============================
+    def start_test(self, times=20):
+        if self.running:
+            return
+
+        self.running = True
+        self.total_times = times
+        self.current_index = 0
+        self.results.clear()
+
+        self.progress.emit("开始对刀重复测试")
+
+        self._run_next()
+
+    # =============================
+    # 执行下一次
+    # =============================
+    def _run_next(self):
+        if not self.running:
+            return
+
+        if self.current_index >= self.total_times:
+            self._finish()
+            return
+
+        self.current_index += 1
+        self.probe_count = 0   # 👈 每轮重置
+
+        self.progress.emit(f"第 {self.current_index} 次对刀")
+
+        self.state = self.State.WAIT_PROBE
+
+        # 👇 发送 M124（开盖+对刀+关盖）
+        self.executor.enqueue("M124")
+
+    # =============================
+    # 收到 PROBE
+    # =============================
+    def on_probe_result(self, z):
+        if self.state != self.State.WAIT_PROBE:
+            return
+
+        self.probe_count += 1
+
+        print(f"[PROBE RAW] 第{self.current_index}次 第{self.probe_count}个 Z={z}")
+
+        # 👇 只取第2个 PROBE
+        if self.probe_count < 2:
+            return
+
+        # ===== 防止重复写入 =====
+        expected_len = self.current_index - 1
+        if len(self.results) != expected_len:
+            print("⚠️ 重复或乱序PROBE，已忽略")
+            return
+
+        self.progress.emit(f"[PROBE VALID] 第{self.current_index}次 Z={z}")
+
+        self.results.append(z)
+
+        self.state = self.State.IDLE
+
+        # 👇 等待执行器执行完成
+        QTimer.singleShot(50, self._wait_executor_idle)
+
+    # =============================
+    # 等待执行器空闲
+    # =============================
+    def _wait_executor_idle(self):
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_executor_idle)
+            return
+
+        self._run_next()
+
+    # =============================
+    # 结束
+    # =============================
+    def _finish(self):
+        self.running = False
+
+        result = self._calculate()
+
+        self.progress.emit("对刀测试完成")
+        self.finished.emit(result)
+
+    # =============================
+    # 计算误差
+    # =============================
+    def _calculate(self):
+        if not self.results:
+            return {}
+
+        max_v = max(self.results)
+        min_v = min(self.results)
+
+        repeat_error = abs(max_v - min_v)
+
+        return {
+            "values": self.results,
+            "max": max_v,
+            "min": min_v,
+            "repeat_error": repeat_error,
+            "result": "OK" if repeat_error < 0.01 else "NG",
+            "stability": "GOOD" if repeat_error < 0.005 else "NORMAL"
+        }
+
+#读取RFID控制
+class RFIDReadTestController(QObject):
+    """固定次数发送读 RFID 指令，统计成功次数并 emit finished。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+
+        self.total = 10
+        self.current = 0
+        self.success_count = 0
+        self.tool_numbers: list[int] = [1, 2, 3, 4, 5]
+
+        self.running = False
+        self.waiting = False
+
+    # =============================
+    # 启动
+    # =============================
+    def start(self, tool_numbers: list[int] | None = None):
+        if self.running:
+            return
+
+        numbers = sorted({int(n) for n in (tool_numbers or [1, 2, 3, 4, 5]) if 1 <= int(n) <= 5})
+        if not numbers:
+            self.progress.emit("RFID 读取测试：请至少选择一把刀")
+            return
+
+        self.tool_numbers = numbers
+        self.running = True
+        self.current = 0
+        self.success_count = 0
+
+        names = ",".join(f"T{n}" for n in self.tool_numbers)
+        self.progress.emit(f"开始RFID读取测试，校验刀位：{names}")
+
+        self._next()
+
+    # =============================
+    def _next(self):
+        print(1125,self.running)
+        if not self.running:
+            return
+
+        if self.current >= self.total:
+            self._finish()
+            return
+        print(1132,self.current)
+        self.current += 1
+        self.waiting = True
+
+        self.progress.emit(f"第 {self.current} 次读取")
+
+        self.executor.enqueue("$A")
+
+    # =============================
+    # 接收结果
+    # =============================
+    def on_rfid_result(self, ok: bool, tool_data=None):
+        if not self.running or not self.waiting:
+            return
+
+        self.waiting = False
+
+        if tool_data is not None:
+            ok, detail = self._slots_ok(tool_data)
+            if ok:
+                self.success_count += 1
+                self.progress.emit(f"读取成功：{detail}")
+            else:
+                self.progress.emit(f"读取失败：{detail}")
+        elif ok:
+            self.success_count += 1
+            self.progress.emit("读取成功")
+        else:
+            self.progress.emit("读取失败")
+
+        QTimer.singleShot(200, self._next)
+
+    def _slots_ok(self, tool_data) -> tuple[bool, str]:
+        if not isinstance(tool_data, list) or len(tool_data) < max(self.tool_numbers):
+            return False, f"返回刀位数据异常：{tool_data!r}"
+        for tool_no in self.tool_numbers:
+            item = tool_data[tool_no - 1]
+            if item is None or item == [None]:
+                return False, f"T{tool_no} 为空"
+        names = ",".join(f"T{n}" for n in self.tool_numbers)
+        return True, f"{names} 均有数据"
+
+    # =============================
+    def _finish(self):
+        self.running = False
+
+        result = {
+            "total": self.total,
+            "success": self.success_count,
+            "tool_numbers": list(self.tool_numbers),
+            "result": "OK" if self.success_count == self.total else "NG"
+        }
+
+        self.progress.emit("RFID测试完成")
+        self.finished.emit(result)
+
+
+def build_rfid_write_command(tool_no: int, profile: dict[str, str]) -> str:
+    return (
+        f"$|N{tool_no}"
+        f"|T{profile['type']}"
+        f"|C{profile['coating']}"
+        f"|A{profile['angle']}"
+        f"|BD{profile['blade_diameter']}"
+        f"|HD{profile['hilt_diameter']}"
+        f"|SD{profile['shoulder_diameter']}"
+        f"|P{profile['pitch']}"
+        f"|BL{profile['blade_length']}"
+        f"|SL{profile['shoulder_length']}"
+        f"|O{profile['overall']}"
+        f"|F{profile['flutes']}"
+        f"|U{profile['use_time']}|"
+    )
+
+
+def rfid_profile_to_read_row(profile: dict[str, str]) -> list[float | int]:
+    return [
+        int(profile["type"]),
+        int(profile["coating"]),
+        float(profile["angle"]),
+        float(profile["blade_diameter"]),
+        float(profile["hilt_diameter"]),
+        float(profile["shoulder_diameter"]),
+        float(profile["pitch"]),
+        float(profile["blade_length"]),
+        float(profile["shoulder_length"]),
+        float(profile["overall"]),
+        int(profile["flutes"]),
+        int(profile["use_time"]),
+    ]
+
+
+def rfid_rows_match(actual, expected) -> bool:
+    if actual is None or actual == [None]:
+        return False
+    if len(actual) != len(expected):
+        return False
+    for value, target in zip(actual, expected):
+        if isinstance(target, float) or isinstance(value, float):
+            if abs(float(value) - float(target)) > 0.001:
+                return False
+        elif int(value) != int(target):
+            return False
+    return True
+
+
+class RFIDWriteReadTestController(QObject):
+    """按测试轮数循环：每轮先写入选中刀位，再连续读取 10 次并判定 OK/NG。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    WRITE_INTERVAL_MS = 2000
+    WRITE_GAP_MS = 400
+    READ_INTERVAL_MS = 500
+    READ_TIMEOUT_MS = 5000
+    DEFAULT_ROUND_COUNT = 10
+    READS_PER_ROUND = 10
+    BASE_PROFILE = {
+        "type": "1",
+        "coating": "1",
+        "angle": "90",
+        "blade_diameter": "3.175",
+        "hilt_diameter": "3.175",
+        "shoulder_diameter": "3.175",
+        "pitch": "0.5",
+        "blade_length": "10",
+        "shoulder_length": "20",
+        "overall": "50",
+        "flutes": "3",
+    }
+    TOOL_USE_TIMES = ("6000", "6100", "6200", "6300", "6400")
+
+    class Phase:
+        IDLE = "IDLE"
+        WRITING = "WRITING"
+        READING = "READING"
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.phase = self.Phase.IDLE
+        self.running = False
+        self.waiting = False
+        self.write_index = 0
+        self.read_index = 0
+        self.round_index = 0
+        self.round_count = self.DEFAULT_ROUND_COUNT
+        self.round_read_success = 0
+        self.round_ok_count = 0
+        self.read_success_total = 0
+        self.write_count_total = 0
+        self.tool_check_total = 0
+        self.tool_check_success = 0
+        self.tool_success_by_no: dict[int, int] = {}
+        self.tool_numbers: list[int] = [1, 2, 3, 4, 5]
+        self.expected_by_tool: dict[int, list[float | int]] = {}
+        self.write_jobs: list[tuple[int, dict[str, str]]] = []
+        self._read_timeout_token = 0
+
+    @classmethod
+    def build_profiles_for_tools(
+        cls, tool_numbers: list[int]
+    ) -> list[tuple[int, dict[str, str]]]:
+        jobs: list[tuple[int, dict[str, str]]] = []
+        for offset, tool_no in enumerate(tool_numbers):
+            profile = dict(cls.BASE_PROFILE)
+            profile["use_time"] = cls.TOOL_USE_TIMES[offset % len(cls.TOOL_USE_TIMES)]
+            jobs.append((tool_no, profile))
+        return jobs
+
+    def start(
+        self,
+        tool_numbers: list[int] | None = None,
+        profiles: list[dict[str, str]] | None = None,
+        round_count: int | None = None,
+        read_count: int | None = None,
+    ):
+        if self.running:
+            return
+
+        numbers = sorted({int(n) for n in (tool_numbers or [1, 2, 3, 4, 5]) if 1 <= int(n) <= 5})
+        if not numbers:
+            self.progress.emit("RFID 读写测试：请至少选择一把刀")
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("RFID 读写测试：请先连接设备")
+            return
+
+        # read_count 兼容旧参数名，语义为写入轮数
+        count = (
+            self.DEFAULT_ROUND_COUNT
+            if round_count is None and read_count is None
+            else int(round_count if round_count is not None else read_count)
+        )
+        if count < 1:
+            self.progress.emit("RFID 读写测试：测试轮数至少为 1")
+            return
+
+        if profiles is not None:
+            if len(profiles) != len(numbers):
+                self.progress.emit("RFID 读写测试：刀位数量与写入数据不匹配")
+                return
+            self.write_jobs = list(zip(numbers, profiles))
+        else:
+            self.write_jobs = self.build_profiles_for_tools(numbers)
+
+        self.tool_numbers = numbers
+        self.round_count = count
+        self.expected_by_tool = {
+            tool_no: rfid_profile_to_read_row(profile)
+            for tool_no, profile in self.write_jobs
+        }
+        self.running = True
+        self.waiting = False
+        self.round_index = 0
+        self.round_ok_count = 0
+        self.read_success_total = 0
+        self.write_count_total = 0
+        self.tool_check_total = 0
+        self.tool_check_success = 0
+        self.tool_success_by_no = {n: 0 for n in numbers}
+        self._read_timeout_token = 0
+        self.executor.clear()
+
+        names = ",".join(f"T{n}" for n in self.tool_numbers)
+        self.progress.emit(
+            f"开始 RFID 读写测试：共 {self.round_count} 轮，"
+            f"每轮先写入 {names}，再连续读取 {self.READS_PER_ROUND} 次"
+        )
+        self._start_next_round()
+
+    def stop(self):
+        if not self.running:
+            return
+        self.running = False
+        self.phase = self.Phase.IDLE
+        self.waiting = False
+        self._read_timeout_token += 1
+        if self.executor is not None:
+            self.executor.clear()
+        self.progress.emit("RFID 读写测试已停止")
+
+    def _client(self):
+        return None if self.executor is None else self.executor.client
+
+    def _start_next_round(self):
+        if not self.running:
+            return
+        if self.round_index >= self.round_count:
+            self._finish()
+            return
+
+        self.round_index += 1
+        self.write_index = 0
+        self.read_index = 0
+        self.round_read_success = 0
+        self.phase = self.Phase.WRITING
+        self.waiting = False
+        if self.executor is not None:
+            self.executor.clear()
+        names = ",".join(f"T{n}" for n in self.tool_numbers)
+        self.progress.emit(
+            f"===== 第 {self.round_index}/{self.round_count} 轮：写入 {names} ====="
+        )
+        self._send_next_write()
+
+    def _send_next_write(self):
+        if not self.running or self.phase != self.Phase.WRITING:
+            return
+
+        client = self._client()
+        if client is None:
+            self.progress.emit("RFID 读写测试：连接已断开")
+            self.stop()
+            return
+
+        if self.write_index >= len(self.write_jobs):
+            names = ",".join(f"T{n}" for n in self.tool_numbers)
+            self.progress.emit(
+                f"第 {self.round_index} 轮 {names} 写入完成，"
+                f"开始连续读取 {self.READS_PER_ROUND} 次"
+            )
+            self.executor.clear()
+            QTimer.singleShot(self.WRITE_INTERVAL_MS, self._start_reading)
+            return
+
+        tool_no, profile = self.write_jobs[self.write_index]
+        write_cmd = build_rfid_write_command(tool_no, profile)
+        self.progress.emit(
+            f"第 {self.round_index} 轮写入 T{tool_no}："
+            f"U={profile['use_time']} -> {write_cmd}"
+        )
+        client.send_text(f"$200={tool_no}")
+        self.write_index += 1
+        self.write_count_total += 1
+        QTimer.singleShot(
+            self.WRITE_GAP_MS,
+            lambda cmd=write_cmd: self._send_write_payload(cmd),
+        )
+
+    def _send_write_payload(self, write_cmd: str):
+        if not self.running or self.phase != self.Phase.WRITING:
+            return
+        client = self._client()
+        if client is None:
+            return
+        client.send_text(write_cmd)
+        QTimer.singleShot(self.WRITE_INTERVAL_MS, self._send_next_write)
+
+    def _start_reading(self):
+        if not self.running:
+            return
+        self.phase = self.Phase.READING
+        self.read_index = 0
+        self.round_read_success = 0
+        self.waiting = False
+        if self.executor is not None:
+            self.executor.clear()
+        self._next_read()
+
+    def _next_read(self):
+        if not self.running or self.phase != self.Phase.READING:
+            return
+
+        if self.read_index >= self.READS_PER_ROUND:
+            self._finish_round()
+            return
+
+        client = self._client()
+        if client is None:
+            self.progress.emit("RFID 读写测试：连接已断开")
+            self.stop()
+            return
+
+        self.read_index += 1
+        self.waiting = True
+        self._read_timeout_token += 1
+        token = self._read_timeout_token
+        self.progress.emit(
+            f"第 {self.round_index} 轮读取 "
+            f"{self.read_index}/{self.READS_PER_ROUND}：发送 $A"
+        )
+        client.send_text("$A")
+        QTimer.singleShot(
+            self.READ_TIMEOUT_MS,
+            lambda t=token: self._on_read_timeout(t),
+        )
+
+    def _on_read_timeout(self, token: int):
+        if (
+            not self.running
+            or self.phase != self.Phase.READING
+            or not self.waiting
+            or token != self._read_timeout_token
+        ):
+            return
+        self.waiting = False
+        # 超时：参与测试的每把刀都记一次失败
+        self.tool_check_total += len(self.tool_numbers)
+        self.progress.emit(
+            f"第 {self.round_index} 轮第 {self.read_index} 次读取超时："
+            "未收到 toolData，参与刀位全部记失败"
+        )
+        QTimer.singleShot(self.READ_INTERVAL_MS, self._next_read)
+
+    def on_rfid_result(self, ok: bool, tool_data):
+        if not self.running or self.phase != self.Phase.READING or not self.waiting:
+            return
+
+        self.waiting = False
+        self._read_timeout_token += 1
+        matched, detail, ok_tools, fail_tools = self._validate_tool_data(tool_data)
+        self._record_tool_checks(ok_tools, fail_tools)
+        if matched:
+            self.round_read_success += 1
+            self.read_success_total += 1
+            self.progress.emit(
+                f"第 {self.round_index} 轮第 {self.read_index} 次读取成功：{detail}"
+            )
+        else:
+            self.progress.emit(
+                f"第 {self.round_index} 轮第 {self.read_index} 次读取失败："
+                f"{detail}；原始={tool_data}"
+            )
+
+        QTimer.singleShot(self.READ_INTERVAL_MS, self._next_read)
+
+    def _record_tool_checks(self, ok_tools: list[int], fail_tools: list[int]):
+        for tool_no in ok_tools:
+            self.tool_check_total += 1
+            self.tool_check_success += 1
+            self.tool_success_by_no[tool_no] = self.tool_success_by_no.get(tool_no, 0) + 1
+        for _tool_no in fail_tools:
+            self.tool_check_total += 1
+
+    def _validate_tool_data(
+        self, tool_data
+    ) -> tuple[bool, str, list[int], list[int]]:
+        ok_tools: list[int] = []
+        fail_tools: list[int] = []
+        if not isinstance(tool_data, list) or len(tool_data) < max(self.tool_numbers):
+            return (
+                False,
+                f"返回刀位数量异常：{tool_data!r}",
+                [],
+                list(self.tool_numbers),
+            )
+
+        fail_details: list[str] = []
+        for tool_no in self.tool_numbers:
+            actual = tool_data[tool_no - 1]
+            expected = self.expected_by_tool[tool_no]
+            if rfid_rows_match(actual, expected):
+                ok_tools.append(tool_no)
+            else:
+                fail_tools.append(tool_no)
+                if actual is None or actual == [None]:
+                    fail_details.append(f"T{tool_no} 无数据")
+                else:
+                    fail_details.append(
+                        f"T{tool_no} 不匹配，期望 {expected}，实际 {actual}"
+                    )
+
+        all_ok = not fail_tools
+        if all_ok:
+            names = ",".join(f"T{n}" for n in ok_tools)
+            return True, f"{names} 数据全部匹配", ok_tools, fail_tools
+        return False, "；".join(fail_details), ok_tools, fail_tools
+
+    def _finish_round(self):
+        round_ok = self.round_read_success == self.READS_PER_ROUND
+        if round_ok:
+            self.round_ok_count += 1
+        self.progress.emit(
+            f"第 {self.round_index} 轮完成：读取成功 "
+            f"{self.round_read_success}/{self.READS_PER_ROUND}，"
+            f"{'OK' if round_ok else 'NG'}"
+        )
+        QTimer.singleShot(self.READ_INTERVAL_MS, self._start_next_round)
+
+    def _finish(self):
+        self.running = False
+        self.phase = self.Phase.IDLE
+        read_total = self.round_count * self.READS_PER_ROUND
+        tool_total = max(self.tool_check_total, 1)
+        tool_fail = self.tool_check_total - self.tool_check_success
+        success_rate = self.tool_check_success / tool_total * 100.0
+        failure_rate = tool_fail / tool_total * 100.0
+        reads_per_tool = self.round_count * self.READS_PER_ROUND
+        tool_stats = {
+            f"T{n}": f"{self.tool_success_by_no.get(n, 0)}/{reads_per_tool}"
+            for n in self.tool_numbers
+        }
+        result = {
+            "write_count": self.write_count_total,
+            "tool_numbers": list(self.tool_numbers),
+            "round_total": self.round_count,
+            "round_success": self.round_ok_count,
+            "read_total": read_total,
+            "read_success": self.read_success_total,
+            "tool_check_total": self.tool_check_total,
+            "tool_check_success": self.tool_check_success,
+            "tool_check_fail": tool_fail,
+            "tool_stats": tool_stats,
+            "success_rate": success_rate,
+            "failure_rate": failure_rate,
+            "result": "OK" if self.round_ok_count == self.round_count else "NG",
+        }
+        self.progress.emit(
+            f"RFID 读写测试完成：刀位成功 {self.tool_check_success}/{self.tool_check_total}，"
+            f"成功率 {success_rate:.1f}%，失败率 {failure_rate:.1f}%，"
+            f"结果 {result['result']}"
+        )
+        self.finished.emit(result)
+
+
+#换刀过程中读取RFID控制 重复换刀过程中 RFID 是否稳定
+class ToolChangeRFIDTestController(QObject):
+
+    """
+    RFID换刀稳定性测试
+
+    流程：
+
+    Tn
+    ↓
+    $A
+    ↓
+    parse_rd_rfid_result 返回 RFID
+    ↓
+    判断装刀是否正确
+
+    T0
+    ↓
+    $A
+    ↓
+    parse_rd_rfid_result 返回 RFID
+    ↓
+    判断是否空刀
+
+    循环 N 次
+    """
+
+    progress = Signal(str)
+    # 最终结果
+    finished = Signal(dict)
+
+    class State:
+        IDLE = "IDLE"
+
+        WAIT_LOAD_RFID = "WAIT_LOAD_RFID"
+
+        WAIT_UNLOAD_RFID = "WAIT_UNLOAD_RFID"
+
+        FINISH = "FINISH"
+
+    def __init__(self, executor:CommandExecutor):
+        super().__init__()
+
+        self.executor = executor
+
+        self.running = False
+
+        self.state = self.State.IDLE
+
+        self.tool_no = 1
+
+        self.total_count = 10
+
+        self.current_count = 0
+
+        self.pass_count = 0
+        self.fail_count = 0
+
+
+    # =========================================================
+    # 开始测试
+    # =========================================================
+    def start(self, tool_no, total_count=10):
+
+        if self.running:
+            return
+
+        self.running = True
+
+        self.tool_no = tool_no
+
+        self.total_count = total_count
+
+        self.current_count = 0
+
+        self.pass_count = 0
+
+        self.fail_count = 0
+
+        self.results = []
+
+        self.progress.emit(
+            f"开始 RFID 换刀测试 T{tool_no}"
+        )
+
+        self._load_tool()
+
+    # =========================================================
+    # 装刀
+    # =========================================================
+    def _load_tool(self):
+
+        self.state = self.State.WAIT_LOAD_RFID
+
+        self.progress.emit(
+            f"[{self.current_count + 1}/{self.total_count}] 装刀 T{self.tool_no}"
+        )
+
+        # $A 会等待并返回 RFID
+        self.executor.enqueue_list([
+            f"T{self.tool_no}",
+            "$A"
+        ])
+
+    # =========================================================
+    # 还刀
+    # =========================================================
+    def _unload_tool(self):
+
+        self.state = self.State.WAIT_UNLOAD_RFID
+
+        self.progress.emit(
+            f"[{self.current_count + 1}/{self.total_count}] 还刀"
+        )
+
+        self.executor.enqueue_list([
+            "T0",
+            "$A"
+        ])
+
+    # =========================================================
+    # RFID回调
+    # parse_rd_rfid_result -> 调这里
+    # =========================================================
+    def on_rfid_result(self, rfid_dict:dict):
+
+        if not self.running:
+            return
+
+        # =====================================================
+        # 装刀检测
+        # =====================================================
+        if self.state == self.State.WAIT_LOAD_RFID:
+            success = self._check_load_rfid(rfid_dict)
+            if success:
+                self.pass_count += 1
+                self.progress.emit(
+                    f"第{self.current_count + 1}轮，装刀判断成功"
+                )
+            else:
+                self.fail_count += 1
+                self.progress.emit(
+                    f"第{self.current_count + 1}轮，装刀判断失败"
+                )
+            # 开始还刀
+            self._unload_tool()
+
+        # =====================================================
+        # 还刀检测
+        # =====================================================
+        elif self.state == self.State.WAIT_UNLOAD_RFID:
+            success = self._check_unload_rfid(rfid_dict)
+            if success:
+                self.pass_count += 1
+                self.progress.emit(
+                    f"第{self.current_count + 1}轮，还刀判断成功"
+                )
+            else:
+                self.fail_count += 1
+                self.progress.emit(
+                    f"第{self.current_count + 1}轮，还刀判断失败"
+                )
+
+            # 下一轮
+            self.current_count += 1
+
+            if self.current_count >= self.total_count:
+
+                self._finish()
+
+            else:
+
+                self._load_tool()
+
+    # =========================================================
+    # 判断装刀RFID
+    # =========================================================
+    def _check_load_rfid(self, rfid_dict):
+
+        if rfid_dict[self.tool_no-1]==[None]:
+            return True
+        else:
+            return False
+
+    # =========================================================
+    # 判断还刀RFID
+    # =========================================================
+    def _check_unload_rfid(self, rfid_dict):
+
+        if rfid_dict[self.tool_no-1]==[None]:
+            return False
+        else:
+            return True
+
+    # =========================================================
+    # 停止
+    # =========================================================
+    def stop(self):
+
+        self.running = False
+
+        self.state = self.State.IDLE
+
+        self.progress.emit("测试停止")
+
+    # =========================================================
+    # 完成
+    # =========================================================
+    def _finish(self):
+
+        self.running = False
+
+        self.state = self.State.FINISH
+
+        ok = self.fail_count == 0
+
+        result = {
+            "tool_no": str(self.tool_no),
+            "total_count": str(self.total_count),
+            "pass_count": str(self.pass_count),
+            "fail_count": str(self.fail_count),
+            "result": "PASS" if ok else "FAIL",
+        }
+
+        self.progress.emit(
+            f"测试结束: {result['result']}"
+        )
+
+        self.finished.emit(result)
+
+#Z轴行程持续触发探针，来回测试30次
+class ZProbeStressTestController(QObject):
+    """Z 轴反复下探触探针（G38.2）与回退，做疲劳/重复性类测试。"""
+
+    progress = Signal(str)
+
+    class State:
+        IDLE = "IDLE"
+        PREPARE = "PREPARE"
+        LOOP_DOWN = "LOOP_DOWN"
+        LOOP_UP = "LOOP_UP"
+        WAIT_IDLE = "WAIT_IDLE"
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+
+        self.state = self.State.IDLE
+        self.running = False
+
+        self.total = 30
+        self.current = 0
+
+    # =============================
+    # 启动测试
+    # =============================
+    def start(self, times=30):
+        if self.running:
+            return
+
+        self.running = True
+        self.total = times
+        self.current = 0
+
+        self.progress.emit("开始Z轴探针往复测试")
+
+        self.state = self.State.PREPARE
+        self.executor.enqueue("M122")
+
+        QTimer.singleShot(50, self._wait_idle)
+
+    # =============================
+    # 等待执行器空闲
+    # =============================
+    def _wait_idle(self):
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_idle)
+            return
+
+        self._next_step()
+
+    # =============================
+    # 状态推进
+    # =============================
+    def _next_step(self):
+        if not self.running:
+            return
+
+        if self.state == self.State.PREPARE:
+            self.progress.emit("探针准备完成")
+            self.state = self.State.LOOP_DOWN
+            self._do_down()
+            return
+
+        if self.state == self.State.LOOP_DOWN:
+            self.state = self.State.LOOP_UP
+            self._do_up()
+            return
+
+        if self.state == self.State.LOOP_UP:
+            self.current += 1
+
+            self.progress.emit(f"第 {self.current}/{self.total} 次完成")
+
+            if self.current >= self.total:
+                self._finish()
+                return
+
+            self.state = self.State.LOOP_DOWN
+            self._do_down()
+            return
+
+    # =============================
+    # 下探
+    # =============================
+    def _do_down(self):
+        self.executor.enqueue("G38.2 G91 Z-50 F120")
+        QTimer.singleShot(50, self._wait_idle)
+
+    # =============================
+    # 回退
+    # =============================
+    def _do_up(self):
+        self.executor.enqueue("G91 G1 Z5 F600")
+        QTimer.singleShot(50, self._wait_idle)
+
+    # =============================
+    # 结束
+    # =============================
+    def _finish(self):
+        self.running = False
+        self.state = self.State.IDLE
+        self.progress.emit("Z轴探针测试完成")
+
+_grating_scale_reader = None
+
+
+def set_grating_scale_reader(reader):
+    """由三轴模组页注入光栅尺读取函数：reader(axis) -> mm。"""
+    global _grating_scale_reader
+    _grating_scale_reader = reader
+
+
+def read_linear_scale_mm(axis: str) -> float:
+    """
+    光栅尺读数（mm）。axis 为 X / Y / Z，与 G53 机械坐标同向时可与目标点比对。
+    需在「光栅尺功能」页打开串口后，由界面注册读取回调。
+    """
+    a = (axis or "X").strip().upper()
+    if a not in ("X", "Y", "Z"):
+        raise ValueError(f"无效轴: {a}")
+    if _grating_scale_reader is None:
+        raise RuntimeError("请先在「光栅尺功能」页打开光栅尺串口")
+    return _grating_scale_reader(a)
+
+
+#三轴精度控制
+class XAbsG53RepeatController(QObject):
+    """
+    G53 行程：X/Y 为 0～−200 mm（步距 25，表头 9 列）；Z 为 0～−100 mm（步距 25，表头 5 列）。
+    每个来回：负向从 0 走到最远，**不在 0 读光栅**，在 −25～−200（或 Z 的 −25～−100）各读；
+    正向从最远回到 0，**不在最远端读光栅**，在 −175～0（或 Z 的 −75～0）各读，**到 0 读**。
+    5 个来回共 10 行原始数据（每行每向少一格：负向缺表头 0 列、正向缺表头最大行程列）。全程 G53 G90 G21 G1。
+    """
+
+    # 流程日志文本，供界面追加显示
+    progress = Signal(str)
+    # 某格刚读到光栅值时发出 (行, 列, 读数 mm)，用于实时刷新表格
+    cell_measured = Signal(int, int, float)
+    # 全部测完：发出 (轴名, 10×N 原始表；stats 含 minus/plus 各四项指标，单位 mm)
+    finished = Signal(str, list, dict)
+
+    # 表格下方 8 行统计标签文案（方向, 指标键, 中文方向, 中文指标名）
+    STAT_SUMMARY_SPECS = (
+        ("minus", "avg_positioning", "负向", "平均定位精度"),
+        ("minus", "max_positioning", "负向", "最大定位精度"),
+        ("minus", "avg_repeat", "负向", "平均重复定位精度"),
+        ("minus", "max_repeat", "负向", "最大重复定位精度"),
+        ("plus", "avg_positioning", "正向", "平均定位精度"),
+        ("plus", "max_positioning", "正向", "最大定位精度"),
+        ("plus", "avg_repeat", "正向", "平均重复定位精度"),
+        ("plus", "max_repeat", "正向", "最大重复定位精度"),
+    )
+
+    # X/Y：表头刻度（mm），对应 G53 坐标 0, −25, …, −200
+    STEP_MM_XY = (0, 25, 50, 75, 100, 125, 150, 175, 200)
+    # Z：表头刻度（mm），对应 G53 0, −25, …, −100
+    STEP_MM_Z = (0, 25, 50, 75, 100)
+    # 界面表格最大列数（与 XY 列数一致，用于初次建表）
+    MAX_NUM_COLS = 9
+    # 来回次数（5 个来回 → 5 行负向 + 5 行正向）
+    NUM_ROUND_TRIPS = 5
+    # G4 停顿（毫秒）：本机 G4 P 为毫秒，如 G4 P800 表示停 800 ms；须与 G1 **分两次入队**，
+    # 等 G1 idle 后再发 G4，再等 G4 idle 后采样。若与 G1 同批发送，idle 可能早于真实停稳。
+    SETTLE_DWELL_MS = 800
+    # 光栅原始数据行数（仅前 10 行）
+    RAW_ROWS = 10
+    # 表格数据行数（与 ROW_LABELS 一致；统计在表格外标签显示）
+    TOTAL_ROWS = 10
+
+    # 表格左侧行标题（与 UI 一致）
+    ROW_LABELS = (
+        "第1组(－)：",
+        "第2组(－)：",
+        "第3组(－)：",
+        "第4组(－)：",
+        "第5组(－)：",
+        "第1组（+）：",
+        "第2组（+）：",
+        "第3组（+）：",
+        "第4组（+）：",
+        "第5组（+）：",
+    )
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        # 下发 G 代码的执行器（与设备队列对接）
+        self.executor = executor
+        # 测试状态机是否在运行（防重复 start）
+        self.running = False
+        # 当前阶段："idle" 未测；"g53_zero" 先回 G53 0；"cycle" 负向/正向循环
+        self.phase = "idle"
+        # 前 RAW_ROWS 行：每格为光栅读数 mm，未测为 None
+        self.raw: list[list[float | None]] = []
+        # 当前 G1 进给 F（mm/min）
+        self._feed_mm_min: float = 1500.0
+        # 当前测试轴 "X" / "Y" / "Z"
+        self._axis: str = "X"
+        # 当前第几来回（0～NUM_ROUND_TRIPS-1）
+        self._round: int = 0
+        # True=负向腿（0→最远）；False=正向腿（最远→0）
+        self._leg_minus: bool = True
+        # 当前腿内第几步移动（0～_num_cols-1），与 _current_col 一起定位目标列
+        self._step: int = 0
+        # 刚执行完移动、即将判定读数的那列表格列索引（0 对应表头 0 mm）
+        self._pending_col: int = 0
+        # 当前轴表格列数（= len(_step_mm)）
+        self._num_cols: int = len(self.STEP_MM_XY)
+        # 当前轴各列表头刻度（mm），与列索引一一对应
+        self._step_mm: tuple[int, ...] = self.STEP_MM_XY
+        # 当前步：先等 G1 完成(await_motion)，再发 G4 等停稳(await_dwell)，最后 None 时采数
+        self._settle_phase: str | None = None
+
+    @classmethod
+    def steps_for_axis(cls, axis: str) -> tuple[int, ...]:
+        """按轴返回表头行程刻度元组：Z 用 STEP_MM_Z，其余用 STEP_MM_XY。"""
+        ax = (axis or "X").strip().upper()
+        if ax == "Z":
+            return cls.STEP_MM_Z
+        return cls.STEP_MM_XY
+
+    def _cmd_line_axis(self, coord: float) -> str:
+        """拼一条单轴 G53 G90 G21 G1 直线指令（毫米、当前 F）。"""
+        return (
+            f"G53 G90 G21 G1 {self._axis}{coord:.4f} "
+            f"F{self._feed_mm_min:.0f}"
+        )
+
+    @staticmethod
+    def format_stat_mm(v: float | None) -> str:
+        """将统计值格式化为毫米字符串；无有效数据时返回 —。"""
+        if v is None:
+            return "—"
+        return f"{v:.4f}"
+
+    def _metrics_for_row_block(self, r0: int, r1: int) -> dict[str, float | None]:
+        """
+        同一方向 NUM_ROUND_TRIPS 行；只统计「该列上均有读数」的列 j。
+        该列名义值取表头刻度 self._step_mm[j]（与示例 25、50、75 列一致）。
+
+        平均/最大重复定位精度：
+        - 每列极差 R_j = max(读数) − min(读数)
+        - 平均重复定位精度 = Σ_j R_j / 列数
+        - 最大重复定位精度 = max_j R_j
+
+        平均/最大定位精度：
+        - 每列 L_j = (Σ_i |读数_ij − 名义_j|) / NUM_ROUND_TRIPS
+        - 平均定位精度 = Σ_j L_j / 列数
+        - 最大定位精度 = max_j L_j
+        （读数需与表头同一数值约定，名义即表头刻度 mm。）
+        """
+        per_col_repeat: list[float] = []
+        per_col_mean_abs_nominal: list[float] = []
+
+        for j in range(self._num_cols):
+            vals: list[float] = []
+            for r in range(r0, r1):
+                x = self.raw[r][j]
+                if x is not None:
+                    vals.append(float(x))
+            if len(vals) != self.NUM_ROUND_TRIPS:
+                continue
+            nominal = float(self._step_mm[j])
+            per_col_repeat.append(max(vals) - min(vals))
+            per_col_mean_abs_nominal.append(
+                sum(abs(v - nominal) for v in vals) / self.NUM_ROUND_TRIPS
+            )
+
+        if not per_col_repeat:
+            return {
+                "avg_positioning": None,
+                "max_positioning": None,
+                "avg_repeat": None,
+                "max_repeat": None,
+            }
+        n = len(per_col_repeat)
+        return {
+            "avg_positioning": sum(per_col_mean_abs_nominal) / n,
+            "max_positioning": max(per_col_mean_abs_nominal),
+            "avg_repeat": sum(per_col_repeat) / n,
+            "max_repeat": max(per_col_repeat),
+        }
+
+    def _build_stats_payload(self) -> dict[str, dict[str, float | None]]:
+        """负向 5 行 + 正向 5 行各生成一组四项指标。"""
+        return {
+            "minus": self._metrics_for_row_block(0, self.NUM_ROUND_TRIPS),
+            "plus": self._metrics_for_row_block(
+                self.NUM_ROUND_TRIPS, self.RAW_ROWS
+            ),
+        }
+
+    def start(self, axis: str = "X", feed_mm_min: float = 1500.0):
+        """启动测试：回 G53 0 后进入多来回负向/正向步进与读数。"""
+        if not executor_is_connected(self.executor):
+            self.progress.emit("请先连接设备")
+            return
+        if self.running:
+            self.progress.emit("G53 行程重复测试已在运行中")
+            return
+        ax = (axis or "X").strip().upper()
+        if ax not in ("X", "Y", "Z"):
+            self.progress.emit(f"无效轴 {axis!r}，已使用 X")
+            ax = "X"
+
+        try:
+            f = float(feed_mm_min)
+        except (TypeError, ValueError):
+            self.progress.emit("进给速度无效，已使用 1500 mm/min")
+            f = 1500.0
+        if f <= 0:
+            self.progress.emit("进给速度须大于 0，已使用 1500 mm/min")
+            f = 1500.0
+
+        self._axis = ax
+        self._step_mm = self.steps_for_axis(ax)
+        self._num_cols = len(self._step_mm)
+        self._feed_mm_min = f
+        self.raw = [[None] * self._num_cols for _ in range(self.RAW_ROWS)]
+        self._round = 0
+        self._leg_minus = True
+        self._step = 0
+        self._settle_phase = None
+
+        self.running = True
+        self.phase = "g53_zero"
+        span = self._step_mm[-1]
+        self.progress.emit(
+            f"开始 {self._axis} 轴 G53 0～−{span} mm（步距 25；负向不读 0、读至末端；"
+            f"正向不读末端、读至 0；每向各 {self._num_cols - 1} 次光栅）×5 来回，"
+            f"F={self._feed_mm_min:.0f} mm/min"
+        )
+        self.executor.enqueue(self._cmd_line_axis(0.0))
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _wait_idle(self):
+        """轮询执行器直到空闲，再进入 _advance（避免移动未完成就读光栅）。"""
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_idle)
+            return
+        self._advance()
+
+    def _current_col(self) -> int:
+        """当前腿、当前步对应的表格列索引（负向 0→大，正向 大→0）。"""
+        if self._leg_minus:
+            return self._step
+        return self._num_cols - 1 - self._step
+
+    def _issue_move_to_current_target(self):
+        """下发单段 G1；采样在 G1 idle → G4 idle 后由 _advance(cycle) 执行。"""
+        col = self._current_col()
+        self._pending_col = col
+        coord = -float(self._step_mm[col])
+        leg_txt = "负向" if self._leg_minus else "正向"
+        self.progress.emit(
+            f"第 {self._round + 1}/{self.NUM_ROUND_TRIPS} 来回 {leg_txt} "
+            f"步 {self._step + 1}/{self._num_cols} → G53 {self._axis}={coord:.2f} mm "
+            f"F={self._feed_mm_min:.0f}"
+        )
+        self._settle_phase = "await_motion"
+        self.executor.enqueue(self._cmd_line_axis(coord))
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _should_read_at_pending(self) -> bool:
+        """负向：不在表头 0 mm 处读；正向：不在表头最大行程列读（负向与正向此前逻辑对调）。"""
+        col = self._pending_col
+        if self._leg_minus:
+            return col > 0
+        return col < self._num_cols - 1
+
+    def _advance(self):
+        """状态推进：先完成回零阶段，再在 cycle 里读数、切步、切腿或结束。"""
+        if not self.running:
+            return
+
+        if self.phase == "g53_zero":
+            self.progress.emit(f"已到 G53 {self._axis}0，开始第 1 来回负向逐点定位")
+            self.phase = "cycle"
+            self._issue_move_to_current_target()
+            return
+
+        if self.phase == "cycle":
+            # 严格两拍：G1 完成 → 发 G4 → G4 完成后再读表，避免 idle 早于真实轨迹/停顿结束
+            if self._settle_phase == "await_motion":
+                self._settle_phase = "await_dwell"
+                self.executor.enqueue(f"G4 P{self.SETTLE_DWELL_MS}")
+                self.progress.emit(
+                    f"G1 到位，G4 P{self.SETTLE_DWELL_MS}（{self.SETTLE_DWELL_MS} ms）后采样 "
+                    f"（{self._axis} 列 {self._step_mm[self._pending_col]} mm）"
+                )
+                QTimer.singleShot(50, self._wait_idle)
+                return
+
+            if self._settle_phase != "await_dwell":
+                return
+
+            self._settle_phase = None
+
+            col = self._pending_col
+            row = self._round if self._leg_minus else self.NUM_ROUND_TRIPS + self._round
+            if self._should_read_at_pending():
+                v = read_linear_scale_mm(self._axis)
+                self.raw[row][col] = v
+                self.cell_measured.emit(row, col, v)
+                self.progress.emit(
+                    f"{self.ROW_LABELS[row]} 列 {self._step_mm[col]} mm 光栅: {v:.6f} mm"
+                )
+            else:
+                if self._leg_minus:
+                    self.progress.emit(
+                        f"{self.ROW_LABELS[row]} 负向起点 "
+                        f"{self._step_mm[col]} mm（G53 {self._axis}=0）不读光栅"
+                    )
+                else:
+                    self.progress.emit(
+                        f"{self.ROW_LABELS[row]} 正向末端 "
+                        f"{self._step_mm[col]} mm（G53 {self._axis}="
+                        f"{-float(self._step_mm[col]):.2f}）不读光栅"
+                    )
+
+            if self._leg_minus:
+                if self._step < self._num_cols - 1:
+                    self._step += 1
+                    self._issue_move_to_current_target()
+                    return
+                self._leg_minus = False
+                self._step = 0
+                self._issue_move_to_current_target()
+                return
+
+            if self._step < self._num_cols - 1:
+                self._step += 1
+                self._issue_move_to_current_target()
+                return
+
+            self._round += 1
+            if self._round >= self.NUM_ROUND_TRIPS:
+                self._finish()
+                return
+            self._leg_minus = True
+            self._step = 0
+            self.progress.emit(f"开始第 {self._round + 1}/{self.NUM_ROUND_TRIPS} 来回")
+            self._issue_move_to_current_target()
+            return
+
+    def _finish(self):
+        """停止运行态，拷贝原始表、计算负/正向四项统计，emit finished。"""
+        self.running = False
+        self.phase = "idle"
+        full: list[list[float | None]] = [
+            [self.raw[r][c] for c in range(self._num_cols)]
+            for r in range(self.RAW_ROWS)
+        ]
+        stats = self._build_stats_payload()
+        self.progress.emit(
+            f"===== {self._axis} 轴 5 来回（负向/正向各 {self._num_cols - 1} 次读数）结束，"
+            f"已计算表格外八项统计（mm）====="
+        )
+        self.finished.emit(self._axis, full, stats)
+        self.progress.emit(f"{self._axis} 轴 G53 行程重复测试结束")
+
+#回程间隙测试
+class BacklashGapController(QObject):
+    """
+    回程间隙：表头刻度与 XAbsG53RepeatController 相同（X/Y 0～−200 mm 步距 25，表头 9 列；Z 0～−100，表头 5 列）。
+    单轴 **一个来回** 共 2 行：**去程** 先到 G53 0，再逐档走到最大负行程；**回程** 从最大负行程逐档回到 G53 0。
+    光栅测量与 G53 行程负向一致：**从表头 25 mm 列起测**，表头 0 mm 列不测（表格该列留空）。
+    每测一档：G53 G90 主进给定位到 −表头刻度；再以 F50 做 G91 微动三步（停稳后采样）：
+    **第一次步进 1 mm 读 R1** → **第二次步进 1 mm（不读）** → **返回 1 mm 读 R2**；
+    去程为 −1、−1、+1 mm，回程为 +1、+1、−1 mm。表格记入 |R1−R2|（mm）。停稳与 XAbs 相同（G1 idle → G4 idle）。
+    """
+
+    # 流程日志文本，供界面追加显示
+    progress = Signal(str)
+    # 某格刚算出回程间隙时发出 (行, 列, |R1−R2| mm)，用于实时刷新表格
+    cell_measured = Signal(int, int, float)
+    # 全部测完：发出 (轴名, 2×N 原始表；stats 为空 dict，无表格外统计)
+    finished = Signal(str, list, dict)
+
+    # 表格数据行数（去程 1 行 + 回程 1 行）
+    TOTAL_ROWS = 2
+    # 表格左侧行标题（与 UI 一致）
+    ROW_LABELS = ("去程（0→最大负行程）", "回程（最大负行程→0）")
+    # 首测列索引：0 为表头 0 mm，不测；与 XAbs 负向「不在 0 读光栅」一致，从 25 mm（索引 1）起测
+    FIRST_MEASURE_COL_IDX = 1
+    # 微动探针进给 F（mm/min），用于 G91 ±1 mm 步进
+    MICRO_FEED_MM_MIN = 50.0
+    # 界面表格最大列数（与 XAbs XY 列数一致，用于初次建表）
+    MAX_NUM_COLS = XAbsG53RepeatController.MAX_NUM_COLS
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        # 下发 G 代码的执行器（与设备队列对接）
+        self.executor = executor
+        # 测试状态机是否在运行（防重复 start）
+        self.running = False
+        # 当前阶段："idle" 未测；"g53_zero" 先回 G53 0；"cycle" 去程/回程逐档微动测间隙
+        self.phase = "idle"
+        # 2 行×N 列：每格为 |R1−R2| mm，未测为 None（0 mm 列恒为 None）
+        self.raw: list[list[float | None]] = []
+        # 主定位 G53 G1 进给 F（mm/min），由界面 500/1500/3000 选择
+        self._feed_mm_min: float = 1500.0
+        # 当前测试轴 "X" / "Y" / "Z"
+        self._axis: str = "X"
+        # 当前表格行：0=去程，1=回程
+        self._row: int = 0
+        # 当前表格列索引（0 对应表头 0 mm；实测从 FIRST_MEASURE_COL_IDX 起）
+        self._col: int = 0
+        # 当前轴表格列数（= len(_step_mm)）
+        self._num_cols: int = 9
+        # 当前轴各列表头刻度（mm），与列索引一一对应；G53 目标为 −刻度
+        self._step_mm: tuple[int, ...] = XAbsG53RepeatController.STEP_MM_XY
+        # 停稳节拍：先等 G1 完成(await_motion)，再发 G4 等停稳(await_dwell)，最后 None 时进入微动/读数
+        self._settle_phase: str | None = None
+        # 单档微动子状态："nominal" → "micro1"/"micro2"/"micro3"（方向见 _micro_probe_moves）
+        self._probe_phase: str = "nominal"
+        # 第一次步进 1 mm 停稳后的光栅读数 R1，供与返回 1 mm 后 R2 求差
+        self._pending_r1: float = 0.0
+
+    @classmethod
+    def steps_for_axis(cls, axis: str) -> tuple[int, ...]:
+        """按轴返回表头行程刻度元组（复用 XAbsG53RepeatController：Z 用 STEP_MM_Z，其余用 STEP_MM_XY）。"""
+        return XAbsG53RepeatController.steps_for_axis(axis)
+
+    @property
+    def settle_dwell_ms(self) -> int:
+        """G4 P 停顿时长（毫秒），与 XAbsG53RepeatController.SETTLE_DWELL_MS 一致。"""
+        return int(XAbsG53RepeatController.SETTLE_DWELL_MS)
+
+    def _cmd_main_axis(self, coord: float) -> str:
+        """拼一条单轴 G53 G90 G21 G1 主定位指令（毫米、界面所选 F）。"""
+        return (
+            f"G53 G90 G21 G1 {self._axis}{coord:.4f} "
+            f"F{self._feed_mm_min:.0f}"
+        )
+
+    def _cmd_micro_axis(self, delta_mm: float) -> str:
+        """拼一条单轴 G91 G21 G1 微动指令（相对位移 mm、固定 F50）。"""
+        return (
+            f"G91 G21 G1 {self._axis}{delta_mm:+.4f} "
+            f"F{self.MICRO_FEED_MM_MIN:.0f}"
+        )
+
+    def _micro_probe_moves(self) -> tuple[tuple[float, str], tuple[float, str], tuple[float, str]]:
+        """
+        单档三步微动 (Δmm, 日志标签)。
+        去程（_row==0）：−1、−1、+1；回程（_row==1）：+1、+1、−1。
+        第一次步进停稳后读 R1，第二次步进不读，返回 1 mm 停稳后读 R2。
+        """
+        if self._row == 0:
+            return (
+                (-1.0, "第 1 次 −1 mm"),
+                (-1.0, "第 2 次 −1 mm"),
+                (1.0, "反向 +1 mm"),
+            )
+        return (
+            (1.0, "第 1 次 +1 mm"),
+            (1.0, "第 2 次 +1 mm"),
+            (-1.0, "反向 −1 mm"),
+        )
+
+    def start(self, axis: str = "X", feed_mm_min: float = 1500.0):
+        """启动测试：回 G53 0 后进入去程/回程逐档主定位与 F50 微动测间隙。"""
+        if not executor_is_connected(self.executor):
+            self.progress.emit("请先连接设备")
+            return
+        if self.running:
+            self.progress.emit("回程间隙测试已在运行中")
+            return
+        ax = (axis or "X").strip().upper()
+        if ax not in ("X", "Y", "Z"):
+            self.progress.emit(f"无效轴 {axis!r}，已使用 X")
+            ax = "X"
+        try:
+            f = float(feed_mm_min)
+        except (TypeError, ValueError):
+            self.progress.emit("进给速度无效，已使用 1500 mm/min")
+            f = 1500.0
+        if f <= 0:
+            self.progress.emit("进给速度须大于 0，已使用 1500 mm/min")
+            f = 1500.0
+
+        self._axis = ax
+        self._step_mm = self.steps_for_axis(ax)
+        self._num_cols = len(self._step_mm)
+        self._feed_mm_min = f
+        self.raw = [[None] * self._num_cols for _ in range(self.TOTAL_ROWS)]
+        self._row = 0
+        self._col = self.FIRST_MEASURE_COL_IDX
+        self._probe_phase = "nominal"
+        self._settle_phase = None
+
+        self.running = True
+        self.phase = "g53_zero"
+        span = self._step_mm[-1]
+        n_meas = max(0, self._num_cols - self.FIRST_MEASURE_COL_IDX)
+        self.progress.emit(
+            f"开始 {self._axis} 轴回程间隙：表头 0～{span} mm；"
+            f"光栅从 **{self._step_mm[self.FIRST_MEASURE_COL_IDX]} mm** 列起测（0 mm 不测），"
+            f"主定位 F={self._feed_mm_min:.0f}，微动 F={self.MICRO_FEED_MM_MIN:.0f}；"
+            f"去程 −1/−1/+1 mm，回程 +1/+1/−1 mm（第 1 步与返回后各读一次）；"
+            f"去程 + 回程各 {n_meas} 档，共 {self.TOTAL_ROWS} 行"
+        )
+        self.executor.enqueue(self._cmd_main_axis(0.0))
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _wait_idle(self):
+        """轮询执行器直到空闲，再进入 _advance（避免移动未完成就发 G4 或读光栅）。"""
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_idle)
+            return
+        self._advance()
+
+    def _leg_label(self) -> str:
+        """当前去程/回程的中文标签，用于 progress 日志。"""
+        return self.ROW_LABELS[self._row] if 0 <= self._row < len(self.ROW_LABELS) else ""
+
+    def _issue_nominal_move(self):
+        """下发单段 G53 主定位到当前列表头刻度；微动在 G1 idle → G4 idle 后由 _advance 执行。"""
+        coord = -float(self._step_mm[self._col])
+        print(2897,coord)
+        self.progress.emit(
+            f"{self._leg_label()} 列 {self._step_mm[self._col]} mm "
+            f"→ G53 {self._axis}={coord:.2f} mm F={self._feed_mm_min:.0f}"
+        )
+        self._settle_phase = "await_motion"
+        self.executor.enqueue(self._cmd_main_axis(coord))
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _issue_micro_move(self, delta_mm: float, label: str):
+        """下发单段 G91 微动；读数在 G1 idle → G4 idle 后由 _advance 按 _probe_phase 执行。"""
+        self.progress.emit(
+            f"{self._leg_label()} 列 {self._step_mm[self._col]} mm：{label} "
+            f"G91 Δ={delta_mm:+.2f} mm F={self.MICRO_FEED_MM_MIN:.0f}"
+        )
+        self._settle_phase = "await_motion"
+        self.executor.enqueue(self._cmd_micro_axis(delta_mm))
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _advance(self):
+        """状态推进：先完成回 G53 0，再在 cycle 里主定位→微动→读 R1/R2→填表→切列/切行或结束。"""
+        if not self.running:
+            return
+
+        if self.phase == "g53_zero":
+            self.progress.emit(
+                f"已到 G53 {self._axis}0，开始回程间隙："
+                f"首测表头 {self._step_mm[self.FIRST_MEASURE_COL_IDX]} mm 列（G53 −{self._step_mm[self.FIRST_MEASURE_COL_IDX]}）"
+            )
+            self.phase = "cycle"
+            self._row = 0
+            self._col = self.FIRST_MEASURE_COL_IDX
+            self._probe_phase = "nominal"
+            self._issue_nominal_move()
+            return
+
+        if self.phase == "cycle":
+            # 严格两拍：G1 完成 → 发 G4 → G4 完成后再微动/读光栅，避免 idle 早于真实停稳
+            if self._settle_phase == "await_motion":
+                self._settle_phase = "await_dwell"
+                self.executor.enqueue(f"G4 P{self.settle_dwell_ms}")
+                self.progress.emit(
+                    f"G1 到位，G4 P{self.settle_dwell_ms}（{self.settle_dwell_ms} ms）后继续 "
+                    f"（{self._axis} 列 {self._step_mm[self._col]} mm）"
+                )
+                QTimer.singleShot(50, self._wait_idle)
+                return
+
+            if self._settle_phase != "await_dwell":
+                return
+
+            self._settle_phase = None
+
+            # 主定位停稳后：第 1 步 1 mm → 读 R1；第 2 步 1 mm（不读）；返回 1 mm → 读 R2
+            m1, m2, m3 = self._micro_probe_moves()
+            if self._probe_phase == "nominal":
+                self._probe_phase = "micro1"
+                self._issue_micro_move(m1[0], m1[1])
+                return
+
+            if self._probe_phase == "micro1":
+                r1 = read_linear_scale_mm(self._axis)
+                self._pending_r1 = r1
+                self.progress.emit(
+                    f"{self._leg_label()} 列 {self._step_mm[self._col]} mm "
+                    f"第一次步进后读数 R1={r1:.6f} mm"
+                )
+                self._probe_phase = "micro2"
+                self._issue_micro_move(m2[0], m2[1])
+                return
+
+            if self._probe_phase == "micro2":
+                self._probe_phase = "micro3"
+                self._issue_micro_move(m3[0], m3[1])
+                return
+
+            if self._probe_phase == "micro3":
+                r2 = read_linear_scale_mm(self._axis)
+                err = abs(self._pending_r1 - r2)
+                self.raw[self._row][self._col] = err
+                print(2977,err)
+                self.cell_measured.emit(self._row, self._col, err)
+                self.progress.emit(
+                    f"{self._leg_label()} 列 {self._step_mm[self._col]} mm "
+                    f"返回 1 mm 后读数 R2={r2:.6f} mm，|R1−R2|={err:.6f} mm"
+                )
+
+                # 去程：列索引递增（25→…→最大行程）；回程：列索引递减（最大行程→…→25，0 不测）
+                if self._row == 0:
+                    self._col += 1
+                    if self._col >= self._num_cols:
+                        self.progress.emit(
+                            f"{self._axis} 轴去程测完，开始回程（G53 −{self._step_mm[-1]} mm → 0）"
+                        )
+                        self._row = 1
+                        self._col = self._num_cols - 1
+                else:
+                    self._col -= 1
+                    if self._col < self.FIRST_MEASURE_COL_IDX:
+                        self._finish()
+                        return
+
+                self._probe_phase = "nominal"
+                self._issue_nominal_move()
+                return
+
+    def _finish(self):
+        """停止运行态，拷贝原始表并 emit finished。"""
+        self.running = False
+        self.phase = "idle"
+        full: list[list[float | None]] = [
+            [self.raw[r][c] for c in range(self._num_cols)]
+            for r in range(self.TOTAL_ROWS)
+        ]
+        n_meas = max(0, self._num_cols - self.FIRST_MEASURE_COL_IDX)
+        self.progress.emit(
+            f"===== {self._axis} 轴回程间隙（去程 + 回程，各 {n_meas} 档，0 mm 不测）结束 ====="
+        )
+        self.finished.emit(self._axis, full, {})
+        self.progress.emit(f"{self._axis} 轴回程间隙测试结束")
+
+class HomingAccuracyController(QObject):
+    """
+    回零精度：表头刻度与 XAbs 相同，**不含 0 mm 列**（X/Y 从 25～200；Z 从 25～100）。
+    由界面表格各列按钮 **手动触发** 单刻度流程（光栅尺不参与通信回零）：
+    G53 主进给定位到 −表头刻度 → $HX/$HY/$HZ 单轴回零 → G4 停稳 → 读光栅填入结果行。
+    """
+
+    progress = Signal(str)
+    # (结果行索引, 列, 读数 mm)；结果行为 ROW_VALUE
+    cell_measured = Signal(int, int, float)
+    running_changed = Signal(bool)
+
+    HOMING_CMD = {"X": "$HX", "Y": "$HY", "Z": "$HZ"}
+    ROW_BUTTON = 0
+    ROW_VALUE = 1
+    TOTAL_ROWS = 2
+    ROW_LABELS = ("刻度回零", "光栅读数（mm）")
+    # 表头 0 mm 列不测（与回程间隙、G53 负向一致）
+    FIRST_MEASURE_COL_IDX = 1
+    # 实测列数上限：X/Y 为 8 列（25～200），Z 为 4 列（25～100）
+    MAX_MEASURE_COLS = XAbsG53RepeatController.MAX_NUM_COLS - FIRST_MEASURE_COL_IDX
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self.phase: str = "idle"
+        self._feed_mm_min: float = 1500.0
+        self._axis: str = "X"
+        self._col: int = 0
+        self._step_mm: tuple[int, ...] = XAbsG53RepeatController.STEP_MM_XY
+        self._stage: str = "position"
+        self._settle_phase: str | None = None
+
+    @classmethod
+    def steps_for_axis(cls, axis: str) -> tuple[int, ...]:
+        return XAbsG53RepeatController.steps_for_axis(axis)
+
+    @classmethod
+    def measure_steps_for_axis(cls, axis: str) -> tuple[int, ...]:
+        """可测刻度（跳过表头 0 mm 列）。"""
+        steps = cls.steps_for_axis(axis)
+        return steps[cls.FIRST_MEASURE_COL_IDX :]
+
+    @property
+    def settle_dwell_ms(self) -> int:
+        return int(XAbsG53RepeatController.SETTLE_DWELL_MS)
+
+    def _homing_cmd(self) -> str:
+        return self.HOMING_CMD.get(self._axis, "$HX")
+
+    def _cmd_g53_axis(self, coord: float) -> str:
+        return (
+            f"G53 G90 G21 G1 {self._axis}{coord:.4f} "
+            f"F{self._feed_mm_min:.0f}"
+        )
+
+    def run_point(self, col: int, axis: str, feed_mm_min: float):
+        """对指定表头列执行一次：定位 → 单轴回零 → 读光栅。"""
+        if not executor_is_connected(self.executor):
+            self.progress.emit("请先连接设备")
+            return
+        if self.running:
+            self.progress.emit("上一刻度回零尚未结束，请稍候")
+            return
+        ax = (axis or "X").strip().upper()
+        if ax not in ("X", "Y", "Z"):
+            self.progress.emit(f"无效轴 {axis!r}")
+            return
+        self._step_mm = self.measure_steps_for_axis(ax)
+        if col < 0 or col >= len(self._step_mm):
+            self.progress.emit(f"无效列索引 {col}")
+            return
+        try:
+            f = float(feed_mm_min)
+        except (TypeError, ValueError):
+            self.progress.emit("进给速度无效")
+            return
+        if f <= 0:
+            self.progress.emit("进给速度须大于 0")
+            return
+
+        self._axis = ax
+        self._col = col
+        self._feed_mm_min = f
+        self._stage = "position"
+        self._settle_phase = None
+        self.running = True
+        self.running_changed.emit(True)
+        scale = self._step_mm[col]
+        coord = -float(scale)
+        self.progress.emit(
+            f"{self._axis} 轴 刻度 {scale} mm：G53 定位 {coord:.2f} mm，"
+            f"F={self._feed_mm_min:.0f}，随后 {self._homing_cmd()}"
+        )
+        self._issue_g53_move(coord)
+
+    def _set_running(self, on: bool):
+        self.running = on
+        self.running_changed.emit(on)
+
+    def _wait_idle(self):
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_idle)
+            return
+        self._advance()
+
+    def _issue_g53_move(self, coord: float):
+        self._settle_phase = "await_motion"
+        self.executor.enqueue(self._cmd_g53_axis(coord))
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _begin_homing(self):
+        self._stage = "homing"
+        cmd = self._homing_cmd()
+        self.progress.emit(
+            f"刻度 {self._step_mm[self._col]} mm：发 {cmd}（{self._axis} 轴回零）"
+        )
+        self.executor.enqueue(cmd)
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _begin_read_dwell(self):
+        self._stage = "read_dwell"
+        self._settle_phase = "await_motion"
+        self.executor.enqueue(f"G4 P{self.settle_dwell_ms}")
+        QTimer.singleShot(50, self._wait_idle)
+
+    def _read_and_finish_point(self):
+        v = read_linear_scale_mm(self._axis)
+        self.cell_measured.emit(self.ROW_VALUE, self._col, v)
+        self.progress.emit(
+            f"刻度 {self._step_mm[self._col]} mm 回零后光栅: {v:.6f} mm"
+        )
+        self.phase = "idle"
+        self._set_running(False)
+
+    def _advance(self):
+        if not self.running:
+            return
+
+        if self._settle_phase is not None:
+            self._handle_settle()
+            if self._settle_phase is not None:
+                return
+            if self._stage == "position":
+                self._begin_homing()
+                return
+            if self._stage == "read_dwell":
+                self._read_and_finish_point()
+                return
+
+        if self._stage == "homing":
+            self._begin_read_dwell()
+            return
+
+    def _handle_settle(self):
+        if self._settle_phase == "await_motion":
+            self._settle_phase = "await_dwell"
+            self.executor.enqueue(f"G4 P{self.settle_dwell_ms}")
+            self.progress.emit(
+                f"G1 到位，G4 P{self.settle_dwell_ms}（{self.settle_dwell_ms} ms）后继续"
+            )
+            QTimer.singleShot(50, self._wait_idle)
+            return
+        if self._settle_phase == "await_dwell":
+            self._settle_phase = None
+
+class DefaultMainControllerParamsWorker(QThread):
+    """后台逐条发送主控默认 $ 参数，避免阻塞 UI。"""
+
+    progress = Signal(str)
+    finished = Signal(bool, str)
+
+    SEND_INTERVAL_SEC = 0.1
+
+    def __init__(self, client, commands: tuple[str, ...] = DEFAULT_MAIN_CONTROLLER_PARAMS, parent=None):
+        super().__init__(parent)
+        self.client = client
+        self.commands = commands
+
+    def run(self):
+        total = len(self.commands)
+        try:
+            self.progress.emit(f"开始恢复主控默认参数，共 {total} 条")
+            for index, command in enumerate(self.commands):
+                self.client.send_text(command)
+                self.progress.emit(f"[{index + 1}/{total}] 已发送: {command}")
+                if index < total - 1:
+                    time.sleep(self.SEND_INTERVAL_SEC)
+            self.finished.emit(True, f"主控默认参数恢复完成，共发送 {total} 条")
+        except Exception as exc:
+            self.finished.emit(False, f"主控默认参数恢复失败：{exc}")
+
+
+class TravelSurveyController(QObject):
+    """
+    行程摸底：先 $H 回零，再以 F50 分别触发各轴两侧硬限位，
+    用 alarm:1 时刻 MPos 计算最大行程并判定。
+    """
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    FEED_APPROACH = 1500
+    FEED_LIMIT = 50
+    HOMING_TIMEOUT_MS = 120_000
+    APPROACH_TIMEOUT_MS = 90_000
+    UNLOCK_TIMEOUT_MS = 15_000
+    READY_STABLE_MS = 400
+    POLL_MS = 100
+    RETRACT_FEED = 1500
+
+    AXIS_ORDER = ("X", "Y", "Z")
+    AXIS_SOFT = {
+        "X": {"pos": 2.0, "neg": -240.0, "mid": -100.0, "overshoot": 20.0},
+        "Y": {"pos": 2.0, "neg": -206.0, "mid": -100.0, "overshoot": 20.0},
+        "Z": {"pos": 2.0, "neg": -127.0, "mid": -60.0, "overshoot": 20.0},
+    }
+    # X ≥ 238；Y > 200；Z > 123
+    CRITERIA = {
+        "X": ("ge", 238.0),
+        "Y": ("gt", 200.0),
+        "Z": ("gt", 123.0),
+    }
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self.phase = "idle"
+        self._axis_index = 0
+        self._side = "pos"
+        self._stage = "idle"
+        self._was_alarm1 = False
+        self._wait_ready_since = 0.0
+        self._stage_deadline = 0.0
+        self._limits: dict[str, dict[str, float | None]] = {}
+        self._travels: dict[str, float | None] = {}
+        self._saved_auto_unlock = False
+        self._axes: list[str] = list(self.AXIS_ORDER)
+        self._repeat_total = 1
+        self._repeat_index = 0
+        self._samples: dict[str, list[float]] = {}
+        self._round_limits: list[dict[str, dict[str, float | None]]] = []
+
+    def start(self, axes: list[str] | None = None, repeat_count: int | None = None):
+        if self.running:
+            self.progress.emit("行程摸底测试正在进行中")
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("行程摸底：请先连接设备")
+            return
+
+        selected: list[str] = []
+        for axis in self.AXIS_ORDER:
+            name = (axis or "").strip().upper()
+            if name in self.AXIS_ORDER and name in {
+                a.strip().upper() for a in (axes or self.AXIS_ORDER)
+            }:
+                if name not in selected:
+                    selected.append(name)
+        if not selected:
+            self.progress.emit("行程摸底：请至少选择一根轴（X/Y/Z）")
+            return
+
+        count = 1 if repeat_count is None else int(repeat_count)
+        if count < 1:
+            self.progress.emit("行程摸底：测试次数至少为 1")
+            return
+
+        self._axes = selected
+        self._repeat_total = count
+        self._repeat_index = 0
+        self._samples = {axis: [] for axis in selected}
+        self._round_limits = []
+        self.running = True
+        self._saved_auto_unlock = bool(self.executor.auto_unlock_enabled)
+        self.executor.auto_unlock_enabled = True
+        self.executor.clear()
+
+        names = "/".join(self._axes)
+        self.progress.emit(
+            f"开始行程摸底：共 {self._repeat_total} 次，"
+            f"每次先回零，再以 F50 分别触发 {names} 两侧限位，最后取平均值"
+        )
+        self._start_next_round()
+
+    def _start_next_round(self):
+        if not self.running:
+            return
+        if self._repeat_index >= self._repeat_total:
+            self.phase = "finish"
+            self._stage = "done"
+            QTimer.singleShot(self.POLL_MS, self._tick)
+            return
+
+        self._repeat_index += 1
+        self._axis_index = 0
+        self._side = "pos"
+        self._was_alarm1 = False
+        self._wait_ready_since = 0.0
+        self._limits = {
+            axis: {"pos": None, "neg": None} for axis in self._axes
+        }
+        self._travels = {axis: None for axis in self._axes}
+        self.phase = "homing"
+        self._stage = "send_home"
+        self.progress.emit(
+            f"===== 第 {self._repeat_index}/{self._repeat_total} 次测试：回零 ====="
+        )
+        self._send("$H")
+        self._arm_deadline(self.HOMING_TIMEOUT_MS)
+        QTimer.singleShot(self.POLL_MS, self._tick)
+
+    def stop(self):
+        if not self.running:
+            return
+        self.running = False
+        self.phase = "idle"
+        self._stage = "idle"
+        self.executor.clear()
+        self.executor.auto_unlock_enabled = self._saved_auto_unlock
+        client = self._client()
+        if client is not None:
+            client.send_text("0x85")
+            client.send_text("$X")
+        self.progress.emit("行程摸底测试已停止")
+
+    def _client(self):
+        return None if self.executor is None else self.executor.client
+
+    def _send(self, cmd: str):
+        client = self._client()
+        if client is None:
+            self._abort("连接已断开")
+            return
+        self.progress.emit(f"发送：{cmd}")
+        client.send_text(cmd)
+
+    def _arm_deadline(self, timeout_ms: int):
+        self._stage_deadline = time.time() + timeout_ms / 1000.0
+
+    def _mpos(self, axis: str) -> float:
+        return {
+            "X": machstate.mpos_x,
+            "Y": machstate.mpos_y,
+            "Z": machstate.mpos_z,
+        }[axis]
+
+    def _is_alarm1(self) -> bool:
+        return (
+            machstate.idle_status.strip().lower() == "alarm"
+            and int(machstate.alarm_code or 0) == 1
+        )
+
+    def _is_ready(self) -> bool:
+        return machstate.idle_status.strip().lower() == "ready"
+
+    def _abort(self, reason: str):
+        self.progress.emit(f"行程摸底失败：{reason}")
+        self.running = False
+        self.phase = "idle"
+        self._stage = "idle"
+        self.executor.auto_unlock_enabled = self._saved_auto_unlock
+        self.finished.emit(self._build_result(ok=False, detail=reason))
+
+    def _axis(self) -> str:
+        return self._axes[self._axis_index]
+
+    def _tick(self):
+        if not self.running:
+            return
+        if time.time() > self._stage_deadline and self._stage not in (
+            "idle",
+            "done",
+        ):
+            self._abort(f"超时（phase={self.phase}, stage={self._stage}）")
+            return
+
+        if self.phase == "homing":
+            self._tick_homing()
+        elif self.phase == "axis":
+            self._tick_axis()
+        elif self.phase == "finish":
+            self._emit_finish()
+            return
+        elif self.phase == "between_rounds":
+            # 等独立定时器启动下一轮，避免本轮 _tick 继续空转
+            return
+
+        if self.running:
+            QTimer.singleShot(self.POLL_MS, self._tick)
+
+    def _tick_homing(self):
+        if self._stage == "send_home":
+            if not self._is_ready():
+                self._stage = "wait_home_done"
+            return
+
+        if self._stage == "wait_home_done":
+            if self._is_ready():
+                if self._wait_ready_since <= 0:
+                    self._wait_ready_since = time.time()
+                elif (
+                    time.time() - self._wait_ready_since
+                    >= self.READY_STABLE_MS / 1000.0
+                ):
+                    self.progress.emit(
+                        f"第 {self._repeat_index}/{self._repeat_total} 次回零完成，开始测行程"
+                    )
+                    self._wait_ready_since = 0.0
+                    self.phase = "axis"
+                    self._axis_index = 0
+                    self._begin_axis()
+            else:
+                self._wait_ready_since = 0.0
+
+    def _begin_axis(self):
+        axis = self._axis()
+        self._side = "pos"
+        self._was_alarm1 = False
+        self.progress.emit(f"===== 测量 {axis} 轴行程 =====")
+        if axis == "Z":
+            self._stage = "prep_z"
+            self._wait_ready_since = 0.0
+            self._send("G53 G90 G0 X-200")
+            self._arm_deadline(self.APPROACH_TIMEOUT_MS)
+            return
+        self._start_side("pos")
+
+    def _start_side(self, side: str):
+        axis = self._axis()
+        soft = self.AXIS_SOFT[axis]
+        self._side = side
+        self._was_alarm1 = False
+        target = soft["pos"] if side == "pos" else soft["neg"]
+        self._stage = "soft_approach"
+        self._send(f"G53 G90 G1 {axis}{target:g} F{self.FEED_APPROACH}")
+        self._arm_deadline(self.APPROACH_TIMEOUT_MS)
+        self._wait_ready_since = 0.0
+
+    def _tick_axis(self):
+        stage = self._stage
+        if stage == "prep_z":
+            if self._is_ready():
+                if self._wait_ready_since <= 0:
+                    self._wait_ready_since = time.time()
+                elif (
+                    time.time() - self._wait_ready_since
+                    >= self.READY_STABLE_MS / 1000.0
+                ):
+                    self._wait_ready_since = 0.0
+                    self._start_side("pos")
+            else:
+                self._wait_ready_since = 0.0
+            return
+
+        if stage == "soft_approach":
+            if self._is_alarm1():
+                self._on_limit_hit()
+                return
+            if self._is_ready():
+                if self._wait_ready_since <= 0:
+                    self._wait_ready_since = time.time()
+                elif (
+                    time.time() - self._wait_ready_since
+                    >= self.READY_STABLE_MS / 1000.0
+                ):
+                    self._wait_ready_since = 0.0
+                    self._start_overshoot()
+            else:
+                self._wait_ready_since = 0.0
+            return
+
+        if stage == "overshoot":
+            alarm1 = self._is_alarm1()
+            if alarm1 and not self._was_alarm1:
+                self._on_limit_hit()
+            self._was_alarm1 = alarm1
+            return
+
+        if stage == "unlock_wait":
+            if self._is_ready():
+                if self._wait_ready_since <= 0:
+                    self._wait_ready_since = time.time()
+                elif (
+                    time.time() - self._wait_ready_since
+                    >= self.READY_STABLE_MS / 1000.0
+                ):
+                    self._wait_ready_since = 0.0
+                    self._after_unlock()
+            else:
+                self._wait_ready_since = 0.0
+            return
+
+        if stage == "retract":
+            if self._is_ready():
+                if self._wait_ready_since <= 0:
+                    self._wait_ready_since = time.time()
+                elif (
+                    time.time() - self._wait_ready_since
+                    >= self.READY_STABLE_MS / 1000.0
+                ):
+                    self._wait_ready_since = 0.0
+                    if self._side == "pos":
+                        self._start_side("neg")
+                    else:
+                        self._finish_axis()
+            else:
+                self._wait_ready_since = 0.0
+
+    def _start_overshoot(self):
+        axis = self._axis()
+        soft = self.AXIS_SOFT[axis]
+        delta = soft["overshoot"] if self._side == "pos" else -soft["overshoot"]
+        self._stage = "overshoot"
+        self._was_alarm1 = self._is_alarm1()
+        self._send(f"G21 G91 G1 {axis}{delta:g} F{self.FEED_LIMIT}")
+        self._arm_deadline(self.APPROACH_TIMEOUT_MS)
+        self.progress.emit(
+            f"{axis} 轴 {self._side} 侧以 F{self.FEED_LIMIT} 触发限位"
+        )
+
+    def _on_limit_hit(self):
+        axis = self._axis()
+        pos = self._mpos(axis)
+        self._limits[axis][self._side] = pos
+        self.progress.emit(
+            f"{axis} 轴 {self._side} 侧限位触发：MPos={pos:.4f} mm"
+        )
+        self._stage = "unlock_wait"
+        self._wait_ready_since = 0.0
+        self._arm_deadline(self.UNLOCK_TIMEOUT_MS)
+        self._send("$X")
+
+    def _after_unlock(self):
+        axis = self._axis()
+        mid = self.AXIS_SOFT[axis]["mid"]
+        self._stage = "retract"
+        self._wait_ready_since = 0.0
+        self._send(f"G53 G90 G1 {axis}{mid:g} F{self.RETRACT_FEED}")
+        self._arm_deadline(self.APPROACH_TIMEOUT_MS)
+        self.progress.emit(f"{axis} 轴回中：G53 {axis}{mid:g}")
+
+    def _finish_axis(self):
+        axis = self._axis()
+        pos = self._limits[axis]["pos"]
+        neg = self._limits[axis]["neg"]
+        if pos is None or neg is None:
+            self._abort(f"{axis} 轴两侧限位未齐全：pos={pos}, neg={neg}")
+            return
+        travel = abs(float(pos) - float(neg))
+        self._travels[axis] = travel
+        self.progress.emit(
+            f"第 {self._repeat_index}/{self._repeat_total} 次 "
+            f"{axis} 轴最大行程 = |{pos:.4f} - {neg:.4f}| = {travel:.4f} mm"
+        )
+        self._axis_index += 1
+        if self._axis_index >= len(self._axes):
+            self._finish_round()
+            return
+        self._begin_axis()
+
+    def _finish_round(self):
+        for axis in self._axes:
+            travel = self._travels.get(axis)
+            if travel is not None:
+                self._samples[axis].append(float(travel))
+        self._round_limits.append(
+            {axis: dict(sides) for axis, sides in self._limits.items()}
+        )
+        self.progress.emit(
+            f"第 {self._repeat_index}/{self._repeat_total} 次测试完成"
+        )
+        if self._repeat_index >= self._repeat_total:
+            self.phase = "finish"
+            self._stage = "done"
+            return
+        # 下一轮由 _tick 结束后再启动，避免嵌套 _tick
+        self.phase = "between_rounds"
+        self._stage = "idle"
+        QTimer.singleShot(500, self._start_next_round)
+
+    def _criteria_ok(self, axis: str, travel: float) -> bool:
+        op, limit = self.CRITERIA[axis]
+        if op == "ge":
+            return travel >= limit
+        return travel > limit
+
+    def _criteria_text(self, axis: str) -> str:
+        op, limit = self.CRITERIA[axis]
+        return f">={limit:g}" if op == "ge" else f">{limit:g}"
+
+    def _average_travels(self) -> dict[str, float | None]:
+        averages: dict[str, float | None] = {}
+        for axis in self._axes:
+            samples = self._samples.get(axis) or []
+            if samples:
+                averages[axis] = sum(samples) / len(samples)
+            else:
+                averages[axis] = None
+        return averages
+
+    def _build_result(self, ok: bool, detail: str = "") -> dict:
+        averages = self._average_travels()
+        axis_ok = {}
+        for axis in self._axes:
+            travel = averages.get(axis)
+            if travel is None:
+                axis_ok[axis] = False
+            else:
+                axis_ok[axis] = self._criteria_ok(axis, float(travel))
+        all_ok = ok and bool(self._axes) and all(axis_ok.values())
+        # 最后一次限位点，便于对照
+        last_limits = self._round_limits[-1] if self._round_limits else {
+            axis: dict(sides) for axis, sides in self._limits.items()
+        }
+        return {
+            "axes": list(self._axes),
+            "repeat_total": self._repeat_total,
+            "repeat_done": self._repeat_index,
+            "samples": {a: list(vals) for a, vals in self._samples.items()},
+            "travels": averages,
+            "limits": last_limits,
+            "axis_ok": axis_ok,
+            "criteria": {a: self._criteria_text(a) for a in self._axes},
+            "result": "OK" if all_ok else "NG",
+            "detail": detail,
+        }
+
+    def _emit_finish(self):
+        self.running = False
+        self.phase = "idle"
+        self._stage = "idle"
+        self.executor.auto_unlock_enabled = self._saved_auto_unlock
+        result = self._build_result(ok=True)
+        self.progress.emit(
+            f"行程摸底完成：共 {result['repeat_done']}/{result['repeat_total']} 次，取平均值"
+        )
+        for axis in self._axes:
+            samples = result["samples"].get(axis) or []
+            travel = result["travels"].get(axis)
+            need = self._criteria_text(axis)
+            status = "OK" if result["axis_ok"].get(axis) else "NG"
+            sample_text = ",".join(f"{v:.4f}" for v in samples) if samples else "—"
+            avg_text = "—" if travel is None else f"{float(travel):.4f}"
+            self.progress.emit(
+                f"{axis} 各次={sample_text}；平均={avg_text} mm，要求 {need}，{status}"
+            )
+        self.progress.emit(f"行程摸底结果：{result['result']}")
+        self.finished.emit(result)
+

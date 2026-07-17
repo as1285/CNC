@@ -216,15 +216,19 @@ def _rfid_response_byte_blobs(response: Any) -> list[bytes]:
 
 
 def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
-    """从 RFID 读取响应中提取 toolData 列表。"""
-    from core.tool_data_format import extract_ascii_via_fe_fe_payloads
+    """从 RFID 读取响应中提取 toolData 列表（含分条 T 格式合并）。"""
+    from core.tool_data_format import (
+        extract_ascii_via_fe_fe_payloads,
+        merge_tool_data_messages,
+        _iter_tool_data_objects,
+    )
 
+    all_objects: list[dict] = []
     for candidate in _rfid_response_candidates(response):
         byte_blobs = _rfid_response_byte_blobs(candidate)
         text_blobs: list[str] = []
         for blob in byte_blobs:
             try:
-                # 与效率页/原始缓冲解析一致：失败帧后透传字节，保证 toolData 可拼回
                 text_blobs.append(extract_ascii_via_fe_fe_payloads(blob))
             except Exception:
                 pass
@@ -235,22 +239,10 @@ def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
         for text in text_blobs:
             if "toolData" not in text:
                 continue
-            start = text.find("{")
-            end = text.rfind("}")
-            if start < 0 or end <= start:
-                continue
-            blob = text[start : end + 1]
-            blob = re.sub(r"\bnull\b", "None", blob, flags=re.IGNORECASE)
-            blob = re.sub(r"\btrue\b", "True", blob, flags=re.IGNORECASE)
-            blob = re.sub(r"\bfalse\b", "False", blob, flags=re.IGNORECASE)
-            blob = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r"\1'\2':", blob)
-            try:
-                obj = ast.literal_eval(blob)
-            except (ValueError, SyntaxError, MemoryError):
-                continue
-            if isinstance(obj, dict) and isinstance(obj.get("toolData"), list):
-                return obj["toolData"]
-    return None
+            all_objects.extend(_iter_tool_data_objects(text))
+    if not all_objects:
+        return None
+    return merge_tool_data_messages(all_objects)
 
 
 def _format_rfid_tool_slot(tool_data: list[Any] | None, tool_no: int) -> str | None:

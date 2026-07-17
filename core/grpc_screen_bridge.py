@@ -247,7 +247,9 @@ class GrpcScreenBridge:
             self._rx.extend(data)
 
     def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
-        """?? sendMessage ????????????"""
+        """处理 sendMessage 响应（对齐 auto_test GrpcClient._handle_message_response）。"""
+        if resp.type != grpcdata_pb2.Text:
+            return
         raw = bytes(resp.content or b"")
         if not raw:
             return
@@ -258,24 +260,15 @@ class GrpcScreenBridge:
                 self._ingest_bytes(frame)
                 return
 
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
+        text = raw.decode("utf-8", errors="ignore")
+        if not text.strip():
             self._ingest_bytes(raw)
             return
 
-        for line in text.replace("\r\n", "\n").split("\n"):
-            line = line.strip()
-            if not line:
-                continue
-            if line.startswith("<"):
-                self._ingest_bytes(line.encode("utf-8") + b"\n")
-                continue
-            parsed = self._bytes_from_hex_text(line)
-            if parsed:
-                self._ingest_bytes(parsed)
-            else:
-                self._ingest_bytes((line + "\n").encode("utf-8"))
+        from core.wifi_wire import grpc_text_lines_to_rx_chunks
+
+        for chunk in grpc_text_lines_to_rx_chunks(text):
+            self._ingest_bytes(chunk)
 
     @property
     def is_open(self) -> bool:

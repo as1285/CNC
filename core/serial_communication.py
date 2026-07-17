@@ -8,7 +8,7 @@ from config.config import (
     DEFAULT_WIFI_SCREEN_PORT,
 )
 from core.grpc_screen_bridge import GrpcScreenBridge
-from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log
+from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log, wifi_response_decode_candidates
 from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
     MAIN_CTRL_ERROR_CODE,
@@ -285,9 +285,12 @@ class SerialCommunication:
         return MESSAGE_TYPE_QUEUE
     
     def _parse_wifi_response(self, response: bytes) -> dict:
-        """小屏 gRPC 应答：优先解析 FE FE 帧，否则按明文/二进制载荷处理。"""
+        """小屏 gRPC 应答：多层解码后优先解析 FE FE 帧，否则按明文/二进制载荷处理。"""
         if not response:
             return {"raw": response, "error_code": None, "error_message": "无响应", "frames": []}
+        for candidate in wifi_response_decode_candidates(response):
+            if len(candidate) >= 2 and candidate[:2] == FRAME_HEADER:
+                return self._parse_response(candidate, MESSAGE_TYPE_REALTIME, 0)
         if len(response) >= 2 and response[:2] == FRAME_HEADER:
             return self._parse_response(response, MESSAGE_TYPE_REALTIME, 0)
         text = response.decode("utf-8", errors="replace")
