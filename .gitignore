@@ -155,5 +155,6 @@ config/stability_ui_prefs.json
 *.bak
 *_backup.py
 ~$*.xlsx
-~$*.docx`n*.docx
+~$*.docx
+*.docx
 _xlsx_*.json
