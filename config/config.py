@@ -58,39 +58,3 @@ COMMON_COMMANDS = {
     'gcode开始': '24 42 53',
     'gcode结束': '24 42 45',
 }
-
-# 固件配置
-FIRMWARE_CONFIG = {
-    '主控': {
-        'frame_header': b'\xFE\xFE',
-        'frame_tail': b'\xFA',
-        'message_types': {
-            'queue': 0x01,
-            'realtime': 0x04
-        }
-    },
-    '外设1': {
-        'frame_header': b'\xFE\xFE',
-        'frame_tail': b'\xFA',
-        'message_types': {
-            'queue': 0x01,
-            'realtime': 0x04
-        }
-    },
-    '外设2': {
-        'frame_header': b'\xFE\xFE',
-        'frame_tail': b'\xFA',
-        'message_types': {
-            'queue': 0x01,
-            'realtime': 0x04
-        }
-    },
-    '外设3': {
-        'frame_header': b'\xFE\xFE',
-        'frame_tail': b'\xFA',
-        'message_types': {
-            'queue': 0x01,
-            'realtime': 0x04
-        }
-    }
-}

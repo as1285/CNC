@@ -146,31 +146,11 @@ class ConfigManager:
     def get_serial_config(self):
         """获取串口配置"""
         return self.config.get("serial", {})
-    
-    def get_protocol_config(self):
-        """获取协议配置"""
-        return self.config.get("protocol", {})
-    
-    def get_error_codes(self):
-        """获取错误码配置"""
-        return self.config.get("error_codes", {})
-    
-    def get_log_config(self):
-        """获取日志配置"""
-        return self.config.get("log", {})
-    
-    def get_common_commands(self):
-        """获取常用指令"""
-        return self.config.get("common_commands", {})
-    
+
     def get_ui_config(self):
         """获取UI配置"""
         return self.config.get("ui", {})
-    
-    def get_test_config(self):
-        """获取测试配置"""
-        return self.config.get("test", {})
-    
+
     def get_theme_config(self, theme=None):
         """获取主题配置"""
         if theme is None:

@@ -1,6 +1,4 @@
 import sqlite3
-import os
-import json
 from datetime import datetime
 
 class DatabaseManager:
@@ -145,12 +143,3 @@ class DatabaseManager:
             return True, "导出成功"
         except Exception as e:
             return False, f"导出失败: {str(e)}"
-    
-    def clear_test_records(self):
-        """清空测试记录"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute('DELETE FROM test_records')
-        conn.commit()
-        conn.close()
-        return True, "测试记录已清空"

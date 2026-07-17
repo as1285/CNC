@@ -157,15 +157,6 @@ def build_frame(segment: bytes) -> bytes:
     return FRAME_HEADER + segment + bytes([hi, lo]) + FRAME_TAIL
 
 
-def build_frame_from_body(length_byte: int, body: bytes) -> bytes:
-    """
-    用「长度字节」+「其后数据」组 segment；要求 length_byte == 1 + len(body)。
-    body 为 设备id、CMD、参数…（不含长度字节）。
-    """
-    segment = bytes([length_byte & 0xFF]) + body
-    return build_frame(segment)
-
-
 def _try_parse_lenient_trailing_fa(
     data: bytes, start: int
 ) -> Optional[tuple[SingleBoardFrame, int]]:
@@ -692,11 +683,6 @@ OFF_USAGE_TIME = 26  # uint16 LE，数据区最后 2 字节（相对 segment[3] 
 def _u16_le(data: bytes, off: int) -> int:
     """????????? 16 ???????"""
     return int.from_bytes(data[off : off + 2], "little")
-
-
-def _u32_le(data: bytes, off: int) -> int:
-    """????????? 32 ???????"""
-    return int.from_bytes(data[off : off + 4], "little")
 
 
 def _set_u16_le(buf: bytearray, off: int, v: int) -> None:

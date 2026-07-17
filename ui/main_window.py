@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
-    QScrollArea,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -94,7 +93,6 @@ from ui.modules.efficiency_tools import EfficiencyToolsModule
 from ui.qt_style import (
     BTN_CHAR_WIDTH,
     FONT_STATUS,
-    FONT_UI_SMALL,
     PAD_PAGE,
     apply_app_style,
     apply_compact_layout,

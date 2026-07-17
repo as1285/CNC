@@ -2,7 +2,6 @@ import os
 import time
 import threading
 import logging
-from config.config import SERIAL_TIMEOUT
 from utils.grbl_errors import (
     enrich_grbl_error_lines,
     response_text_indicates_gcode_lock,
@@ -587,12 +586,6 @@ class OTAUpgrade:
                     lg.propagate = True
                 except Exception:
                     pass
-    
-    def stop_upgrade(self):
-        """停止升级"""
-        if self.current_mode in ["Bootloader", "Ymodem"]:
-            return self.send_bootloader_command(0xFF)
-        return False, "当前不在升级模式"
     
     def exit_bootloader(self, max_attempts=10, interval_sec=2.0, should_stop=None):
         """退出 Bootloader，重发 0xEE 直到收到 APP 侧响应（Lock、Letter expected 或 UPDATE_STOP）。"""

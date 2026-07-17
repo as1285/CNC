@@ -18,7 +18,6 @@ from ymodem.Platform import Platform
 from ymodem.Protocol import (
     ProtocolSubType,
     ProtocolType,
-    XMODEM,
     YMODEM,
 )
 

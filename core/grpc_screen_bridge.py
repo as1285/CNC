@@ -5,7 +5,6 @@ import queue
 import re
 import threading
 import time
-from collections.abc import Callable
 from typing import Any
 
 import grpc
@@ -43,13 +42,8 @@ class GrpcScreenBridge:
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
         self._last_error = ""
-        self._rx_callback: Callable[[bytes], None] | None = None
         self.host = ""
         self.port = 0
-
-    def set_rx_callback(self, callback: Callable[[bytes], None] | None) -> None:
-        """可选：收到主控字节流时回调（用于日志监控）。"""
-        self._rx_callback = callback
 
     def connect(
         self,
@@ -251,12 +245,6 @@ class GrpcScreenBridge:
             return
         with self._rx_lock:
             self._rx.extend(data)
-        cb = self._rx_callback
-        if cb is not None:
-            try:
-                cb(bytes(data))
-            except Exception:
-                pass
 
     def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
         """?? sendMessage ????????????"""

@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import random
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -13,7 +12,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QRadioButton,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -31,8 +29,6 @@ from ui.modules.single_board_fields_qt import (
     spin_int,
 )
 from ui.qt_style import (
-    FONT_MONO,
-    FONT_UI_SMALL,
     PAD_PAGE,
     make_scroll_page,
     make_scroll_text,

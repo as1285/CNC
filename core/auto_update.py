@@ -1,5 +1,4 @@
 import os
-import sys
 import json
 import logging
 import tempfile
@@ -7,7 +6,6 @@ import threading
 import urllib.request
 import urllib.error
 
-from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -17,10 +15,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTextEdit,
     QVBoxLayout,
-    QWidget,
 )
 
-from config.config import APP_VERSION, GITLAB_PROJECT_ID, GITLAB_TOKEN
+from config.config import APP_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -116,72 +113,6 @@ class AutoUpdater:
         except Exception as e:
             logger.error(f"下载更新失败: {e}")
             return None
-
-    def show_update_dialog(self, parent):
-        """显示更新对话框"""
-        dlg = QDialog(parent)
-        dlg.setWindowTitle("检查更新")
-        dlg.resize(500, 350)
-        dlg.setModal(True)
-
-        layout = QVBoxLayout(dlg)
-        layout.setContentsMargins(20, 20, 20, 20)
-
-        title = QLabel("发现新版本！")
-        title.setStyleSheet("font-size: 14pt; font-weight: bold; color: blue;")
-        layout.addWidget(title)
-
-        layout.addWidget(QLabel(f"当前版本: {CURRENT_VERSION}"))
-        latest_lbl = QLabel(f"最新版本: {self.latest_version}")
-        latest_lbl.setStyleSheet("color: red; font-weight: bold;")
-        layout.addWidget(latest_lbl)
-
-        desc_edit = QTextEdit()
-        desc_edit.setReadOnly(True)
-        description = self.release_info.get("description", "暂无说明") if self.release_info else "暂无说明"
-        desc_edit.setPlainText(description)
-        layout.addWidget(desc_edit, 1)
-
-        progress_bar = QProgressBar()
-        progress_bar.setRange(0, 100)
-        layout.addWidget(progress_bar)
-
-        status_lbl = QLabel("")
-        layout.addWidget(status_lbl)
-
-        result = {"success": False, "download_path": None}
-
-        def start_download():
-            """?????????????????"""
-            status_lbl.setText("正在下载更新...")
-            download_path = self.download_update(
-                dlg, lambda p: QTimer.singleShot(0, lambda: progress_bar.setValue(p))
-            )
-            if download_path:
-                status_lbl.setText("下载完成！")
-                result["success"] = True
-                result["download_path"] = download_path
-                QMessageBox.information(
-                    dlg,
-                    "下载完成",
-                    f"更新文件已下载到:\n{download_path}\n\n请手动替换EXE文件后重新运行。",
-                )
-            else:
-                status_lbl.setText("下载失败")
-                QMessageBox.critical(dlg, "下载失败", "请手动从GitLab下载更新")
-            dlg.accept()
-
-        btn_row = QHBoxLayout()
-        btn_dl = QPushButton("下载更新")
-        btn_dl.clicked.connect(start_download)
-        btn_cancel = QPushButton("取消")
-        btn_cancel.clicked.connect(dlg.reject)
-        btn_row.addWidget(btn_dl)
-        btn_row.addWidget(btn_cancel)
-        layout.addLayout(btn_row)
-
-        dlg.exec()
-        return result
 
 
 def _show_update_dialog_on_ui(parent, updater: AutoUpdater) -> None:

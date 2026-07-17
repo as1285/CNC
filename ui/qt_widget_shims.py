@@ -131,18 +131,6 @@ class QtDoubleVar:
         w.setValue(int(self._value))
 
 
-def _side_to_align(side) -> Qt.AlignmentFlag:
-    """将 Tk 风格 side 参数转换为 Qt 对齐标志。"""
-    s = str(side).lower()
-    if "right" in s:
-        return Qt.AlignmentFlag.AlignRight
-    if "left" in s:
-        return Qt.AlignmentFlag.AlignLeft
-    if "bottom" in s:
-        return Qt.AlignmentFlag.AlignBottom
-    return Qt.AlignmentFlag.AlignTop
-
-
 def _layout_for_parent(parent: QWidget, horizontal: bool):
     """获取或创建父控件上的水平或垂直布局。"""
     key = "_qt_hlayout" if horizontal else "_qt_vlayout"
@@ -193,21 +181,6 @@ def _apply_pack_size_policy(widget: QWidget, fill=None, expand: bool = False) ->
     sp.setHorizontalPolicy(hp)
     sp.setVerticalPolicy(vp)
     widget.setSizePolicy(sp)
-
-
-def _margins(padx=0, pady=0):
-    """把 Tk 风格 padx/pady 参数转换为整数边距。"""
-    if isinstance(padx, tuple):
-        px = padx[0] if len(padx) > 0 else 0
-    else:
-        px = int(padx or 0)
-    if isinstance(pady, tuple):
-        py = pady[0] if len(pady) > 0 else 0
-    elif isinstance(pady, (list, tuple)):
-        py = int(pady[0]) if pady else 0
-    else:
-        py = int(pady or 0)
-    return px, py
 
 
 def _widget_pack(self: QWidget, side=None, fill=None, expand=False, padx=0, pady=0, **_) -> None:

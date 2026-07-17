@@ -659,21 +659,8 @@ class SerialCommunication:
         
         return response_info
     
-    def reset_sequences(self):
-        """重置消息序号（急停后调用）"""
-        self.queue_sequence = 0
-        self.realtime_sequence = 0
-        return True, "序号已重置"
-    
     def get_available_ports(self):
         """获取可用串口列表"""
         import serial.tools.list_ports
         ports = serial.tools.list_ports.comports()
         return [port.device for port in ports]
-    
-    def clear_buffer(self):
-        """清空响应缓冲区（OTA 等场景）。"""
-        with self._buffer_lock:
-            self._response_buffer.clear()
-            self._response_event.clear()
-        return True, "缓冲区已清空"

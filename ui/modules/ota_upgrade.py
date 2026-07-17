@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -31,8 +30,6 @@ from PySide6.QtWidgets import (
 from core.database import DatabaseManager
 from core.ota_upgrade import OTAUpgrade
 from ui.qt_style import (
-    FONT_MONO,
-    FONT_OTA,
     FONT_OTA_HEADING,
     PAD_PAGE,
     make_scroll_page,
@@ -115,20 +112,10 @@ def parse_version_ab_zone(response: str, version_field: str) -> str | None:
     return None
 
 
-def parse_main_version_ab_zone(response: str) -> str | None:
-    """从 $V 响应中解析主控固件 AB 区：返回 'a' 或 'b'，无法识别则 None。"""
-    return parse_version_ab_zone(response, "main-version")
-
-
 def extract_version_text(response: str, version_field: str) -> str:
     """从指定版本字段中提取版本文本。"""
     m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
     return m.group(1).strip() if m else ""
-
-
-def extract_main_version_text(response: str) -> str:
-    """从主控版本字段中提取版本文本。"""
-    return extract_version_text(response, "main-version")
 
 
 class OTAUpgradeModule:

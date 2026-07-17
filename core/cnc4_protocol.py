@@ -67,11 +67,6 @@ def main_ctrl_frame_error_string_for_test_result(
     return ""
 
 
-def serial_error_code_dict() -> dict[int, str]:
-    """供 core.serial_communication 等复用，与 3.4 一致。"""
-    return dict(MAIN_CTRL_ERROR_CODE)
-
-
 # 状态行 <> 内 `键:值` 段 — 与 CNC4.0/Grbl 风格报告一致（用户协议表扩展）
 CNC4_STATUS_FIELD_LABELS: dict[str, str] = {
     "Ready": "设备状态(Ready/Idle/Hold 等)",
