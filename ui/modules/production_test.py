@@ -145,7 +145,10 @@ class ProductionTestModule:
         self.result_text.setTextCursor(cursor)
 
     def _setup_executor(self) -> None:
-        self._client = SerialCommandClient(self.send_command_async)
+        self._client = SerialCommandClient(
+            self.send_command_async,
+            on_exchange=lambda cmd: self._append_log(f"发送: {cmd}"),
+        )
         self._executor = CommandExecutor(self._client)
         self._executor.auto_unlock_enabled = True
         set_grating_scale_reader(self._grating.read_axis)
@@ -249,8 +252,9 @@ class ProductionTestModule:
             timer.setInterval(self._POLL_MS)
             timer.timeout.connect(self._poll_status)
             self._poll_timer = timer
+        # 不再把 result_text 绑到 client.ui_context，避免 ? 轮询与 WiFi 状态报文刷屏
         if self._client is not None:
-            self._client.ui_context = self._ui_context()
+            self._client.ui_context = None
         self._poll_timer.start()
         self._poll_status()
 
@@ -264,7 +268,7 @@ class ProductionTestModule:
         if self._shutdown or not self._any_test_running():
             self._stop_poll()
             return
-        # 轮询 ? 仅更新 machstate，不写入本页日志（WiFi 下避免周期性状态报文刷屏）
+        # 轮询 ? 仅更新 machstate，绝不写入本页日志
         self.send_command_async(
             "?",
             log_level="INFO",

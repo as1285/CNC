@@ -5927,6 +5927,46 @@ class MainWindow(QMainWindow):
             return False
         return result_widget is getattr(module, "result_text", None)
 
+    def _is_status_poll_command(self, command) -> bool:
+        """状态查询指令（? / 0x3F），仅用于刷新 machstate，不应写入生产测试日志。"""
+        if isinstance(command, bytes):
+            return command.strip(b"\r\n") in (b"?", b"\x3f")
+        if isinstance(command, str):
+            text = command.strip()
+            return text in ("?", "0x3F", "0x3f", "3F", "3f")
+        return False
+
+    @staticmethod
+    def _strip_cnc_status_report_lines(text: str) -> str:
+        """去掉 Grbl/主控周期性状态行（如 <Ready|MPos:...>），保留业务响应。"""
+        if not text:
+            return ""
+        kept: list[str] = []
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("<") and (
+                "MPos:" in s
+                or s.startswith("<Ready")
+                or s.startswith("<Idle")
+                or s.startswith("<Alarm")
+                or s.startswith("<Hold")
+                or s.startswith("<Run")
+                or s.startswith("<Home")
+                or s.startswith("<Jog")
+                or s.startswith("<Check")
+            ):
+                continue
+            kept.append(line)
+        return "\n".join(kept).strip()
+
+    def _should_skip_production_test_exchange_log(self, command, result_widget) -> bool:
+        """生产测试页：跳过状态轮询类交换，避免周期性干扰信息。"""
+        return self._is_production_test_result_widget(result_widget) and self._is_status_poll_command(
+            command
+        )
+
     def _resolve_test_result_widget_for_send_command(self):
         """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
         try:
@@ -6275,7 +6315,11 @@ class MainWindow(QMainWindow):
                 self.log(f"直接读取到外设响应数据(gRPC ASCII): {response_text}")
             else:
                 self.log(f"未接收到外设响应数据(gRPC): {wire_log}")
-                if quick_debug_ui and rt is not None:
+                if (
+                    quick_debug_ui
+                    and rt is not None
+                    and not self._should_skip_production_test_exchange_log(command, rt)
+                ):
                     if _clear_result_widget:
                         self._clear_text_widget_safe(rt)
                     block = f"已发送(gRPC): {wire_log}\n\n未收到响应\n"
@@ -6283,7 +6327,15 @@ class MainWindow(QMainWindow):
                 return None
 
             self._maybe_refresh_machine_status_popup(response)
-            if quick_debug_ui and rt is not None:
+            if (
+                quick_debug_ui
+                and rt is not None
+                and not self._should_skip_production_test_exchange_log(command, rt)
+            ):
+                if self._is_production_test_result_widget(rt):
+                    response_text = self._strip_cnc_status_report_lines(response_text)
+                    if not response_text:
+                        return response
                 if _clear_result_widget:
                     self._clear_text_widget_safe(rt)
                 block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
@@ -6516,7 +6568,7 @@ class MainWindow(QMainWindow):
             # 单板测试页：仅用 single_board_protocol；其它页用主控 _parse_frame
             if quick_debug_ui:
                 rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
-                if rt is not None:
+                if rt is not None and not self._should_skip_production_test_exchange_log(command, rt):
                     if _clear_result_widget:
                         self._clear_text_widget_safe(rt)
                     if is_single_board:
@@ -6543,7 +6595,7 @@ class MainWindow(QMainWindow):
                         self._maybe_refresh_machine_info_from_rx(command, rt, response)
                         self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
                         self._maybe_apply_peripheral_rfid_params_from_sa_response(command, rt, response)
-                elif not is_single_board:
+                elif rt is None and not is_single_board:
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")
 
