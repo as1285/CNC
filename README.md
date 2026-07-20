@@ -61,7 +61,7 @@ flowchart TB
 | **main.py** | 创建 `QApplication`，启动 `MainWindow`。 |
 | **ui/main_window.py** | 主窗口、多数标签页（串口/日志/主控/控制台/效率/稳定性等）、`send_command`、串口发送单工作队列与 GCODE 执行等。 |
 | **ui/modules/** | 外设测试、机器信息、机器参数、单板测试、OTA、**生产测试** 等独立模块（与主窗口解耦）。 |
-| **auto_test/** | 从 `auto_test3` 迁移的生产测试逻辑：控制器、光栅尺、限位老化 G-code 模板、串口回调分发等；配置见 `config.template.json`（本地可覆盖 `config.json`）。 |
+| **auto_test/** | 从 `auto_test3` 迁移的生产测试逻辑：控制器、光栅尺、限位老化 G-code 模板、串口回调分发等；配置见 `config.template.json`（本地可覆盖 `config.json`）。旧版 `auto_test3` 启动器与其重复资源已清理。 |
 | **ui/qt_style.py** | Qt 全局 QSS、字体与滚动文本控件工厂。 |
 | **ui/qt_widget_shims.py** | 兼容层：`QtStringVar` / `QtBooleanVar`、部分工厂方法与 `pack`/`grid` shim（新页面优先原生 `QVBoxLayout` 等）。 |
 | **core/serial_communication.py** | 串口连接、队列/实时双序号、读响应缓冲、发送后静默判帧与超时。 |
@@ -117,7 +117,7 @@ flowchart TB
 | **分中** | 自动分中（PROBE 回调驱动），显示上/左/右/前/后各面极差与总判定 |
 | **维护** | 批量恢复主控默认 `$` 参数 |
 
-逻辑位于 `auto_test/controllers.py`、`auto_test/common/`（状态、命令队列）、`auto_test/limit_aging.py`、`auto_test/grating.py` 等。原 `auto_test3_app/` 完整 GUI 仍保留在本地目录作参考，**未纳入版本库**。
+逻辑位于 `auto_test/controllers.py`、`auto_test/common/`（状态、命令队列）、`auto_test/limit_aging.py`、`auto_test/grating.py` 等。旧版 `auto_test3` 的启动入口、重复 gRPC 生成文件、J-Link 脚本、示例老化文本与 EXE 产物已从项目工作区清理。
 
 ### 外设测试子标签
 
