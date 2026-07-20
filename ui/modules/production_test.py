@@ -116,6 +116,7 @@ class ProductionTestModule:
         self._sub_tabs.currentChanged.connect(self._ensure_sub_tab_built)
         self._setup_executor()
         self._register_dispatch_handlers()
+        self._ensure_sub_tab_built(self._sub_tabs.currentIndex())
 
     def _ensure_sub_tab_built(self, index: int) -> None:
         """首次切换到子页时再构建控件，加快启动与切页响应。"""

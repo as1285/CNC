@@ -248,8 +248,6 @@ class GrpcScreenBridge:
 
     def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
         """处理 sendMessage 响应（对齐 auto_test GrpcClient._handle_message_response）。"""
-        if resp.type != grpcdata_pb2.Text:
-            return
         raw = bytes(resp.content or b"")
         if not raw:
             return
@@ -259,6 +257,9 @@ class GrpcScreenBridge:
             if frame:
                 self._ingest_bytes(frame)
                 return
+
+        if resp.type != grpcdata_pb2.Text:
+            return
 
         text = raw.decode("utf-8", errors="ignore")
         if not text.strip():

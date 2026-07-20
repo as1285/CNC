@@ -52,6 +52,7 @@ class ToolLibraryPanel:
             idx = tabs.addTab(placeholder, title)
             self._tool_tab_builders[idx] = builder
         tabs.currentChanged.connect(self._ensure_tool_tab_built)
+        self._ensure_tool_tab_built(tabs.currentIndex())
         return tabs
 
     def _ensure_tool_tab_built(self, index: int) -> None:
