@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtSerialPort import QSerialPortInfo
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QMessageBox,
+    QPlainTextEdit,
+    QRadioButton,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -46,7 +49,9 @@ from auto_test.limit_aging import (
     parse_cycles,
     write_gcode_file,
 )
-from ui.qt_style import make_scroll_page, make_scroll_text
+from auto_test.tool_library_t_info import try_parse_t_info_buffer
+from ui.modules.production_test_tool_library import ToolLibraryPanel
+from ui.qt_style import make_scroll_text
 from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QLineEdit, QPushButton, QtStringVar
 
 
@@ -69,9 +74,17 @@ class ProductionTestModule:
         self._gcode_running = False
         self._default_params_worker: DefaultMainControllerParamsWorker | None = None
         self._controllers: dict = {}
+        self._tool_library = ToolLibraryPanel(self)
+        self._receiving_t_info = False
+        self._t_info_buffer = ""
+        self._x_abs_stat_labels: list[QLabel] = []
+        self._root_tab: QWidget | None = None
+        self._shutdown = False
+        self._fa_timer: QTimer | None = None
 
     def create_tab(self) -> None:
         tab = QWidget(self.notebook)
+        self._root_tab = tab
         self.notebook.addTab(tab, "生产测试")
         root = QVBoxLayout(tab)
         root.setContentsMargins(0, 0, 0, 0)
@@ -88,6 +101,7 @@ class ProductionTestModule:
         self._build_tool_tab()
         self._build_z_probe_tab()
         self._build_fourth_axis_tab()
+        self._build_electric_vise_tab()
         self._build_centering_tab()
         self._build_maintenance_tab()
         self._setup_executor()
@@ -97,6 +111,8 @@ class ProductionTestModule:
         return (self.result_text, False)
 
     def _append_log(self, message: str) -> None:
+        if self._shutdown:
+            return
         if self.result_text is None:
             self.log(message)
             return
@@ -123,8 +139,9 @@ class ProductionTestModule:
         self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
-
+        timer_parent = self._timer_parent()
         for ctrl in self._controllers.values():
+            ctrl.setParent(timer_parent)
             if hasattr(ctrl, "progress"):
                 ctrl.progress.connect(self._append_log)
 
@@ -141,10 +158,11 @@ class ProductionTestModule:
         self._controllers["tool_change"].finished.connect(
             lambda r: self._append_log(f"装取刀RFID完成: {r}")
         )
-        self._controllers["centering"].finished.connect(
-            lambda r: self._append_log(f"分中完成: {r}")
-        )
+        self._controllers["centering"].finished.connect(self._on_centering_finished)
         self._controllers["xabs"].finished.connect(self._on_xabs_finished)
+        self._controllers["probe"].finished.connect(self._tool_library.on_probe_finished)
+        self._controllers["rfid_wr"].finished.connect(self._tool_library.on_rfid_wr_finished)
+        self._controllers["tool_change"].finished.connect(self._tool_library.on_tool_change_finished)
         self._controllers["backlash"].finished.connect(self._on_backlash_finished)
         self._controllers["homing"].cell_measured.connect(self._on_homing_cell)
         self._controllers["xabs"].cell_measured.connect(self._fill_precision_cell)
@@ -172,11 +190,35 @@ class ProductionTestModule:
         production_test_dispatch.handle_text(text)
 
     def handle_serial_rx(self, rx: bytes) -> None:
+        if self._shutdown:
+            return
         production_test_dispatch.handle_rx(rx)
+        if not rx:
+            return
+        text = rx.decode("utf-8", errors="ignore")
+        if "$210=" in text or "$228=" in text:
+            self._receiving_t_info = True
+        if self._receiving_t_info:
+            self._t_info_buffer += text
+            parsed = try_parse_t_info_buffer(
+                self._t_info_buffer, machstate.knife_magazine_orientation
+            )
+            if parsed is not None:
+                coords, _ok = parsed
+                self._tool_library.callback_t_info(*coords)
+                self._receiving_t_info = False
+                self._t_info_buffer = ""
+                self._append_log("刀库坐标已更新（$T）")
+
+    def _timer_parent(self) -> QWidget:
+        return self._root_tab or self.parent
 
     def _start_poll(self) -> None:
+        if self._shutdown:
+            return
+        parent = self._timer_parent()
         if self._poll_timer is None:
-            timer = QTimer(self.parent)
+            timer = QTimer(parent)
             timer.setInterval(self._POLL_MS)
             timer.timeout.connect(self._poll_status)
             self._poll_timer = timer
@@ -192,7 +234,8 @@ class ProductionTestModule:
             self._client.ui_context = None
 
     def _poll_status(self) -> None:
-        if not self._any_test_running():
+        if self._shutdown or not self._any_test_running():
+            self._stop_poll()
             return
         self.send_command_async(
             "?",
@@ -209,18 +252,34 @@ class ProductionTestModule:
         return self._gcode_running
 
     def halt_for_serial_disconnect(self) -> None:
+        self._halt_all_tests()
+
+    def shutdown(self) -> None:
+        """窗口关闭或应用退出：停止全部定时器与后台测试，避免销毁后仍 startTimer。"""
+        if self._shutdown:
+            return
+        self._shutdown = True
+        self._halt_all_tests()
+        production_test_dispatch.clear()
+        worker = self._default_params_worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            worker.wait(2000)
+        self._default_params_worker = None
+
+    def _halt_all_tests(self) -> None:
         self._stop_poll()
+        if self._fa_timer is not None:
+            self._fa_timer.stop()
         travel = self._controllers.get("travel")
         if travel is not None and travel.running:
             travel.stop()
-        zc = self._controllers.get("z_probe")
-        if zc is not None and zc.running:
-            zc.running = False
-        for name in ("probe", "rfid_rd", "rfid_wr", "tool_change", "centering"):
-            ctrl = self._controllers.get(name)
-            if ctrl is not None and getattr(ctrl, "running", False):
-                if hasattr(ctrl, "stop"):
-                    ctrl.stop()
+        for name in self._controllers:
+            ctrl = self._controllers[name]
+            if getattr(ctrl, "running", False) and hasattr(ctrl, "stop"):
+                ctrl.stop()
+            elif getattr(ctrl, "running", False):
+                ctrl.running = False
         if self._executor is not None:
             self._executor.clear()
         self._gcode_running = False
@@ -326,7 +385,7 @@ class ProductionTestModule:
         self._append_log(f"开始运行 G-code: {path} ({len(lines)} 行)")
 
         def _watch():
-            if self._executor is None or not self._gcode_running:
+            if self._shutdown or self._executor is None or not self._gcode_running:
                 return
             if not self._executor.waiting and not self._executor.queue:
                 self._gcode_running = False
@@ -334,9 +393,9 @@ class ProductionTestModule:
                 if not self._any_test_running():
                     self._stop_poll()
                 return
-            QTimer.singleShot(500, _watch)
+            QTimer.singleShot(500, self._timer_parent(), _watch)
 
-        QTimer.singleShot(500, _watch)
+        QTimer.singleShot(500, self._timer_parent(), _watch)
 
     def _stop_gcode(self) -> None:
         self._gcode_running = False
@@ -455,16 +514,28 @@ class ProductionTestModule:
         row.addWidget(self.grating_port)
         lay.addLayout(row)
         self.grating_status = QLabel(page, text="未连接")
+        self.grating_x_label = QLabel(page, text="X: ---")
+        self.grating_y_label = QLabel(page, text="Y: ---")
+        self.grating_z_label = QLabel(page, text="Z: ---")
         lay.addWidget(self.grating_status)
+        lay.addWidget(self.grating_x_label)
+        lay.addWidget(self.grating_y_label)
+        lay.addWidget(self.grating_z_label)
         read_row = QHBoxLayout()
         read_row.addWidget(QPushButton(page, text="读取XYZ", command=self._read_grating_xyz, compact=True))
         for axis in "XYZ":
             read_row.addWidget(
                 QPushButton(page, text=f"{axis}清零", command=lambda a=axis: self._zero_grating(a), compact=True)
             )
+        read_row.addWidget(
+            QPushButton(page, text="全部清零", command=self._zero_grating_all, compact=True)
+        )
         read_row.addStretch()
         lay.addLayout(read_row)
-        lay.addStretch()
+        self.grating_log = QPlainTextEdit(page)
+        self.grating_log.setReadOnly(True)
+        self.grating_log.setMaximumBlockCount(200)
+        lay.addWidget(self.grating_log, 1)
 
     def _refresh_grating_ports(self) -> None:
         self.grating_port.clear()
@@ -478,26 +549,50 @@ class ProductionTestModule:
         try:
             self._grating.open(port)
             self.grating_status.setText(f"已连接 {port}")
+            self._grating_log(f"已打开串口 {port}")
         except RuntimeError as exc:
             QMessageBox.warning(self.parent, "提示", str(exc))
+
+    def _grating_log(self, message: str) -> None:
+        if hasattr(self, "grating_log"):
+            self.grating_log.appendPlainText(message)
 
     def _close_grating(self) -> None:
         self._grating.close()
         self.grating_status.setText("未连接")
+        self.grating_x_label.setText("X: ---")
+        self.grating_y_label.setText("Y: ---")
+        self.grating_z_label.setText("Z: ---")
+        self._grating_log("光栅尺已关闭")
 
     def _read_grating_xyz(self) -> None:
         try:
-            _tx, _rx, x, y, z = self._grating.read_xyz()
-            self.grating_status.setText(f"X={x:.4f} Y={y:.4f} Z={z:.4f} mm")
+            tx, rx, x, y, z = self._grating.read_xyz()
+            self.grating_x_label.setText(f"X: {x:.4f} mm")
+            self.grating_y_label.setText(f"Y: {y:.4f} mm")
+            self.grating_z_label.setText(f"Z: {z:.4f} mm")
+            self.grating_status.setText("读取成功")
+            self._grating_log(f"TX={tx.hex()} RX={rx.hex()} X={x:.4f} Y={y:.4f} Z={z:.4f}")
         except Exception as exc:
             QMessageBox.warning(self.parent, "提示", str(exc))
 
     def _zero_grating(self, axis: str) -> None:
         try:
-            self._grating.zero_axis(axis)
+            frame = self._grating.zero_axis(axis)
+            self._grating_log(f"{axis} 已清零 TX={frame.hex()}")
             self._append_log(f"光栅 {axis} 已清零")
         except Exception as exc:
             QMessageBox.warning(self.parent, "提示", str(exc))
+
+    def _zero_grating_all(self) -> None:
+        for axis in "XYZ":
+            try:
+                frame = self._grating.zero_axis(axis)
+                self._grating_log(f"{axis} 全部清零 TX={frame.hex()}")
+            except Exception as exc:
+                QMessageBox.warning(self.parent, "提示", str(exc))
+                return
+        self._append_log("光栅 XYZ 已全部清零")
 
     # ----- 精度 / 回程 / 回零 -----
 
@@ -505,6 +600,16 @@ class ProductionTestModule:
         page = QWidget()
         self._sub_tabs.addTab(page, "XYZ精度")
         lay = QVBoxLayout(page)
+        hint = QLabel(
+            page,
+            text=(
+                "G53 单轴行程：X/Y 表头 0～200（步距 25）；Z 表头 0～100。"
+                "5 个来回共 10 行；结束后下方显示负向/正向各四项统计（mm）。"
+                "请先在「光栅尺」页打开串口。"
+            ),
+        )
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
         ctrl_row = QHBoxLayout()
         self.precision_axis = QComboBox(page)
         self.precision_axis.addItems(["X", "Y", "Z"])
@@ -519,12 +624,31 @@ class ProductionTestModule:
         ctrl_row.addWidget(QPushButton(page, text="回程间隙", command=self._start_backlash, compact=True))
         ctrl_row.addStretch()
         lay.addLayout(ctrl_row)
-        hint = QLabel(
+        self.precision_table = QTableWidget(page)
+        lay.addWidget(self.precision_table, 1)
+        stat_row = QHBoxLayout()
+        minus_col = QVBoxLayout()
+        plus_col = QVBoxLayout()
+        self._x_abs_stat_labels = []
+        for spec in XAbsG53RepeatController.STAT_SUMMARY_SPECS:
+            dk, _mk, dcn, mcn = spec
+            lab = QLabel(page, text=f"{dcn} {mcn}（mm）：—")
+            self._x_abs_stat_labels.append(lab)
+            if dk == "minus":
+                minus_col.addWidget(lab)
+            else:
+                plus_col.addWidget(lab)
+        stat_row.addLayout(minus_col, 1)
+        stat_row.addLayout(plus_col, 1)
+        lay.addLayout(stat_row)
+        self._reset_xabs_stat_labels()
+
+        homing_hint = QLabel(
             page,
-            text="回零精度：在下方表格「刻度回零」行点击按钮，对单刻度执行 $HX/$HY/$HZ 回零并读光栅。",
+            text="回零精度：在下方表格点击按钮，对单刻度执行 $HX/$HY/$HZ 回零并读光栅。",
         )
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+        homing_hint.setWordWrap(True)
+        lay.addWidget(homing_hint)
         homing_row = QHBoxLayout()
         self.homing_axis = QComboBox(page)
         self.homing_axis.addItems(["X", "Y", "Z"])
@@ -536,8 +660,6 @@ class ProductionTestModule:
         self.homing_table = QTableWidget(page)
         lay.addWidget(self.homing_table, 1)
         self._rebuild_homing_table("X")
-        self.precision_table = QTableWidget(page)
-        lay.addWidget(self.precision_table, 1)
 
     def _axis_feed(self) -> tuple[str, float]:
         return self.precision_axis.currentText(), float(self.precision_feed.currentText())
@@ -547,6 +669,7 @@ class ProductionTestModule:
             QMessageBox.warning(self.parent, "提示", "请先打开光栅尺串口")
             return
         axis, feed = self._axis_feed()
+        self._reset_xabs_stat_labels()
         self._init_precision_table(
             XAbsG53RepeatController.TOTAL_ROWS,
             XAbsG53RepeatController.MAX_NUM_COLS,
@@ -587,12 +710,53 @@ class ProductionTestModule:
             self.precision_table.setItem(row, col, item)
         item.setText(f"{value:.4f}")
 
-    def _on_xabs_finished(self, axis, _table, stats) -> None:
+    def _reset_xabs_stat_labels(self) -> None:
+        for lab, spec in zip(
+            self._x_abs_stat_labels, XAbsG53RepeatController.STAT_SUMMARY_SPECS, strict=True
+        ):
+            _dk, _mk, dcn, mcn = spec
+            lab.setText(f"{dcn} {mcn}（mm）：—")
+
+    def _on_xabs_finished(self, axis, full, stats) -> None:
+        nrows = min(len(full), XAbsG53RepeatController.TOTAL_ROWS)
+        for r in range(nrows):
+            row = full[r]
+            ncols = min(len(row), self.precision_table.columnCount())
+            for c in range(ncols):
+                v = row[c]
+                txt = "" if v is None else f"{float(v):.4f}"
+                item = self.precision_table.item(r, c)
+                if item is None:
+                    item = QTableWidgetItem(txt)
+                    self.precision_table.setItem(r, c, item)
+                else:
+                    item.setText(txt)
+        for lab, spec in zip(
+            self._x_abs_stat_labels, XAbsG53RepeatController.STAT_SUMMARY_SPECS, strict=True
+        ):
+            dk, mk, dcn, mcn = spec
+            block = stats.get(dk) or {}
+            v = block.get(mk)
+            lab.setText(
+                f"{dcn} {mcn}（mm）：{XAbsG53RepeatController.format_stat_mm(v)}"
+            )
         self._append_log(f"{axis} G53重复精度完成: {stats}")
         if not self._any_test_running():
             self._stop_poll()
 
-    def _on_backlash_finished(self, axis, _table, _stats) -> None:
+    def _on_backlash_finished(self, axis, full, _stats) -> None:
+        nrows = min(len(full), BacklashGapController.TOTAL_ROWS)
+        for r in range(nrows):
+            row = full[r]
+            ncols = min(len(row), self.precision_table.columnCount())
+            for c in range(ncols):
+                v = row[c]
+                txt = "" if v is None else f"{float(v):.4f}"
+                item = self.precision_table.item(r, c)
+                if item is None:
+                    self.precision_table.setItem(r, c, QTableWidgetItem(txt))
+                else:
+                    item.setText(txt)
         self._append_log(f"{axis} 回程间隙测试完成")
         if not self._any_test_running():
             self._stop_poll()
@@ -635,76 +799,7 @@ class ProductionTestModule:
         page = QWidget()
         self._sub_tabs.addTab(page, "刀库")
         lay = QVBoxLayout(page)
-        row1 = QHBoxLayout()
-        self.probe_times_var = QtStringVar(value="20")
-        row1.addWidget(QLabel(page, text="对刀次数"))
-        row1.addWidget(QLineEdit(page, textvariable=self.probe_times_var, width=6))
-        row1.addWidget(QPushButton(page, text="对刀重复测试(M124)", command=self._start_probe, compact=True))
-        row1.addStretch()
-        lay.addLayout(row1)
-        row2 = QHBoxLayout()
-        row2.addWidget(QPushButton(page, text="RFID读取10次", command=self._start_rfid_read, compact=True))
-        self.rfid_wr_rounds = QtStringVar(value="10")
-        row2.addWidget(QLabel(page, text="读写轮数"))
-        row2.addWidget(QLineEdit(page, textvariable=self.rfid_wr_rounds, width=6))
-        row2.addWidget(QPushButton(page, text="RFID一键读写测试", command=self._start_rfid_wr, compact=True))
-        row2.addStretch()
-        lay.addLayout(row2)
-        row3 = QHBoxLayout()
-        self.tool_change_no = QtStringVar(value="1")
-        self.tool_change_count = QtStringVar(value="10")
-        row3.addWidget(QLabel(page, text="刀位"))
-        row3.addWidget(QLineEdit(page, textvariable=self.tool_change_no, width=4))
-        row3.addWidget(QLabel(page, text="次数"))
-        row3.addWidget(QLineEdit(page, textvariable=self.tool_change_count, width=4))
-        row3.addWidget(QPushButton(page, text="装取刀RFID稳定性", command=self._start_tool_change, compact=True))
-        row3.addStretch()
-        lay.addLayout(row3)
-        lay.addStretch()
-
-    def _start_probe(self) -> None:
-        if not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接设备")
-            return
-        try:
-            times = int(self.probe_times_var.get())
-        except ValueError:
-            QMessageBox.warning(self.parent, "提示", "对刀次数须为整数")
-            return
-        self._start_poll()
-        self._controllers["probe"].start_test(times)
-
-    def _start_rfid_read(self) -> None:
-        if not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接设备")
-            return
-        self._start_poll()
-        self._controllers["rfid_rd"].start()
-
-    def _start_rfid_wr(self) -> None:
-        if not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接设备")
-            return
-        try:
-            rounds = int(self.rfid_wr_rounds.get())
-        except ValueError:
-            QMessageBox.warning(self.parent, "提示", "轮数须为整数")
-            return
-        self._start_poll()
-        self._controllers["rfid_wr"].start(round_count=rounds)
-
-    def _start_tool_change(self) -> None:
-        if not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接设备")
-            return
-        try:
-            tool_no = int(self.tool_change_no.get())
-            count = int(self.tool_change_count.get())
-        except ValueError:
-            QMessageBox.warning(self.parent, "提示", "刀位/次数须为整数")
-            return
-        self._start_poll()
-        self._controllers["tool_change"].start(tool_no, count)
+        lay.addWidget(self._tool_library.build(page), 1)
 
     # ----- Z 探针 -----
 
@@ -750,52 +845,160 @@ class ProductionTestModule:
         page = QWidget()
         self._sub_tabs.addTab(page, "第四轴")
         lay = QVBoxLayout(page)
-        row1 = QHBoxLayout()
+        lay.addWidget(QLabel(page, text="第四轴功能检测"), alignment=Qt.AlignmentFlag.AlignCenter)
+        for text in (
+            "1. 转速≥20RPM（5-20RPM无极调速）。",
+            "2. 扭矩≥8N·m（峰值12N·m）。",
+            "3. 最大夹持10kg，转速误差≤+5%。",
+            "4. 旋转精度≤±0.008°；5. 轴跳动千分表测量。",
+            "6. 接口接入识别≤1秒；7. 故障联动暂停识别准确。",
+        ):
+            tip = QLabel(page, text=text)
+            tip.setWordWrap(True)
+            lay.addWidget(tip)
+        speed_tip = QLabel(
+            page,
+            text="测试提示：A轴最大速度 $113=10000，加速度 $123=850，$103=720",
+        )
+        speed_tip.setWordWrap(True)
+        speed_tip.setStyleSheet("color: red;")
+        lay.addWidget(speed_tip)
+
+        angle_row = QHBoxLayout()
+        angle_row.addWidget(QLabel(page, text="旋转角度 A"))
         self.fa_angle_var = QtStringVar(value="360")
-        row1.addWidget(QLabel(page, text="角度 A"))
-        row1.addWidget(QLineEdit(page, textvariable=self.fa_angle_var, width=10))
-        row1.addStretch()
-        lay.addLayout(row1)
-        row2 = QHBoxLayout()
-        self.fa_speed_var = QtStringVar(value="3600")
-        row2.addWidget(QLabel(page, text="速度(deg/min)"))
-        row2.addWidget(QLineEdit(page, textvariable=self.fa_speed_var, width=10))
-        row2.addWidget(QPushButton(page, text="旋转A轴", command=self._rotate_fourth_axis, compact=True))
-        row2.addWidget(QPushButton(page, text="A回零", command=lambda: self._send_simple("$HA"), compact=True))
+        fa_edit = QLineEdit(page, textvariable=self.fa_angle_var, width=20)
+        fa_edit.setPlaceholderText("360 或 360*2")
+        angle_row.addWidget(fa_edit)
+        lay.addLayout(angle_row)
+
+        speed_row = QHBoxLayout()
+        self.fa_degree_radio = QRadioButton(page, text="角度/min")
+        self.fa_rpm_radio = QRadioButton(page, text="rpm(转/min)")
+        self.fa_degree_radio.setChecked(True)
+        speed_group = QButtonGroup(page)
+        speed_group.addButton(self.fa_degree_radio)
+        speed_group.addButton(self.fa_rpm_radio)
+        self.fa_degree_speed_var = QtStringVar(value="3600")
+        self.fa_rpm_speed_var = QtStringVar(value="20")
+        speed_row.addWidget(self.fa_degree_radio)
+        speed_row.addWidget(QLineEdit(page, textvariable=self.fa_degree_speed_var, width=10))
+        speed_row.addWidget(self.fa_rpm_radio)
+        speed_row.addWidget(QLineEdit(page, textvariable=self.fa_rpm_speed_var, width=10))
+        lay.addLayout(speed_row)
+
+        run_row = QHBoxLayout()
+        run_row.addWidget(QPushButton(page, text="按所选速度旋转A轴", command=self._rotate_fourth_axis, compact=True))
+        run_row.addWidget(QPushButton(page, text="A轴值回零", command=lambda: self._send_simple("$HA"), compact=True))
         self.fa_elapsed = QLabel(page, text="用时：--")
-        row2.addWidget(self.fa_elapsed)
-        row2.addStretch()
-        lay.addLayout(row2)
-        self._fa_timer = QTimer(self.parent)
-        self._fa_timer.setInterval(200)
-        self._fa_timer.timeout.connect(self._check_fourth_axis_done)
-        self._fa_start_angle = 0.0
-        self._fa_target_delta = 0.0
+        self.fa_actual_speed = QLabel(page, text="实际速度：--")
+        run_row.addWidget(self.fa_elapsed)
+        run_row.addWidget(self.fa_actual_speed)
+        run_row.addStretch()
+        lay.addLayout(run_row)
         lay.addStretch()
 
+        self._fa_timer = QTimer(self._timer_parent())
+        self._fa_timer.setInterval(100)
+        self._fa_timer.timeout.connect(self._check_fourth_axis_done)
+        self._fa_rotate_target_angle: float | None = None
+        self._fa_rotate_start_angle: float | None = None
+        self._fa_rotate_finish_angle: float | None = None
+        self._fa_rotate_set_speed: float | None = None
+        self._fa_rotate_start_time: float | None = None
+
+    def _parse_multiply_number(self, text: str) -> float:
+        parts = [part.strip() for part in text.strip().split("*")]
+        if not parts or any(part == "" for part in parts):
+            raise ValueError("empty")
+        result = 1.0
+        for part in parts:
+            result *= float(part)
+        return result
+
     def _rotate_fourth_axis(self) -> None:
-        if not self.is_connected():
+        if self._shutdown or not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
         try:
-            angle = float(self.fa_angle_var.get())
-            speed = float(self.fa_speed_var.get())
+            angle = self._parse_multiply_number(self.fa_angle_var.get())
         except ValueError:
-            QMessageBox.warning(self.parent, "提示", "角度/速度无效")
+            QMessageBox.warning(self.parent, "提示", "请填写有效旋转角度，例如 360 或 360*2")
             return
-        self._fa_start_angle = machstate.mpos_a
-        self._fa_target_delta = angle
+        try:
+            if self.fa_rpm_radio.isChecked():
+                rpm = float(self.fa_rpm_speed_var.get())
+                speed_deg_min = rpm * 360.0
+            else:
+                speed_deg_min = float(self.fa_degree_speed_var.get())
+        except ValueError:
+            QMessageBox.warning(self.parent, "提示", "请填写有效转速")
+            return
+        self._fa_rotate_target_angle = angle
+        self._fa_rotate_start_angle = machstate.mpos_a
+        self._fa_rotate_finish_angle = self._fa_rotate_start_angle + angle
+        self._fa_rotate_set_speed = speed_deg_min
+        self._fa_rotate_start_time = time.monotonic()
+        self.fa_elapsed.setText("用时：计时中...")
+        self.fa_actual_speed.setText("实际速度：--")
         self._fa_timer.start()
         self._start_poll()
-        self._send_simple(f"G91 G1 A{angle:g} F{speed:g}")
+        self._send_simple(f"G91 G1 A{angle:g} F{speed_deg_min:g}")
 
     def _check_fourth_axis_done(self) -> None:
-        delta = abs(machstate.mpos_a - self._fa_start_angle)
-        if delta >= abs(self._fa_target_delta) - 0.01:
+        if self._shutdown:
+            if self._fa_timer is not None:
+                self._fa_timer.stop()
+            return
+        if self._fa_rotate_finish_angle is None or self._fa_rotate_start_time is None:
             self._fa_timer.stop()
-            self.fa_elapsed.setText(f"完成，A={machstate.mpos_a:.3f}")
+            return
+        elapsed = time.monotonic() - self._fa_rotate_start_time
+        self.fa_elapsed.setText(f"用时：{elapsed:.2f}s")
+        if abs(machstate.mpos_a - self._fa_rotate_finish_angle) <= 0.001:
+            self._fa_timer.stop()
+            self.fa_elapsed.setText(f"用时：{elapsed:.2f}s")
+            if (
+                elapsed > 0
+                and self._fa_rotate_start_angle is not None
+                and self._fa_rotate_set_speed
+            ):
+                actual_angle = abs(self._fa_rotate_finish_angle - self._fa_rotate_start_angle)
+                actual_deg_min = actual_angle / elapsed * 60.0
+                actual_rpm = actual_deg_min / 360.0
+                speed_error = actual_deg_min - self._fa_rotate_set_speed
+                speed_error_rate = speed_error / self._fa_rotate_set_speed * 100.0
+                self.fa_actual_speed.setText(
+                    f"实际速度：{actual_deg_min:.2f}°/min ({actual_rpm:.3f} rpm)，"
+                    f"误差：{speed_error:+.2f}°/min ({speed_error_rate:+.2f}%)"
+                )
+            self._fa_rotate_target_angle = None
+            self._fa_rotate_start_angle = None
+            self._fa_rotate_finish_angle = None
+            self._fa_rotate_set_speed = None
+            self._fa_rotate_start_time = None
             if not self._any_test_running():
                 self._stop_poll()
+
+    # ----- 电动虎钳 -----
+
+    def _build_electric_vise_tab(self) -> None:
+        page = QWidget()
+        self._sub_tabs.addTab(page, "电动虎钳")
+        lay = QVBoxLayout(page)
+        lay.addWidget(QLabel(page, text="电动虎钳功能检测"), alignment=Qt.AlignmentFlag.AlignCenter)
+        for text in (
+            "1. 夹持能力：最大夹持力≥5KN，每次差异不超过30%。",
+            "2. 堵转保护：长按到达限位应有堵转保护。",
+            "3. 接口接入识别≤1秒。",
+        ):
+            lab = QLabel(page, text=text)
+            lab.setWordWrap(True)
+            lay.addWidget(lab)
+        lay.addWidget(QPushButton(page, text="松开 (M241)", command=lambda: self._send_simple("M241"), compact=True))
+        lay.addWidget(QPushButton(page, text="夹紧 (M242)", command=lambda: self._send_simple("M242"), compact=True))
+        lay.addWidget(QPushButton(page, text="停止 (M243)", command=lambda: self._send_simple("M243"), compact=True))
+        lay.addStretch()
 
     # ----- 分中 -----
 
@@ -803,6 +1006,24 @@ class ProductionTestModule:
         page = QWidget()
         self._sub_tabs.addTab(page, "分中")
         lay = QVBoxLayout(page)
+        lay.addWidget(
+            QLabel(
+                page,
+                text="重复分中极差标准判定小于 0.005mm；填写工件宽高须接近实际尺寸。",
+            )
+        )
+        pre = QLabel(
+            page,
+            text="前置：探针下移后移动到物体正上方，再填写长宽并开始分中。",
+        )
+        pre.setStyleSheet("color: red;")
+        pre.setWordWrap(True)
+        lay.addWidget(pre)
+        probe_row = QHBoxLayout()
+        probe_row.addWidget(QPushButton(page, text="探针下移(M116)", command=lambda: self._send_simple("M116"), compact=True))
+        probe_row.addWidget(QPushButton(page, text="探针上移(M115)", command=lambda: self._send_simple("M115"), compact=True))
+        probe_row.addStretch()
+        lay.addLayout(probe_row)
         row = QHBoxLayout()
         self.center_w_var = QtStringVar(value="50")
         self.center_h_var = QtStringVar(value="50")
@@ -811,12 +1032,31 @@ class ProductionTestModule:
         row.addWidget(QLineEdit(page, textvariable=self.center_w_var, width=6))
         row.addWidget(QLabel(page, text="高"))
         row.addWidget(QLineEdit(page, textvariable=self.center_h_var, width=6))
-        row.addWidget(QLabel(page, text="重复"))
+        row.addWidget(QLabel(page, text="分中次数"))
         row.addWidget(QLineEdit(page, textvariable=self.center_repeat_var, width=4))
         row.addWidget(QPushButton(page, text="开始分中", command=self._start_centering, compact=True))
         row.addStretch()
         lay.addLayout(row)
-        lay.addStretch()
+        self.centering_summary = QPlainTextEdit(page)
+        self.centering_summary.setReadOnly(True)
+        self.centering_summary.setMaximumBlockCount(100)
+        lay.addWidget(self.centering_summary, 1)
+
+    def _on_centering_finished(self, result: dict) -> None:
+        faces = result.get("faces") or {}
+        face_names = {"z": "上", "xl": "左", "xr": "右", "yu": "前", "yd": "后"}
+        lines = [f"分中总判定：{result.get('result', '—')}", "—— 各面慢探极差 ——"]
+        for key, label in face_names.items():
+            info = faces.get(key) or {}
+            rng = info.get("range_error")
+            verdict = info.get("result", "—")
+            if rng is None:
+                lines.append(f"{label}面：无数据 ({verdict})")
+            else:
+                lines.append(f"{label}面 极差={rng:.4f}mm ({verdict})")
+        text = "\n".join(lines)
+        self.centering_summary.setPlainText(text)
+        self._append_log(text)
 
     def _start_centering(self) -> None:
         if not self.is_connected():

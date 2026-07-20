@@ -6572,6 +6572,12 @@ class MainWindow(QMainWindow):
         if getattr(self, "stability_test_running", False):
             self.stop_stability_test(safety_reason="串口已断开")
         # 断开串口连接
+        module = getattr(self, "production_test_module", None)
+        if module is not None:
+            try:
+                module.shutdown()
+            except Exception:
+                pass
         if hasattr(self, 'serial_comm'):
             self.serial_comm.disconnect()
         

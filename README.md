@@ -108,12 +108,13 @@ flowchart TB
 |--------|------|
 | **三模组** | 限位老化 / 急停冲击 G-code 生成；选择文件后通过命令队列运行 G-code |
 | **行程摸底** | 回零后以 F50 触发 X/Y/Z 两侧硬限位，多次取平均并判定行程（X≥238、Y>200、Z>123 mm） |
-| **光栅尺** | Modbus RTU 串口读 XYZ、单轴清零（精度/回程/回零测试的前置条件） |
-| **XYZ精度** | G53 重复定位精度、回程间隙、回零精度（光栅尺读数 + `$HX/$HY/$HZ`） |
-| **刀库** | 对刀重复（M124）、RFID 读取、RFID 读写校验、装取刀 RFID 稳定性 |
+| **光栅尺** | Modbus RTU 串口读 XYZ、分轴显示、单轴/全部清零及通信日志（精度测试的前置条件） |
+| **XYZ精度** | G53 重复定位精度及正/负向八项统计、回程间隙、回零精度（光栅尺读数 + `$HX/$HY/$HZ`） |
+| **刀库** | 5 个子页：对刀设置/开盖组合、RFID 写入/读取、刀库灯带；支持 `$T` 坐标回填及装取刀 RFID 稳定性 |
 | **Z轴探针** | 探针升降（M115/M116）与 G38.2 往复疲劳测试 |
-| **第四轴** | A 轴按角度/速度旋转与回零 |
-| **分中** | 自动分中（PROBE 回调驱动） |
+| **第四轴** | A 轴按角度/min 或 rpm 旋转与回零，显示耗时、实际速度和误差 |
+| **电动虎钳** | 松开（M241）、夹紧（M242）、停止（M243）及人工检测说明 |
+| **分中** | 自动分中（PROBE 回调驱动），显示上/左/右/前/后各面极差与总判定 |
 | **维护** | 批量恢复主控默认 `$` 参数 |
 
 逻辑位于 `auto_test/controllers.py`、`auto_test/common/`（状态、命令队列）、`auto_test/limit_aging.py`、`auto_test/grating.py` 等。原 `auto_test3_app/` 完整 GUI 仍保留在本地目录作参考，**未纳入版本库**。
@@ -414,6 +415,7 @@ cnc4_test_tool/
 │   │   ├── machine_params.py    # 机器参数（$$）
 │   │   ├── ota_upgrade.py       # OTA 界面
 │   │   ├── production_test.py   # 生产测试（auto_test 迁移）
+│   │   ├── production_test_tool_library.py # 生产测试刀库五子页
 │   │   ├── travel_survey_test.py# 行程摸底（独立页，可选）
 │   │   ├── single_board_test.py # 单板测试逻辑与标签页
 │   │   └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
@@ -426,7 +428,8 @@ cnc4_test_tool/
 │   ├── config.template.json     # 限位老化 G-code、默认 $ 参数（无密钥）
 │   ├── limit_aging.py           # 限位老化 / 急停冲击 G-code 生成
 │   ├── grating.py               # 光栅尺 Modbus 设备
-│   └── dispatch.py              # PROBE / toolData 串口文本分发
+│   ├── dispatch.py              # PROBE / toolData 串口文本分发
+│   └── tool_library_t_info.py   # $T 刀库/对刀仪坐标解析
 │
 ├── utils/                       # 与界面弱耦合的工具函数
 │   ├── crc_utils.py             # 主控侧 CRC16
@@ -443,7 +446,8 @@ cnc4_test_tool/
 │   └── stability_report_docx.py  # 稳定性测试 Word 报告
 │
 ├── scripts/                     # 辅助脚本
-│   └── install-git-hooks.ps1    # 安装 Git 钩子
+│   ├── install-git-hooks.ps1    # 安装 Git 钩子
+│   └── count_lines.py           # Git/工作区 Python 代码行统计
 │
 └── samples/                     # 示例文件
     └── gcode/                   # G 代码样例
@@ -489,33 +493,35 @@ cnc4_test_tool/
 
 ## 代码规模（Python，源码）
 
-统计范围：仓库内 `*.py`（不含 `dist/`、`build/`、`.cursor/`），**2026-07** 快照。
+统计范围：Git 已跟踪及本次待提交的 `*.py`，不含 `auto_test3_app/`、`qfluentwidgets/`、`dist/`、`build/` 等参考/生成目录；有效代码行不含空行和纯 `#` 注释行，**2026-07-20** 快照。
 
 | 区域 | 文件数 | 代码行数 | 说明 |
 |------|--------|---------|------|
-| `ui/`（含 `modules/`） | 11 | 12,521 | `main_window.py` 6,651 行 |
-| `core/` | 12 | 4,857 | `single_board_protocol.py` 1,795 行 |
-| `utils/` | 12 | 2,486 | 含 G-code、CRC、用例/报告生成脚本 |
-| `config/` | 3 | 276 | 默认常量 + `ConfigManager` |
-| `main.py` | 1 | 28 | 应用入口 |
-| **合计** | **39** | **20,168** | 约 **261** 个顶层 `class` / `def` |
+| `ui/`（含 `modules/`） | 17 | 14,191 | 主窗口及各功能页 |
+| `core/` | 17 | 5,523 | 串口、WiFi/gRPC、协议及 OTA |
+| `auto_test/` | 15 | 3,163 | 生产测试控制器、刀库、光栅尺及行程摸底 |
+| `utils/` | 15 | 2,991 | G-code、CRC、用例/报告生成脚本 |
+| `config/` | 3 | 196 | 默认常量 + `ConfigManager` |
+| `scripts/` | 1 | 84 | Python 代码行统计脚本 |
+| `main.py` | 1 | 18 | 应用入口 |
+| **合计** | **69** | **26,166** | 源码总行数 30,470，空行 3,465 |
 
 ### 各文件行数（Top 10）
 
 | 行数 | 文件 |
 |------|------|
-| 6,651 | `ui/main_window.py` |
-| 1,795 | `core/single_board_protocol.py` |
-| 1,600 | `ui/modules/single_board_test.py` |
-| 1,309 | `ui/modules/peripheral_test.py` |
-| 1,070 | `ui/modules/ota_upgrade.py` |
-| 640 | `utils/firmware_full_testcase_from_lab_xlsx.py` |
-| 634 | `core/ota_upgrade.py` |
-| 508 | `core/serial_communication.py` |
-| 481 | `ui/qt_widget_shims.py` |
-| 447 | `ui/qt_style.py` |
+| 5,532 | `ui/main_window.py` |
+| 2,161 | `auto_test/controllers.py` |
+| 1,674 | `ui/modules/peripheral_test.py` |
+| 1,574 | `core/single_board_protocol.py` |
+| 1,559 | `ui/modules/single_board_test.py` |
+| 1,123 | `ui/modules/ota_upgrade.py` |
+| 998 | `ui/modules/production_test.py` |
+| 621 | `utils/firmware_test_framework_docx.py` |
+| 574 | `utils/firmware_full_testcase_from_lab_xlsx.py` |
+| 516 | `core/ota_upgrade.py` |
 
-其余 `ui/modules/`：`single_board_fields_qt` 348 · `machine_params` 241 · `machine_info` 209 · `realtime_cmd_test` 164。
+重新统计：`py -3 scripts/count_lines.py git-py`（工作区含未跟踪源码时使用 `project-py`，并注意排除本地参考目录）。
 
 ---
 
