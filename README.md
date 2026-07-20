@@ -172,7 +172,7 @@ flowchart TB
 | `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
 | `ui/modules/ota_upgrade.py` | `OTAUpgradeModule` | OTA 界面、自动化测试、Ymodem 进度 |
 | `ui/modules/production_test.py` | `ProductionTestModule` | 生产测试各子页、光栅尺、RFID/PROBE 回调分发 |
-| `ui/modules/travel_survey_test.py` | `TravelSurveyTestModule` | 独立行程摸底页（可选；主入口已并入生产测试） |
+| `ui/modules/production_test_tool_library.py` | `ToolLibraryPanel` | 生产测试刀库五子页 |
 | `ui/qt_style.py` | — | 全局 QSS、`make_scroll_text` 等 |
 | `ui/qt_widget_shims.py` | — | `QtStringVar`、Tk 布局 shim |
 
@@ -416,14 +416,12 @@ cnc4_test_tool/
 │   │   ├── ota_upgrade.py       # OTA 界面
 │   │   ├── production_test.py   # 生产测试（auto_test 迁移）
 │   │   ├── production_test_tool_library.py # 生产测试刀库五子页
-│   │   ├── travel_survey_test.py# 行程摸底（独立页，可选）
 │   │   ├── single_board_test.py # 单板测试逻辑与标签页
 │   │   └── single_board_fields_qt.py  # 单板各子页表单控件（Qt 布局）
 │
 ├── auto_test/                   # 生产测试逻辑（已纳入版本库的部分）
 │   ├── common/                  # 机器状态、命令队列、串口发送适配
-│   ├── travel_survey/           # 行程摸底控制器
-│   ├── controllers.py           # 分中、精度、RFID、Z 探针等控制器
+│   ├── controllers.py           # 分中、行程摸底、精度、RFID、Z 探针等控制器
 │   ├── config_loader.py         # 读取 config.json / config.template.json
 │   ├── config.template.json     # 限位老化 G-code、默认 $ 参数（无密钥）
 │   ├── limit_aging.py           # 限位老化 / 急停冲击 G-code 生成

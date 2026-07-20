@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.executor import executor_is_connected
 from auto_test.common.state import machstate
 from auto_test.controllers import (
     RFIDWriteReadTestController,
@@ -256,7 +255,6 @@ class ToolLibraryPanel:
             alignment=Qt.AlignmentFlag.AlignLeft,
         )
         row = QHBoxLayout()
-        self.tool_change_no_var = QtStringVar(value="T1")
         self.tool_change_combo = QComboBox(page)
         self.tool_change_combo.addItems(["T1", "T2", "T3", "T4", "T5"])
         row.addWidget(QLabel(page, text="测试刀位"))

@@ -577,10 +577,6 @@ class MainWindow(QMainWindow):
         if module is not None:
             module.halt_for_serial_disconnect()
 
-    def _halt_travel_survey_for_serial_disconnect(self) -> None:
-        """兼容旧调用：委托给生产测试模块。"""
-        self._halt_production_test_for_serial_disconnect()
-
     def _request_serial_disconnect_on_io_error(self, reason: str, source: str = "") -> None:
         """后台/串口层检测到读写失败时，回主线程主动断开（防重复触发）。"""
         if getattr(self, "_serial_io_disconnect_pending", False):

@@ -52,7 +52,7 @@ from auto_test.limit_aging import (
 from auto_test.tool_library_t_info import try_parse_t_info_buffer
 from ui.modules.production_test_tool_library import ToolLibraryPanel
 from ui.qt_style import make_scroll_text
-from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QLineEdit, QPushButton, QtStringVar
+from ui.qt_widget_shims import QCheckBox, QLabel, QLineEdit, QPushButton, QtStringVar
 
 
 class ProductionTestModule:
@@ -185,9 +185,6 @@ class ProductionTestModule:
         production_test_dispatch.register_tool_change(
             self._controllers["tool_change"].on_rfid_result
         )
-
-    def handle_serial_text(self, text: str) -> None:
-        production_test_dispatch.handle_text(text)
 
     def handle_serial_rx(self, rx: bytes) -> None:
         if self._shutdown:
@@ -901,7 +898,6 @@ class ProductionTestModule:
         self._fa_timer = QTimer(self._timer_parent())
         self._fa_timer.setInterval(100)
         self._fa_timer.timeout.connect(self._check_fourth_axis_done)
-        self._fa_rotate_target_angle: float | None = None
         self._fa_rotate_start_angle: float | None = None
         self._fa_rotate_finish_angle: float | None = None
         self._fa_rotate_set_speed: float | None = None
@@ -934,7 +930,6 @@ class ProductionTestModule:
         except ValueError:
             QMessageBox.warning(self.parent, "提示", "请填写有效转速")
             return
-        self._fa_rotate_target_angle = angle
         self._fa_rotate_start_angle = machstate.mpos_a
         self._fa_rotate_finish_angle = self._fa_rotate_start_angle + angle
         self._fa_rotate_set_speed = speed_deg_min
@@ -972,7 +967,6 @@ class ProductionTestModule:
                     f"实际速度：{actual_deg_min:.2f}°/min ({actual_rpm:.3f} rpm)，"
                     f"误差：{speed_error:+.2f}°/min ({speed_error_rate:+.2f}%)"
                 )
-            self._fa_rotate_target_angle = None
             self._fa_rotate_start_angle = None
             self._fa_rotate_finish_angle = None
             self._fa_rotate_set_speed = None

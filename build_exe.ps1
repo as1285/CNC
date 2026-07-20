@@ -7,9 +7,25 @@ Set-Location $PSScriptRoot
 py -3 -m pip install -r requirements.txt -q
 py -3 -m pip install "pyinstaller>=6.0" -q
 
-py -3 -m PyInstaller --noconfirm --clean CNC4TestTool.spec
+# Clean previous outputs so a failed Analysis cannot leave a stale EXE
+foreach ($path in @("build", "dist\CNC4TestTool")) {
+    if (Test-Path $path) {
+        Remove-Item -LiteralPath $path -Recurse -Force
+    }
+}
+New-Item -ItemType Directory -Force -Path "build\CNC4TestTool" | Out-Null
+
+# Already cleaned build/; avoid --clean recreating a race on workpath
+py -3 -m PyInstaller --noconfirm CNC4TestTool.spec
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller failed with exit code $LASTEXITCODE"
+}
 
 $outDir = Join-Path "dist" "CNC4TestTool"
+if (-not (Test-Path (Join-Path $outDir "CNC4TestTool.exe"))) {
+    throw "Build finished but CNC4TestTool.exe was not created under dist\CNC4TestTool"
+}
+
 if (Test-Path "config.json") {
     Copy-Item -Force "config.json" (Join-Path $outDir "config.json")
 }

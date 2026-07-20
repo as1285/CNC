@@ -14,6 +14,8 @@ class MachineState:
     mpos_y: float = 0.0
     mpos_z: float = 0.0
     mpos_a: float = 0.0
+    # 刀库安装方向：0 横向($228+)，1 纵向($210+)；来自 MS.TP
+    knife_magazine_orientation: int = 1
 
 
 machstate = MachineState()
@@ -46,15 +48,8 @@ def update_machstate_from_parsed(data: dict[str, Any]) -> None:
     machstate.mpos_y = _parse_coord_axis(data.get("MPos"), 1)
     machstate.mpos_z = _parse_coord_axis(data.get("MPos"), 2)
     machstate.mpos_a = _parse_coord_axis(data.get("MPos"), 3)
-
-
-def update_machstate_from_rx(rx: bytes) -> None:
-    if not rx:
-        return
-    from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
-    from core.machine_status_parse import parse_machine_status_text
-
-    bracket = extract_cnc4_bracket_status_line_from_rx(rx)
-    if not bracket:
-        return
-    update_machstate_from_parsed(parse_machine_status_text(bracket))
+    if "TP" in data:
+        try:
+            machstate.knife_magazine_orientation = int(data["TP"])
+        except (TypeError, ValueError):
+            pass
