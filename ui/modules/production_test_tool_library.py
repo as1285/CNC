@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -32,17 +34,47 @@ class ToolLibraryPanel:
         self._rfid_write_combos: dict[str, QComboBox] = {}
         self._rfid_rd_tool_checks: dict[int, QCheckBox] = {}
         self._rfid_wr_tool_checks: dict[int, QCheckBox] = {}
+        self._tool_tab_builders: dict[int, Callable[[QWidget], None]] = {}
+        self._tool_tabs: QTabWidget | None = None
+        self._pending_t_info_coords: tuple[str, ...] | None = None
 
     def build(self, parent: QWidget) -> QTabWidget:
         tabs = QTabWidget(parent)
-        tabs.addTab(self._build_setting_page(tabs), "对刀设置")
-        tabs.addTab(self._build_probe_combo_page(tabs), "对刀开盖组合")
-        tabs.addTab(self._build_rfid_write_page(tabs), "RFID写入")
-        tabs.addTab(self._build_rfid_read_page(tabs), "RFID芯片读取")
-        tabs.addTab(self._build_light_page(tabs), "刀库灯带")
+        self._tool_tabs = tabs
+        for title, builder in (
+            ("对刀设置", self._build_setting_page),
+            ("对刀开盖组合", self._build_probe_combo_page),
+            ("RFID写入", self._build_rfid_write_page),
+            ("RFID芯片读取", self._build_rfid_read_page),
+            ("刀库灯带", self._build_light_page),
+        ):
+            placeholder = QWidget()
+            idx = tabs.addTab(placeholder, title)
+            self._tool_tab_builders[idx] = builder
+        tabs.currentChanged.connect(self._ensure_tool_tab_built)
         return tabs
 
+    def _ensure_tool_tab_built(self, index: int) -> None:
+        if index < 0 or self._tool_tabs is None:
+            return
+        builder = self._tool_tab_builders.pop(index, None)
+        if builder is None:
+            return
+        page = self._tool_tabs.widget(index)
+        if page is None or page.layout() is not None:
+            return
+        builder(page)
+        if index == 0:
+            self._apply_pending_t_info()
+
     def callback_t_info(self, *coords: str) -> None:
+        self._pending_t_info_coords = coords
+        self._apply_pending_t_info()
+
+    def _apply_pending_t_info(self) -> None:
+        coords = self._pending_t_info_coords
+        if not coords or not hasattr(self, "pos_t1_label"):
+            return
         keys = ("T1", "T2", "T3", "T4", "T5", "tool_setting")
         labels = (
             self.pos_t1_label,
@@ -59,8 +91,7 @@ class ToolLibraryPanel:
 
     # ----- pages -----
 
-    def _build_setting_page(self, parent: QWidget) -> QWidget:
-        page = QWidget(parent)
+    def _build_setting_page(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -128,10 +159,8 @@ class ToolLibraryPanel:
             )
             lay.addLayout(r)
         lay.addStretch()
-        return page
 
-    def _build_probe_combo_page(self, parent: QWidget) -> QWidget:
-        page = QWidget(parent)
+    def _build_probe_combo_page(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -160,10 +189,8 @@ class ToolLibraryPanel:
         row.addStretch()
         lay.addLayout(row)
         lay.addStretch()
-        return page
 
-    def _build_rfid_write_page(self, parent: QWidget) -> QWidget:
-        page = QWidget(parent)
+    def _build_rfid_write_page(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -235,10 +262,8 @@ class ToolLibraryPanel:
         btn_row.addStretch()
         lay.addLayout(btn_row)
         lay.addStretch()
-        return page
 
-    def _build_rfid_read_page(self, parent: QWidget) -> QWidget:
-        page = QWidget(parent)
+    def _build_rfid_read_page(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(QLabel("连续读取 10 次要求全部 OK；装取刀 10 来回测试 RFID 稳定性。"))
         sel = QHBoxLayout()
@@ -274,26 +299,29 @@ class ToolLibraryPanel:
         row.addStretch()
         lay.addLayout(row)
         lay.addStretch()
-        return page
 
-    def _build_light_page(self, parent: QWidget) -> QWidget:
-        page = QWidget(parent)
+    def _build_light_page(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(QLabel("刀库灯带显示亮度测试，刀库灯带功能状态显示（人工判定）。"))
         lay.addStretch()
-        return page
 
     # ----- callbacks from host -----
 
     def on_probe_finished(self, _result: dict) -> None:
+        if not hasattr(self, "probe_start_btn"):
+            return
         self.probe_start_btn.setEnabled(True)
         self.probe_stop_btn.setEnabled(False)
 
     def on_rfid_wr_finished(self, _result: dict) -> None:
+        if not hasattr(self, "rfid_wr_start_btn"):
+            return
         self.rfid_wr_start_btn.setEnabled(True)
         self.rfid_wr_stop_btn.setEnabled(False)
 
     def on_tool_change_finished(self, _result: dict) -> None:
+        if not hasattr(self, "tool_change_start_btn"):
+            return
         self.tool_change_start_btn.setEnabled(True)
         self.tool_change_stop_btn.setEnabled(False)
 

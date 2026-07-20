@@ -523,8 +523,8 @@ class MainWindow(QMainWindow):
         
         self.create_main_control_test_tab()
         
-        # 外设测试、OTA、效率、稳定性测试
-        self.init_test_modules()
+        # 外设测试、OTA、效率、稳定性测试（延后到首帧后构建，加快窗口弹出）
+        self.schedule_ui(0, self.init_test_modules)
         
         self.load_config()
         
@@ -2094,7 +2094,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         module = getattr(self, "production_test_module", None)
-        if module is not None:
+        if module is not None and module.needs_serial_rx(response):
             try:
                 module.handle_serial_rx(response)
             except Exception:

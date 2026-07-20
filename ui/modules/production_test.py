@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -81,6 +82,7 @@ class ProductionTestModule:
         self._root_tab: QWidget | None = None
         self._shutdown = False
         self._fa_timer: QTimer | None = None
+        self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
 
     def create_tab(self) -> None:
         tab = QWidget(self.notebook)
@@ -90,22 +92,42 @@ class ProductionTestModule:
         root.setContentsMargins(0, 0, 0, 0)
 
         log_wrap, self.result_text = make_scroll_text(tab, height_lines=8, read_only=True)
+        self.result_text.setMaximumBlockCount(500)
         self._sub_tabs = QTabWidget(tab)
         root.addWidget(self._sub_tabs, 1)
         root.addWidget(log_wrap)
 
-        self._build_module_tab()
-        self._build_travel_tab()
-        self._build_grating_tab()
-        self._build_precision_tab()
-        self._build_tool_tab()
-        self._build_z_probe_tab()
-        self._build_fourth_axis_tab()
-        self._build_electric_vise_tab()
-        self._build_centering_tab()
-        self._build_maintenance_tab()
+        for title, builder in (
+            ("三模组", self._build_module_tab),
+            ("行程摸底", self._build_travel_tab),
+            ("光栅尺", self._build_grating_tab),
+            ("XYZ精度", self._build_precision_tab),
+            ("刀库", self._build_tool_tab),
+            ("Z轴探针", self._build_z_probe_tab),
+            ("第四轴", self._build_fourth_axis_tab),
+            ("电动虎钳", self._build_electric_vise_tab),
+            ("分中", self._build_centering_tab),
+            ("维护", self._build_maintenance_tab),
+        ):
+            placeholder = QWidget()
+            idx = self._sub_tabs.addTab(placeholder, title)
+            self._sub_tab_builders[idx] = builder
+
+        self._sub_tabs.currentChanged.connect(self._ensure_sub_tab_built)
         self._setup_executor()
         self._register_dispatch_handlers()
+
+    def _ensure_sub_tab_built(self, index: int) -> None:
+        """首次切换到子页时再构建控件，加快启动与切页响应。"""
+        if self._shutdown or index < 0:
+            return
+        builder = self._sub_tab_builders.pop(index, None)
+        if builder is None:
+            return
+        page = self._sub_tabs.widget(index)
+        if page is None or page.layout() is not None:
+            return
+        builder(page)
 
     def _ui_context(self):
         return (self.result_text, False)
@@ -116,9 +138,7 @@ class ProductionTestModule:
         if self.result_text is None:
             self.log(message)
             return
-        text = self.result_text.toPlainText()
-        block = message if not text else f"{text.rstrip()}\n{message}"
-        self.result_text.setPlainText(block)
+        self.result_text.appendPlainText(message)
         cursor = self.result_text.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         self.result_text.setTextCursor(cursor)
@@ -186,16 +206,25 @@ class ProductionTestModule:
             self._controllers["tool_change"].on_rfid_result
         )
 
+    def needs_serial_rx(self, rx: bytes) -> bool:
+        """仅在测试运行或解析 $T 刀库信息时需要处理串口数据。"""
+        if self._shutdown or not rx:
+            return False
+        if self._receiving_t_info or b"$210=" in rx or b"$228=" in rx:
+            return True
+        if not self._any_test_running():
+            return False
+        return b"[PROBE:" in rx or b"toolData" in rx
+
     def handle_serial_rx(self, rx: bytes) -> None:
-        if self._shutdown:
+        if self._shutdown or not rx:
             return
-        production_test_dispatch.handle_rx(rx)
-        if not rx:
-            return
-        text = rx.decode("utf-8", errors="ignore")
-        if "$210=" in text or "$228=" in text:
+        if self._any_test_running() and (b"[PROBE:" in rx or b"toolData" in rx):
+            production_test_dispatch.handle_rx(rx)
+        if b"$210=" in rx or b"$228=" in rx:
             self._receiving_t_info = True
         if self._receiving_t_info:
+            text = rx.decode("utf-8", errors="ignore")
             self._t_info_buffer += text
             parsed = try_parse_t_info_buffer(
                 self._t_info_buffer, machstate.knife_magazine_orientation
@@ -285,9 +314,7 @@ class ProductionTestModule:
 
     # ----- 三模组 Gcode -----
 
-    def _build_module_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "三模组")
+    def _build_module_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         row = QHBoxLayout()
         self.cycles_var = QtStringVar(value="100")
@@ -404,9 +431,7 @@ class ProductionTestModule:
 
     # ----- 行程摸底 -----
 
-    def _build_travel_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "行程摸底")
+    def _build_travel_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         self.travel_tip = QLabel(page, text="")
         self.travel_tip.setWordWrap(True)
@@ -498,9 +523,7 @@ class ProductionTestModule:
 
     # ----- 光栅尺 -----
 
-    def _build_grating_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "光栅尺")
+    def _build_grating_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         row = QHBoxLayout()
         self.grating_port = QComboBox(page)
@@ -593,9 +616,7 @@ class ProductionTestModule:
 
     # ----- 精度 / 回程 / 回零 -----
 
-    def _build_precision_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "XYZ精度")
+    def _build_precision_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         hint = QLabel(
             page,
@@ -792,17 +813,13 @@ class ProductionTestModule:
 
     # ----- 刀库 -----
 
-    def _build_tool_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "刀库")
+    def _build_tool_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(self._tool_library.build(page), 1)
 
     # ----- Z 探针 -----
 
-    def _build_z_probe_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "Z轴探针")
+    def _build_z_probe_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -838,9 +855,7 @@ class ProductionTestModule:
 
     # ----- 第四轴 -----
 
-    def _build_fourth_axis_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "第四轴")
+    def _build_fourth_axis_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(QLabel(page, text="第四轴功能检测"), alignment=Qt.AlignmentFlag.AlignCenter)
         for text in (
@@ -976,9 +991,7 @@ class ProductionTestModule:
 
     # ----- 电动虎钳 -----
 
-    def _build_electric_vise_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "电动虎钳")
+    def _build_electric_vise_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(QLabel(page, text="电动虎钳功能检测"), alignment=Qt.AlignmentFlag.AlignCenter)
         for text in (
@@ -996,9 +1009,7 @@ class ProductionTestModule:
 
     # ----- 分中 -----
 
-    def _build_centering_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "分中")
+    def _build_centering_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -1068,9 +1079,7 @@ class ProductionTestModule:
 
     # ----- 维护 -----
 
-    def _build_maintenance_tab(self) -> None:
-        page = QWidget()
-        self._sub_tabs.addTab(page, "维护")
+    def _build_maintenance_tab(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             QPushButton(page, text="恢复主控默认参数", command=self._restore_default_params),
