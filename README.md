@@ -358,13 +358,13 @@ cd cnc4_test_tool
 | 项 | 说明 |
 |----|------|
 | **规格文件** | `CNC4TestTool.spec`（已纳入版本库；其余 `*.spec` 默认仍由 `.gitignore` 忽略） |
-| **脚本** | `build_exe.ps1`：使用 `py -3` 调用 pip / PyInstaller，避免 `python` 为商店别名导致失败 |
+| **脚本** | `build_exe.ps1`：使用 `py -3` 调用 pip / PyInstaller；会先清空 `build/` 与 `dist\CNC4TestTool\`，失败时以非零退出码中止 |
 | **产物路径** | `dist\CNC4TestTool\CNC4TestTool.exe`（无控制台窗口） |
 | **附带复制** | 若存在根目录 `config.json`，会复制到 `dist\CNC4TestTool\`；若存在 `分发说明.txt`，亦会复制到该目录 |
 
 **分发时请整体拷贝 `dist\CNC4TestTool` 文件夹**（内含 `_internal` 及依赖），不要只拷贝单个 `.exe`。
 
-本地完整重建可先删除 `build\` 与 `dist\CNC4TestTool\` 后再执行 `.\build_exe.ps1`。打包耗时会随分析依赖（如 pandas/matplotlib 等）较长，属正常现象。
+打包耗时会随分析依赖（如 pandas/matplotlib 等）较长，属正常现象。`CNC4TestTool.spec` 已收录生产测试 / `auto_test` 等惰性导入模块。
 
 ---
 
@@ -491,35 +491,35 @@ cnc4_test_tool/
 
 ## 代码规模（Python，源码）
 
-统计范围：Git 已跟踪及本次待提交的 `*.py`，不含 `auto_test3_app/`、`qfluentwidgets/`、`dist/`、`build/` 等参考/生成目录；有效代码行不含空行和纯 `#` 注释行，**2026-07-20** 快照。
+统计范围：Git 已跟踪的 `*.py`，不含 `auto_test3_app/`、`qfluentwidgets/`、`dist/`、`build/` 等参考/生成目录；有效代码行不含空行和纯 `#` 注释行，**2026-07-20** 快照（清理重复行程摸底模块后）。
 
 | 区域 | 文件数 | 代码行数 | 说明 |
 |------|--------|---------|------|
-| `ui/`（含 `modules/`） | 17 | 14,191 | 主窗口及各功能页 |
+| `ui/`（含 `modules/`） | 16 | 13,944 | 主窗口及各功能页 |
 | `core/` | 17 | 5,523 | 串口、WiFi/gRPC、协议及 OTA |
-| `auto_test/` | 15 | 3,163 | 生产测试控制器、刀库、光栅尺及行程摸底 |
 | `utils/` | 15 | 2,991 | G-code、CRC、用例/报告生成脚本 |
+| `auto_test/` | 11 | 2,703 | 生产测试控制器、刀库、光栅尺及行程摸底 |
 | `config/` | 3 | 196 | 默认常量 + `ConfigManager` |
 | `scripts/` | 1 | 84 | Python 代码行统计脚本 |
 | `main.py` | 1 | 18 | 应用入口 |
-| **合计** | **69** | **26,166** | 源码总行数 30,470，空行 3,465 |
+| **合计** | **64** | **25,459** | 源码总行数 29,671，空行 3,373 |
 
 ### 各文件行数（Top 10）
 
 | 行数 | 文件 |
 |------|------|
-| 5,532 | `ui/main_window.py` |
+| 5,529 | `ui/main_window.py` |
 | 2,161 | `auto_test/controllers.py` |
 | 1,674 | `ui/modules/peripheral_test.py` |
 | 1,574 | `core/single_board_protocol.py` |
 | 1,559 | `ui/modules/single_board_test.py` |
 | 1,123 | `ui/modules/ota_upgrade.py` |
-| 998 | `ui/modules/production_test.py` |
+| 993 | `ui/modules/production_test.py` |
 | 621 | `utils/firmware_test_framework_docx.py` |
 | 574 | `utils/firmware_full_testcase_from_lab_xlsx.py` |
-| 516 | `core/ota_upgrade.py` |
+| 533 | `core/serial_communication.py` |
 
-重新统计：`py -3 scripts/count_lines.py git-py`（工作区含未跟踪源码时使用 `project-py`，并注意排除本地参考目录）。
+重新统计：`py -3 scripts/count_lines.py git-py`。
 
 ---
 
