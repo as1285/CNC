@@ -5920,6 +5920,13 @@ class MainWindow(QMainWindow):
 
         self._run_on_ui_thread(clear)
 
+    def _is_production_test_result_widget(self, result_widget) -> bool:
+        """判断写入目标是否为「生产测试」页底部日志框。"""
+        module = getattr(self, "production_test_module", None)
+        if module is None or result_widget is None:
+            return False
+        return result_widget is getattr(module, "result_text", None)
+
     def _resolve_test_result_widget_for_send_command(self):
         """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
         try:
@@ -6281,7 +6288,7 @@ class MainWindow(QMainWindow):
                     self._clear_text_widget_safe(rt)
                 block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
                 self._run_on_ui_thread(self.insert_test_result_block, rt, block)
-                if not is_single_board:
+                if not is_single_board and not self._is_production_test_result_widget(rt):
                     self._append_wifi_peripheral_response_parse(command, rt, wire, wire_log, response)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
                 self._maybe_refresh_machine_info_from_rx(

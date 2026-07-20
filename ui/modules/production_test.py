@@ -264,11 +264,11 @@ class ProductionTestModule:
         if self._shutdown or not self._any_test_running():
             self._stop_poll()
             return
+        # 轮询 ? 仅更新 machstate，不写入本页日志（WiFi 下避免周期性状态报文刷屏）
         self.send_command_async(
             "?",
             log_level="INFO",
-            quick_debug_ui=True,
-            ui_context=self._ui_context(),
+            quick_debug_ui=False,
             clear_result=False,
         )
 
