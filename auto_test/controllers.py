@@ -810,6 +810,39 @@ def build_rfid_write_command(tool_no: int, profile: dict[str, str]) -> str:
     )
 
 
+# 擦除：全字段写 0，读回为空刀或全 0 即视为擦除成功（固件无独立擦除指令时的约定）
+RFID_ERASE_PROFILE: dict[str, str] = {
+    "type": "0",
+    "coating": "0",
+    "angle": "0",
+    "blade_diameter": "0",
+    "hilt_diameter": "0",
+    "shoulder_diameter": "0",
+    "pitch": "0",
+    "blade_length": "0",
+    "shoulder_length": "0",
+    "overall": "0",
+    "flutes": "0",
+    "use_time": "0",
+}
+
+
+def build_rfid_erase_command(tool_no: int) -> str:
+    return build_rfid_write_command(tool_no, RFID_ERASE_PROFILE)
+
+
+def rfid_slot_is_erased(actual) -> bool:
+    """空刀 [None] 或全 0 均视为已擦除。"""
+    if actual is None or actual == [None]:
+        return True
+    if not isinstance(actual, (list, tuple)) or not actual:
+        return False
+    try:
+        return all(abs(float(v)) <= 0.001 for v in actual)
+    except (TypeError, ValueError):
+        return False
+
+
 def rfid_profile_to_read_row(profile: dict[str, str]) -> list[float | int]:
     return [
         int(profile["type"]),
@@ -839,6 +872,252 @@ def rfid_rows_match(actual, expected) -> bool:
         elif int(value) != int(target):
             return False
     return True
+
+
+class RFIDEraseController(QObject):
+    """对选中刀位写入全 0 擦除命令，再 $A 校验是否为空刀/全 0。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    WRITE_GAP_MS = 400
+    WRITE_SETTLE_MS = 2000
+    READ_TIMEOUT_MS = 5000
+
+    class Phase:
+        IDLE = "IDLE"
+        WRITING = "WRITING"
+        READING = "READING"
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.phase = self.Phase.IDLE
+        self.running = False
+        self.waiting = False
+        self.write_index = 0
+        self.tool_numbers: list[int] = []
+        self.ok_tools: list[int] = []
+        self.fail_tools: list[int] = []
+        self._read_timeout_token = 0
+
+    def start(self, tool_numbers: list[int] | None = None):
+        if self.running:
+            return
+        numbers = sorted(
+            {int(n) for n in (tool_numbers or [1, 2, 3, 4, 5]) if 1 <= int(n) <= 5}
+        )
+        if not numbers:
+            self.progress.emit("RFID 擦除：请至少选择一把刀")
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("RFID 擦除：请先连接设备")
+            return
+
+        self.tool_numbers = numbers
+        self.ok_tools = []
+        self.fail_tools = []
+        self.write_index = 0
+        self.running = True
+        self.waiting = False
+        self.phase = self.Phase.WRITING
+        names = ",".join(f"T{n}" for n in numbers)
+        self.progress.emit(f"开始 RFID 擦除：{names}（全字段写 0 后读回校验）")
+        self._write_next()
+
+    def stop(self):
+        if not self.running:
+            return
+        self.running = False
+        self.waiting = False
+        self.phase = self.Phase.IDLE
+        self._read_timeout_token += 1
+        self.progress.emit("RFID 擦除已停止")
+
+    def _client(self):
+        return None if self.executor is None else self.executor.client
+
+    def _write_next(self):
+        if not self.running:
+            return
+        if self.write_index >= len(self.tool_numbers):
+            self.phase = self.Phase.READING
+            self.waiting = True
+            self.progress.emit("擦除写入完成，读取 $A 校验…")
+            self.executor.enqueue("$A")
+            token = self._read_timeout_token + 1
+            self._read_timeout_token = token
+            QTimer.singleShot(
+                self.READ_TIMEOUT_MS, lambda: self._on_read_timeout(token)
+            )
+            return
+
+        tool_no = self.tool_numbers[self.write_index]
+        cmd = build_rfid_erase_command(tool_no)
+        client = self._client()
+        if client is None:
+            self._finish(ok=False, detail="连接已断开")
+            return
+        self.progress.emit(f"擦除写入 T{tool_no}：{cmd}")
+        client.send_text(cmd)
+        self.write_index += 1
+        delay = self.WRITE_SETTLE_MS if self.write_index >= len(self.tool_numbers) else self.WRITE_GAP_MS
+        QTimer.singleShot(delay, self._write_next)
+
+    def _on_read_timeout(self, token: int):
+        if not self.running or token != self._read_timeout_token:
+            return
+        if self.phase != self.Phase.READING or not self.waiting:
+            return
+        self.waiting = False
+        self._finish(ok=False, detail="读取超时，未收到 toolData")
+
+    def on_rfid_result(self, ok: bool, tool_data=None):
+        if not self.running or self.phase != self.Phase.READING or not self.waiting:
+            return
+        self.waiting = False
+        self._read_timeout_token += 1
+        if tool_data is None or not isinstance(tool_data, list):
+            self._finish(ok=False, detail="未收到有效 toolData")
+            return
+        for tool_no in self.tool_numbers:
+            if tool_no - 1 >= len(tool_data):
+                self.fail_tools.append(tool_no)
+                self.progress.emit(f"T{tool_no} 擦除校验 NG：无数据")
+                continue
+            actual = tool_data[tool_no - 1]
+            if rfid_slot_is_erased(actual):
+                self.ok_tools.append(tool_no)
+                self.progress.emit(f"T{tool_no} 擦除校验 OK")
+            else:
+                self.fail_tools.append(tool_no)
+                self.progress.emit(f"T{tool_no} 擦除校验 NG：仍有数据 {actual!r}")
+        self._finish(ok=not self.fail_tools)
+
+    def _finish(self, ok: bool, detail: str = ""):
+        self.running = False
+        self.waiting = False
+        self.phase = self.Phase.IDLE
+        result = {
+            "tool_numbers": list(self.tool_numbers),
+            "ok_tools": list(self.ok_tools),
+            "fail_tools": list(self.fail_tools),
+            "result": "OK" if ok and not self.fail_tools else "NG",
+            "detail": detail,
+        }
+        self.progress.emit(
+            f"RFID 擦除完成：{result['result']}"
+            + (f"（{detail}）" if detail else "")
+        )
+        self.finished.emit(result)
+
+
+class ToolDoorCycleController(QObject):
+    """开盖-关盖循环（M117/M118）。无角度工装时仅完成动作循环，虚位/间隙需人工确认。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    DEFAULT_PAIRS = 10
+    OPEN_HOLD_MS = 1500
+    CLOSE_HOLD_MS = 1500
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self._pair_total = self.DEFAULT_PAIRS
+        self._pair_index = 0
+        self._step = "idle"
+
+    def start(self, pair_count: int | None = None):
+        if self.running:
+            self.progress.emit("开合盖测试正在进行中")
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("开合盖：请先连接设备")
+            return
+        count = self.DEFAULT_PAIRS if pair_count is None else int(pair_count)
+        if count < 1:
+            self.progress.emit("开合盖：次数至少为 1")
+            return
+
+        self._pair_total = count
+        self._pair_index = 0
+        self.running = True
+        self._step = "open"
+        self.progress.emit(
+            f"开始开合盖循环：共 {self._pair_total} 次开→关；"
+            "请观察有无卡顿/虚位/关盖间隙（工装角度判定待接入）"
+        )
+        self._do_open()
+
+    def stop(self):
+        if not self.running:
+            return
+        self.running = False
+        self._step = "idle"
+        self.progress.emit("开合盖测试已停止")
+
+    def _client(self):
+        return None if self.executor is None else self.executor.client
+
+    def _send(self, cmd: str):
+        client = self._client()
+        if client is None:
+            self._finish(ok=False, detail="连接已断开")
+            return False
+        self.progress.emit(f"发送：{cmd}")
+        client.send_text(cmd)
+        return True
+
+    def _do_open(self):
+        if not self.running:
+            return
+        self._pair_index += 1
+        self._step = "open"
+        self.progress.emit(
+            f"第 {self._pair_index}/{self._pair_total} 次：开盖 (M117)"
+        )
+        if not self._send("M117"):
+            return
+        QTimer.singleShot(self.OPEN_HOLD_MS, self._do_close)
+
+    def _do_close(self):
+        if not self.running:
+            return
+        self._step = "close"
+        self.progress.emit(
+            f"第 {self._pair_index}/{self._pair_total} 次：关盖 (M118)"
+        )
+        if not self._send("M118"):
+            return
+        QTimer.singleShot(self.CLOSE_HOLD_MS, self._after_close)
+
+    def _after_close(self):
+        if not self.running:
+            return
+        if self._pair_index >= self._pair_total:
+            self._finish(ok=True)
+            return
+        self._do_open()
+
+    def _finish(self, ok: bool, detail: str = ""):
+        self.running = False
+        self._step = "idle"
+        result = {
+            "pair_total": self._pair_total,
+            "pair_done": self._pair_index,
+            "result": "DONE" if ok else "NG",
+            "manual_check": True,
+            "detail": detail
+            or ("请人工确认虚位/卡顿/关盖间隙；角度工装接入后可自动判定" if ok else detail),
+        }
+        self.progress.emit(
+            f"开合盖循环完成：{result['result']} "
+            f"({result['pair_done']}/{result['pair_total']})；{result['detail']}"
+        )
+        self.finished.emit(result)
 
 
 class RFIDWriteReadTestController(QObject):

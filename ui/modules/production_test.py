@@ -31,15 +31,18 @@ from auto_test.controllers import (
     CenteringController,
     DefaultMainControllerParamsWorker,
     HomingAccuracyController,
+    RFIDEraseController,
     RFIDReadTestController,
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
+    ToolDoorCycleController,
     ToolProbeTestController,
     TravelSurveyController,
     XAbsG53RepeatController,
     ZProbeStressTestController,
     set_grating_scale_reader,
 )
+from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.dispatch import production_test_dispatch
 from auto_test.grating import GratingScaleDevice
 from auto_test.limit_aging import (
@@ -100,6 +103,7 @@ class ProductionTestModule:
         for title, builder in (
             ("三模组", self._build_module_tab),
             ("行程摸底", self._build_travel_tab),
+            ("限位触发", self._build_limit_trigger_tab),
             ("光栅尺", self._build_grating_tab),
             ("XYZ精度", self._build_precision_tab),
             ("刀库", self._build_tool_tab),
@@ -154,12 +158,15 @@ class ProductionTestModule:
         set_grating_scale_reader(self._grating.read_axis)
 
         self._controllers["travel"] = TravelSurveyController(self._executor)
+        self._controllers["limit_trigger"] = LimitTriggerRepeatController(self._executor)
         self._controllers["xabs"] = XAbsG53RepeatController(self._executor)
         self._controllers["backlash"] = BacklashGapController(self._executor)
         self._controllers["homing"] = HomingAccuracyController(self._executor)
         self._controllers["probe"] = ToolProbeTestController(self._executor)
         self._controllers["rfid_rd"] = RFIDReadTestController(self._executor)
         self._controllers["rfid_wr"] = RFIDWriteReadTestController(self._executor)
+        self._controllers["rfid_erase"] = RFIDEraseController(self._executor)
+        self._controllers["door_cycle"] = ToolDoorCycleController(self._executor)
         self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
@@ -170,6 +177,7 @@ class ProductionTestModule:
                 ctrl.progress.connect(self._append_log)
 
         self._controllers["travel"].finished.connect(self._on_travel_finished)
+        self._controllers["limit_trigger"].finished.connect(self._on_limit_trigger_finished)
         self._controllers["probe"].finished.connect(
             lambda r: self._append_log(f"对刀测试完成: {r}")
         )
@@ -179,6 +187,8 @@ class ProductionTestModule:
         self._controllers["rfid_wr"].finished.connect(
             lambda r: self._append_log(f"RFID读写完成: {r}")
         )
+        self._controllers["rfid_erase"].finished.connect(self._tool_library.on_rfid_erase_finished)
+        self._controllers["door_cycle"].finished.connect(self._tool_library.on_door_cycle_finished)
         self._controllers["tool_change"].finished.connect(
             lambda r: self._append_log(f"装取刀RFID完成: {r}")
         )
@@ -205,6 +215,9 @@ class ProductionTestModule:
         )
         production_test_dispatch.register_rfid(
             self._controllers["rfid_wr"].on_rfid_result
+        )
+        production_test_dispatch.register_rfid(
+            self._controllers["rfid_erase"].on_rfid_result
         )
         production_test_dispatch.register_tool_change(
             self._controllers["tool_change"].on_rfid_result
@@ -523,6 +536,90 @@ class ProductionTestModule:
         self.travel_start_btn.setEnabled(True)
         self.travel_stop_btn.setEnabled(False)
         self._append_log(f"行程摸底结果: {result.get('result')}")
+        if not self._any_test_running():
+            self._stop_poll()
+
+    # ----- 限位触发 -----
+
+    def _build_limit_trigger_tab(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        self.limit_tip = QLabel(page, text="")
+        self.limit_tip.setWordWrap(True)
+        lay.addWidget(self.limit_tip)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(page, text="参与测试的轴："))
+        self.limit_checks: dict[str, QCheckBox] = {}
+        for axis in ("X", "Y", "Z"):
+            cb = QCheckBox(page, text=axis)
+            cb.setChecked(True)
+            cb.stateChanged.connect(self._update_limit_tip)
+            self.limit_checks[axis] = cb
+            row.addWidget(cb)
+        row.addWidget(QLabel(page, text="每侧次数："))
+        self.limit_repeat_var = QtStringVar(value="100")
+        repeat_edit = QLineEdit(page, textvariable=self.limit_repeat_var, width=6)
+        repeat_edit.textChanged.connect(self._update_limit_tip)
+        row.addWidget(repeat_edit)
+        row.addStretch()
+        lay.addLayout(row)
+        btn_row = QHBoxLayout()
+        self.limit_start_btn = QPushButton(
+            page, text="开始限位触发测试", command=self._start_limit_trigger
+        )
+        self.limit_stop_btn = QPushButton(
+            page, text="停止", command=self._stop_limit_trigger
+        )
+        self.limit_stop_btn.setEnabled(False)
+        btn_row.addWidget(self.limit_start_btn)
+        btn_row.addWidget(self.limit_stop_btn)
+        btn_row.addStretch()
+        lay.addLayout(btn_row)
+        lay.addStretch()
+        self._update_limit_tip()
+
+    def _selected_limit_axes(self) -> list[str]:
+        return [a for a, cb in self.limit_checks.items() if cb.isChecked()]
+
+    def _update_limit_tip(self, *_args) -> None:
+        axes = self._selected_limit_axes()
+        if not axes:
+            self.limit_tip.setText("请至少勾选一根轴。")
+            return
+        repeat = self._parse_repeat(self.limit_repeat_var)
+        if repeat is None:
+            self.limit_tip.setText("每侧次数须为不小于 1 的整数。")
+            return
+        tol = LimitTriggerRepeatController.TOLERANCE_MM
+        self.limit_tip.setText(
+            f"回零后以 F50 触发 {'/'.join(axes)} 两侧限位；"
+            f"每侧 {repeat} 次；同侧坐标极差 ≤ {tol:.2f} mm 判定 OK。"
+        )
+
+    def _start_limit_trigger(self) -> None:
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        axes = self._selected_limit_axes()
+        repeat = self._parse_repeat(self.limit_repeat_var)
+        if not axes or repeat is None:
+            QMessageBox.warning(self.parent, "提示", "请检查轴选择与每侧次数")
+            return
+        self.limit_start_btn.setEnabled(False)
+        self.limit_stop_btn.setEnabled(True)
+        self._start_poll()
+        self._controllers["limit_trigger"].start(axes=axes, repeat_count=repeat)
+
+    def _stop_limit_trigger(self) -> None:
+        self._controllers["limit_trigger"].stop()
+        self.limit_start_btn.setEnabled(True)
+        self.limit_stop_btn.setEnabled(False)
+        if not self._any_test_running():
+            self._stop_poll()
+
+    def _on_limit_trigger_finished(self, result: dict) -> None:
+        self.limit_start_btn.setEnabled(True)
+        self.limit_stop_btn.setEnabled(False)
+        self._append_log(f"限位触发结果: {result.get('result')}")
         if not self._any_test_running():
             self._stop_poll()
 

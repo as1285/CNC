@@ -1,0 +1,325 @@
+"""离线自测：限位触发判定 / RFID 擦除 / 开合盖循环（无需真机）。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QCoreApplication, QTimer
+
+from auto_test.common.executor import CommandExecutor, executor_is_connected
+from auto_test.controllers import (
+    RFIDEraseController,
+    ToolDoorCycleController,
+    build_rfid_erase_command,
+    rfid_slot_is_erased,
+)
+from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
+
+
+class FakeClient:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def send_text(self, cmd: str) -> None:
+        self.sent.append(cmd)
+
+
+class FakeConnectedExecutor(CommandExecutor):
+    """绕过真机连接检查；不启动常驻定时器，避免自测进程挂起。"""
+
+    def __init__(self, client: FakeClient):
+        self.lock = __import__("threading").Lock()
+        self.client = client
+        self.auto_unlock_enabled = False
+        self.queue: list[str] = []
+        self.current_cmd: str | None = None
+        self.state = self.State.READY
+        self.waiting = False
+        self.last_msg_time = 0.0
+        self._last_idle_status = "Ready"
+        self.cmd_timeout = 120.0
+        self.idle_threshold = 0.5
+        self.post_send_grace = 0.6
+        self.cmd_sent_time = 0.0
+        self.timer = QTimer()
+        # 不 start timer
+
+    def enqueue(self, cmd: str):
+        if self.client is None:
+            return
+        with self.lock:
+            self.queue.append(cmd)
+        # 立即发出，便于自测断言
+        self.client.send_text(cmd)
+        with self.lock:
+            if self.queue and self.queue[0] == cmd:
+                self.queue.pop(0)
+        self.current_cmd = cmd
+        self.waiting = False
+        self.state = self.State.READY
+
+    def clear(self):
+        self.queue.clear()
+        self.waiting = False
+        self.current_cmd = None
+        self.state = self.State.READY
+
+
+
+def _patch_connected() -> None:
+    import auto_test.common.executor as ex
+    import auto_test.controllers as ctrl
+    import auto_test.limit_trigger_repeat as lim
+
+    def _yes(_executor) -> bool:
+        return True
+
+    ex.executor_is_connected = _yes  # type: ignore[assignment]
+    ctrl.executor_is_connected = _yes  # type: ignore[assignment]
+    lim.executor_is_connected = _yes  # type: ignore[assignment]
+
+
+def test_rfid_erase_command() -> None:
+    cmd = build_rfid_erase_command(3)
+    assert cmd.startswith("$|N3|"), cmd
+    assert "|T0|" in cmd and "|U0|" in cmd and cmd.endswith("|"), cmd
+    print("[PASS] build_rfid_erase_command")
+
+
+def test_rfid_slot_is_erased() -> None:
+    assert rfid_slot_is_erased(None) is True
+    assert rfid_slot_is_erased([None]) is True
+    assert rfid_slot_is_erased([0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is True
+    assert rfid_slot_is_erased([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is False
+    assert rfid_slot_is_erased([0] * 11) is True  # short but all zero still ok
+    print("[PASS] rfid_slot_is_erased")
+
+
+def test_limit_trigger_result_ok_ng() -> None:
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = LimitTriggerRepeatController(exe)
+    ctrl._axes = ["X"]
+    ctrl._repeat_total = 3
+    ctrl._tolerance = 0.01
+    ctrl._samples = {
+        "X": {
+            "pos": [1.0000, 1.0050, 1.0090],
+            "neg": [-240.0000, -240.0040, -240.0080],
+        }
+    }
+    ok = ctrl._build_result(ok=True)
+    assert ok["result"] == "OK", ok
+    assert abs(ok["spans"]["X"]["pos"] - 0.009) < 1e-9
+    assert ok["side_ok"]["X"]["pos"] is True
+
+    ctrl._samples["X"]["pos"] = [1.0, 1.0, 1.02]
+    ng = ctrl._build_result(ok=True)
+    assert ng["result"] == "NG", ng
+    assert ng["side_ok"]["X"]["pos"] is False
+    print("[PASS] LimitTriggerRepeatController._build_result OK/NG")
+
+
+def test_limit_trigger_reject_no_axis() -> None:
+    logs: list[str] = []
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = LimitTriggerRepeatController(exe)
+    ctrl.progress.connect(logs.append)
+    ctrl.start(axes=[], repeat_count=2)
+    assert ctrl.running is False
+    assert any("至少选择" in m for m in logs), logs
+    print("[PASS] LimitTriggerRepeatController rejects empty axes")
+
+
+def test_rfid_erase_flow(app: QCoreApplication) -> None:
+    logs: list[str] = []
+    results: list[dict] = []
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = RFIDEraseController(exe)
+    ctrl.WRITE_GAP_MS = 5
+    ctrl.WRITE_SETTLE_MS = 10
+    ctrl.progress.connect(logs.append)
+    ctrl.finished.connect(results.append)
+
+    ctrl.start(tool_numbers=[1, 2])
+
+    def _inject_ok():
+        # 等写入结束后再注入读回
+        if ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
+            tool_data = [
+                [None],
+                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [None],
+                [None],
+            ]
+            ctrl.on_rfid_result(True, tool_data)
+        elif ctrl.running:
+            QTimer.singleShot(5, _inject_ok)
+
+    QTimer.singleShot(5, _inject_ok)
+
+    deadline = {"t": 0}
+
+    def _tick():
+        deadline["t"] += 1
+        if results or deadline["t"] > 200:
+            app.quit()
+        else:
+            QTimer.singleShot(10, _tick)
+
+    QTimer.singleShot(10, _tick)
+    app.exec()
+
+    assert results, f"no result, logs={logs}"
+    r = results[0]
+    assert r["result"] == "OK", r
+    assert r["ok_tools"] == [1, 2], r
+    assert any(c.startswith("$|N1|") for c in client.sent), client.sent
+    assert any(c.startswith("$|N2|") for c in client.sent), client.sent
+    # $A 经 executor.enqueue，可能已发出或仍在队列
+    assert "$A" in client.sent or "$A" in exe.queue or exe.current_cmd == "$A", (
+        client.sent,
+        exe.queue,
+        exe.current_cmd,
+    )
+    print("[PASS] RFIDEraseController write+verify OK")
+
+
+def test_rfid_erase_ng(app: QCoreApplication) -> None:
+    results: list[dict] = []
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = RFIDEraseController(exe)
+    ctrl.WRITE_GAP_MS = 5
+    ctrl.WRITE_SETTLE_MS = 10
+    ctrl.finished.connect(results.append)
+    ctrl.start(tool_numbers=[1])
+
+    def _inject_ng():
+        if ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
+            ctrl.on_rfid_result(
+                True,
+                [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [None], [None], [None], [None]],
+            )
+        elif ctrl.running:
+            QTimer.singleShot(5, _inject_ng)
+
+    QTimer.singleShot(5, _inject_ng)
+
+    def _tick(n=[0]):
+        n[0] += 1
+        if results or n[0] > 200:
+            app.quit()
+        else:
+            QTimer.singleShot(10, _tick)
+
+    QTimer.singleShot(10, _tick)
+    app.exec()
+    assert results and results[0]["result"] == "NG", results
+    assert results[0]["fail_tools"] == [1]
+    print("[PASS] RFIDEraseController verify NG")
+
+
+def test_door_cycle(app: QCoreApplication) -> None:
+    results: list[dict] = []
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = ToolDoorCycleController(exe)
+    ctrl.OPEN_HOLD_MS = 5
+    ctrl.CLOSE_HOLD_MS = 5
+    ctrl.finished.connect(results.append)
+    ctrl.start(pair_count=2)
+
+    def _tick(n=[0]):
+        n[0] += 1
+        if results or n[0] > 200:
+            app.quit()
+        else:
+            QTimer.singleShot(10, _tick)
+
+    QTimer.singleShot(10, _tick)
+    app.exec()
+    assert results, "door cycle no result"
+    r = results[0]
+    assert r["result"] == "DONE", r
+    assert r["pair_done"] == 2, r
+    assert r["manual_check"] is True
+    assert client.sent.count("M117") == 2
+    assert client.sent.count("M118") == 2
+    print("[PASS] ToolDoorCycleController 2 pairs M117/M118")
+
+
+def test_ui_wiring_imports() -> None:
+    from ui.modules.production_test import ProductionTestModule
+    from ui.modules import production_test_tool_library as tl
+
+    src = Path(tl.__file__).read_text(encoding="utf-8")
+    assert "_start_rfid_erase" in src
+    assert "_start_door_cycle" in src
+    assert "on_rfid_erase_finished" in src
+    assert "on_door_cycle_finished" in src
+
+    pt_src = Path(ProductionTestModule.__module__.replace(".", "/") + ".py")
+    # resolve from package file
+    pt_file = Path(sys.modules["ui.modules.production_test"].__file__)
+    text = pt_file.read_text(encoding="utf-8")
+    assert "限位触发" in text
+    assert "LimitTriggerRepeatController" in text
+    assert "RFIDEraseController" in text
+    assert "ToolDoorCycleController" in text
+    assert '["limit_trigger"]' in text or '["limit_trigger"]' in text.replace("'", '"')
+    print("[PASS] UI wiring present")
+
+
+def main() -> int:
+    _patch_connected()
+    failed = 0
+    app = QCoreApplication.instance() or QCoreApplication(sys.argv)
+
+    sync_tests = [
+        test_rfid_erase_command,
+        test_rfid_slot_is_erased,
+        test_limit_trigger_result_ok_ng,
+        test_limit_trigger_reject_no_axis,
+        test_ui_wiring_imports,
+    ]
+    for fn in sync_tests:
+        try:
+            fn()
+        except Exception as exc:
+            failed += 1
+            print(f"[FAIL] {fn.__name__}: {exc}")
+
+    async_tests = [
+        test_rfid_erase_flow,
+        test_rfid_erase_ng,
+        test_door_cycle,
+    ]
+    for fn in async_tests:
+        try:
+            fn(app)
+        except Exception as exc:
+            failed += 1
+            print(f"[FAIL] {fn.__name__}: {exc}")
+
+    if failed:
+        print(f"\nSELFTEST FAILED: {failed} case(s)")
+        return 1
+    print("\nSELFTEST ALL PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    code = main()
+    # QTimer.singleShot 可能让进程不退出；自测脚本强制结束
+    import os
+
+    os._exit(code)

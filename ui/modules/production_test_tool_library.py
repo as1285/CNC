@@ -34,6 +34,7 @@ class ToolLibraryPanel:
         self._rfid_write_combos: dict[str, QComboBox] = {}
         self._rfid_rd_tool_checks: dict[int, QCheckBox] = {}
         self._rfid_wr_tool_checks: dict[int, QCheckBox] = {}
+        self._rfid_erase_tool_checks: dict[int, QCheckBox] = {}
         self._tool_tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tool_tabs: QTabWidget | None = None
         self._pending_t_info_coords: tuple[str, ...] | None = None
@@ -124,8 +125,26 @@ class ToolLibraryPanel:
         )
         door_row.addWidget(QPushButton(page, text="开门", command=lambda: self._send("M117"), compact=True))
         door_row.addWidget(QPushButton(page, text="关门", command=lambda: self._send("M118"), compact=True))
+        door_row.addWidget(QLabel(page, text="开合次数："))
+        self.door_cycle_count_var = QtStringVar(value="10")
+        door_row.addWidget(QLineEdit(page, textvariable=self.door_cycle_count_var, width=6))
+        self.door_cycle_start_btn = QPushButton(
+            page, text="开合盖循环", command=self._start_door_cycle, compact=True
+        )
+        self.door_cycle_stop_btn = QPushButton(
+            page, text="停止开合", command=self._stop_door_cycle, compact=True
+        )
+        self.door_cycle_stop_btn.setEnabled(False)
+        door_row.addWidget(self.door_cycle_start_btn)
+        door_row.addWidget(self.door_cycle_stop_btn)
         door_row.addStretch()
         lay.addLayout(door_row)
+        lay.addWidget(
+            QLabel(
+                "开合盖循环：默认开盖-关盖 10 次；请观察卡顿/虚位/关盖间隙。"
+                "角度工装接入后可自动判定开盖角度。"
+            )
+        )
 
         self.tool_setting_label = QLabel(page, text="对刀仪 X: Y: Z:")
         reset_ts = QPushButton(page, text="对刀仪 重置零位", command=self._reset_tool_setting, compact=True)
@@ -262,6 +281,28 @@ class ToolLibraryPanel:
         btn_row.addWidget(self.rfid_wr_stop_btn)
         btn_row.addStretch()
         lay.addLayout(btn_row)
+
+        erase_row = QHBoxLayout()
+        erase_row.addWidget(QLabel(page, text="RFID擦除刀位："))
+        for tool_no in range(1, 6):
+            cb = QCheckBox(page, text=f"T{tool_no}")
+            cb.setChecked(True)
+            self._rfid_erase_tool_checks[tool_no] = cb
+            erase_row.addWidget(cb)
+        self.rfid_erase_start_btn = QPushButton(
+            page, text="擦除RFID", command=self._start_rfid_erase, compact=True
+        )
+        self.rfid_erase_stop_btn = QPushButton(
+            page, text="停止擦除", command=self._stop_rfid_erase, compact=True
+        )
+        self.rfid_erase_stop_btn.setEnabled(False)
+        erase_row.addWidget(self.rfid_erase_start_btn)
+        erase_row.addWidget(self.rfid_erase_stop_btn)
+        erase_row.addStretch()
+        lay.addLayout(erase_row)
+        lay.addWidget(
+            QLabel("擦除：对选中刀位全字段写 0，再 $A 校验为空刀或全 0（用于空刀工装准备）。")
+        )
         lay.addStretch()
 
     def _build_rfid_read_page(self, page: QWidget) -> None:
@@ -319,6 +360,24 @@ class ToolLibraryPanel:
             return
         self.rfid_wr_start_btn.setEnabled(True)
         self.rfid_wr_stop_btn.setEnabled(False)
+
+    def on_rfid_erase_finished(self, result: dict) -> None:
+        if hasattr(self, "rfid_erase_start_btn"):
+            self.rfid_erase_start_btn.setEnabled(True)
+            self.rfid_erase_stop_btn.setEnabled(False)
+        self.host._append_log(f"RFID擦除结果: {result.get('result')}")
+        if not self.host._any_test_running():
+            self.host._stop_poll()
+
+    def on_door_cycle_finished(self, result: dict) -> None:
+        if hasattr(self, "door_cycle_start_btn"):
+            self.door_cycle_start_btn.setEnabled(True)
+            self.door_cycle_stop_btn.setEnabled(False)
+        self.host._append_log(
+            f"开合盖结果: {result.get('result')}；{result.get('detail', '')}"
+        )
+        if not self.host._any_test_running():
+            self.host._stop_poll()
 
     def on_tool_change_finished(self, _result: dict) -> None:
         if not hasattr(self, "tool_change_start_btn"):
@@ -499,6 +558,61 @@ class ToolLibraryPanel:
             ctrl.stop()
         self.rfid_wr_start_btn.setEnabled(True)
         self.rfid_wr_stop_btn.setEnabled(False)
+
+    def _start_rfid_erase(self) -> None:
+        ctrl = self.host._controllers.get("rfid_erase")
+        if not self._ensure_connected() or ctrl is None:
+            return
+        if ctrl.running:
+            QMessageBox.warning(self.host.parent, "提示", "RFID 擦除正在进行中")
+            return
+        tools = self._selected_tools(self._rfid_erase_tool_checks)
+        if not tools:
+            QMessageBox.warning(self.host.parent, "提示", "请至少勾选一把刀")
+            return
+        self.rfid_erase_start_btn.setEnabled(False)
+        self.rfid_erase_stop_btn.setEnabled(True)
+        self.host._start_poll()
+        ctrl.start(tool_numbers=tools)
+
+    def _stop_rfid_erase(self) -> None:
+        ctrl = self.host._controllers.get("rfid_erase")
+        if ctrl is not None:
+            ctrl.stop()
+        self.rfid_erase_start_btn.setEnabled(True)
+        self.rfid_erase_stop_btn.setEnabled(False)
+        if not self.host._any_test_running():
+            self.host._stop_poll()
+
+    def _start_door_cycle(self) -> None:
+        ctrl = self.host._controllers.get("door_cycle")
+        if not self._ensure_connected() or ctrl is None:
+            return
+        if ctrl.running:
+            QMessageBox.warning(self.host.parent, "提示", "开合盖测试正在进行中")
+            return
+        text = self.door_cycle_count_var.get().strip() or "10"
+        try:
+            pairs = int(text)
+        except ValueError:
+            QMessageBox.warning(self.host.parent, "提示", "开合次数须为正整数")
+            return
+        if pairs < 1:
+            QMessageBox.warning(self.host.parent, "提示", "开合次数须为正整数")
+            return
+        self.door_cycle_start_btn.setEnabled(False)
+        self.door_cycle_stop_btn.setEnabled(True)
+        self.host._start_poll()
+        ctrl.start(pair_count=pairs)
+
+    def _stop_door_cycle(self) -> None:
+        ctrl = self.host._controllers.get("door_cycle")
+        if ctrl is not None:
+            ctrl.stop()
+        self.door_cycle_start_btn.setEnabled(True)
+        self.door_cycle_stop_btn.setEnabled(False)
+        if not self.host._any_test_running():
+            self.host._stop_poll()
 
     def _start_rfid_read(self) -> None:
         ctrl = self.host._controllers.get("rfid_rd")
