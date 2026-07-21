@@ -1,6 +1,6 @@
 # CNC4.0 串口 GUI 测试工具
 
-基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过**串口**或**小屏 WiFi/gRPC** 与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**生产测试**（整机联调、限位老化、行程摸底、精度、刀库 RFID、主轴散热、自动烧录等）、**OTA（Ymodem）**、GCODE 控制台、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
+基于 **Python 3**、**PySide6 (Qt)** 的桌面工具，通过**串口**或**小屏 WiFi/gRPC** 与 CNC4.0 主控及外设通信：自定义协议组帧/解析、CRC、日志（含实时落盘）、Excel 用例、机器信息/参数、外设与单板专项测试、**实时/G 指令测试**、**生产测试**（整机联调、限位老化、行程摸底、精度、刀库 RFID、主轴散热、自动烧录等）、**OTA（Ymodem）**、GCODE 控制台、按固件场景拆分的长时间稳定性统计（含 XYZ 轴移动与安全停机）等。
 
 ---
 
@@ -93,14 +93,15 @@ flowchart TB
 | 3 | **主控测试** | 生成/解析主控协议帧、发送、CRC、批量与专项测试；**队列/实时消息序号分离**（选「实时消息」时使用实时序号）；机器参数 `$$` 查询等。 |
 | 4 | **外设测试** | 多子标签外设场景（见下表）；含**虎钳**（M241/M242 与 0xE4/0xE5）、对刀测试、`$T` 回显填表、RFID 自动写入解析到测试结果等。 |
 | 5 | **实时指令测试** | 按协议表集中测试**主控实时消息（0x04）单字节载荷**；左侧分组按钮、右侧「测试结果」；与队列 M 字（0x01）不同通道，序号使用「实时消息序号」。 |
-| 6 | **机器信息** | 独立页发送 `0x3F` 获取机器信息；Grbl 风格状态行分解、**MS 状态位**表格；**左右分栏 + 底部协议区**（`QSplitter` 可调比例）。 |
-| 7 | **机器参数** | 独立页 `$$` 查询与协议表（`$0`～`245`）；与机器信息页职责分离。 |
-| 8 | **单板测试** | 刀库/主轴末端/副控/第四轴/电动虎钳等子页：轮询组帧、自动测试、解析与右侧「测试结果」（`single_board_protocol.py` + `ui/modules/single_board_fields_qt.py`）。 |
-| 9 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；**退出 Bootloader (0xEE) 重试直至 G-code lock**；Bootloader `0x05` 为**虎钳**升级；配置与记录见 **`ota_test.db`**。 |
-| 10 | **控制台** | 子标签 **控制台**（顶部 **回零** `$H`、主轴、点动默认 **步距 10 / F 5000**、**工件零位** `G10 L20 P1 X/Y/Z0`、**其他运动控制**）与 **Gcode**（后台导入/检测分析/换刀清理、大文件分帧写入、解释限 500 行）；布局为原生 Qt。 |
-| 11 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
-| 12 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
-| 13 | **生产测试** | 产线筛测合集（见下表）；子页懒加载；底部统一测试日志；串口断开时自动停止；依赖 `auto_test/config.template.json`；烧录固件放本地 `auto_test/hex/`。 |
+| 6 | **G指令测试** | 按 GRBL 模态组生成/下发 G0～G99 等队列 G 指令用例；支持步距/进给参数、安全批量与危险项确认；右侧测试结果。 |
+| 7 | **机器信息** | 独立页发送 `0x3F` 获取机器信息；Grbl 风格状态行分解、**MS 状态位**表格；**左右分栏 + 底部协议区**（`QSplitter` 可调比例）。 |
+| 8 | **机器参数** | 独立页 `$$` 查询与协议表（`$0`～`245`）；与机器信息页职责分离。 |
+| 9 | **单板测试** | 刀库/主轴末端/副控/第四轴/电动虎钳等子页：轮询组帧、自动测试、解析与右侧「测试结果」（`single_board_protocol.py` + `ui/modules/single_board_fields_qt.py`）。 |
+| 10 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；**退出 Bootloader (0xEE) 重试直至 G-code lock**；Bootloader `0x05` 为**虎钳**升级；配置与记录见 **`ota_test.db`**。 |
+| 11 | **控制台** | 子标签 **控制台**（顶部 **回零** `$H`、主轴、点动默认 **步距 10 / F 5000**、**工件零位** `G10 L20 P1 X/Y/Z0`、**其他运动控制**）与 **Gcode**（后台导入/检测分析/换刀清理、大文件分帧写入、解释限 500 行）；布局为原生 Qt。 |
+| 12 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
+| 13 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
+| 14 | **生产测试** | 产线筛测合集（见下表）；子页懒加载；底部统一测试日志；串口断开时自动停止；依赖 `auto_test/config.template.json`；烧录固件放本地 `auto_test/hex/`。 |
 
 ### 生产测试子标签（`ui/modules/production_test.py`）
 
@@ -158,6 +159,10 @@ flowchart TB
 
 发送方式：`bytes([0xXX])`，走 `_send_command_async` 与串口工作队列；结果写入本页右侧「测试结果」。与外设页中同名 M 字的**队列发送**（消息 ID `0x01`）互为对照。
 
+### G 指令测试
+
+独立标签页（`ui/modules/gcode_cmd_test.py` + `auto_test/gcode_cmd_cases.py`），按 GRBL 模态组生成队列 G 指令用例（运动/平面/距离/进给/单位/补偿/坐标系/其他/固定循环返回等）。可调步距与进给；**发送全部安全项**默认不含探针、`G20`、`G28`/`G30`、`G92` 等危险项；勾选允许注意/危险并确认后方可下发。工具按钮：`$G`、`$X`、急停停发。离线自测：`py -3 scripts/selftest_gcode_cmd_cases.py`。
+
 ---
 
 ## 主要模块接口
@@ -170,6 +175,7 @@ flowchart TB
 | `ui/main_window.py` | `MainWindow` | 主窗口、12 个主标签页、`send_command`、`_send_command_async`、`SerialCommandWorker`、`run_on_ui` / `schedule_ui`、GCODE 执行、稳定性测试 |
 | `ui/modules/peripheral_test.py` | `PeripheralTestModule` | 外设各子页、`send_command` 封装、RFID/刀库/主轴/虎钳等 |
 | `ui/modules/realtime_cmd_test.py` | `RealtimeCmdTestModule` | 实时单字节指令分组按钮 |
+| `ui/modules/gcode_cmd_test.py` | `GCodeCmdTestModule` | G 指令模态组用例生成与下发 |
 | `ui/modules/machine_info.py` | `MachineInfoModule` | `0x3F` 机器信息、状态行与 MS 位 |
 | `ui/modules/machine_params.py` | `MachineParamsModule` | `$$` 查询、参数表编辑与 `$N=` 写入 |
 | `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
@@ -417,6 +423,7 @@ cnc4_test_tool/
 │   ├── modules/                 # 大块功能拆出的子模块
 │   │   ├── peripheral_test.py   # 外设测试各子页（含虎钳、对刀测试）
 │   │   ├── realtime_cmd_test.py # 实时指令测试（0x04 单字节分组按钮）
+│   │   ├── gcode_cmd_test.py    # G 指令测试（模态组用例）
 │   │   ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
 │   │   ├── machine_params.py    # 机器参数（$$）
 │   │   ├── ota_upgrade.py       # OTA 界面
@@ -432,6 +439,7 @@ cnc4_test_tool/
 │   ├── common/                  # 机器状态、命令队列、串口发送适配
 │   ├── controllers.py           # 分中、行程摸底、精度、RFID、Z 探针等
 │   ├── soft_limit_xy.py         # XY 软限位持续撞击
+│   ├── gcode_cmd_cases.py       # G 指令测试用例生成
 │   ├── win_software.py          # Windows 已装软件/J-Link 路径查找
 │   ├── config_loader.py         # 读取 config.json / config.template.json
 │   ├── config.template.json     # 限位老化 G-code、默认 $ 参数（无密钥）
@@ -460,7 +468,8 @@ cnc4_test_tool/
 │   ├── install-git-hooks.ps1    # 安装 Git 钩子
 │   ├── count_lines.py           # Git/工作区 Python 代码行统计
 │   ├── selftest_new_features.py # 限位触发 / RFID 擦除 / 开合盖离线自测
-│   └── selftest_merged_auto_test_pages.py # 整机/烧录/散热/软限位离线自测
+│   ├── selftest_merged_auto_test_pages.py # 整机/烧录/散热/软限位离线自测
+│   └── selftest_gcode_cmd_cases.py # G 指令用例覆盖自测
 │
 └── samples/                     # 示例文件
     └── gcode/                   # G 代码样例
@@ -564,7 +573,7 @@ cnc4_test_tool/
 12. 进给/主轴倍率同样分队列（`M200`～`M215`、`M225`～`M232`）与实时（`0xC0`～`0xCF`、`0xD0`～`0xD7`）；倍率联调优先用实时单字节，避免长队列延迟。
 13. **生产测试** 精度类子页需先在「光栅尺」子页打开光栅尺串口；PROBE / `toolData` / `$$` 回调依赖主控应答，且不要求同包带状态括号行。自动烧录需本机安装 J-Link（手轮需 esptool），固件放 `auto_test/hex/<分区>/`。
 14. `config.json` 与 `auto_test/config.json` 可能含 WiFi 密码、小屏 access_code 等，**勿提交到 Git**；克隆后复制 `config.template.json` 或自行填写本地配置。
-15. 离线自测：`py -3 scripts/selftest_new_features.py`、`py -3 scripts/selftest_merged_auto_test_pages.py`（无需真机）。
+15. 离线自测：`py -3 scripts/selftest_new_features.py`、`py -3 scripts/selftest_merged_auto_test_pages.py`、`py -3 scripts/selftest_gcode_cmd_cases.py`（无需真机）。
 
 ---
 
