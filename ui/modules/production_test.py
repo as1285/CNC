@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -53,7 +54,11 @@ from auto_test.limit_aging import (
     parse_cycles,
     write_gcode_file,
 )
+from auto_test.soft_limit_xy import SoftLimitXYHitController
 from auto_test.tool_library_t_info import try_parse_t_info_buffer
+from ui.modules.production_test_auto_burn import AutoBurnPanel
+from ui.modules.production_test_complete_machine import CompleteMachinePanel
+from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
 from ui.modules.production_test_tool_library import ToolLibraryPanel
 from ui.qt_style import make_scroll_text
 from ui.qt_widget_shims import QCheckBox, QLabel, QLineEdit, QPushButton, QtStringVar
@@ -79,6 +84,9 @@ class ProductionTestModule:
         self._default_params_worker: DefaultMainControllerParamsWorker | None = None
         self._controllers: dict = {}
         self._tool_library = ToolLibraryPanel(self)
+        self._complete_machine = CompleteMachinePanel(self)
+        self._auto_burn = AutoBurnPanel(self)
+        self._spindle_cooling = SpindleCoolingPanel(self)
         self._receiving_t_info = False
         self._t_info_buffer = ""
         self._x_abs_stat_labels: list[QLabel] = []
@@ -86,6 +94,8 @@ class ProductionTestModule:
         self._shutdown = False
         self._fa_timer: QTimer | None = None
         self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
+        self.soft_limit_xy_start_btn: QPushButton | None = None
+        self.soft_limit_xy_stop_btn: QPushButton | None = None
 
     def create_tab(self) -> None:
         tab = QWidget(self.notebook)
@@ -101,6 +111,7 @@ class ProductionTestModule:
         root.addWidget(log_wrap)
 
         for title, builder in (
+            ("整机", self._build_complete_machine_tab),
             ("三模组", self._build_module_tab),
             ("行程摸底", self._build_travel_tab),
             ("限位触发", self._build_limit_trigger_tab),
@@ -111,6 +122,8 @@ class ProductionTestModule:
             ("第四轴", self._build_fourth_axis_tab),
             ("电动虎钳", self._build_electric_vise_tab),
             ("分中", self._build_centering_tab),
+            ("主轴散热", self._build_spindle_cooling_tab),
+            ("自动烧录", self._build_auto_burn_tab),
             ("维护", self._build_maintenance_tab),
         ):
             placeholder = QWidget()
@@ -180,6 +193,7 @@ class ProductionTestModule:
         self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
+        self._controllers["soft_limit_xy"] = SoftLimitXYHitController(self._executor)
         timer_parent = self._timer_parent()
         for ctrl in self._controllers.values():
             ctrl.setParent(timer_parent)
@@ -211,6 +225,7 @@ class ProductionTestModule:
         self._controllers["homing"].cell_measured.connect(self._on_homing_cell)
         self._controllers["xabs"].cell_measured.connect(self._fill_precision_cell)
         self._controllers["backlash"].cell_measured.connect(self._fill_precision_cell)
+        self._controllers["soft_limit_xy"].finished.connect(self._on_soft_limit_xy_finished)
 
     def _register_dispatch_handlers(self) -> None:
         production_test_dispatch.clear()
@@ -234,10 +249,13 @@ class ProductionTestModule:
         )
 
     def needs_serial_rx(self, rx: bytes) -> bool:
-        """仅在测试运行或解析 $T 刀库信息时需要处理串口数据。"""
+        """测试运行、刀库 $T、或 $$ 机器参数注入时需要处理串口数据。"""
         if self._shutdown or not rx:
             return False
         if self._receiving_t_info or b"$210=" in rx or b"$228=" in rx:
+            return True
+        soft = self._controllers.get("soft_limit_xy")
+        if soft is not None and getattr(soft, "running", False) and b"$" in rx:
             return True
         if not self._any_test_running():
             return False
@@ -248,6 +266,9 @@ class ProductionTestModule:
             return
         if self._any_test_running() and (b"[PROBE:" in rx or b"toolData" in rx):
             production_test_dispatch.handle_rx(rx)
+        soft = self._controllers.get("soft_limit_xy")
+        if soft is not None and getattr(soft, "running", False):
+            self._inject_machine_params_from_rx(rx, soft)
         if b"$210=" in rx or b"$228=" in rx:
             self._receiving_t_info = True
         if self._receiving_t_info:
@@ -262,6 +283,14 @@ class ProductionTestModule:
                 self._receiving_t_info = False
                 self._t_info_buffer = ""
                 self._append_log("刀库坐标已更新（$T）")
+
+    def _inject_machine_params_from_rx(self, rx: bytes, soft) -> None:
+        text = rx.decode("utf-8", errors="ignore")
+        matches = re.findall(r"\$(\d+)=([^\s\r\n'$]+)", text)
+        if not matches:
+            return
+        values = {int(param): value.strip() for param, value in matches}
+        soft.on_machine_params(values)
 
     def _timer_parent(self) -> QWidget:
         return self._root_tab or self.parent
@@ -325,6 +354,7 @@ class ProductionTestModule:
         self._stop_poll()
         if self._fa_timer is not None:
             self._fa_timer.stop()
+        self._spindle_cooling.halt()
         travel = self._controllers.get("travel")
         if travel is not None and travel.running:
             travel.stop()
@@ -339,6 +369,17 @@ class ProductionTestModule:
         self._gcode_running = False
         if self._grating.is_open():
             self._grating.close()
+        if self.soft_limit_xy_start_btn is not None:
+            self.soft_limit_xy_start_btn.setEnabled(True)
+        if self.soft_limit_xy_stop_btn is not None:
+            self.soft_limit_xy_stop_btn.setEnabled(False)
+
+    # ----- 整机 -----
+
+    def _build_complete_machine_tab(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self._complete_machine.build(page), 1)
 
     # ----- 三模组 Gcode -----
 
@@ -364,7 +405,63 @@ class ProductionTestModule:
         run_row.addWidget(QPushButton(page, text="停止Gcode", command=self._stop_gcode))
         run_row.addStretch()
         lay.addLayout(run_row)
+
+        soft_row = QHBoxLayout()
+        soft_row.addWidget(QLabel(page, text="XY软限位撞击："))
+        self.soft_limit_xy_start_btn = QPushButton(
+            page, text="开始XY软限位撞击", command=self._start_soft_limit_xy
+        )
+        self.soft_limit_xy_stop_btn = QPushButton(
+            page, text="停止XY软限位撞击", command=self._stop_soft_limit_xy
+        )
+        self.soft_limit_xy_stop_btn.setEnabled(False)
+        soft_row.addWidget(self.soft_limit_xy_start_btn)
+        soft_row.addWidget(self.soft_limit_xy_stop_btn)
+        soft_row.addStretch()
+        lay.addLayout(soft_row)
         lay.addStretch()
+
+    def _start_soft_limit_xy(self) -> None:
+        ctrl = self._controllers.get("soft_limit_xy")
+        if ctrl is None:
+            return
+        if ctrl.running:
+            self._append_log("XY 软限位撞击测试正在进行中")
+            return
+        if not executor_is_connected(self._executor):
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        if self.soft_limit_xy_start_btn is not None:
+            self.soft_limit_xy_start_btn.setEnabled(False)
+        if self.soft_limit_xy_stop_btn is not None:
+            self.soft_limit_xy_stop_btn.setEnabled(True)
+        self._start_poll()
+        ctrl.start()
+
+    def _stop_soft_limit_xy(self) -> None:
+        ctrl = self._controllers.get("soft_limit_xy")
+        if ctrl is not None and ctrl.running:
+            ctrl.stop()
+        else:
+            self._on_soft_limit_xy_finished()
+
+    def _on_soft_limit_xy_finished(self) -> None:
+        if self.soft_limit_xy_start_btn is not None:
+            self.soft_limit_xy_start_btn.setEnabled(True)
+        if self.soft_limit_xy_stop_btn is not None:
+            self.soft_limit_xy_stop_btn.setEnabled(False)
+        if not self._any_test_running():
+            self._stop_poll()
+
+    def _build_spindle_cooling_tab(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self._spindle_cooling.build(page), 1)
+
+    def _build_auto_burn_tab(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self._auto_burn.build(page), 1)
 
     def _gen_aging(self, axis: str) -> None:
         cycles = parse_cycles(self.cycles_var.get())
@@ -420,7 +517,12 @@ class ProductionTestModule:
         if not executor_is_connected(self._executor):
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
-        path, _ = QFileDialog.getOpenFileName(self.parent, "选择 G-code", "", "Text (*.txt)")
+        path, _ = QFileDialog.getOpenFileName(
+            self.parent,
+            "选择 G-code",
+            "",
+            "G-code (*.txt *.nc *.gcode *.tap);;All Files (*)",
+        )
         if not path:
             return
         lines = [

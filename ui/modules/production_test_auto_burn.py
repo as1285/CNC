@@ -1,0 +1,491 @@
+"""生产测试 · 自动烧录（从 auto_test3 AutoBurnWidget 迁移）。"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtSerialPort import QSerialPortInfo
+from PySide6.QtWidgets import (
+    QComboBox,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from auto_test.win_software import find_software_install_path, list_installed_software
+from ui.qt_widget_shims import QPushButton
+
+
+class HandwheelBurnThread(QThread):
+    burn_finished = Signal(bool, str)
+
+    def __init__(self, args: list[str], port: str, parent=None):
+        super().__init__(parent)
+        self.args = args
+        self.port = port
+
+    def run(self):
+        try:
+            import esptool
+
+            self._run_esptool(esptool, self.args)
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                self.burn_finished.emit(False, f"手轮烧录失败：{exc}")
+                return
+        except Exception as exc:
+            if self._is_missing_stub_error(exc):
+                try:
+                    import esptool
+
+                    self._run_esptool(esptool, self._args_with_no_stub(self.args))
+                    self.burn_finished.emit(
+                        True,
+                        f"手轮烧录完成：port={self.port}（已使用 --no-stub 模式）",
+                    )
+                    return
+                except SystemExit as retry_exc:
+                    if retry_exc.code in (0, None):
+                        self.burn_finished.emit(
+                            True,
+                            f"手轮烧录完成：port={self.port}（已使用 --no-stub 模式）",
+                        )
+                        return
+                    exc = retry_exc
+                except Exception as retry_exc:
+                    exc = retry_exc
+
+            self.burn_finished.emit(False, f"手轮烧录失败：{exc}")
+            return
+
+        self.burn_finished.emit(True, f"手轮烧录完成：port={self.port}")
+
+    def _run_esptool(self, esptool, args: list[str]):
+        esptool.main(args)
+
+    def _is_missing_stub_error(self, exc: Exception) -> bool:
+        return "flasher stub data is missing" in str(exc).lower()
+
+    def _args_with_no_stub(self, args: list[str]) -> list[str]:
+        if "--no-stub" in args:
+            return args
+        updated_args = list(args)
+        try:
+            write_flash_index = updated_args.index("write-flash")
+        except ValueError:
+            updated_args.append("--no-stub")
+            return updated_args
+        updated_args.insert(write_flash_index, "--no-stub")
+        return updated_args
+
+
+class AutoBurnPanel:
+    """自动烧录页：按分区列出 hex/bin 并调用 J-Link / esptool。"""
+
+    PARTITIONS = ("主控", "刀库", "第四轴", "虎钳", "副控", "主轴末端板", "手轮")
+    PARTITION_DIRS = {
+        "主控": "main_control",
+        "刀库": "tool_magazine",
+        "第四轴": "A_axis",
+        "虎钳": "vise",
+        "副控": "sub_control",
+        "主轴末端板": "spindle_end_plate",
+        "手轮": "handwheel",
+    }
+    PARTITION_DEVICES = {
+        "主控": "STM32F407VE",
+        "刀库": "STM32F103C8",
+        "第四轴": "STM32F103C8",
+        "虎钳": "STM32F103C8",
+        "副控": "STM32F103RC",
+        "主轴末端板": "STM32F103RC",
+        "手轮": "STM32F103C8",
+    }
+
+    def __init__(self, host) -> None:
+        self.host = host
+        project_root = Path(__file__).resolve().parents[2]
+        self.project_root = project_root
+        # 固件目录优先 auto_test/hex（与 auto_test3 发布包一致）
+        candidate = project_root / "auto_test" / "hex"
+        self.bin_root = candidate if candidate.is_dir() else project_root / "hex"
+        self.file_comboboxes: dict[str, QComboBox] = {}
+        self.handwheel_port_combobox: QComboBox | None = None
+        self.handwheel_burn_btn = None
+        self.handwheel_burn_thread: HandwheelBurnThread | None = None
+
+    def build(self, parent: QWidget) -> QWidget:
+        root = QWidget(parent)
+        layout_v = QVBoxLayout(root)
+
+        tip1 = QLabel(
+            "1. 如电脑上没有安装 J-Link，请先安装驱动；"
+            "下拉框仅提示文件，点击烧录会先烧 bootloader 再烧 app。\n"
+            f"固件目录：{self.bin_root}"
+        )
+        tip1.setWordWrap(True)
+        tip1.setStyleSheet("color: #b00020;")
+        layout_v.addWidget(tip1)
+
+        tip2 = QLabel(
+            "2. 手轮烧录无需 J-Link，使用 Type-C 连接电脑与手轮即可。"
+        )
+        tip2.setWordWrap(True)
+        tip2.setStyleSheet("color: #c06000;")
+        layout_v.addWidget(tip2)
+
+        partitions_layout = QGridLayout()
+        for index, partition in enumerate(self.PARTITIONS):
+            groupbox = QGroupBox(partition)
+            group_layout = QHBoxLayout(groupbox)
+            burn_btn = QPushButton(groupbox, text="烧录", primary=True)
+
+            if partition == "手轮":
+                file_combobox = QComboBox()
+                self._load_partition_files(partition, file_combobox)
+                self.file_comboboxes[partition] = file_combobox
+                port_combobox = QComboBox()
+                refresh_port_btn = QPushButton(
+                    groupbox, text="刷新串口", command=self.refresh_handwheel_ports
+                )
+                self.handwheel_port_combobox = port_combobox
+                self.handwheel_burn_btn = burn_btn
+                self._load_handwheel_ports(port_combobox)
+                group_layout.addWidget(QLabel("文件："))
+                group_layout.addWidget(file_combobox, 1)
+                group_layout.addWidget(QLabel("串口："))
+                group_layout.addWidget(port_combobox, 1)
+                group_layout.addWidget(refresh_port_btn)
+            else:
+                file_combobox = QComboBox()
+                self._load_partition_files(partition, file_combobox)
+                self.file_comboboxes[partition] = file_combobox
+                group_layout.addWidget(QLabel("文件："))
+                group_layout.addWidget(file_combobox, 1)
+
+            burn_btn.clicked.connect(
+                lambda checked=False, name=partition: self._on_burn_clicked(name)
+            )
+            group_layout.addWidget(burn_btn)
+            partitions_layout.addWidget(groupbox, index // 2, index % 2)
+
+        layout_v.addLayout(partitions_layout)
+        layout_v.addStretch()
+        return root
+
+    def _append(self, message: str) -> None:
+        self.host._append_log(message)
+
+    def _load_partition_files(self, partition: str, file_combobox: QComboBox):
+        partition_dir = self._partition_dir(partition)
+        if not partition_dir.is_dir():
+            file_combobox.addItem("未找到文件")
+            file_combobox.setEnabled(False)
+            return
+
+        file_names = sorted(
+            path.name for path in partition_dir.iterdir() if path.is_file()
+        )
+        if not file_names:
+            file_combobox.addItem("未找到文件")
+            file_combobox.setEnabled(False)
+            return
+
+        file_combobox.addItems(file_names)
+        file_combobox.setCurrentIndex(0)
+
+    def _load_handwheel_ports(self, port_combobox: QComboBox):
+        port_combobox.clear()
+        port_combobox.setEnabled(True)
+        ports = [port.portName() for port in QSerialPortInfo.availablePorts()]
+        if not ports:
+            port_combobox.addItem("未找到串口")
+            port_combobox.setEnabled(False)
+            return
+        port_combobox.addItems(ports)
+        port_combobox.setCurrentIndex(0)
+
+    def refresh_handwheel_ports(self):
+        if self.handwheel_port_combobox is not None:
+            self._load_handwheel_ports(self.handwheel_port_combobox)
+
+    def _on_burn_clicked(self, partition: str):
+        if partition == "手轮":
+            self._burn_handwheel()
+            return
+        file_combobox = self.file_comboboxes.get(partition)
+        if file_combobox is None or not file_combobox.isEnabled():
+            QMessageBox.warning(self.host.parent, "提示", f"未找到{partition}可烧录文件")
+            return
+        self._burn_partition(partition, file_combobox.currentText())
+
+    def _burn_partition(self, partition: str, file_name: str):
+        partition_dir = self._partition_dir(partition)
+        selected_path = partition_dir / file_name
+        if not selected_path.is_file():
+            QMessageBox.warning(
+                self.host.parent, "提示", f"未找到{partition}烧录文件：{selected_path}"
+            )
+            return
+
+        bootloader_path = self._find_bootloader_file(partition_dir)
+        if bootloader_path is None:
+            QMessageBox.warning(
+                self.host.parent,
+                "提示",
+                f"未找到{partition} bootloader 文件，请放到目录：{partition_dir}",
+            )
+            return
+
+        app_path = self._find_app_file(partition_dir, selected_path)
+        if app_path is None:
+            QMessageBox.warning(
+                self.host.parent,
+                "提示",
+                f"未找到{partition} app 文件，请放到目录：{partition_dir}",
+            )
+            return
+
+        jlink_exe = self._find_jlink_exe()
+        if not jlink_exe.is_file():
+            QMessageBox.warning(self.host.parent, "提示", f"未找到 JLink.exe：{jlink_exe}")
+            return
+
+        script_path = (
+            self.project_root / "auto_test" / f"jlink_{self.PARTITION_DIRS[partition]}_burn.txt"
+        )
+        script_content = "\n".join(
+            (
+                "si SWD",
+                "speed 4000",
+                f"device {self.PARTITION_DEVICES[partition]}",
+                "connect",
+                "r",
+                "h",
+                "erase",
+                f"loadfile {bootloader_path}",
+                "verify",
+                f"loadfile {app_path}",
+                "verify",
+                "r",
+                "g",
+                "q",
+                "",
+            )
+        )
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(script_content, encoding="utf-8")
+
+        command = [str(jlink_exe), "-CommanderScript", str(script_path)]
+        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+        try:
+            subprocess.Popen(
+                command,
+                cwd=str(script_path.parent),
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self.host.parent, "提示", f"启动 JLink 烧录失败：{exc}")
+            return
+
+        self._append(
+            f"已启动{partition}烧录：bootloader={bootloader_path}，"
+            f"app={app_path}，脚本：{script_path}"
+        )
+
+    def _burn_handwheel(self):
+        if (
+            self.handwheel_port_combobox is None
+            or not self.handwheel_port_combobox.isEnabled()
+        ):
+            QMessageBox.warning(self.host.parent, "提示", "未找到手轮烧录串口")
+            return
+
+        firmware_paths = self._find_handwheel_firmware_files()
+        missing_files = [
+            name for name, path in firmware_paths.items() if not path.is_file()
+        ]
+        if missing_files:
+            QMessageBox.warning(
+                self.host.parent,
+                "提示",
+                "未找到手轮烧录文件："
+                + "、".join(missing_files)
+                + f"\n请放到目录：{self._partition_dir('手轮')}",
+            )
+            return
+
+        port = self.handwheel_port_combobox.currentText()
+        args = [
+            "--chip",
+            "esp32",
+            "--port",
+            port,
+            "--baud",
+            "921600",
+            "write-flash",
+            "0x1000",
+            str(firmware_paths["bootloader"]),
+            "0x8000",
+            str(firmware_paths["partition"]),
+            "0xe000",
+            str(firmware_paths["boot_app0"]),
+            "0x10000",
+            str(firmware_paths["app"]),
+        ]
+
+        if self.handwheel_burn_thread is not None and self.handwheel_burn_thread.isRunning():
+            QMessageBox.warning(self.host.parent, "提示", "手轮正在烧录中")
+            return
+
+        if self.handwheel_burn_btn is not None:
+            self.handwheel_burn_btn.setEnabled(False)
+
+        self._append(f"开始手轮烧录：port={port}")
+        self.handwheel_burn_thread = HandwheelBurnThread(args, port, self.host.parent)
+        self.handwheel_burn_thread.burn_finished.connect(self._on_handwheel_burn_finished)
+        self.handwheel_burn_thread.finished.connect(
+            lambda: setattr(self, "handwheel_burn_thread", None)
+        )
+        self.handwheel_burn_thread.start()
+
+    def _on_handwheel_burn_finished(self, success: bool, message: str):
+        if self.handwheel_burn_btn is not None:
+            self.handwheel_burn_btn.setEnabled(True)
+        if success:
+            self._append(message)
+        else:
+            QMessageBox.warning(self.host.parent, "提示", message)
+
+    def _find_handwheel_firmware_files(self) -> dict[str, Path]:
+        directory = self._partition_dir("手轮")
+        return {
+            "bootloader": self._find_named_bin_file(directory, "bootloader"),
+            "partition": self._find_named_bin_file(directory, "partition"),
+            "boot_app0": self._find_named_bin_file(directory, "boot-app0"),
+            "app": self._find_handwheel_app_bin_file(directory),
+        }
+
+    def _find_handwheel_app_bin_file(self, directory: Path) -> Path:
+        if not directory.is_dir():
+            return directory / "app.bin"
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".bin"
+            and "app" in self._normalized_stem(path)
+            and "bootapp0" not in self._normalized_stem(path)
+        ]
+        if candidates:
+            return sorted(candidates, key=lambda path: path.name.lower())[0]
+        return directory / "app.bin"
+
+    def _find_named_bin_file(self, directory: Path, keyword: str) -> Path:
+        if not directory.is_dir():
+            return directory / f"{keyword}.bin"
+        normalized_keyword = keyword.replace("-", "").replace("_", "").lower()
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".bin"
+            and normalized_keyword in self._normalized_stem(path)
+        ]
+        if candidates:
+            return sorted(candidates, key=lambda path: path.name.lower())[0]
+        return directory / f"{keyword}.bin"
+
+    def _find_jlink_exe(self) -> Path:
+        jlink_name = self._find_jlink_software_name()
+        if not jlink_name:
+            return Path("JLink.exe")
+        install_path = find_software_install_path(jlink_name)
+        if install_path == "未找到":
+            return Path("JLink.exe")
+        return Path(install_path) / "JLink.exe"
+
+    def _find_jlink_software_name(self) -> str:
+        for name in list_installed_software():
+            if "j-link" in name.lower() or "jlink" in name.lower():
+                return name
+        return ""
+
+    def _find_bootloader_file(self, directory: Path) -> Path | None:
+        if not directory.is_dir():
+            return None
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".hex"
+            and path.stem.lower().replace(" ", "").replace("_", "").replace("-", "")
+            == "bootloader"
+        ]
+        if candidates:
+            return sorted(candidates, key=lambda path: path.name.lower())[0]
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".hex"
+            and "bootloader" in path.name.lower().replace(" ", "")
+        ]
+        return (
+            sorted(candidates, key=lambda path: path.name.lower())[0]
+            if candidates
+            else None
+        )
+
+    def _find_app_file(self, directory: Path, selected_path: Path) -> Path | None:
+        if (
+            selected_path.is_file()
+            and selected_path.suffix.lower() == ".hex"
+            and not self._is_bootloader_file(selected_path)
+        ):
+            return selected_path
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".hex"
+            and self._normalized_stem(path) == "app"
+        ]
+        if candidates:
+            return sorted(candidates, key=lambda path: path.name.lower())[0]
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".hex"
+            and "app" in self._normalized_stem(path)
+        ]
+        if candidates:
+            return sorted(candidates, key=lambda path: path.name.lower())[0]
+        candidates = [
+            path
+            for path in directory.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".hex"
+            and not self._is_bootloader_file(path)
+        ]
+        return (
+            sorted(candidates, key=lambda path: path.name.lower())[0]
+            if candidates
+            else None
+        )
+
+    def _is_bootloader_file(self, path: Path) -> bool:
+        return "bootloader" in self._normalized_stem(path)
+
+    def _normalized_stem(self, path: Path) -> str:
+        return path.stem.lower().replace(" ", "").replace("_", "").replace("-", "")
+
+    def _partition_dir(self, partition: str) -> Path:
+        return self.bin_root / self.PARTITION_DIRS.get(partition, partition)

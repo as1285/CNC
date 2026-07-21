@@ -302,6 +302,8 @@ class MainWindow(QMainWindow):
 
     def run_on_ui(self, func, *args, **kwargs):
         """在主线程立即执行回调，或从后台线程排队回到 UI 线程执行。"""
+        if getattr(self, "_closing", False):
+            return None
         if threading.current_thread() is threading.main_thread():
             try:
                 if kwargs:
@@ -313,7 +315,13 @@ class MainWindow(QMainWindow):
             self._ui_dispatch_queue.append((func, args, kwargs))
             if not self._ui_dispatch_armed:
                 self._ui_dispatch_armed = True
-                self._ui_dispatch.emit()
+                try:
+                    self._ui_dispatch.emit()
+                except RuntimeError:
+                    # 窗口已销毁时后台线程仍可能回调（如 WifiConnect 收尾）
+                    self._ui_dispatch_armed = False
+                    self._ui_dispatch_queue.clear()
+        return None
 
     def schedule_ui(self, ms, func, *args, **kwargs):
         """在主线程注册 QTimer；后台线程调用时经 QueuedConnection 转发。"""
@@ -376,6 +384,7 @@ class MainWindow(QMainWindow):
         self._ui_dispatch_queue: list[tuple] = []
         self._ui_dispatch_lock = threading.Lock()
         self._ui_dispatch_armed = False
+        self._closing = False
         self._ui_dispatch.connect(self._drain_ui_dispatch_queue, Qt.ConnectionType.QueuedConnection)
         # 初始化配置管理器
         self.config_manager = ConfigManager()
@@ -2107,6 +2116,13 @@ class MainWindow(QMainWindow):
         """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
         if not response:
             return
+        # 生产测试需独立转发：PROBE / toolData / $$ 等常不带状态括号行
+        module = getattr(self, "production_test_module", None)
+        if module is not None and module.needs_serial_rx(response):
+            try:
+                module.handle_serial_rx(response)
+            except Exception:
+                pass
         from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
         from core.machine_status_parse import (
             build_machine_status_table_rows,
@@ -2123,12 +2139,6 @@ class MainWindow(QMainWindow):
             update_machstate_from_parsed(parsed)
         except Exception:
             pass
-        module = getattr(self, "production_test_module", None)
-        if module is not None and module.needs_serial_rx(response):
-            try:
-                module.handle_serial_rx(response)
-            except Exception:
-                pass
         rows = build_machine_status_table_rows(parsed)
         if not rows:
             return
@@ -6772,6 +6782,7 @@ class MainWindow(QMainWindow):
 
     def on_close(self):
         """窗口关闭处理"""
+        self._closing = True
         if getattr(self, "log_realtime_save_var", None) and self.log_realtime_save_var.get():
             try:
                 self._flush_log_realtime_save(force=True)
