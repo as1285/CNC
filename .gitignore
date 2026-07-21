@@ -155,6 +155,8 @@ config/stability_ui_prefs.json
 *.bak
 *_backup.py
 main.exe
+
+# auto_test：仅保留源码包；固件 hex、打包产物、J-Link 临时脚本勿入库
 auto_test/auto_test3_app/
 auto_test/qfluentwidgets/
 auto_test/qframelesswindow/
@@ -162,6 +164,21 @@ auto_test/hex/
 auto_test/image/
 auto_test/logs/
 auto_test/auto_test3.spec
+auto_test/auto_test3.exe
+auto_test/_internal/
+auto_test/config.json
+auto_test/grpcdata_pb2.py
+auto_test/grpcdata_pb2_grpc.py
+auto_test/resource.qrc
+auto_test/resource_rc.py
+auto_test/jlink_*_burn.txt
+
+# 本地生成的老化 / 冲击 G-code（勿提交）
+*限位老化*.txt
+*急停冲击*.txt
+X轴限位老化.txt
+急停冲击Gcode.txt
+
 # Office documents (keep local only; do not commit)
 *.doc
 *.docx

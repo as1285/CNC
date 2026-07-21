@@ -1,0 +1,436 @@
+"""离线自测：刚合入的整机 / 自动烧录 / 主轴散热 / XY 软限位（无需真机）。"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtWidgets import QApplication, QWidget
+
+
+class FakeClient:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def send_text(self, cmd: str) -> None:
+        self.sent.append(cmd)
+
+
+class FakeConnectedExecutor:
+    """最小 executor，供 SoftLimit / 散热空转自测。"""
+
+    class State:
+        READY = "ready"
+        WAITING = "waiting"
+
+    def __init__(self, client: FakeClient):
+        self.client = client
+        self.auto_unlock_enabled = False
+        self.queue: list[str] = []
+        self.current_cmd: str | None = None
+        self.waiting = False
+        self.state = self.State.READY
+
+    def enqueue(self, cmd: str) -> None:
+        self.client.send_text(cmd)
+        self.current_cmd = cmd
+
+    def enqueue_list(self, cmds: list[str]) -> None:
+        for cmd in cmds:
+            self.enqueue(cmd)
+
+    def clear(self) -> None:
+        self.queue.clear()
+        self.waiting = False
+        self.current_cmd = None
+        self.state = self.State.READY
+
+
+def _patch_connected() -> None:
+    import auto_test.common.executor as ex
+    import auto_test.soft_limit_xy as soft
+
+    def _yes(_executor) -> bool:
+        return True
+
+    ex.executor_is_connected = _yes  # type: ignore[assignment]
+    soft.executor_is_connected = _yes  # type: ignore[assignment]
+
+
+def test_imports() -> None:
+    from auto_test.soft_limit_xy import SoftLimitXYHitController
+    from auto_test.win_software import find_software_install_path, list_installed_software
+    from ui.modules.production_test_auto_burn import AutoBurnPanel, HandwheelBurnThread
+    from ui.modules.production_test_complete_machine import CompleteMachinePanel
+    from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
+    from ui.modules.production_test import ProductionTestModule
+
+    assert SoftLimitXYHitController is not None
+    assert callable(list_installed_software)
+    assert callable(find_software_install_path)
+    assert AutoBurnPanel is not None
+    assert HandwheelBurnThread is not None
+    assert CompleteMachinePanel is not None
+    assert SpindleCoolingPanel is not None
+    assert ProductionTestModule is not None
+    print("[PASS] imports")
+
+
+def test_ui_wiring_merged_tabs() -> None:
+    pt_file = ROOT / "ui" / "modules" / "production_test.py"
+    text = pt_file.read_text(encoding="utf-8")
+    for needle in (
+        "整机",
+        "主轴散热",
+        "自动烧录",
+        "SoftLimitXYHitController",
+        "开始XY软限位撞击",
+        "_build_complete_machine_tab",
+        "_build_spindle_cooling_tab",
+        "_build_auto_burn_tab",
+        "_inject_machine_params_from_rx",
+    ):
+        assert needle in text, f"missing wiring: {needle}"
+
+    mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "生产测试需独立转发" in mw
+    assert "module.handle_serial_rx(response)" in mw
+    print("[PASS] UI wiring for merged tabs")
+
+
+def test_soft_limit_xy_start_and_params() -> None:
+    from auto_test.soft_limit_xy import SoftLimitXYHitController
+    from auto_test.common.state import machstate
+
+    logs: list[str] = []
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = SoftLimitXYHitController(exe)  # type: ignore[arg-type]
+    ctrl.progress.connect(logs.append)
+    machstate.idle_status = "Ready"
+
+    ctrl.start()
+    assert ctrl.running is True
+    assert ctrl.phase == "query_params"
+    assert "$$" in client.sent, client.sent
+
+    ctrl.on_machine_params({130: "200.5", 131: "180.0", 20: "0"})
+    assert ctrl.phase == "homing", ctrl.phase
+    assert ctrl._neg_target == (-200.5, -180.0), ctrl._neg_target
+    assert "$H" in client.sent, client.sent
+    assert any("$130=200.5" in m or "200.5" in m for m in logs), logs
+
+    ctrl.stop()
+    assert ctrl.running is False
+    assert "0x85" in client.sent
+    assert "$X" in client.sent
+    print("[PASS] SoftLimitXYHitController start/params/stop")
+
+
+def test_soft_limit_xy_inject_from_rx_helper() -> None:
+    """复现 production_test 对 $$ 回包的正则解析。"""
+    import re
+
+    rx = b"$130=205.000\r\n$131=195.500\r\nok\r\n"
+    text = rx.decode("utf-8", errors="ignore")
+    matches = re.findall(r"\$(\d+)=([^\s\r\n'$]+)", text)
+    values = {int(param): value.strip() for param, value in matches}
+    assert values[130] == "205.000"
+    assert values[131] == "195.500"
+    print("[PASS] $$ RX param inject regex")
+
+
+def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
+    from auto_test.soft_limit_xy import SoftLimitXYHitController
+    from auto_test.common.state import machstate
+
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    ctrl = SoftLimitXYHitController(exe)  # type: ignore[arg-type]
+    ctrl.PARAM_TIMEOUT_MS = 50
+    ctrl.POLL_MS = 20
+    machstate.idle_status = "Ready"
+    ctrl.start()
+    assert "$$" in client.sent
+
+    done = {"ok": False}
+
+    def _check():
+        if ctrl.phase == "homing" or (not ctrl.running and ctrl.phase == "idle"):
+            done["ok"] = ctrl.phase == "homing" and "$H" in client.sent
+            app.quit()
+            return
+        QTimer.singleShot(20, _check)
+
+    QTimer.singleShot(80, _check)
+    QTimer.singleShot(2000, app.quit)
+    app.exec()
+    assert done["ok"], f"phase={ctrl.phase} sent={client.sent}"
+    ctrl.stop()
+    print("[PASS] SoftLimitXYHitController timeout uses default travel")
+
+
+def test_spindle_cooling_gcode() -> None:
+    from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
+
+    class Host:
+        _executor = None
+        parent = None
+
+        def _append_log(self, _msg: str) -> None:
+            pass
+
+        def _run_gcode_file(self) -> None:
+            pass
+
+    panel = SpindleCoolingPanel(Host())
+    lines = panel._build_spindle_cooling_gcode(
+        work_width=40.0,
+        work_depth=30.0,
+        machine_x_min=10.0,
+        machine_x_max=50.0,
+        machine_y_min=5.0,
+        machine_y_max=35.0,
+        machine_surface_z=-2.0,
+    )
+    text = "\n".join(lines)
+    assert "G54" in text
+    assert f"M3 S{panel.ROUGH_SPINDLE_SPEED}" in text
+    assert f"M3 S{panel.FINISH_SPINDLE_SPEED}" in text
+    assert "M5" in text and "M30" in text
+    assert any(ln.startswith("G1 ") for ln in lines)
+    assert "(Rough " in text and "(Finish " in text
+    print("[PASS] SpindleCoolingPanel G-code generate")
+
+
+def test_spindle_cooling_idle_and_zero(app: QApplication) -> None:
+    from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
+
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+
+    class Host:
+        parent = None
+        _executor = exe
+
+        def _append_log(self, _msg: str) -> None:
+            pass
+
+        def _run_gcode_file(self) -> None:
+            pass
+
+    host = Host()
+    panel = SpindleCoolingPanel(host)
+    root = QWidget()
+    panel.build(root)
+
+    panel.left_x_edit.setText("0")
+    panel.right_x_edit.setText("40")
+    panel.front_y_edit.setText("0")
+    panel.back_y_edit.setText("20")
+    panel.surface_z_edit.setText("-1")
+
+    panel.do_set_work_axis_zero("X")
+    assert "G10 L20 P1 X0" in client.sent, client.sent
+
+    panel.do_move_to_work_zero()
+    assert any(c.startswith("G53 G90 G0 X20") for c in client.sent), client.sent
+
+    panel._start_idle_test(2000, 30)
+    assert "M03 S2000" in client.sent
+    panel._stop_idle_test(2000, update_button=True)
+    assert "M05" in client.sent
+    panel.halt()
+    print("[PASS] SpindleCoolingPanel idle + work zero")
+
+
+def test_auto_burn_helpers() -> None:
+    from ui.modules.production_test_auto_burn import AutoBurnPanel
+
+    class Host:
+        parent = None
+
+        def _append_log(self, _msg: str) -> None:
+            pass
+
+    panel = AutoBurnPanel(Host())
+    assert panel.PARTITION_DIRS["主控"] == "main_control"
+    assert panel.PARTITION_DEVICES["主控"] == "STM32F407VE"
+    assert panel.PARTITION_DIRS["手轮"] == "handwheel"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        part = root / "main_control"
+        part.mkdir()
+        (part / "bootloader.hex").write_text("BL", encoding="utf-8")
+        (part / "app.hex").write_text("APP", encoding="utf-8")
+        (part / "notes.txt").write_text("x", encoding="utf-8")
+        panel.bin_root = root
+
+        bl = panel._find_bootloader_file(part)
+        app = panel._find_app_file(part, part / "app.hex")
+        assert bl is not None and bl.name == "bootloader.hex"
+        assert app is not None and app.name == "app.hex"
+
+        hw = root / "handwheel"
+        hw.mkdir()
+        (hw / "bootloader.bin").write_bytes(b"1")
+        (hw / "partition-table.bin").write_bytes(b"2")
+        (hw / "boot_app0.bin").write_bytes(b"3")
+        (hw / "app.bin").write_bytes(b"4")
+        files = panel._find_handwheel_firmware_files()
+        # temporarily point handwheel dir
+        panel.bin_root = root
+        files = panel._find_handwheel_firmware_files()
+        assert files["bootloader"].is_file()
+        assert files["partition"].is_file()
+        assert files["boot_app0"].is_file()
+        assert files["app"].is_file()
+
+    # 仓库内 hex 目录若存在则确认分区子目录
+    hex_root = ROOT / "auto_test" / "hex"
+    if hex_root.is_dir():
+        found = [p for p in panel.PARTITION_DIRS.values() if (hex_root / p).is_dir()]
+        assert found, f"hex exists but no partition dirs under {hex_root}"
+        print(f"[PASS] AutoBurnPanel helpers (hex partitions: {len(found)})")
+    else:
+        print("[PASS] AutoBurnPanel helpers (no local hex/, skipped dir check)")
+
+
+def test_auto_burn_ui_build(app: QApplication) -> None:
+    from ui.modules.production_test_auto_burn import AutoBurnPanel
+
+    class Host:
+        parent = None
+
+        def _append_log(self, _msg: str) -> None:
+            pass
+
+    panel = AutoBurnPanel(Host())
+    root = QWidget()
+    w = panel.build(root)
+    assert w is not None
+    assert len(panel.file_comboboxes) == len(panel.PARTITIONS)
+    assert panel.handwheel_port_combobox is not None
+    print("[PASS] AutoBurnPanel UI build")
+
+
+def test_complete_machine_ui_build(app: QApplication) -> None:
+    from ui.modules.production_test_complete_machine import CompleteMachinePanel
+
+    class Host:
+        parent = None
+        _client = None
+
+        def is_connected(self) -> bool:
+            return False
+
+        def send_command_async(self, *_a, **_k) -> None:
+            pass
+
+        def _append_log(self, _msg: str) -> None:
+            pass
+
+    panel = CompleteMachinePanel(Host())
+    root = QWidget()
+    tabs = panel.build(root)
+    assert tabs.count() >= 10
+    titles = [tabs.tabText(i) for i in range(tabs.count())]
+    for need in ("固件版本", "主轴运行", "排渣系统", "开门检测霍尔"):
+        assert need in titles, titles
+    print(f"[PASS] CompleteMachinePanel UI build ({tabs.count()} sub-tabs)")
+
+
+def test_production_test_tab_list(app: QApplication) -> None:
+    from ui.modules.production_test import ProductionTestModule
+    from PySide6.QtWidgets import QTabWidget
+
+    class Parent(QWidget):
+        def schedule_ui(self, _ms, func, *args, **kwargs):
+            # 同步执行，避免自测依赖事件循环
+            return func(*args, **kwargs) if not kwargs else func(*args, **kwargs)
+
+    parent = Parent()
+    notebook = QTabWidget()
+    logs: list[str] = []
+
+    mod = ProductionTestModule(
+        parent,
+        notebook,
+        send_command_async=lambda *_a, **_k: None,
+        is_connected=lambda: False,
+        log=logs.append,
+    )
+    mod.create_tab()
+    # 强制完成初始化与子页构建索引
+    titles = [mod._sub_tabs.tabText(i) for i in range(mod._sub_tabs.count())]
+    for need in ("整机", "三模组", "主轴散热", "自动烧录", "刀库", "维护"):
+        assert need in titles, titles
+
+    # 构建关键子页，确认不抛异常
+    for title in ("整机", "三模组", "主轴散热", "自动烧录"):
+        idx = titles.index(title)
+        mod._ensure_sub_tab_built(idx)
+        page = mod._sub_tabs.widget(idx)
+        assert page.layout() is not None, title
+
+    # 三模组应有软限位按钮
+    assert mod.soft_limit_xy_start_btn is not None
+    assert mod.soft_limit_xy_stop_btn is not None
+    assert "soft_limit_xy" in mod._controllers
+
+    mod.shutdown()
+    print(f"[PASS] ProductionTestModule tabs={titles}")
+
+
+def main() -> int:
+    _patch_connected()
+    failed = 0
+    app = QApplication.instance() or QApplication(sys.argv)
+
+    sync_tests = [
+        test_imports,
+        test_ui_wiring_merged_tabs,
+        test_soft_limit_xy_start_and_params,
+        test_soft_limit_xy_inject_from_rx_helper,
+        test_spindle_cooling_gcode,
+        test_auto_burn_helpers,
+    ]
+    for fn in sync_tests:
+        try:
+            fn()
+        except Exception as exc:
+            failed += 1
+            print(f"[FAIL] {fn.__name__}: {exc}")
+
+    gui_tests = [
+        test_soft_limit_xy_default_on_timeout,
+        test_spindle_cooling_idle_and_zero,
+        test_auto_burn_ui_build,
+        test_complete_machine_ui_build,
+        test_production_test_tab_list,
+    ]
+    for fn in gui_tests:
+        try:
+            fn(app)
+        except Exception as exc:
+            failed += 1
+            print(f"[FAIL] {fn.__name__}: {exc}")
+
+    if failed:
+        print(f"\nSELFTEST FAILED: {failed} case(s)")
+        return 1
+    print("\nSELFTEST ALL PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    code = main()
+    os._exit(code)
