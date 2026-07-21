@@ -377,12 +377,11 @@ class OTAUpgradeModule:
         ver_layout.addLayout(ver_row)
         inner_layout.addWidget(ver_frame)
 
-        # --- 六目标 + 停止/退出：2 行×4 列紧凑排列 ---
+        # --- 六目标 + 停止/退出：单行排列 ---
         boot_frame = QGroupBox("Bootloader 升级命令")
-        boot_grid = QGridLayout(boot_frame)
-        compact_group_grid(boot_grid)
-        boot_grid.setHorizontalSpacing(6)
-        boot_grid.setVerticalSpacing(6)
+        boot_layout = QHBoxLayout(boot_frame)
+        apply_compact_layout(boot_layout, margins=(8, 14, 8, 8))
+        boot_layout.setSpacing(6)
         boot_btns: list[tuple[str, object, str | None]] = []
         for target in OTA_UPGRADE_TARGETS:
             cmd = target["command"]
@@ -395,12 +394,10 @@ class OTAUpgradeModule:
             )
         boot_btns.append(("0xFF 停止升级", lambda: self.send_bootloader_command(0xFF), None))
         boot_btns.append(("0xEE 退出 Bootloader", lambda: self.send_bootloader_command(0xEE), None))
-        for idx, (text, slot, tip) in enumerate(boot_btns):
-            row, col = divmod(idx, 4)
+        for text, slot, tip in boot_btns:
             kwargs = {"tip": tip} if tip else {}
-            boot_grid.addWidget(_ota_btn(text, slot, **kwargs), row, col, align_l)
-        for col in range(4):
-            boot_grid.setColumnStretch(col, 0)
+            boot_layout.addWidget(_ota_btn(text, slot, **kwargs))
+        boot_layout.addStretch()
         inner_layout.addWidget(boot_frame)
 
         # --- Ymodem 固件传输 ---
@@ -408,27 +405,25 @@ class OTAUpgradeModule:
         ymodem_layout = QVBoxLayout(ymodem_frame)
         apply_compact_layout(ymodem_layout, margins=(8, 14, 8, 8))
 
-        row_a = QHBoxLayout()
+        bins_row = QHBoxLayout()
         lbl_a = QLabel("固件 A:")
         lbl_a.setFont(ui_font(8))
-        row_a.addWidget(lbl_a)
+        bins_row.addWidget(lbl_a)
         self.bin_path_edit = QLineEdit()
         self.bin_path_edit.setFont(ui_font(8))
-        tune_form_control(self.bin_path_edit, chars=24, max_chars=56)
-        row_a.addWidget(self.bin_path_edit, 1)
-        row_a.addWidget(_ota_btn("浏览…", self.select_bin_file))
-        ymodem_layout.addLayout(row_a)
+        tune_form_control(self.bin_path_edit, chars=16, max_chars=40)
+        bins_row.addWidget(self.bin_path_edit, 1)
+        bins_row.addWidget(_ota_btn("浏览…", self.select_bin_file))
 
-        row_b = QHBoxLayout()
         lbl_b = QLabel("固件 B:")
         lbl_b.setFont(ui_font(8))
-        row_b.addWidget(lbl_b)
+        bins_row.addWidget(lbl_b)
         self.bin_path_edit_b = QLineEdit()
         self.bin_path_edit_b.setFont(ui_font(8))
-        tune_form_control(self.bin_path_edit_b, chars=24, max_chars=56)
-        row_b.addWidget(self.bin_path_edit_b, 1)
-        row_b.addWidget(_ota_btn("浏览…", lambda: self.select_bin_file(bin_type="b")))
-        ymodem_layout.addLayout(row_b)
+        tune_form_control(self.bin_path_edit_b, chars=16, max_chars=40)
+        bins_row.addWidget(self.bin_path_edit_b, 1)
+        bins_row.addWidget(_ota_btn("浏览…", lambda: self.select_bin_file(bin_type="b")))
+        ymodem_layout.addLayout(bins_row)
 
         transfer_row = QHBoxLayout()
         self.start_transfer_btn = _ota_btn("开始传输", self.start_ymodem_transfer, role="primary")
