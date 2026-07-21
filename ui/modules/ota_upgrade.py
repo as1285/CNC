@@ -377,37 +377,30 @@ class OTAUpgradeModule:
         ver_layout.addLayout(ver_row)
         inner_layout.addWidget(ver_frame)
 
-        # --- 六目标 Bootloader 命令（3×2 网格 + 控制行）---
+        # --- 六目标 + 停止/退出：2 行×4 列紧凑排列 ---
         boot_frame = QGroupBox("Bootloader 升级命令")
         boot_grid = QGridLayout(boot_frame)
         compact_group_grid(boot_grid)
-        for idx, target in enumerate(OTA_UPGRADE_TARGETS):
-            row, col = divmod(idx, 3)
+        boot_grid.setHorizontalSpacing(6)
+        boot_grid.setVerticalSpacing(6)
+        boot_btns: list[tuple[str, object, str | None]] = []
+        for target in OTA_UPGRADE_TARGETS:
             cmd = target["command"]
-            label = target["label"]
-            boot_grid.addWidget(
-                _ota_btn(
-                    f"0x{cmd:02X} {label}",
-                    lambda c=cmd: self.send_bootloader_command(c),
-                    tip=f"Bootloader 目标 0x{cmd:02X}：{label}",
-                ),
-                row,
-                col,
-                align_l,
+            boot_btns.append(
+                (
+                    f"0x{cmd:02X} {target['label']}",
+                    (lambda c=cmd: self.send_bootloader_command(c)),
+                    f"Bootloader 目标 0x{cmd:02X}：{target['label']}",
+                )
             )
-        ctrl_row = len(OTA_UPGRADE_TARGETS) // 3 + (1 if len(OTA_UPGRADE_TARGETS) % 3 else 0)
-        boot_grid.addWidget(
-            _ota_btn("0xFF 停止升级", lambda: self.send_bootloader_command(0xFF), role="wide"),
-            ctrl_row,
-            0,
-            align_l,
-        )
-        boot_grid.addWidget(
-            _ota_btn("0xEE 退出 Bootloader", lambda: self.send_bootloader_command(0xEE), role="wide"),
-            ctrl_row,
-            1,
-            align_l,
-        )
+        boot_btns.append(("0xFF 停止升级", lambda: self.send_bootloader_command(0xFF), None))
+        boot_btns.append(("0xEE 退出 Bootloader", lambda: self.send_bootloader_command(0xEE), None))
+        for idx, (text, slot, tip) in enumerate(boot_btns):
+            row, col = divmod(idx, 4)
+            kwargs = {"tip": tip} if tip else {}
+            boot_grid.addWidget(_ota_btn(text, slot, **kwargs), row, col, align_l)
+        for col in range(4):
+            boot_grid.setColumnStretch(col, 0)
         inner_layout.addWidget(boot_frame)
 
         # --- Ymodem 固件传输 ---

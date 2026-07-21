@@ -3082,7 +3082,30 @@ class MainWindow(QMainWindow):
         try:
             if not text_widget or not _widget_alive(text_widget):
                 return
-            text_widget.appendPlainText( test_result_timestamp_line() + body)
+            # 非机器信息页：剥离周期性 <Ready|MPos:...>，避免各业务模块刷屏
+            if not self._is_machine_info_result_widget(text_widget):
+                body = self._strip_cnc_status_report_lines(body)
+                if not body:
+                    return
+                # 去掉仅含「状态上报解析」标题的空块
+                cleaned_lines = []
+                skip_status_section = False
+                for line in body.splitlines():
+                    s = line.strip()
+                    if s.startswith("状态上报解析"):
+                        skip_status_section = True
+                        continue
+                    if skip_status_section:
+                        if not s or s.startswith("===") or s.endswith(":") or s.startswith("已发送"):
+                            skip_status_section = False
+                            if s:
+                                cleaned_lines.append(line)
+                        continue
+                    cleaned_lines.append(line)
+                body = "\n".join(cleaned_lines).strip()
+                if not body:
+                    return
+            text_widget.appendPlainText(test_result_timestamp_line() + body)
             if not is_pin_top_text_edit(text_widget):
                 scroll_text_to_end(text_widget)
         except RuntimeError:
@@ -3313,10 +3336,13 @@ class MainWindow(QMainWindow):
                 parts.append(pl_raw.decode("latin-1", errors="replace"))
         return "".join(parts)
 
-    def _build_payload_summary_ui_block(self, *sections: tuple[str, list]) -> str | None:
+    def _build_payload_summary_ui_block(
+        self, *sections: tuple[str, list], omit_status_reports: bool = False
+    ) -> str | None:
         """从多段帧列表抽取可展示载荷，生成顶部「载荷汇总」文本；无载荷时返回 None。
 
         sections: (区域标签, frames_info)，如 (\"已发送\", p_frames), (\"接收\", r_frames)。
+        omit_status_reports: 为 True 时跳过周期性 <Ready|MPos:...> 状态行，避免业务结果框刷屏。
         """
         lines: list[str] = []
         for label, frames_info in sections:
@@ -3334,6 +3360,8 @@ class MainWindow(QMainWindow):
                     raw = payload_info.get("content", "")
                     pl_disp = enrich_grbl_error_lines(raw).rstrip("\n")
                     if raw.strip().startswith("<") and raw.strip().endswith(">"):
+                        if omit_status_reports:
+                            continue
                         # 0x06 等状态行：协议表扩展字段
                         decomp = format_cnc4_status_full(raw)
                         if decomp:
@@ -3387,11 +3415,14 @@ class MainWindow(QMainWindow):
         section_title,
         *,
         omit_payload_inline: bool = False,
+        omit_status_reports: bool = False,
     ):
         """将解析后的帧列表格式化为「测试结果」文本并追加到 ui_updates。
 
         omit_payload_inline: 为 True 时表示已有顶部「载荷汇总」，不再输出本节逐帧明细
-        （含「帧 N …」「CRC验证」「载荷/错误码」等），仅在有需要时追加序列号异常说明。"""
+        （含「帧 N …」「CRC验证」「载荷/错误码」等），仅在有需要时追加序列号异常说明。
+        omit_status_reports: 跳过周期性状态尖括号行展开，避免业务结果框刷屏。
+        """
         if not frames_info:
             return
         if omit_payload_inline:
@@ -3429,8 +3460,16 @@ class MainWindow(QMainWindow):
                 ptype = payload_info.get('type')
                 if ptype == 'text':
                     payload_str = payload_info['content']
-                    pl_disp = enrich_grbl_error_lines(payload_str).rstrip('\n')
-                    ui_updates.append(f"  载荷: {pl_disp}\n")
+                    is_status = (
+                        payload_str.startswith('<')
+                        and payload_str.endswith('>')
+                        and self._is_cnc_status_report_line(payload_str)
+                    )
+                    if omit_status_reports and is_status:
+                        ui_updates.append("  载荷: （已省略周期性状态上报）\n")
+                    else:
+                        pl_disp = enrich_grbl_error_lines(payload_str).rstrip('\n')
+                        ui_updates.append(f"  载荷: {pl_disp}\n")
                 else:
                     ui_updates.append(f"  载荷: {payload_info['content']}\n")
                 # 文本载荷：报警 / Grbl error / 状态行（载荷正文在汇总时仍可在此显示解释）
@@ -3449,13 +3488,14 @@ class MainWindow(QMainWindow):
                                 ui_updates.append(f"  错误解释: {error_explanation}\n")
                                 self.log(f"协议解析: 帧 {i+1} - 错误解释: {error_explanation}")
                     elif payload_str.startswith('<') and payload_str.endswith('>'):
-                        status_decomp = format_cnc4_status_full(payload_str)
-                        if status_decomp:
-                            ui_updates.append("  载荷(0x06 等): 设备状态/心跳报告(尖括号格式)\n")
-                            ui_updates.append(status_decomp)
-                        else:
-                            status_info = payload_str.strip("<>")
-                            ui_updates.append(f"  状态信息: {status_info}\n")
+                        if not omit_status_reports:
+                            status_decomp = format_cnc4_status_full(payload_str)
+                            if status_decomp:
+                                ui_updates.append("  载荷(0x06 等): 设备状态/心跳报告(尖括号格式)\n")
+                                ui_updates.append(status_decomp)
+                            else:
+                                status_info = payload_str.strip("<>")
+                                ui_updates.append(f"  状态信息: {status_info}\n")
                     _td = format_tool_data_response(payload_str)
                     if _td:
                         ui_updates.append(_td)
@@ -3534,9 +3574,11 @@ class MainWindow(QMainWindow):
 
             r_seq = self._compose_sequence_error_notice(r_frames, p_frames)
 
+            omit_status = not self._is_machine_info_result_widget(out)
             payload_summary = self._build_payload_summary_ui_block(
                 ("已发送", p_frames),
                 ("接收", r_frames),
+                omit_status_reports=omit_status,
             )
             # `$A`：协议逐帧常会因长度/帧尾误判丢掉 toolData；按效率页算法从原始缓冲再解析一次
             tool_data_from_rx = format_tool_data_from_rx(fd) if fd else None
@@ -3565,6 +3607,7 @@ class MainWindow(QMainWindow):
                     None,
                     "=== 已发送指令 ===\n",
                     omit_payload_inline=omit_inline,
+                    omit_status_reports=omit_status,
                 )
 
             if between_prepend_and_response:
@@ -3577,6 +3620,7 @@ class MainWindow(QMainWindow):
                     r_seq,
                     "=== 所有帧 ===\n",
                     omit_payload_inline=omit_inline,
+                    omit_status_reports=omit_status,
                 )
 
             if tail_after_response:
@@ -5927,8 +5971,15 @@ class MainWindow(QMainWindow):
             return False
         return result_widget is getattr(module, "result_text", None)
 
+    def _is_machine_info_result_widget(self, result_widget) -> bool:
+        """判断写入目标是否为「机器信息」页结果框（该页需要展示 ? 状态）。"""
+        module = getattr(self, "machine_info_module", None)
+        if module is None or result_widget is None:
+            return False
+        return result_widget is getattr(module, "result_text", None)
+
     def _is_status_poll_command(self, command) -> bool:
-        """状态查询指令（? / 0x3F），仅用于刷新 machstate，不应写入生产测试日志。"""
+        """状态查询指令（? / 0x3F），用于刷新 machstate，默认不写入业务测试结果。"""
         if isinstance(command, bytes):
             return command.strip(b"\r\n") in (b"?", b"\x3f")
         if isinstance(command, str):
@@ -5937,8 +5988,26 @@ class MainWindow(QMainWindow):
         return False
 
     @staticmethod
-    def _strip_cnc_status_report_lines(text: str) -> str:
-        """去掉 Grbl/主控周期性状态行（如 <Ready|MPos:...>），保留业务响应。"""
+    def _is_cnc_status_report_line(line: str) -> bool:
+        """是否为 Grbl/主控周期性状态行（如 <Ready|MPos:...>）。"""
+        s = (line or "").strip()
+        if not s.startswith("<"):
+            return False
+        return (
+            "MPos:" in s
+            or s.startswith("<Ready")
+            or s.startswith("<Idle")
+            or s.startswith("<Alarm")
+            or s.startswith("<Hold")
+            or s.startswith("<Run")
+            or s.startswith("<Home")
+            or s.startswith("<Jog")
+            or s.startswith("<Check")
+        )
+
+    @classmethod
+    def _strip_cnc_status_report_lines(cls, text: str) -> str:
+        """去掉周期性状态行，保留业务响应。"""
         if not text:
             return ""
         kept: list[str] = []
@@ -5946,26 +6015,28 @@ class MainWindow(QMainWindow):
             s = line.strip()
             if not s:
                 continue
-            if s.startswith("<") and (
-                "MPos:" in s
-                or s.startswith("<Ready")
-                or s.startswith("<Idle")
-                or s.startswith("<Alarm")
-                or s.startswith("<Hold")
-                or s.startswith("<Run")
-                or s.startswith("<Home")
-                or s.startswith("<Jog")
-                or s.startswith("<Check")
-            ):
+            if cls._is_cnc_status_report_line(s):
                 continue
             kept.append(line)
         return "\n".join(kept).strip()
 
+    def _should_skip_status_poll_exchange_log(self, command, result_widget) -> bool:
+        """状态轮询类交换不写入各业务测试结果框（机器信息页除外）。"""
+        if result_widget is None or not self._is_status_poll_command(command):
+            return False
+        if self._is_machine_info_result_widget(result_widget):
+            return False
+        return True
+
+    def _filter_test_result_response_text(self, text: str, result_widget) -> str:
+        """写入测试结果前过滤周期性状态报文；机器信息页保留。"""
+        if self._is_machine_info_result_widget(result_widget):
+            return text or ""
+        return self._strip_cnc_status_report_lines(text)
+
+    # 兼容旧名
     def _should_skip_production_test_exchange_log(self, command, result_widget) -> bool:
-        """生产测试页：跳过状态轮询类交换，避免周期性干扰信息。"""
-        return self._is_production_test_result_widget(result_widget) and self._is_status_poll_command(
-            command
-        )
+        return self._should_skip_status_poll_exchange_log(command, result_widget)
 
     def _resolve_test_result_widget_for_send_command(self):
         """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
@@ -6055,6 +6126,7 @@ class MainWindow(QMainWindow):
         """WiFi/gRPC 外设响应：在结果框追加可读解析，覆盖刀库 $A/$T/$SA 和 FE FE 帧。"""
         if result_widget is None or not response:
             return
+        keep_status = self._is_machine_info_result_widget(result_widget)
         candidates = wifi_response_decode_candidates(response)
         parsed_text_blocks: list[str] = []
         seen_text: set[str] = set()
@@ -6072,11 +6144,14 @@ class MainWindow(QMainWindow):
                 text = candidate.decode("utf-8", errors="replace").strip()
             except Exception:
                 continue
+            if not keep_status:
+                text = self._strip_cnc_status_report_lines(text)
             if not text or text in seen_text:
                 continue
             seen_text.add(text)
             lines: list[str] = []
-            if text.startswith("<") and text.endswith(">"):
+            # 周期性 <Ready|MPos:...> 仅在机器信息页展示，其它业务页不刷屏
+            if keep_status and text.startswith("<") and text.endswith(">"):
                 status = format_cnc4_status_full(text)
                 if status:
                     lines.append("状态上报解析:")
@@ -6318,7 +6393,7 @@ class MainWindow(QMainWindow):
                 if (
                     quick_debug_ui
                     and rt is not None
-                    and not self._should_skip_production_test_exchange_log(command, rt)
+                    and not self._should_skip_status_poll_exchange_log(command, rt)
                 ):
                     if _clear_result_widget:
                         self._clear_text_widget_safe(rt)
@@ -6330,12 +6405,11 @@ class MainWindow(QMainWindow):
             if (
                 quick_debug_ui
                 and rt is not None
-                and not self._should_skip_production_test_exchange_log(command, rt)
+                and not self._should_skip_status_poll_exchange_log(command, rt)
             ):
-                if self._is_production_test_result_widget(rt):
-                    response_text = self._strip_cnc_status_report_lines(response_text)
-                    if not response_text:
-                        return response
+                response_text = self._filter_test_result_response_text(response_text, rt)
+                if not response_text:
+                    return response
                 if _clear_result_widget:
                     self._clear_text_widget_safe(rt)
                 block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
@@ -6568,7 +6642,7 @@ class MainWindow(QMainWindow):
             # 单板测试页：仅用 single_board_protocol；其它页用主控 _parse_frame
             if quick_debug_ui:
                 rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
-                if rt is not None and not self._should_skip_production_test_exchange_log(command, rt):
+                if rt is not None and not self._should_skip_status_poll_exchange_log(command, rt):
                     if _clear_result_widget:
                         self._clear_text_widget_safe(rt)
                     if is_single_board:
