@@ -3845,16 +3845,30 @@ class MainWindow(QMainWindow):
                 compact=True,
             )
         )
-        quick_row.addWidget(
-            QPushButton(
-                control_tab,
-                text="设置工件零位",
-                command=lambda: self._send_command_async("G92 X0 Y0 Z0"),
-                compact=True,
-            )
-        )
         quick_row.addStretch(1)
         control_l.addWidget(quick_gb)
+
+        motion_gb = QGroupBox(control_tab, text="其他运动控制")
+        motion_row = QHBoxLayout(motion_gb)
+        motion_row.setContentsMargins(8, 14, 8, 8)
+        motion_row.setSpacing(6)
+        for label, cmd in (
+            ("回零", "$H"),
+            ("设置零点", "G92 X0 Y0 Z0"),
+            ("设置X零点", "G10 L20 P1 X0"),
+            ("设置Y零点", "G10 L20 P1 Y0"),
+            ("设置Z零点", "G10 L20 P1 Z0"),
+        ):
+            motion_row.addWidget(
+                QPushButton(
+                    control_tab,
+                    text=label,
+                    command=lambda c=cmd: self._send_command_async(c),
+                    compact=True,
+                )
+            )
+        motion_row.addStretch(1)
+        control_l.addWidget(motion_gb)
 
         spindle_gb = QGroupBox(control_tab, text="主轴")
         spindle_g = compact_group_grid(QGridLayout(spindle_gb))
@@ -3948,25 +3962,6 @@ class MainWindow(QMainWindow):
         jog_outer.addLayout(close_row)
         control_l.addWidget(jog_gb)
 
-        wcs_gb = QGroupBox(control_tab, text="工件零位")
-        wcs_row = QHBoxLayout(wcs_gb)
-        wcs_row.setContentsMargins(8, 14, 8, 8)
-        wcs_row.setSpacing(6)
-        for label, cmd in (
-            ("X轴工件零位", "G10 L20 P1 X0"),
-            ("Y轴工件零位", "G10 L20 P1 Y0"),
-            ("Z轴工件零位", "G10 L20 P1 Z0"),
-        ):
-            wcs_row.addWidget(
-                QPushButton(
-                    control_tab,
-                    text=label,
-                    command=lambda c=cmd: self._send_command_async(c),
-                    compact=True,
-                )
-            )
-        wcs_row.addStretch(1)
-        control_l.addWidget(wcs_gb)
         control_l.addStretch(1)
 
         # —— Gcode 子页 ——

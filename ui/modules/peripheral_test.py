@@ -608,21 +608,6 @@ class PeripheralTestModule:
         row.addWidget(rf)
         row.addStretch(1)
         layout.addLayout(row)
-
-        other = QGroupBox("其他运动控制")
-        ol = QHBoxLayout(other)
-        ol.setContentsMargins(8, 14, 8, 8)
-        ol.setSpacing(4)
-        for t, c in (
-            ("回零", "$H"),
-            ("设置零点", "G92 X0 Y0 Z0"),
-            ("设置X零点", "G10 L20 P1 X0"),
-            ("设置Y零点", "G10 L20 P1 Y0"),
-            ("设置Z零点", "G10 L20 P1 Z0"),
-        ):
-            ol.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd), max_width=80))
-        ol.addStretch(1)
-        layout.addWidget(other)
         layout.addStretch()
 
     def create_tool_changer_tab(self):
@@ -994,7 +979,8 @@ class PeripheralTestModule:
         run_l.setContentsMargins(8, 14, 8, 8)
         run_l.setSpacing(4)
         hint = QLabel(
-            "队列：M128/M130/M132 开，M129/M131/M133 关；实时：单字节 0x04。"
+            "队列开：M128/M130/M132.xxx（xxx=000~100 速度%）；关：M129/M131/M133；"
+            "实时：单字节 0x04。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -1011,13 +997,27 @@ class PeripheralTestModule:
             ("左螺杆", 130, 131, 0xBD, 0xBE),
             ("右螺杆", 132, 133, 0xBF, 0xA0),
         )
+        self._chip_screw_speed_edits: dict[int, QLineEdit] = {}
         for row_idx, (name, m_on, m_off, hx_on, hx_off) in enumerate(screws, start=1):
             q_part = QWidget()
             q_layout = QHBoxLayout(q_part)
             q_layout.setContentsMargins(0, 0, 0, 0)
             q_layout.setSpacing(4)
             q_layout.addWidget(QLabel(f"{name}:"))
-            q_layout.addWidget(self._pbtn("开", lambda c=m_on: self.send_command(f"M{c}")))
+            speed_edit = QLineEdit("100")
+            speed_edit.setMaximumWidth(48)
+            speed_edit.setToolTip("速度 0~100%")
+            self._chip_screw_speed_edits[m_on] = speed_edit
+            q_layout.addWidget(QLabel("速度%:"))
+            q_layout.addWidget(speed_edit)
+            q_layout.addWidget(
+                self._pbtn(
+                    "开",
+                    lambda c=m_on: self._chip_screw_speed_open(
+                        c, self._chip_screw_speed_edits[c]
+                    ),
+                )
+            )
             q_layout.addWidget(self._pbtn("关", lambda c=m_off: self.send_command(f"M{c}")))
             run_grid.addWidget(q_part, row_idx, 0, Qt.AlignmentFlag.AlignLeft)
 
