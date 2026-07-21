@@ -7,7 +7,6 @@ from config.config import (
     MESSAGE_TYPE_QUEUE, MESSAGE_TYPE_REALTIME,
     DEFAULT_WIFI_SCREEN_PORT,
 )
-from core.grpc_screen_bridge import GrpcScreenBridge
 from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log, wifi_response_decode_candidates
 from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
@@ -166,6 +165,8 @@ class SerialCommunication:
                 self.disconnect()
             sock_timeout = min(float(timeout if timeout is not None else SERIAL_TIMEOUT), 15.0)
             wifi_port = int(port if port is not None else DEFAULT_WIFI_SCREEN_PORT)
+            from core.grpc_screen_bridge import GrpcScreenBridge
+
             bridge = GrpcScreenBridge()
             ok, msg = bridge.connect(
                 host, password, port=wifi_port, timeout=sock_timeout

@@ -118,6 +118,12 @@ class ProductionTestModule:
             self._sub_tab_builders[idx] = builder
 
         self._sub_tabs.currentChanged.connect(self._ensure_sub_tab_built)
+        # 先露出生产测试壳，下一帧再挂控制器，缩短切到该页时的卡顿
+        self.parent.schedule_ui(0, self._finish_production_init)
+
+    def _finish_production_init(self) -> None:
+        if self._shutdown or self._executor is not None:
+            return
         self._setup_executor()
         self._register_dispatch_handlers()
         self._ensure_sub_tab_built(self._sub_tabs.currentIndex())
@@ -126,6 +132,10 @@ class ProductionTestModule:
         """首次切换到子页时再构建控件，加快启动与切页响应。"""
         if self._shutdown or index < 0:
             return
+        if self._executor is None:
+            self._finish_production_init()
+            if self._executor is None:
+                return
         builder = self._sub_tab_builders.pop(index, None)
         if builder is None:
             return

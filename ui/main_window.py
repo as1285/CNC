@@ -85,11 +85,6 @@ from core.wifi_wire import (
     format_wifi_wire_log,
     wifi_response_decode_candidates,
 )
-from ui.modules.machine_info import MachineInfoModule, build_get_machine_info_frame
-from ui.modules.machine_params import MachineParamsModule
-from ui.modules.peripheral_test import PeripheralTestModule
-from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
-from ui.modules.efficiency_tools import EfficiencyToolsModule
 from ui.qt_style import (
     BTN_CHAR_WIDTH,
     FONT_STATUS,
@@ -523,7 +518,7 @@ class MainWindow(QMainWindow):
         
         self.create_main_control_test_tab()
         
-        # 外设测试、OTA、效率、稳定性测试（延后到首帧后构建，加快窗口弹出）
+        # 外设/OTA/生产测试等：分帧惰性构建，避免首 tick 长时间占满主线程
         self.schedule_ui(0, self.init_test_modules)
         
         self.load_config()
@@ -1278,22 +1273,32 @@ class MainWindow(QMainWindow):
             report_label = f"{transport}上报"
             if self.serial_comm.is_wifi_mode:
                 monitor_text = format_wifi_monitor_log(data)
-                if self._should_emit_wifi_monitor_log(monitor_text):
-                    self.log(f"{report_label}(解析): {monitor_text}", "MONITOR")
             else:
                 max_chars = 4000
                 monitor_text = " ".join(f"{b:02X}" for b in data)
                 if len(monitor_text) > max_chars:
-                    monitor_text = monitor_text[:max_chars] + f" …(共 {len(data)} 字节，已截断显示)"
-                self.log(f"{report_label}: {monitor_text}", "MONITOR")
-            if ota_mirror:
-                self._append_ota_monitor_log(f"{report_label}: {monitor_text}", "MONITOR")
+                    monitor_text = (
+                        monitor_text[:max_chars]
+                        + f" …(共 {len(data)} 字节，已截断显示)"
+                    )
+            emit_monitor = self._should_emit_monitor_log(monitor_text)
+            if emit_monitor:
+                suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
+                self.log(f"{report_label}{suffix}: {monitor_text}", "MONITOR")
+            if ota_mirror and emit_monitor:
+                self._append_ota_monitor_log(
+                    f"{report_label}: {monitor_text}", "MONITOR"
+                )
             self._maybe_refresh_machine_status_popup(data)
-            # 与指令响应一致：按 FE FE…FA 解析并写入 INFO「协议解析」日志（载荷文本/CRC 等）
-            if b"\xfe\xfe" in data:
+            # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
+            if b"\xfe\xfe" in data and (
+                ota_mirror or self._is_log_tab_active()
+            ):
                 self.log(f"协议解析: 开始解析{transport}上报…", "INFO")
                 if ota_mirror:
-                    self._append_ota_monitor_log(f"协议解析: 开始解析{transport}上报…", "INFO")
+                    self._append_ota_monitor_log(
+                        f"协议解析: 开始解析{transport}上报…", "INFO"
+                    )
                 _, monitor_fc = self._scan_fe_fe_buffer(data, ota_mirror=ota_mirror)
                 if monitor_fc > 0:
                     done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
@@ -1557,7 +1562,16 @@ class MainWindow(QMainWindow):
                                         for log_message, _level in logs:
                                             self.log_text.appendPlainText(log_message.rstrip("\n"))
                                         if _plain_text_line_count(self.log_text) > self.log_max_length:
-                                            self.log_text.clear()
+                                            # 丢弃最旧行，避免 clear() 整框闪断
+                                            doc = self.log_text.document()
+                                            overflow = doc.blockCount() - self.log_max_length
+                                            if overflow > 0:
+                                                cursor = self.log_text.textCursor()
+                                                cursor.movePosition(cursor.MoveOperation.Start)
+                                                for _ in range(overflow):
+                                                    cursor.select(cursor.SelectionType.BlockUnderCursor)
+                                                    cursor.removeSelectedText()
+                                                    cursor.deleteChar()
                                         scroll_text_to_end(self.log_text)
                                     except Exception:
                                         pass
@@ -2054,24 +2068,40 @@ class MainWindow(QMainWindow):
             seq = self._get_realtime_sequence_value()
         except Exception:
             seq = 0
+        from ui.modules.machine_info import build_get_machine_info_frame
+
         frame = build_get_machine_info_frame(seq)
         hex_cmd = " ".join(f"{b:02X}" for b in frame)
         self._send_command_async(hex_cmd, quick_debug_ui=not silent)
 
-    def _should_emit_wifi_monitor_log(self, monitor_text: str) -> bool:
-        """gRPC 状态上报频率高；限流避免主线程日志与 UI 回调积压导致看门狗误报。"""
+    def _is_log_tab_active(self) -> bool:
+        """当前主标签是否为日志页（后台线程只读 notebook，失败则视为否）。"""
+        try:
+            nb = getattr(self, "notebook", None)
+            if nb is None:
+                return False
+            return nb.tabText(nb.currentIndex()) == "日志"
+        except RuntimeError:
+            return False
+
+    def _should_emit_monitor_log(self, monitor_text: str) -> bool:
+        """串口/gRPC 上报限流，避免 MONITOR 刷屏拖垮 UI。"""
         import time
 
         now = time.monotonic()
-        last_text = getattr(self, "_wifi_monitor_log_last_text", "")
-        last_emit = getattr(self, "_wifi_monitor_log_last_emit", 0.0)
+        last_text = getattr(self, "_monitor_log_last_text", "")
+        last_emit = getattr(self, "_monitor_log_last_emit", 0.0)
         if monitor_text == last_text:
             return False
         if now - last_emit < 0.4:
             return False
-        self._wifi_monitor_log_last_text = monitor_text
-        self._wifi_monitor_log_last_emit = now
+        self._monitor_log_last_text = monitor_text
+        self._monitor_log_last_emit = now
         return True
+
+    def _should_emit_wifi_monitor_log(self, monitor_text: str) -> bool:
+        """兼容旧调用名。"""
+        return self._should_emit_monitor_log(monitor_text)
 
     def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
         """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
@@ -2730,6 +2760,8 @@ class MainWindow(QMainWindow):
                 sequence = 0
             
             # 构建获取机器信息指令（与「机器信息」标签页、协议文档一致）
+            from ui.modules.machine_info import build_get_machine_info_frame
+
             frame = build_get_machine_info_frame(sequence)
             
             # 转换为十六进制字符串
@@ -2784,6 +2816,8 @@ class MainWindow(QMainWindow):
                             self.main_control_result_text.appendPlainText( f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n")
                             
                             # 使用正确的序列号重新构建指令
+                            from ui.modules.machine_info import build_get_machine_info_frame
+
                             frame = build_get_machine_info_frame(correct_sequence)
                             
                             # 转换为十六进制字符串
@@ -3058,12 +3092,19 @@ class MainWindow(QMainWindow):
     
 
     def _trim_result_text_widget(self, text_widget, max_lines=1000):
-        """限制多行 Text 行数，避免无限增长"""
+        """限制多行 Text 行数，避免无限增长（丢弃最旧行，不清空整框）。"""
         try:
             if not text_widget or not _widget_alive(text_widget):
                 return
-            if _plain_text_line_count(text_widget) > max_lines:
-                text_widget.clear()
+            overflow = _plain_text_line_count(text_widget) - max_lines
+            if overflow <= 0:
+                return
+            cursor = text_widget.textCursor()
+            cursor.movePosition(cursor.MoveOperation.Start)
+            for _ in range(overflow):
+                cursor.select(cursor.SelectionType.BlockUnderCursor)
+                cursor.removeSelectedText()
+                cursor.deleteChar()
         except RuntimeError:
             pass
 
@@ -3652,43 +3693,96 @@ class MainWindow(QMainWindow):
             parse_task()
 
     def init_test_modules(self):
-        """初始化测试模块"""
-        # 外设/单板按钮类发送走串口工作队列，避免 UI 主线程等待串口响应
-        self.peripheral_test_module = PeripheralTestModule(self, self.notebook, self._send_command_async, self.log)
+        """分帧初始化测试模块，避免首 tick 长时间占满主线程。"""
+        self._deferred_module_steps = [
+            self._init_peripheral_module,
+            self._init_realtime_cmd_module,
+            self._init_machine_info_module,
+            self._init_machine_params_module,
+            self._init_single_board_module,
+            self._init_ota_module,
+            self._init_console_module,
+            self._init_efficiency_module,
+            self._init_stability_module,
+            self._init_production_module,
+        ]
+        self._run_next_deferred_module_step()
+
+    def _run_next_deferred_module_step(self) -> None:
+        steps = getattr(self, "_deferred_module_steps", None)
+        if not steps:
+            return
+        step = steps.pop(0)
+        try:
+            step()
+        except Exception as exc:
+            self.log(f"初始化测试模块失败 ({step.__name__}): {exc}", "ERROR")
+        if steps:
+            # 让出事件循环，保持首屏可响应
+            self.schedule_ui(0, self._run_next_deferred_module_step)
+
+    def _init_peripheral_module(self) -> None:
+        from ui.modules.peripheral_test import PeripheralTestModule
+
+        self.peripheral_test_module = PeripheralTestModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
         self.peripheral_test_module.create_peripheral_tab()
+
+    def _init_realtime_cmd_module(self) -> None:
+        from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 
         self.realtime_cmd_test_module = RealtimeCmdTestModule(
             self, self.notebook, self._send_command_async, self.log
         )
         self.realtime_cmd_test_module.create_tab()
 
-        self.machine_info_module = MachineInfoModule(self, self.notebook, self._send_command_async, self.log)
+    def _init_machine_info_module(self) -> None:
+        from ui.modules.machine_info import MachineInfoModule
+
+        self.machine_info_module = MachineInfoModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
         self.machine_info_module.create_tab()
+
+    def _init_machine_params_module(self) -> None:
+        from ui.modules.machine_params import MachineParamsModule
 
         self.machine_params_module = MachineParamsModule(
             self, self.notebook, self._send_command_async, self.log
         )
         self.machine_params_module.create_tab()
-        
-        # 单板直连外设固件测试（协议字段顺序与主控不同，见 core/single_board_protocol）
+
+    def _init_single_board_module(self) -> None:
         from ui.modules.single_board_test import SingleBoardTestModule
-        self.single_board_module = SingleBoardTestModule(self, self.notebook, self._send_command_async, self.log)
+
+        self.single_board_module = SingleBoardTestModule(
+            self, self.notebook, self._send_command_async, self.log
+        )
         self.single_board_module.create_tab()
-        
-        # 创建OTA升级标签页
+
+    def _init_ota_module(self) -> None:
         from ui.modules.ota_upgrade import OTAUpgradeModule
-        self.ota_upgrade_module = OTAUpgradeModule(self, self.notebook, self.serial_comm, self.log)
-        
-        # 创建控制台标签页
+
+        self.ota_upgrade_module = OTAUpgradeModule(
+            self, self.notebook, self.serial_comm, self.log
+        )
+
+    def _init_console_module(self) -> None:
         self.create_console_tab()
-        
-        # 创建效率标签页（放在外设测试后面）
-        self.efficiency_tools_module = EfficiencyToolsModule(self, self.notebook, self.log)
+
+    def _init_efficiency_module(self) -> None:
+        from ui.modules.efficiency_tools import EfficiencyToolsModule
+
+        self.efficiency_tools_module = EfficiencyToolsModule(
+            self, self.notebook, self.log
+        )
         self.efficiency_tools_module.create_tab()
-        
-        # 创建稳定性测试标签页
+
+    def _init_stability_module(self) -> None:
         self.create_stability_test_tab()
 
+    def _init_production_module(self) -> None:
         from ui.modules.production_test import ProductionTestModule
 
         self.production_test_module = ProductionTestModule(
@@ -3700,8 +3794,6 @@ class MainWindow(QMainWindow):
         )
         self.production_test_module.create_tab()
 
-
-    
     def create_console_tab(self):
         """创建控制台标签页"""
         from PySide6.QtWidgets import QSizePolicy
