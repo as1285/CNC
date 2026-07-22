@@ -99,6 +99,18 @@ QPushButton#ConsoleMachineHomeBtn {
     padding: 2px 8px;
 }
 QPushButton#ConsoleMachineHomeBtn:hover { background: #6b7b8a; }
+QPushButton#ConsoleWorkHomeBtn {
+    background: #4a6b8a;
+    color: #ffffff;
+    border: none;
+    border-radius: 5px;
+    min-width: 88px;
+    min-height: 24px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 8px;
+}
+QPushButton#ConsoleWorkHomeBtn:hover { background: #5a7b9a; }
 QPushButton#ConsoleUnlockBtn {
     background: #4a8f5f;
     color: #ffffff;
@@ -193,12 +205,22 @@ QLabel#ConsoleCoordValue {
 class ConsolePopup(QWidget):
     """产线小屏风格的浮动控制台。"""
 
-    def __init__(self, host: QWidget, *, on_jog, on_home, on_unlock, on_estop) -> None:
+    def __init__(
+        self,
+        host: QWidget,
+        *,
+        on_jog,
+        on_home,
+        on_unlock,
+        on_estop,
+        on_work_home=None,
+    ) -> None:
         """初始化控制台弹窗的控件、回调和拖动状态。"""
         super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self._host = host
         self._on_jog = on_jog
         self._on_home = on_home
+        self._on_work_home = on_work_home
         self._on_unlock = on_unlock
         self._on_estop = on_estop
         self._drag_offset: QPoint | None = None
@@ -259,7 +281,7 @@ class ConsolePopup(QWidget):
         coord_l.setContentsMargins(10, 10, 10, 10)
         coord_l.setSpacing(8)
         self._add_coord_section(coord_l, "机械坐标", "machine", show_machine_home=True)
-        self._add_coord_section(coord_l, "工作坐标", "work")
+        self._add_coord_section(coord_l, "工作坐标", "work", show_work_home=True)
         body_row.addWidget(coord_panel)
 
         jog_grid = QGridLayout()
@@ -346,6 +368,7 @@ class ConsolePopup(QWidget):
         key: str,
         *,
         show_machine_home: bool = False,
+        show_work_home: bool = False,
     ) -> None:
         """创建一组机械或工作坐标显示行。"""
         title_row = QHBoxLayout()
@@ -361,6 +384,15 @@ class ConsolePopup(QWidget):
             home_btn.setToolTip("发送 $H，各轴回机械原点")
             home_btn.clicked.connect(self._on_home)
             title_row.addWidget(home_btn)
+        if show_work_home and self._on_work_home is not None:
+            work_btn = QPushButton("工件左边回零", self)
+            work_btn.setObjectName("ConsoleWorkHomeBtn")
+            work_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            work_btn.setToolTip(
+                "工件回零：先抬刀 G53 Z-10，再 G54 到 X0 Y0，最后到 Z10"
+            )
+            work_btn.clicked.connect(self._on_work_home)
+            title_row.addWidget(work_btn)
         layout.addLayout(title_row)
         row = QHBoxLayout()
         row.setSpacing(4)

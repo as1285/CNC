@@ -1930,6 +1930,7 @@ class MainWindow(QMainWindow):
                 f"G21 G91 G1 {delta} F{rate}"
             ),
             on_home=lambda: self._send_command_async("$H"),
+            on_work_home=self._console_work_home,
             on_unlock=self.unlock_machine,
             on_estop=self.send_main_control_emergency_stop,
         )
@@ -1939,6 +1940,15 @@ class MainWindow(QMainWindow):
             popup.set_status_rows(cached)
         popup.show_at_cursor()
         self._request_machine_status_refresh(silent=True)
+
+    def _console_work_home(self) -> None:
+        """控制台「工件回零」：抬刀后回到 G54 工件零点附近。"""
+        for cmd in (
+            "G53 G90 G0 Z-10",
+            "G54 G90 G0 X0 Y0",
+            "G54 G90 G0 Z10",
+        ):
+            self._send_command_async(cmd)
 
     def _ctx_open_gcode(self) -> None:
         """切换到控制台页中的 Gcode 子页。"""

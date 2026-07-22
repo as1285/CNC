@@ -403,6 +403,11 @@ class PeripheralTestModule:
         self._rfid_p46 = QLineEdit("20")
         self._probe_auto_interval_ms = QLineEdit("500")
         self._probe_auto_repeat_count = QLineEdit("500")
+        self._spindle_auto_stop = threading.Event()
+        self._spindle_auto_stop.set()
+        self._spindle_auto_thread = None
+        self._spindle_auto_interval_ms = QLineEdit("500")
+        self._spindle_auto_repeat_count = QLineEdit("500")
         self._tool_change_auto_tools_edit = QLineEdit("1-5")
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
@@ -834,6 +839,20 @@ class PeripheralTestModule:
         )
         holder_g.setColumnStretch(3, 1)
         sc_l.addWidget(holder_gb, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        spindle_auto_row = QHBoxLayout()
+        spindle_auto_row.setSpacing(6)
+        spindle_auto_row.addWidget(QLabel("自动测试"))
+        spindle_auto_row.addWidget(QLabel("间隔(ms):"))
+        self._spindle_auto_interval_ms.setMaximumWidth(72)
+        spindle_auto_row.addWidget(self._spindle_auto_interval_ms)
+        spindle_auto_row.addWidget(QLabel("次数:"))
+        self._spindle_auto_repeat_count.setMaximumWidth(72)
+        spindle_auto_row.addWidget(self._spindle_auto_repeat_count)
+        spindle_auto_row.addWidget(self._pbtn("开始", self._start_spindle_auto_test, max_width=52))
+        spindle_auto_row.addWidget(self._pbtn("停止", self._stop_spindle_auto_test, max_width=52))
+        spindle_auto_row.addStretch(1)
+        sc_l.addLayout(spindle_auto_row)
         sc_l.addStretch(1)
         lay.addWidget(sc)
 
@@ -1738,6 +1757,74 @@ class PeripheralTestModule:
         self._tool_change_auto_thread.start()
         self.log(
             f"反复换刀自动测试: 已启动（刀号 {tools_text} 循环，间隔 {interval_ms} ms，共 {n} 次）",
+            "INFO",
+        )
+
+    def _stop_spindle_auto_test(self) -> None:
+        """停止主轴刀柄紧刀/松刀自动测试。"""
+        self._spindle_auto_stop.set()
+        self.log("主轴自动测试: 已请求停止", "INFO")
+
+    def _start_spindle_auto_test(self) -> None:
+        """按间隔与次数循环发送 M233 紧刀、M234 松刀（每轮先紧后松）。"""
+        if self._spindle_auto_thread is not None and self._spindle_auto_thread.is_alive():
+            self.log("主轴自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._spindle_auto_interval_ms.text() or "500").strip()))
+        except ValueError:
+            interval_ms = 500
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._spindle_auto_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 100_000))
+        interval_sec = interval_ms / 1000.0
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 主轴自动测试（M233 紧刀 → M234 松刀，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+            )
+
+        self._spindle_auto_stop.clear()
+
+        def worker() -> None:
+            """后台循环执行刀柄紧刀和松刀自动测试。"""
+            try:
+                for i in range(n):
+                    if self._spindle_auto_stop.is_set():
+                        self.log(f"主轴自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    self.log(f"主轴自动测试: 第 {i + 1}/{n} 轮 — 紧刀 M233", "INFO")
+                    self.send_command("M233", ui_context=ui_ctx, clear_result=False)
+                    if self._spindle_auto_stop.wait(interval_sec):
+                        break
+                    self.log(f"主轴自动测试: 第 {i + 1}/{n} 轮 — 松刀 M234", "INFO")
+                    self.send_command("M234", ui_context=ui_ctx, clear_result=False)
+                    if i < n - 1 and self._spindle_auto_stop.wait(interval_sec):
+                        break
+                else:
+                    self.log("主轴自动测试: 全部轮次已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 主轴自动测试结束：共完成 {n} 轮 ===\n",
+                        )
+            except Exception as e:
+                self.log(f"主轴自动测试异常: {e}", "ERROR")
+            finally:
+                self._spindle_auto_stop.set()
+
+        self._spindle_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="SpindleAutoTest"
+        )
+        self._spindle_auto_thread.start()
+        self.log(
+            f"主轴自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M233→M234）",
             "INFO",
         )
 
