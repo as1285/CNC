@@ -343,6 +343,9 @@ class HomingTestModule:
             return False, fault
         ok, detail = self._wait_idle(timeout_sec=60.0, label="反向移动")
         if not ok:
+            if "error:1" in detail:
+                self._append(f"  反向预移被主控拒绝（{detail}），跳过预移直接回零\n")
+                return True, "已跳过（主控拒绝预移指令）"
             return False, detail
         # 切回绝对，避免后续模态残留
         try:
