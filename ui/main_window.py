@@ -503,6 +503,10 @@ class MainWindow(QMainWindow):
         )
         top_row.addSpacing(8)
 
+        self._safety_mode_on = False
+        self._safety_btn = QPushButton(top_frame, text="安全模式:关", command=self._toggle_safety_mode, toolbar=True)
+        top_row.addWidget(self._safety_btn)
+
         for label, handler in (
             ("解锁", self.unlock_machine),
             ("急停", self.send_main_control_emergency_stop),
@@ -2679,6 +2683,12 @@ class MainWindow(QMainWindow):
                 pass
 
         self._mc_ui(apply)
+
+    def _toggle_safety_mode(self):
+        self._safety_mode_on = not self._safety_mode_on
+        val = "1" if self._safety_mode_on else "0"
+        self._safety_btn.setText(f"安全模式:{'开' if self._safety_mode_on else '关'}")
+        self._send_command_async(f"$49={val}")
 
     def send_main_control_emergency_stop(self):
         """急停：实时消息 0x04，载荷 0x18（后台线程发令，避免阻塞 UI）。"""
