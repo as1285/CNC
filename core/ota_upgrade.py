@@ -7,6 +7,10 @@ from utils.grbl_errors import (
     response_text_indicates_gcode_lock,
     response_text_indicates_letter_expected,
 )
+from core.cnc4_protocol import (
+    strip_cnc_status_report_lines,
+    strip_cnc_status_reports_from_rx,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +32,16 @@ OTA_ACTIVE_REPORT_MARKERS = (
 
 
 def serial_data_is_ota_active_report(data: bytes) -> bool:
-    """判断串口缓冲片段是否含 OTA/版本/升级相关关键字（镜像到 OTA 页日志）。"""
+    """判断串口缓冲片段是否含 OTA/版本/升级相关关键字（镜像到 OTA 页日志）。
+
+    先去掉周期性 ``<Ready|...>``，避免状态报文误触发镜像刷屏。
+    """
     if not data:
         return False
-    return any(marker in data for marker in OTA_ACTIVE_REPORT_MARKERS)
+    cleaned = strip_cnc_status_reports_from_rx(data)
+    if not cleaned:
+        return False
+    return any(marker in cleaned for marker in OTA_ACTIVE_REPORT_MARKERS)
 
 
 def _hex_spaced(raw: bytes) -> str:
@@ -177,10 +187,19 @@ class OTAUpgrade:
             if not success:
                 err = response_info if isinstance(response_info, str) else str(response_info)
                 return False, err
-            response = response_info.get('raw', b'')
-            self._log(format_serial_chunk_with_parse("接收数据", response))
+            raw = response_info.get("raw", b"") or b""
+            response = strip_cnc_status_reports_from_rx(raw)
+            if response:
+                self._log(format_serial_chunk_with_parse("接收数据", response))
             response_str = parse_fe_fe_payload_strings(response)
-            
+            if not response_str:
+                plain = (response_info.get("payload_text") or "").strip()
+                if not plain and response:
+                    plain = response.decode("utf-8", errors="ignore")
+                response_str = strip_cnc_status_report_lines(plain)
+            else:
+                response_str = strip_cnc_status_report_lines(response_str)
+
             # 检查响应中的序列号是否与发送的序列号匹配
             if 'sequence' in response_info:
                 response_sequence = response_info['sequence']
@@ -268,9 +287,10 @@ class OTAUpgrade:
             if not success:
                 err = response_info if isinstance(response_info, str) else str(response_info)
                 return False, err
-            response = response_info.get('raw', b'')
-            self._log(format_serial_chunk_with_parse("接收数据", response))
-            response_str = parse_fe_fe_payload_strings(response)
+            response = strip_cnc_status_reports_from_rx(response_info.get("raw", b"") or b"")
+            if response:
+                self._log(format_serial_chunk_with_parse("接收数据", response))
+            response_str = strip_cnc_status_report_lines(parse_fe_fe_payload_strings(response))
             
             # 检查响应中的序列号是否与发送的序列号匹配
             if 'sequence' in response_info:

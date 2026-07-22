@@ -59,6 +59,7 @@ from core.cnc4_protocol import (
     main_ctrl_frame_error_string_for_test_result,
     format_cnc4_status_full,
     format_hex_payload_as_section34,
+    strip_cnc_status_reports_from_rx,
 )
 from core.cnc4_alarm_status import (
     detect_device_safety_halt,
@@ -1278,10 +1279,12 @@ class MainWindow(QMainWindow):
             safety_reason = detect_device_safety_halt_in_bytes(data)
             if safety_reason:
                 self._request_stability_halt_for_safety(safety_reason)
-            ota_mirror = self._should_mirror_serial_to_ota(data)
+            ota_data = strip_cnc_status_reports_from_rx(data)
+            ota_mirror = self._should_mirror_serial_to_ota(ota_data)
             report_label = f"{transport}上报"
             if self.serial_comm.is_wifi_mode:
                 monitor_text = format_wifi_monitor_log(data)
+                ota_monitor_text = format_wifi_monitor_log(ota_data) if ota_data else ""
             else:
                 max_chars = 4000
                 monitor_text = " ".join(f"{b:02X}" for b in data)
@@ -1290,13 +1293,21 @@ class MainWindow(QMainWindow):
                         monitor_text[:max_chars]
                         + f" …(共 {len(data)} 字节，已截断显示)"
                     )
+                ota_monitor_text = (
+                    " ".join(f"{b:02X}" for b in ota_data) if ota_data else ""
+                )
+                if len(ota_monitor_text) > max_chars:
+                    ota_monitor_text = (
+                        ota_monitor_text[:max_chars]
+                        + f" …(共 {len(ota_data)} 字节，已截断显示)"
+                    )
             emit_monitor = self._should_emit_monitor_log(monitor_text)
             if emit_monitor:
                 suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
                 self.log(f"{report_label}{suffix}: {monitor_text}", "MONITOR")
-            if ota_mirror and emit_monitor:
+            if ota_mirror and ota_monitor_text:
                 self._append_ota_monitor_log(
-                    f"{report_label}: {monitor_text}", "MONITOR"
+                    f"{report_label}: {ota_monitor_text}", "MONITOR"
                 )
             self._maybe_refresh_machine_status_popup(data)
             # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
@@ -6100,35 +6111,16 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _is_cnc_status_report_line(line: str) -> bool:
         """是否为 Grbl/主控周期性状态行（如 <Ready|MPos:...>）。"""
-        s = (line or "").strip()
-        if not s.startswith("<"):
-            return False
-        return (
-            "MPos:" in s
-            or s.startswith("<Ready")
-            or s.startswith("<Idle")
-            or s.startswith("<Alarm")
-            or s.startswith("<Hold")
-            or s.startswith("<Run")
-            or s.startswith("<Home")
-            or s.startswith("<Jog")
-            or s.startswith("<Check")
-        )
+        from core.cnc4_protocol import is_cnc_status_report_text
+
+        return is_cnc_status_report_text(line)
 
     @classmethod
     def _strip_cnc_status_report_lines(cls, text: str) -> str:
         """去掉周期性状态行，保留业务响应。"""
-        if not text:
-            return ""
-        kept: list[str] = []
-        for line in text.splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            if cls._is_cnc_status_report_line(s):
-                continue
-            kept.append(line)
-        return "\n".join(kept).strip()
+        from core.cnc4_protocol import strip_cnc_status_report_lines
+
+        return strip_cnc_status_report_lines(text)
 
     def _should_skip_status_poll_exchange_log(self, command, result_widget) -> bool:
         """状态轮询类交换不写入各业务测试结果框（机器信息页除外）。"""

@@ -12,6 +12,7 @@ from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
     MAIN_CTRL_ERROR_CODE,
     serial_parse_payload_error,
+    strip_cnc_status_reports_from_rx,
 )
 
 # 配置日志
@@ -242,6 +243,37 @@ class SerialCommunication:
             return False, "小屏 gRPC 未连接或非 WiFi 模式"
         return port.close_camera(camera_type)
 
+    @staticmethod
+    def _command_is_status_poll(command) -> bool:
+        """``?`` / 0x3F 状态查询：响应本身就是尖括号状态行，不可剥离。"""
+        if isinstance(command, bytes):
+            if len(command) >= 9 and command[:2] == FRAME_HEADER and command[-1:] == FRAME_TAIL:
+                plen = command[4]
+                payload = command[5 : 5 + plen]
+            else:
+                payload = command
+            return payload.strip(b"\r\n") in (b"?", b"\x3f")
+        if isinstance(command, str):
+            text = command.strip()
+            return text in ("?", "0x3F", "0x3f", "3F", "3f")
+        return False
+
+    def _log_rx_after_send(self, command, response: bytes) -> None:
+        """记录发送后原始响应；非状态查询时去掉周期性 <Ready|...>，避免 OTA/$V 等刷屏。"""
+        if not response:
+            self._log("未接收到响应数据")
+            return
+        show = response
+        if not self._command_is_status_poll(command):
+            show = strip_cnc_status_reports_from_rx(response)
+            if not show:
+                self._log("直接读取到响应数据: (仅含周期性状态上报，已省略)")
+                return
+        if self.is_wifi_mode:
+            self._log(f"直接读取到响应数据: {format_wifi_wire_log(show)}")
+        else:
+            self._log(f"直接读取到响应数据: {show.hex().upper()}")
+
     def _read_raw_response_after_send(
         self,
         *,
@@ -356,10 +388,7 @@ class SerialCommunication:
                             return False, self._not_connected_message()
                         self.serial_port.write(wire)
                         response = self._read_raw_response_after_send(port_lock_held=True)
-                    if response:
-                        self._log(f"直接读取到响应数据: {format_wifi_wire_log(response)}")
-                    else:
-                        self._log("未接收到响应数据")
+                    self._log_rx_after_send(command, response)
                     response_info = self._parse_wifi_response(response)
                     response_info["frame_info"] = {
                         "wire": wire,
@@ -389,11 +418,7 @@ class SerialCommunication:
                         self.serial_port.write(frame)
                         response = self._read_raw_response_after_send(port_lock_held=True)
 
-                    # 记录接收到的响应数据
-                    if response:
-                        self._log(f"直接读取到响应数据: {response.hex().upper()}")
-                    else:
-                        self._log("未接收到响应数据")
+                    self._log_rx_after_send(command, response)
 
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)
@@ -463,11 +488,7 @@ class SerialCommunication:
                         self.serial_port.write(frame)
                         response = self._read_raw_response_after_send(port_lock_held=True)
 
-                    # 记录接收到的响应数据
-                    if response:
-                        self._log(f"直接读取到响应数据: {response.hex().upper()}")
-                    else:
-                        self._log("未接收到响应数据")
+                    self._log_rx_after_send(command, response)
 
                     # 解析响应
                     response_info = self._parse_response(response, message_type, sequence)

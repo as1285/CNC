@@ -281,6 +281,25 @@ def format_cnc4_status_full(text: str, *, omit_ms_bit_decode: bool = False) -> s
     return format_cnc4_status_bracket_body(inner, omit_ms_bit_decode=omit_ms_bit_decode)
 
 
+def is_cnc_status_report_text(text: str) -> bool:
+    """是否为 Grbl/主控周期性状态行（如 ``<Ready|MPos:...>``）。"""
+    s = (text or "").strip()
+    if not s.startswith("<"):
+        return False
+    if "MPos:" in s or "WPos:" in s:
+        return True
+    return (
+        s.startswith("<Ready")
+        or s.startswith("<Idle")
+        or s.startswith("<Alarm")
+        or s.startswith("<Hold")
+        or s.startswith("<Run")
+        or s.startswith("<Home")
+        or s.startswith("<Jog")
+        or s.startswith("<Check")
+    )
+
+
 def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
     """
     从原始接收缓冲中提取一条尖括号状态行 ``<Ready|MPos:...>``。
@@ -318,6 +337,55 @@ def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
             best = s
         i = b + 1
     return best
+
+
+def strip_cnc_status_reports_from_rx(rx: bytes) -> bytes:
+    """从接收缓冲去掉周期性 ``<Ready|MPos:...>`` 段，保留 $V/协议帧等业务数据。"""
+    if not rx or b"<" not in rx:
+        return rx
+    out = bytearray()
+    i = 0
+    n = len(rx)
+    while i < n:
+        a = rx.find(b"<", i)
+        if a < 0:
+            out.extend(rx[i:])
+            break
+        out.extend(rx[i:a])
+        b = rx.find(b">", a + 1)
+        if b < 0:
+            out.extend(rx[a:])
+            break
+        chunk = rx[a : b + 1]
+        try:
+            text = chunk.decode("ascii")
+        except UnicodeDecodeError:
+            out.extend(chunk)
+            i = b + 1
+            continue
+        if is_cnc_status_report_text(text):
+            i = b + 1
+            while i < n and rx[i] in (0x0A, 0x0D):
+                i += 1
+            continue
+        out.extend(chunk)
+        i = b + 1
+    return bytes(out)
+
+
+def strip_cnc_status_report_lines(text: str) -> str:
+    """去掉文本中的周期性状态行，保留业务响应。"""
+    if not text:
+        return ""
+    kept: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if is_cnc_status_report_text(s):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def format_hex_payload_as_section34(message_id: int, payload: bytes) -> str | None:
