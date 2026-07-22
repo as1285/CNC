@@ -506,11 +506,11 @@ class PeripheralTestModule:
         self.notebook.currentChanged.connect(self._on_main_tab_changed)
         self.parent.schedule_ui(200, self._apply_peripheral_result_sash)
 
-        self.create_tool_changer_tab()
         self.create_spindle_tab()
+        self.create_tool_changer_tab()
+        self.create_subcontroller_tab()
         self.create_auxiliary_tab()
         self.create_vise_tab()
-        self.create_subcontroller_tab()
         self.create_tool_setting_tab()
 
     def _btn_grid(
@@ -1679,6 +1679,14 @@ class PeripheralTestModule:
         n = max(1, min(n, 10_000))
         interval_sec = interval_ms / 1000.0
 
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 刀库门自动测试（M117 开门 → M118 关门，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+            )
+
         self._door_auto_stop.clear()
 
         def worker() -> None:
@@ -1689,15 +1697,20 @@ class PeripheralTestModule:
                         self.log(f"刀库门自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
                         break
                     self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 开门 M117", "INFO")
-                    self.send_command("M117")
+                    self.send_command("M117", ui_context=ui_ctx, clear_result=False)
                     if self._door_auto_stop.wait(interval_sec):
                         break
                     self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 关门 M118", "INFO")
-                    self.send_command("M118")
+                    self.send_command("M118", ui_context=ui_ctx, clear_result=False)
                     if i < n - 1 and self._door_auto_stop.wait(interval_sec):
                         break
                 else:
                     self.log("刀库门自动测试: 全部轮次已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 刀库门自动测试结束：共完成 {n} 轮 ===\n",
+                        )
             except Exception as e:
                 self.log(f"刀库门自动测试异常: {e}", "ERROR")
             finally:

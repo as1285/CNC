@@ -337,6 +337,9 @@ class HomingTestModule:
         text = self._rx_text(resp)
         fault = self._fault_from_text(text)
         if fault:
+            if "error:1" in fault:
+                self._append(f"  反向预移被主控拒绝（{fault}），跳过预移直接回零\n")
+                return True, "已跳过（主控拒绝预移指令）"
             return False, fault
         ok, detail = self._wait_idle(timeout_sec=60.0, label="反向移动")
         if not ok:
