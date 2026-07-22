@@ -840,7 +840,89 @@ class MainWindow(QMainWindow):
 
         left_l.addWidget(config_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         left_l.addWidget(actions_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+        home_frame = QGroupBox(left_pane, text="回零测试")
+        home_l = QVBoxLayout(home_frame)
+        apply_compact_layout(home_l, margins=(8, 14, 8, 8), spacing=4)
+        home_hint = QLabel(
+            home_frame,
+            text="单轴：$HX/$HY/$HZ/$HA；全轴：$H。反复测试会等待回零结束并检测 error/Alarm。",
+        )
+        home_hint.setWordWrap(True)
+        home_hint.setFont(ui_font(8))
+        home_l.addWidget(home_hint)
+        axis_row = QHBoxLayout()
+        axis_row.setSpacing(4)
+        for label, key in (
+            ("X轴回零", "X"),
+            ("Y轴回零", "Y"),
+            ("Z轴回零", "Z"),
+            ("A轴回零", "A"),
+            ("全轴回零", "ALL"),
+        ):
+            axis_row.addWidget(
+                QPushButton(
+                    home_frame,
+                    text=label,
+                    command=lambda k=key: self._start_homing_oneshot(k),
+                    compact=True,
+                )
+            )
+        axis_row.addStretch(1)
+        home_l.addLayout(axis_row)
+
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(4)
+        auto_row.addWidget(QLabel(home_frame, text="模式:"))
+        self._homing_mode_combo = QComboBox(
+            home_frame,
+            values=["全轴反复($H)", "分轴轮流($HX…$HA)", "分轴+全轴"],
+        )
+        tune_form_control(self._homing_mode_combo, chars=16, max_chars=18)
+        auto_row.addWidget(self._homing_mode_combo)
+        auto_row.addWidget(QLabel(home_frame, text="间隔(ms):"))
+        self._homing_interval_ms = QLineEdit(home_frame)
+        self._homing_interval_ms.setText("2000")
+        tune_form_control(self._homing_interval_ms, chars=6, fixed=True)
+        auto_row.addWidget(self._homing_interval_ms)
+        auto_row.addWidget(QLabel(home_frame, text="次数:"))
+        self._homing_repeat_count = QLineEdit(home_frame)
+        self._homing_repeat_count.setText("10")
+        tune_form_control(self._homing_repeat_count, chars=5, fixed=True)
+        auto_row.addWidget(self._homing_repeat_count)
+        auto_row.addWidget(
+            QPushButton(
+                home_frame,
+                text="开始反复",
+                command=self._start_homing_auto_test,
+                primary=True,
+                compact=True,
+            )
+        )
+        auto_row.addWidget(
+            QPushButton(
+                home_frame,
+                text="停止",
+                command=self._stop_homing_auto_test,
+                compact=True,
+            )
+        )
+        auto_row.addStretch(1)
+        home_l.addLayout(auto_row)
+        left_l.addWidget(home_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
         left_l.addWidget(result_frame, 1)
+
+        self._homing_stop = threading.Event()
+        self._homing_stop.set()
+        self._homing_thread = None
+        self._homing_cmds = {
+            "X": "$HX",
+            "Y": "$HY",
+            "Z": "$HZ",
+            "A": "$HA",
+            "ALL": "$H",
+        }
 
         right_pane = QGroupBox(paned, text="协议定义")
         right_pane.setMinimumWidth(300)
@@ -884,7 +966,11 @@ class MainWindow(QMainWindow):
             ("M124", "对刀", "beforeTool:换刀前刀号    nowTool：换刀后刀号"),
             ("(0x18)", "急停", "[MSG:Please unlock]"),
             ("$X", "解锁", "[MSG:Caution: Unlocked]"),
-            ("$H", "回零", ""),
+            ("$H", "全轴回零", ""),
+            ("$HX", "X轴回零", ""),
+            ("$HY", "Y轴回零", ""),
+            ("$HZ", "Z轴回零", ""),
+            ("$HA", "A轴回零", ""),
             ("M03 S+转速", "主轴旋转+转速", ""),
             ("M05", "主轴停止转动", ""),
             ("$J=G21G91X{移动位置}Y{移动位置}Z{移动位置}F{移动速度}", "点动(增量，单位mm)", ""),
@@ -2681,6 +2767,239 @@ class MainWindow(QMainWindow):
                 pass
 
         self._mc_ui(apply)
+
+    # ----- 回零测试 -----
+    def _homing_rx_text(self, response) -> str:
+        """将 send_command 返回值转为可读文本。"""
+        if response is None:
+            return ""
+        if isinstance(response, (bytes, bytearray)):
+            text = format_wifi_response_text(bytes(response))
+            if text:
+                return text
+            return bytes(response).decode("utf-8", errors="replace")
+        return str(response)
+
+    def _homing_fault_from_text(self, text: str) -> str | None:
+        """从应答/状态文本提取 error/Alarm；无故障返回 None。"""
+        if not text:
+            return None
+        m = re.search(r"(?i)error:\s*(\d+)", text)
+        if m:
+            code = m.group(1)
+            return f"error:{code} — {get_grbl_error_explanation(code)}"
+        m = re.search(r"(?i)alarm:\s*(\d+)", text)
+        if m:
+            return f"alarm:{m.group(1)}"
+        low = text.lower()
+        if "<alarm" in low:
+            snippet = text.strip().replace("\n", " ")
+            if len(snippet) > 160:
+                snippet = snippet[:160] + "…"
+            return f"状态 Alarm（{snippet}）"
+        return None
+
+    def _execute_homing_once(self, cmd: str, *, timeout_sec: float = 180.0) -> tuple[bool, str]:
+        """发送一次回零并等待结束；返回 (成功, 说明)。"""
+        if not self.serial_comm.is_connected():
+            return False, "未连接"
+        self._mc_append(f"发送回零: {cmd}\n")
+        t0 = time.time()
+        try:
+            resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            return False, f"发送失败: {e}"
+        text = self._homing_rx_text(resp)
+        if text.strip():
+            self._mc_append(f"  即时应答: {text.strip()[:300]}\n")
+        fault = self._homing_fault_from_text(text)
+        if fault:
+            return False, fault
+
+        saw_busy = False
+        while time.time() - t0 < timeout_sec:
+            if self._homing_stop.is_set():
+                return False, "已停止"
+            try:
+                st = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+            except Exception as e:
+                return False, f"状态查询失败: {e}"
+            st_text = self._homing_rx_text(st)
+            fault = self._homing_fault_from_text(st_text)
+            if fault:
+                return False, fault
+            low = st_text.lower()
+            if "<homing" in low or "<home" in low or "<run" in low:
+                saw_busy = True
+                time.sleep(0.4)
+                continue
+            if "<ready" in low or "<idle" in low:
+                # 已看到过 Homing/Run，或即时应答已含 ok，视为完成
+                if saw_busy or "ok" in text.lower() or (time.time() - t0) > 1.0:
+                    return True, "回零完成（Idle/Ready）"
+            time.sleep(0.4)
+        return False, f"超时 {timeout_sec:.0f}s 未回到 Idle/Ready"
+
+    def _homing_cmd_for_key(self, key: str) -> str:
+        """按轴键返回回零指令。"""
+        cmds = getattr(self, "_homing_cmds", None) or {
+            "X": "$HX",
+            "Y": "$HY",
+            "Z": "$HZ",
+            "A": "$HA",
+            "ALL": "$H",
+        }
+        return cmds.get(key, "$H")
+
+    def _homing_round_cmds(self) -> list[tuple[str, str]]:
+        """按模式下拉返回一轮要执行的 (标签, 指令)。"""
+        mode = ""
+        try:
+            mode = self._homing_mode_combo.currentText()
+        except Exception:
+            mode = "全轴反复($H)"
+        if "分轴+全轴" in mode:
+            return [
+                ("X", "$HX"),
+                ("Y", "$HY"),
+                ("Z", "$HZ"),
+                ("A", "$HA"),
+                ("全轴", "$H"),
+            ]
+        if "分轴" in mode:
+            return [("X", "$HX"), ("Y", "$HY"), ("Z", "$HZ"), ("A", "$HA")]
+        return [("全轴", "$H")]
+
+    def _start_homing_oneshot(self, key: str) -> None:
+        """单次单轴/全轴回零（后台线程，避免卡 UI）。"""
+        if self._homing_thread is not None and self._homing_thread.is_alive():
+            QMessageBox.warning(self, "提示", "回零测试正在进行中，请先停止")
+            return
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接设备")
+            return
+        cmd = self._homing_cmd_for_key(key)
+        self._homing_stop.clear()
+        self._mc_clear()
+        self._mc_append(f"=== 单次回零测试: {key} → {cmd} ===\n")
+
+        def worker() -> None:
+            """后台执行单次回零。"""
+            try:
+                self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                ok, detail = self._execute_homing_once(cmd)
+                if ok:
+                    self._mc_append(f"结果: 通过 — {detail}\n")
+                    self.log(f"回零测试通过: {cmd} — {detail}", "INFO")
+                else:
+                    self._mc_append(f"结果: 失败 — {detail}\n")
+                    self.log(f"回零测试失败: {cmd} — {detail}", "ERROR")
+            except Exception as e:
+                self._mc_append(f"回零异常: {e}\n")
+                self.log(f"回零测试异常: {e}", "ERROR")
+            finally:
+                self._homing_stop.set()
+
+        self._homing_thread = threading.Thread(
+            target=worker, daemon=True, name="HomingOneShot"
+        )
+        self._homing_thread.start()
+
+    def _stop_homing_auto_test(self) -> None:
+        """停止回零反复测试。"""
+        self._homing_stop.set()
+        self._mc_append("回零测试: 已请求停止\n")
+        self.log("回零测试: 已请求停止", "INFO")
+
+    def _start_homing_auto_test(self) -> None:
+        """按模式/间隔/次数反复回零并统计报错。"""
+        if self._homing_thread is not None and self._homing_thread.is_alive():
+            QMessageBox.warning(self, "提示", "回零测试正在进行中")
+            return
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接设备")
+            return
+        try:
+            interval_ms = int(float((self._homing_interval_ms.text() or "2000").strip()))
+        except ValueError:
+            interval_ms = 2000
+        interval_ms = max(200, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._homing_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 10_000))
+        interval_sec = interval_ms / 1000.0
+        steps = self._homing_round_cmds()
+
+        self._homing_stop.clear()
+        self._mc_clear()
+        self._mc_append(
+            f"=== 回零反复测试（共 {n} 轮，间隔 {interval_ms} ms，"
+            f"每轮 {[c for _, c in steps]}）===\n\n"
+        )
+
+        def worker() -> None:
+            """后台循环回零并检测报错。"""
+            ok_n = 0
+            fail_n = 0
+            try:
+                for i in range(n):
+                    if self._homing_stop.is_set():
+                        self._mc_append(f"在第 {i + 1}/{n} 轮前已停止\n")
+                        break
+                    self._mc_append(f"—— 第 {i + 1}/{n} 轮 ——\n")
+                    self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                    round_ok = True
+                    for label, cmd in steps:
+                        if self._homing_stop.is_set():
+                            round_ok = False
+                            self._mc_append("已停止\n")
+                            break
+                        ok, detail = self._execute_homing_once(cmd)
+                        if ok:
+                            self._mc_append(f"  [{label}] 通过 — {detail}\n")
+                        else:
+                            round_ok = False
+                            fail_n += 1
+                            self._mc_append(f"  [{label}] 失败 — {detail}\n")
+                            self.log(
+                                f"回零反复失败 第{i + 1}轮 {label} {cmd}: {detail}",
+                                "ERROR",
+                            )
+                            # 失败后尝试解锁再继续下一指令
+                            self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                    else:
+                        if round_ok:
+                            ok_n += 1
+                        if i < n - 1 and self._homing_stop.wait(interval_sec):
+                            self._mc_append(f"在第 {i + 1}/{n} 轮后已停止\n")
+                            break
+                        continue
+                    break
+                else:
+                    self._mc_append(
+                        f"\n=== 回零反复结束：成功轮次 {ok_n}/{n}，"
+                        f"失败指令次数 {fail_n} ===\n"
+                    )
+                    self.log(
+                        f"回零反复结束: 成功轮次 {ok_n}/{n}，失败指令 {fail_n}",
+                        "INFO",
+                    )
+            except Exception as e:
+                self._mc_append(f"回零反复异常: {e}\n")
+                self.log(f"回零反复异常: {e}", "ERROR")
+            finally:
+                self._homing_stop.set()
+
+        self._homing_thread = threading.Thread(
+            target=worker, daemon=True, name="HomingAutoTest"
+        )
+        self._homing_thread.start()
+        self.log(
+            f"回零反复测试已启动（{n} 轮，间隔 {interval_ms} ms）",
+            "INFO",
+        )
 
     def send_main_control_emergency_stop(self):
         """急停：实时消息 0x04，载荷 0x18（后台线程发令，避免阻塞 UI）。"""
@@ -6482,12 +6801,20 @@ class MainWindow(QMainWindow):
         )
 
         read_kw: dict = {}
-        if isinstance(command, str) and command.strip().upper() == "$A":
-            # `$A` toolData 多帧、间歇较长：拉长收包静默与总超时，避免截断后续刀信息
-            read_kw = {
-                "total_timeout": RESPONSE_LONG_TOTAL_TIMEOUT_SEC,
-                "idle_sec": RESPONSE_LONG_RX_IDLE_SEC,
-            }
+        if isinstance(command, str):
+            cmd_u = command.strip().upper()
+            if cmd_u == "$A":
+                # `$A` toolData 多帧、间歇较长：拉长收包静默与总超时，避免截断后续刀信息
+                read_kw = {
+                    "total_timeout": RESPONSE_LONG_TOTAL_TIMEOUT_SEC,
+                    "idle_sec": RESPONSE_LONG_RX_IDLE_SEC,
+                }
+            elif cmd_u == "$H" or cmd_u.startswith("$H"):
+                # 回零可能阻塞至完成：总超时拉长，静默判定完成
+                read_kw = {
+                    "total_timeout": 180.0,
+                    "idle_sec": 1.5,
+                }
 
         if self.serial_comm.is_wifi_mode:
             wire = command_to_wifi_wire(command)
