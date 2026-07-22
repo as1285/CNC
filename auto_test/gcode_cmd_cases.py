@@ -1,6 +1,16 @@
-"""G 指令测试用例：按 GRBL/CNC4 模态组生成安全参数化用例。
+"""G 指令测试用例：按 GRBL 官方支持列表与示例生成可下发用例。
 
-参考：https://github.com/gnea/grbl/blob/master/doc/markdown/commands.md
+参考：
+- https://github.com/gnea/grbl/blob/master/doc/markdown/commands.md
+- https://github.com/grbl/grbl/wiki/G-Code-Examples
+- https://www.sainsmart.com/blogs/news/grbl-v1-1-quick-reference
+
+规则摘要：
+- 不同模态组可写在同一行（如 ``G21 G17 G90 G94``）
+- 同一模态组不能同行（如不可 ``G0 G1``）
+- G53 必须与 G0/G1 同行
+- G2/G3 的 IJK 在 GRBL 中为增量（G91.1）
+- G81/G82/G83/G98/G99 标准 GRBL 不支持，仅作拒收探测
 """
 
 from __future__ import annotations
@@ -23,7 +33,6 @@ class GCodeCase:
     expect: Expect = "ok"
 
 
-# 截图中的全部指令码（用于自测覆盖断言）
 ALL_CODES_FROM_SPEC: tuple[str, ...] = (
     "G0",
     "G1",
@@ -89,13 +98,15 @@ def _fmt(step: float) -> str:
 
 
 def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
-    """按模态组生成可下发用例；步距/进给可调。"""
+    """按模态组生成符合 GRBL 语法的用例。"""
     s = max(0.1, float(step_mm))
     f = max(1.0, float(feed))
     sf = _fmt(s)
     ff = _fmt(f)
-    half = _fmt(s * 0.5)
-    prefix = ("G21", "G90", "G94", "G17")
+    # 半圆半径 = 步距/2，终点相对起点 (step, 0)，圆心相对起点 (step/2, 0)
+    r = _fmt(s * 0.5)
+    # 标准初始化：单位/平面/绝对/分进给（不同模态组，可同行）
+    init = f"G21 G17 G90 G94"
 
     cases: list[GCodeCase] = []
 
@@ -121,50 +132,50 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
             )
         )
 
-    # ----- 基本运动 -----
+    # ----- 基本运动（GRBL Motion Modes）-----
     g = "基本运动指令"
     add(
         "motion_g0",
         g,
         "G0",
-        [*prefix, "G91", f"G0 X{sf}", f"G0 X-{sf}", "G90"],
-        "快速定位：相对小位移后回退",
+        [init, "G91", f"G0 X{sf}", f"G0 X-{sf}", "G90"],
+        "G0 快速定位：增量小位移后回退（GRBL 标准写法）",
     )
     add(
         "motion_g1",
         g,
         "G1",
-        [*prefix, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf} F{ff}", "G90"],
-        "直线插补：相对小位移后回退",
+        [init, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf} F{ff}", "G90"],
+        "G1 直线插补：须带 F 进给，否则 error:22",
     )
     add(
         "motion_g2",
         g,
         "G2",
         [
-            *prefix,
+            init,
             "G91",
-            f"G2 X{sf} Y0 I{half} J0 F{ff}",
-            f"G2 X-{sf} Y0 I-{half} J0 F{ff}",
+            f"G2 X{sf} Y0 I{r} J0 F{ff}",
+            f"G2 X-{sf} Y0 I-{r} J0 F{ff}",
             "G90",
         ],
-        "顺时针圆弧（XY 平面小弧）",
+        "G2 顺时针圆弧：I/J 为圆心相对当前点增量（G91.1）",
     )
     add(
         "motion_g3",
         g,
         "G3",
         [
-            *prefix,
+            init,
             "G91",
-            f"G3 X{sf} Y0 I{half} J0 F{ff}",
-            f"G3 X-{sf} Y0 I-{half} J0 F{ff}",
+            f"G3 X{sf} Y0 I{r} J0 F{ff}",
+            f"G3 X-{sf} Y0 I-{r} J0 F{ff}",
             "G90",
         ],
-        "逆时针圆弧（XY 平面小弧）",
+        "G3 逆时针圆弧：I/J 增量圆心",
     )
     for code, tip in (
-        ("G38.2", "探针靠近工件，失败报错"),
+        ("G38.2", "探针靠近，失败报错"),
         ("G38.3", "探针靠近，失败不报错"),
         ("G38.4", "探针远离，断开接触停止"),
         ("G38.5", "探针远离，失败不报错"),
@@ -173,36 +184,49 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
             f"motion_{code.replace('.', '_')}",
             g,
             code,
-            [*prefix, "G91", f"{code} Z-{sf} F{ff}", "G90"],
-            f"{tip}（危险：需探针/工件准备）",
+            [init, "G91", f"{code} Z-{sf} F{ff}", "G90"],
+            f"{tip}；须带轴字与 F（危险）",
             risk="dangerous",
             expect="allow_error",
         )
-    add("motion_g80", g, "G80", ["G80"], "取消固定循环/运动模式（GRBL 常为空操作）")
+    add(
+        "motion_g80",
+        g,
+        "G80",
+        ["G80"],
+        "G80 取消运动/固定循环模式（GRBL 支持，通常无动作）",
+    )
+    # 标准 GRBL 不支持固定循环；用完整钻孔行做「拒收」探测，避免裸 G83 语义不清
     for code, tip in (
-        ("G81", "钻孔循环（标准 GRBL 通常不支持）"),
-        ("G82", "钻孔带停留（标准 GRBL 通常不支持）"),
-        ("G83", "深孔啄钻（标准 GRBL 通常不支持）"),
+        ("G81", "钻孔循环 G81"),
+        ("G82", "钻孔带停留 G82"),
+        ("G83", "深孔啄钻 G83"),
     ):
         add(
             f"motion_{code.lower()}",
             g,
             code,
-            [code],
-            f"{tip}；仅验证固件是否接受",
+            [init, f"{code} X0 Y0 Z-{sf} R{sf} F{ff}", "G80"],
+            f"{tip}：标准 GRBL 不支持，预期 error:20；完整参数仅作协议探测",
             risk="caution",
             expect="allow_error",
         )
 
     # ----- 平面 -----
     g = "平面选择"
-    add("plane_g17", g, "G17", ["G17", "$G"], "选择 XY 平面（默认）后查询解析器状态")
+    add(
+        "plane_g17",
+        g,
+        "G17",
+        ["G17", "$G"],
+        "G17 选 XY 平面（默认），$G 查看解析器状态",
+    )
     add(
         "plane_g18",
         g,
         "G18",
         ["G18", "$G", "G17"],
-        "选择 ZX 平面后查状态并还原 G17",
+        "G18 选 ZX 平面后还原 G17",
         risk="caution",
     )
     add(
@@ -210,7 +234,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G19",
         ["G19", "$G", "G17"],
-        "选择 YZ 平面后查状态并还原 G17",
+        "G19 选 YZ 平面后还原 G17",
         risk="caution",
     )
 
@@ -220,15 +244,15 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "dist_g90",
         g,
         "G90",
-        [*prefix, "G90", f"G91", f"G0 X{sf}", f"G0 X-{sf}", "G90"],
-        "绝对距离模式：先相对走动再切回绝对",
+        [init, "G90", "$G"],
+        "G90 绝对距离模式（默认）",
     )
     add(
         "dist_g91",
         g,
         "G91",
-        [*prefix, "G91", f"G0 Y{sf}", f"G0 Y-{sf}", "G90"],
-        "增量距离模式：相对小位移后还原 G90",
+        [init, "G91", f"G0 Y{sf}", f"G0 Y-{sf}", "G90"],
+        "G91 增量距离：相对移动后必须切回 G90",
     )
 
     # ----- 弧 IJK -----
@@ -238,7 +262,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G91.1",
         ["G91.1", "$G"],
-        "圆弧 IJK 增量模式（GRBL 仅支持此默认）",
+        "G91.1 圆弧 IJK 增量（GRBL 仅支持此模式）",
     )
 
     # ----- 进给 -----
@@ -247,28 +271,35 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "feed_g94",
         g,
         "G94",
-        [*prefix, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf} F{ff}", "G90"],
-        "每分钟进给（默认）",
+        [init, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf} F{ff}", "G90"],
+        "G94 单位/分钟进给（默认）",
     )
     add(
         "feed_g93",
         g,
         "G93",
-        ["G93", f"G1 X{sf} F2", "G94", f"G1 X-{sf} F{ff}"],
-        "反比时间进给后切回 G94（固件可能拒收）",
+        [
+            init,
+            "G93",
+            f"G91 G1 X{sf} F{max(1.0, f / 100.0):g}",
+            "G94",
+            f"G1 X-{sf} F{ff}",
+            "G90",
+        ],
+        "G93 反比时间进给后切回 G94（部分固件支持有限）",
         risk="caution",
         expect="allow_error",
     )
 
     # ----- 单位 -----
     g = "单位选择"
-    add("units_g21", g, "G21", ["G21", "$G"], "毫米单位（默认）")
+    add("units_g21", g, "G21", ["G21", "$G"], "G21 毫米单位（默认）")
     add(
         "units_g20",
         g,
         "G20",
         ["G20", "$G", "G21"],
-        "英制单位后还原 G21（危险：坐标尺度变化）",
+        "G20 英制后立即还原 G21（危险：坐标尺度变化）",
         risk="dangerous",
     )
 
@@ -278,15 +309,21 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "tlo_g43_1",
         g,
         "G43.1",
-        ["G43.1 Z0.1", "$G", "G49"],
-        "动态刀具长度偏置后取消",
+        [f"G43.1 Z{_fmt(0.1)}", "$G", "G49"],
+        "G43.1 动态刀长偏置后 G49 取消（须指定刀长轴）",
         risk="caution",
     )
-    add("tlo_g49", g, "G49", ["G49", "$G"], "取消刀具长度偏置（默认）")
+    add("tlo_g49", g, "G49", ["G49", "$G"], "G49 取消刀具长度偏置（默认）")
 
     # ----- 半径补偿 -----
     g = "半径补偿"
-    add("comp_g40", g, "G40", ["G40", "$G"], "取消刀径补偿（GRBL 仅支持关闭）")
+    add(
+        "comp_g40",
+        g,
+        "G40",
+        ["G40", "$G"],
+        "G40 取消刀径补偿（GRBL 仅识别关闭，不支持 G41/G42）",
+    )
 
     # ----- 坐标系 -----
     g = "坐标系选择"
@@ -297,27 +334,33 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
             g,
             code,
             [code, "$G", "G54"],
-            f"切换工件坐标系 {code} 后还原 G54",
+            f"{code} 切换工件坐标系后还原 G54",
             risk="caution" if n > 54 else "safe",
         )
 
-    # ----- 其他 -----
+    # ----- 其他（非模态）-----
     g = "其他运动指令"
-    add("other_g4", g, "G4", ["G4 P0.2"], "暂停 0.2 秒")
+    add(
+        "other_g4",
+        g,
+        "G4",
+        ["G4 P0.2"],
+        "G4 暂停：GRBL 的 P 单位为秒（P0.2=0.2s）",
+    )
     add(
         "other_g10",
         g,
         "G10",
         ["G10 L20 P1 X0 Y0"],
-        "G10 设置工件零点（会改坐标系，危险）",
+        "G10 L20 P1：把当前点设为 G54 的 X0 Y0（会改坐标系）",
         risk="dangerous",
     )
     add(
         "other_g28",
         g,
         "G28",
-        ["G28"],
-        "回到 G28 预设机位（危险：路径取决于已存位置）",
+        ["G91", "G28 Z0", "G90"],
+        "G28：经中间点回预设机位（常用先 G91 G28 Z0 抬刀）",
         risk="dangerous",
     )
     add(
@@ -325,15 +368,15 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G28.1",
         ["G28.1"],
-        "将当前位置存为 G28 预设（危险：改非易失参数）",
+        "G28.1 把当前位置存为 G28 预设（写非易失参数）",
         risk="dangerous",
     )
     add(
         "other_g30",
         g,
         "G30",
-        ["G30"],
-        "回到 G30 第二预设点（危险）",
+        ["G91", "G30 Z0", "G90"],
+        "G30 回第二预设点（危险）",
         risk="dangerous",
     )
     add(
@@ -341,15 +384,15 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G30.1",
         ["G30.1"],
-        "将当前位置存为 G30 预设（危险）",
+        "G30.1 存当前位置为 G30 预设（危险）",
         risk="dangerous",
     )
     add(
         "other_g53",
         g,
         "G53",
-        ["G21", "G90", f"G53 G0 Z{sf}", "G53 G0 Z0"],
-        "本行使用机床坐标系（小行程 Z，需确认安全高度）",
+        [init, "G91", f"G53 G0 Z{sf}", f"G53 G0 Z-{sf}", "G90"],
+        "G53 本行用机床坐标，必须与 G0/G1 同行（error:30 否则）",
         risk="caution",
     )
     add(
@@ -357,7 +400,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G92",
         ["G92 X0 Y0"],
-        "临时坐标偏置（危险：改变后续坐标解释）",
+        "G92 临时偏置（危险：改变后续坐标解释）",
         risk="dangerous",
     )
     add(
@@ -365,18 +408,18 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G92.1",
         ["G92.1"],
-        "清除 G92 偏置",
+        "G92.1 清除 G92 偏置",
         risk="caution",
     )
 
-    # ----- 固定循环返回 -----
+    # ----- 固定循环返回（GRBL 不支持）-----
     g = "固定循环返回点平面控制指令"
     add(
         "cycle_g98",
         g,
         "G98",
         ["G98"],
-        "固定循环返回初始平面（标准 GRBL 常不支持）",
+        "G98：标准 GRBL 不支持，预期 error:20",
         risk="caution",
         expect="allow_error",
     )
@@ -385,7 +428,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G99",
         ["G99"],
-        "固定循环返回 R 平面（标准 GRBL 常不支持）",
+        "G99：标准 GRBL 不支持，预期 error:20",
         risk="caution",
         expect="allow_error",
     )

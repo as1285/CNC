@@ -87,6 +87,18 @@ QPushButton#ConsoleHomeBtn {
     padding: 4px 10px;
 }
 QPushButton#ConsoleHomeBtn:hover { background: #8a8a8a; }
+QPushButton#ConsoleMachineHomeBtn {
+    background: #5b6b7a;
+    color: #ffffff;
+    border: none;
+    border-radius: 5px;
+    min-width: 72px;
+    min-height: 24px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 2px 8px;
+}
+QPushButton#ConsoleMachineHomeBtn:hover { background: #6b7b8a; }
 QPushButton#ConsoleUnlockBtn {
     background: #4a8f5f;
     color: #ffffff;
@@ -246,7 +258,7 @@ class ConsolePopup(QWidget):
         coord_l = QVBoxLayout(coord_panel)
         coord_l.setContentsMargins(10, 10, 10, 10)
         coord_l.setSpacing(8)
-        self._add_coord_section(coord_l, "机械坐标", "machine")
+        self._add_coord_section(coord_l, "机械坐标", "machine", show_machine_home=True)
         self._add_coord_section(coord_l, "工作坐标", "work")
         body_row.addWidget(coord_panel)
 
@@ -327,11 +339,29 @@ class ConsolePopup(QWidget):
         self.adjustSize()
         self.setFixedSize(self.sizeHint().expandedTo(self.minimumSizeHint()))
 
-    def _add_coord_section(self, layout: QVBoxLayout, title: str, key: str) -> None:
+    def _add_coord_section(
+        self,
+        layout: QVBoxLayout,
+        title: str,
+        key: str,
+        *,
+        show_machine_home: bool = False,
+    ) -> None:
         """创建一组机械或工作坐标显示行。"""
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         title_lbl = QLabel(title, self)
         title_lbl.setObjectName("ConsoleCoordSection")
-        layout.addWidget(title_lbl)
+        title_row.addWidget(title_lbl)
+        title_row.addStretch(1)
+        if show_machine_home:
+            home_btn = QPushButton("机械回零", self)
+            home_btn.setObjectName("ConsoleMachineHomeBtn")
+            home_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            home_btn.setToolTip("发送 $H，各轴回机械原点")
+            home_btn.clicked.connect(self._on_home)
+            title_row.addWidget(home_btn)
+        layout.addLayout(title_row)
         row = QHBoxLayout()
         row.setSpacing(4)
         for axis in ("X", "Y", "Z", "A"):

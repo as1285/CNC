@@ -75,9 +75,9 @@ class GCodeCmdTestModule:
         root.addLayout(left, 3)
 
         hint = QLabel(
-            "按 GRBL 模态组生成 G 指令用例并经队列通道下发。"
-            "建议先 $H 且 Z 抬高；默认仅批量发送「安全」项。"
-            "危险项（探针/英制/G28/G92 等）需勾选并确认。"
+            "按 GRBL 官方模态组生成标准语法用例（初始化如 G21 G17 G90 G94）。"
+            "建议先 $H 且 Z 抬高；「危险」项需勾选确认。"
+            "G81/G82/G83/G98/G99 标准 GRBL 不支持，仅作拒收探测。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
