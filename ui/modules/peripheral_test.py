@@ -401,13 +401,11 @@ class PeripheralTestModule:
         self._rfid_p44 = QLineEdit("20")
         self._rfid_p45 = QLineEdit("1.5")
         self._rfid_p46 = QLineEdit("20")
-        self._probe_auto_interval_ms = QLineEdit("500")
-        self._probe_auto_repeat_count = QLineEdit("500")
+        self._probe_auto_repeat_count = QLineEdit("0")
         self._spindle_auto_stop = threading.Event()
         self._spindle_auto_stop.set()
         self._spindle_auto_thread = None
-        self._spindle_auto_interval_ms = QLineEdit("500")
-        self._spindle_auto_repeat_count = QLineEdit("500")
+        self._spindle_auto_repeat_count = QLineEdit("0")
         self._chip_screw_auto_stop = threading.Event()
         self._chip_screw_auto_stop.set()
         self._chip_screw_auto_thread = None
@@ -421,8 +419,7 @@ class PeripheralTestModule:
         self._vise_auto_stop = threading.Event()
         self._vise_auto_stop.set()
         self._vise_auto_thread = None
-        self._vise_auto_interval_ms = QLineEdit("500")
-        self._vise_auto_repeat_count = QLineEdit("100")
+        self._vise_auto_repeat_count = QLineEdit("0")
         self._tool_change_auto_tools_edit = QLineEdit("1-5")
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
@@ -657,16 +654,13 @@ class PeripheralTestModule:
         auto_l = QVBoxLayout(auto_gb)
         auto_l.setContentsMargins(8, 14, 8, 8)
         auto_l.setSpacing(4)
-        auto_hint = QLabel("每轮依次发送队列指令：松开(M241) → 加紧(M242) → 停止(M243)。")
+        auto_hint = QLabel("按 MS.VCS 位状态发反向指令（松开M241 / 夹紧M242）并计时。")
         auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
         auto_hint.setWordWrap(True)
         auto_l.addWidget(auto_hint)
         auto_row = QHBoxLayout()
         auto_row.setSpacing(6)
-        auto_row.addWidget(QLabel("间隔(ms):"))
-        self._vise_auto_interval_ms.setMaximumWidth(72)
-        auto_row.addWidget(self._vise_auto_interval_ms)
-        auto_row.addWidget(QLabel("次数:"))
+        auto_row.addWidget(QLabel("次数(0=无限):"))
         self._vise_auto_repeat_count.setMaximumWidth(72)
         auto_row.addWidget(self._vise_auto_repeat_count)
         auto_row.addWidget(self._pbtn("开始", self._start_vise_auto_test, max_width=52))
@@ -698,11 +692,8 @@ class PeripheralTestModule:
             row2.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
         tc_l.addLayout(row2)
         door = QHBoxLayout()
-        self._door_auto_interval_ms = QLineEdit("1000")
-        self._door_auto_repeat_count = QLineEdit("5")
-        door.addWidget(QLabel("开门关门自动测 间隔(ms):"))
-        door.addWidget(self._door_auto_interval_ms)
-        door.addWidget(QLabel("次数:"))
+        self._door_auto_repeat_count = QLineEdit("0")
+        door.addWidget(QLabel("开门关门自动测 次数(0=无限):"))
         door.addWidget(self._door_auto_repeat_count)
         door.addWidget(self._pbtn("开始", self._start_door_open_close_auto_test))
         door.addWidget(self._pbtn("停止", self._stop_door_open_close_auto_test))
@@ -904,10 +895,7 @@ class PeripheralTestModule:
         spindle_auto_row = QHBoxLayout()
         spindle_auto_row.setSpacing(6)
         spindle_auto_row.addWidget(QLabel("自动测试"))
-        spindle_auto_row.addWidget(QLabel("间隔(ms):"))
-        self._spindle_auto_interval_ms.setMaximumWidth(72)
-        spindle_auto_row.addWidget(self._spindle_auto_interval_ms)
-        spindle_auto_row.addWidget(QLabel("次数:"))
+        spindle_auto_row.addWidget(QLabel("次数(0=无限):"))
         self._spindle_auto_repeat_count.setMaximumWidth(72)
         spindle_auto_row.addWidget(self._spindle_auto_repeat_count)
         spindle_auto_row.addWidget(self._pbtn("开始", self._start_spindle_auto_test, max_width=52))
@@ -932,10 +920,7 @@ class PeripheralTestModule:
         probe_auto_row = QHBoxLayout()
         probe_auto_row.setSpacing(6)
         probe_auto_row.addWidget(QLabel("自动测试"))
-        probe_auto_row.addWidget(QLabel("间隔(ms):"))
-        self._probe_auto_interval_ms.setMaximumWidth(72)
-        probe_auto_row.addWidget(self._probe_auto_interval_ms)
-        probe_auto_row.addWidget(QLabel("次数:"))
+        probe_auto_row.addWidget(QLabel("次数(0=无限):"))
         self._probe_auto_repeat_count.setMaximumWidth(72)
         probe_auto_row.addWidget(self._probe_auto_repeat_count)
         probe_auto_row.addWidget(self._pbtn("开始", self._start_probe_auto_test, max_width=52))
@@ -1663,67 +1648,65 @@ class PeripheralTestModule:
         self.log("刀库门自动测试: 已请求停止", "INFO")
 
     def _start_door_open_close_auto_test(self) -> None:
-        """按间隔与次数循环发送 M117 开门、M118 关门（每轮先开后关）。"""
+        """按 MS.TD 位状态发反向指令并计时（M117 开门/M118 关门）；次数=0 为无限循环。"""
         if self._door_auto_thread is not None and self._door_auto_thread.is_alive():
             self.log("刀库门自动测试已在运行中", "WARNING")
             return
         try:
-            interval_ms = int(float((self._door_auto_interval_ms.text() or "1000").strip()))
+            n = int(float((self._door_auto_repeat_count.text() or "0").strip()))
         except ValueError:
-            interval_ms = 1000
-        interval_ms = max(50, min(interval_ms, 600_000))
-        try:
-            n = int(float((self._door_auto_repeat_count.text() or "1").strip()))
-        except ValueError:
-            n = 1
-        n = max(1, min(n, 10_000))
-        interval_sec = interval_ms / 1000.0
+            n = 0
+        if n < 0: n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 刀库门自动测试（M117 开门 → M118 关门，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
-            )
+            label = f"=== 刀库门自动测试（按 MS.TD 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._door_auto_stop.clear()
+        total_a = total_b = 0.0; ok_rounds = 0
 
         def worker() -> None:
-            """后台循环执行刀库门开关自动测试。"""
+            nonlocal total_a, total_b, ok_rounds
             try:
-                for i in range(n):
-                    if self._door_auto_stop.is_set():
-                        self.log(f"刀库门自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
-                        break
-                    self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 开门 M117", "INFO")
-                    self.send_command("M117", ui_context=ui_ctx, clear_result=False)
-                    if self._door_auto_stop.wait(interval_sec):
-                        break
-                    self.log(f"刀库门自动测试: 第 {i + 1}/{n} 轮 — 关门 M118", "INFO")
-                    self.send_command("M118", ui_context=ui_ctx, clear_result=False)
-                    if i < n - 1 and self._door_auto_stop.wait(interval_sec):
-                        break
-                else:
-                    self.log("刀库门自动测试: 全部轮次已完成", "INFO")
-                    if ui_ctx and ui_ctx[0] is not None:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0],
-                            f"\n=== 刀库门自动测试结束：共完成 {n} 轮 ===\n",
-                        )
+                counter = 0
+                while True:
+                    if self._door_auto_stop.is_set(): break
+                    if n > 0 and counter >= n: break
+                    cur = self._query_ms_bit(27)
+                    if cur == 0:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M117", "开门", 1, "M118", "关门", 0
+                    else:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M118", "关门", 0, "M117", "开门", 1
+                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    t1 = self._wait_for_ms_bit(27, tgt1, self._door_auto_stop)
+                    if t1 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        if self._door_auto_stop.is_set(): break
+                        continue
+                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    t2 = self._wait_for_ms_bit(27, tgt2, self._door_auto_stop)
+                    if t2 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        if self._door_auto_stop.is_set(): break
+                        continue
+                    total_a += t1; total_b += t2; ok_rounds += 1
+                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    counter += 1
+                avg_a = total_a / ok_rounds if ok_rounds else 0
+                avg_b = total_b / ok_rounds if ok_rounds else 0
+                n_str = f"{'∞ 无限' if n==0 else str(n)}"
+                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 刀库门自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n")
+                self.log(f"刀库门自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"刀库门自动测试异常: {e}", "ERROR")
             finally:
                 self._door_auto_stop.set()
 
-        self._door_auto_thread = threading.Thread(
-            target=worker, daemon=True, name="DoorOpenCloseAutoTest"
-        )
+        self._door_auto_thread = threading.Thread(target=worker, daemon=True, name="DoorOpenCloseAutoTest")
         self._door_auto_thread.start()
-        self.log(
-            f"刀库门自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M117→M118）",
-            "INFO",
-        )
+        self.log(f"刀库门自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.TD 位反向）", "INFO")
 
     def _stop_tool_change_auto_test(self) -> None:
         """停止反复换刀自动测试。"""
@@ -1861,87 +1844,69 @@ class PeripheralTestModule:
         )
 
     def _stop_vise_auto_test(self) -> None:
-        """停止虎钳队列自动测试。"""
         self._vise_auto_stop.set()
         self.log("虎钳自动测试: 已请求停止", "INFO")
 
     def _start_vise_auto_test(self) -> None:
-        """按间隔与次数循环发送 M241 松开、M242 加紧、M243 停止。"""
+        """按 MS.VCS 位状态发反向指令并计时（M241 松开/M242 夹紧）；次数=0 为无限循环。"""
         if self._vise_auto_thread is not None and self._vise_auto_thread.is_alive():
             self.log("虎钳自动测试已在运行中", "WARNING")
             return
         try:
-            interval_ms = int(float((self._vise_auto_interval_ms.text() or "500").strip()))
+            n = int(float((self._vise_auto_repeat_count.text() or "0").strip()))
         except ValueError:
-            interval_ms = 500
-        interval_ms = max(50, min(interval_ms, 600_000))
-        try:
-            n = int(float((self._vise_auto_repeat_count.text() or "1").strip()))
-        except ValueError:
-            n = 1
-        n = max(1, min(n, 100_000))
-        interval_sec = interval_ms / 1000.0
-
-        steps = (
-            ("虎钳松开", "M241"),
-            ("虎钳加紧", "M242"),
-            ("虎钳停止", "M243"),
-        )
+            n = 0
+        if n < 0: n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 虎钳队列自动测试（M241→M242→M243，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
-            )
+            label = f"=== 虎钳自动测试（按 MS.VCS 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._vise_auto_stop.clear()
+        total_a = total_b = 0.0; ok_rounds = 0
 
         def worker() -> None:
-            """后台循环执行虎钳松开/加紧/停止自动测试。"""
+            nonlocal total_a, total_b, ok_rounds
             try:
-                for i in range(n):
-                    if self._vise_auto_stop.is_set():
-                        self.log(f"虎钳自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
-                        break
-                    stopped = False
-                    for step_idx, (label, cmd) in enumerate(steps):
-                        if self._vise_auto_stop.is_set():
-                            stopped = True
-                            break
-                        self.log(
-                            f"虎钳自动测试: 第 {i + 1}/{n} 轮 — {label} ({cmd})",
-                            "INFO",
-                        )
-                        self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
-                        is_last = i == n - 1 and step_idx == len(steps) - 1
-                        if not is_last and self._vise_auto_stop.wait(interval_sec):
-                            stopped = True
-                            break
-                    if stopped:
-                        self.log(f"虎钳自动测试: 在第 {i + 1}/{n} 轮中已停止", "INFO")
-                        break
-                else:
-                    self.log("虎钳自动测试: 全部轮次已完成", "INFO")
-                    if ui_ctx and ui_ctx[0] is not None:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0],
-                            f"\n=== 虎钳自动测试结束：共完成 {n} 轮 ===\n",
-                        )
+                counter = 0
+                while True:
+                    if self._vise_auto_stop.is_set(): break
+                    if n > 0 and counter >= n: break
+                    cur = self._query_ms_bit(37)
+                    if cur == 0:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M242", "夹紧", 1, "M241", "松开", 0
+                    else:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M241", "松开", 0, "M242", "夹紧", 1
+                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    t1 = self._wait_for_ms_bit(37, tgt1, self._vise_auto_stop)
+                    if t1 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        if self._vise_auto_stop.is_set(): break
+                        continue
+                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    t2 = self._wait_for_ms_bit(37, tgt2, self._vise_auto_stop)
+                    if t2 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        if self._vise_auto_stop.is_set(): break
+                        continue
+                    total_a += t1; total_b += t2; ok_rounds += 1
+                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    counter += 1
+                avg_a = total_a / ok_rounds if ok_rounds else 0
+                avg_b = total_b / ok_rounds if ok_rounds else 0
+                n_str = f"{'∞ 无限' if n==0 else str(n)}"
+                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 虎钳自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均松开: {avg_a:.2f}s | 平均夹紧: {avg_b:.2f}s\n")
+                self.log(f"虎钳自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"虎钳自动测试异常: {e}", "ERROR")
             finally:
                 self._vise_auto_stop.set()
 
-        self._vise_auto_thread = threading.Thread(
-            target=worker, daemon=True, name="ViseAutoTest"
-        )
+        self._vise_auto_thread = threading.Thread(target=worker, daemon=True, name="ViseAutoTest")
         self._vise_auto_thread.start()
-        self.log(
-            f"虎钳自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，M241→M242→M243）",
-            "INFO",
-        )
+        self.log(f"虎钳自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.VCS 位反向）", "INFO")
 
     def _stop_aux_auto_test(self) -> None:
         """停止辅助设备自动测试。"""
@@ -2154,187 +2119,155 @@ class PeripheralTestModule:
         self._spindle_auto_stop.set()
         self.log("主轴自动测试: 已请求停止", "INFO")
 
-    def _wait_for_clamp_state(self, target_cm: int, timeout_sec: float = 30.0) -> float:
-        """轮询 ? 直至 MS.CM（拉刀主轴状态, 0=紧, 1=松）达到目标值；返回耗时秒数，超时返回 -1。"""
+    def _query_ms_bit(self, bit_index: int) -> int | None:
+        """发送 ? 并读取 MS 位串指定索引位；失败返回 None。"""
+        try:
+            resp = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+        except Exception:
+            return None
+        text = resp.decode("utf-8", errors="replace") if isinstance(resp, (bytes, bytearray)) else (str(resp) if resp is not None else "")
+        m = re.search(r"<[^>]*MS:([01]+)", text)
+        if m and len(m.group(1)) > bit_index:
+            return int(m.group(1)[bit_index])
+        return None
+
+    def _wait_for_ms_bit(self, bit_index: int, target: int, stop: threading.Event, timeout_sec: float = 30.0) -> float:
+        """轮询 ? 直至 MS 指定位达到目标值；返回耗时秒数，超时/停止返回 -1。"""
         t0 = time.time()
         while time.time() - t0 < timeout_sec:
-            if self._spindle_auto_stop.is_set():
+            if stop.is_set():
                 return -1.0
-            try:
-                resp = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
-            except Exception:
-                time.sleep(0.1)
-                continue
-            text = resp.decode("utf-8", errors="replace") if isinstance(resp, (bytes, bytearray)) else (str(resp) if resp is not None else "")
-            m = re.search(r"<[^>]*MS:([01]+)", text)
-            if m:
-                bits = m.group(1)
-                if len(bits) > 28 and int(bits[28]) == target_cm:
-                    return time.time() - t0
+            val = self._query_ms_bit(bit_index)
+            if val is not None and val == target:
+                return time.time() - t0
             time.sleep(0.05)
         return -1.0
 
     def _start_spindle_auto_test(self) -> None:
-        """按次数循环发送 M233 紧刀/M234 松刀，通过 MS.CM 位计算实际耗时。"""
+        """按 MS.CM 位状态发反向指令并计时（M233 紧刀/M234 松刀）；次数=0 为无限循环。"""
         if self._spindle_auto_thread is not None and self._spindle_auto_thread.is_alive():
             self.log("主轴自动测试已在运行中", "WARNING")
             return
         try:
-            interval_ms = int(float((self._spindle_auto_interval_ms.text() or "500").strip()))
+            n = int(float((self._spindle_auto_repeat_count.text() or "0").strip()))
         except ValueError:
-            interval_ms = 500
-        interval_ms = max(50, min(interval_ms, 600_000))
-        try:
-            n = int(float((self._spindle_auto_repeat_count.text() or "1").strip()))
-        except ValueError:
-            n = 1
-        n = max(1, min(n, 100_000))
+            n = 0
+        if n < 0: n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 主轴自动测试（M233 紧刀 → M234 松刀，共 {n} 轮，按 MS.CM 位计时）===\n\n",
-            )
+            label = f"=== 主轴自动测试（按 MS.CM 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._spindle_auto_stop.clear()
-        total_clamp = total_release = 0.0
-        ok_rounds = 0
+        total_a = total_b = 0.0; ok_rounds = 0
 
         def worker() -> None:
-            nonlocal total_clamp, total_release, ok_rounds
+            nonlocal total_a, total_b, ok_rounds
             try:
-                for i in range(n):
-                    if self._spindle_auto_stop.is_set():
-                        self.log(f"主轴自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
-                        break
-                    self.log(f"主轴自动测试: 第 {i + 1}/{n} 轮 — 紧刀 M233", "INFO")
-                    self.send_command("M233", ui_context=ui_ctx, clear_result=False)
-                    clamp_t = self._wait_for_clamp_state(0)
-                    if clamp_t < 0:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0], f"第 {i+1}/{n} 轮: 紧刀超时/停止\n"
-                        )
-                        if self._spindle_auto_stop.is_set():
-                            break
+                counter = 0
+                while True:
+                    if self._spindle_auto_stop.is_set(): break
+                    if n > 0 and counter >= n: break
+                    cur = self._query_ms_bit(28)
+                    if cur == 0:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M234", "松刀", 1, "M233", "紧刀", 0
+                    else:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M233", "紧刀", 0, "M234", "松刀", 1
+                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    t1 = self._wait_for_ms_bit(28, tgt1, self._spindle_auto_stop)
+                    if t1 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        if self._spindle_auto_stop.is_set(): break
                         continue
-
-                    self.log(f"主轴自动测试: 第 {i + 1}/{n} 轮 — 松刀 M234", "INFO")
-                    self.send_command("M234", ui_context=ui_ctx, clear_result=False)
-                    release_t = self._wait_for_clamp_state(1)
-                    if release_t < 0:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0], f"第 {i+1}/{n} 轮: 紧刀 {clamp_t:.2f}s, 松刀超时/停止\n"
-                        )
-                        if self._spindle_auto_stop.is_set():
-                            break
+                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    t2 = self._wait_for_ms_bit(28, tgt2, self._spindle_auto_stop)
+                    if t2 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        if self._spindle_auto_stop.is_set(): break
                         continue
-
-                    total_clamp += clamp_t
-                    total_release += release_t
-                    ok_rounds += 1
-                    self.parent.insert_test_result_block(
-                        ui_ctx[0],
-                        f"第 {i+1}/{n} 轮: 紧刀 {clamp_t:.2f}s, 松刀 {release_t:.2f}s\n",
-                    )
-
-                    if i < n - 1:
-                        self._spindle_auto_stop.wait(interval_ms / 1000.0)
-
-                avg_clamp = total_clamp / ok_rounds if ok_rounds else 0
-                avg_release = total_release / ok_rounds if ok_rounds else 0
-                self.parent.insert_test_result_block(
-                    ui_ctx[0],
-                    f"\n=== 主轴自动测试结束：完成 {ok_rounds}/{n} 轮 ===\n"
-                    f"平均紧刀: {avg_clamp:.2f}s | 平均松刀: {avg_release:.2f}s\n",
-                )
-                self.log(
-                    f"主轴自动测试结束: {ok_rounds}/{n} 轮, "
-                    f"紧刀均值 {avg_clamp:.2f}s, 松刀均值 {avg_release:.2f}s",
-                    "INFO",
-                )
+                    total_a += t1; total_b += t2; ok_rounds += 1
+                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    counter += 1
+                avg_a = total_a / ok_rounds if ok_rounds else 0
+                avg_b = total_b / ok_rounds if ok_rounds else 0
+                n_str = f"{'∞ 无限' if n==0 else str(n)}"
+                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 主轴自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
+                self.log(f"主轴自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"主轴自动测试异常: {e}", "ERROR")
             finally:
                 self._spindle_auto_stop.set()
 
-        self._spindle_auto_thread = threading.Thread(
-            target=worker, daemon=True, name="SpindleAutoTest"
-        )
+        self._spindle_auto_thread = threading.Thread(target=worker, daemon=True, name="SpindleAutoTest")
         self._spindle_auto_thread.start()
-        self.log(
-            f"主轴自动测试: 已启动（共 {n} 轮，按 MS.CM 位计时）",
-            "INFO",
-        )
+        self.log(f"主轴自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.CM 位反向）", "INFO")
 
     def _stop_probe_auto_test(self) -> None:
-        """停止探针伸缩自动测试。"""
         self._probe_auto_stop.set()
         self.log("探针自动测试: 已请求停止", "INFO")
 
     def _start_probe_auto_test(self) -> None:
-        """按间隔与次数循环发送 M122 下移、M121 上移（每轮先下后上）。"""
+        """按 MS.PM 位状态发反向指令并计时（M121 上移/M122 下移）；次数=0 为无限循环。"""
         if self._probe_auto_thread is not None and self._probe_auto_thread.is_alive():
             self.log("探针自动测试已在运行中", "WARNING")
             return
         try:
-            interval_ms = int(float((self._probe_auto_interval_ms.text() or "500").strip()))
+            n = int(float((self._probe_auto_repeat_count.text() or "0").strip()))
         except ValueError:
-            interval_ms = 500
-        interval_ms = max(50, min(interval_ms, 600_000))
-        try:
-            n = int(float((self._probe_auto_repeat_count.text() or "1").strip()))
-        except ValueError:
-            n = 1
-        n = max(1, min(n, 100_000))
-        interval_sec = interval_ms / 1000.0
+            n = 0
+        if n < 0: n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 探针自动测试（M122 下移 → M121 上移，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
-            )
+            label = f"=== 探针自动测试（按 MS.PM 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._probe_auto_stop.clear()
+        total_a = total_b = 0.0; ok_rounds = 0
 
         def worker() -> None:
-            """后台循环执行探针下移和上移自动测试。"""
+            nonlocal total_a, total_b, ok_rounds
             try:
-                for i in range(n):
-                    if self._probe_auto_stop.is_set():
-                        self.log(f"探针自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
-                        break
-                    self.log(f"探针自动测试: 第 {i + 1}/{n} 轮 — 下移 M122", "INFO")
-                    self.send_command("M122", ui_context=ui_ctx, clear_result=False)
-                    if self._probe_auto_stop.wait(interval_sec):
-                        break
-                    self.log(f"探针自动测试: 第 {i + 1}/{n} 轮 — 上移 M121", "INFO")
-                    self.send_command("M121", ui_context=ui_ctx, clear_result=False)
-                    if i < n - 1 and self._probe_auto_stop.wait(interval_sec):
-                        break
-                else:
-                    self.log("探针自动测试: 全部轮次已完成", "INFO")
-                    if ui_ctx and ui_ctx[0] is not None:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0],
-                            f"\n=== 探针自动测试结束：共完成 {n} 轮 ===\n",
-                        )
+                counter = 0
+                while True:
+                    if self._probe_auto_stop.is_set(): break
+                    if n > 0 and counter >= n: break
+                    cur = self._query_ms_bit(29)
+                    if cur == 0:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M122", "下移", 1, "M121", "上移", 0
+                    else:
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M121", "上移", 0, "M122", "下移", 1
+                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    t1 = self._wait_for_ms_bit(29, tgt1, self._probe_auto_stop)
+                    if t1 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        if self._probe_auto_stop.is_set(): break
+                        continue
+                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    t2 = self._wait_for_ms_bit(29, tgt2, self._probe_auto_stop)
+                    if t2 < 0:
+                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        if self._probe_auto_stop.is_set(): break
+                        continue
+                    total_a += t1; total_b += t2; ok_rounds += 1
+                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    counter += 1
+                avg_a = total_a / ok_rounds if ok_rounds else 0
+                avg_b = total_b / ok_rounds if ok_rounds else 0
+                n_str = f"{'∞ 无限' if n==0 else str(n)}"
+                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 探针自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
+                self.log(f"探针自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"探针自动测试异常: {e}", "ERROR")
             finally:
                 self._probe_auto_stop.set()
 
-        self._probe_auto_thread = threading.Thread(
-            target=worker, daemon=True, name="ProbeAutoTest"
-        )
+        self._probe_auto_thread = threading.Thread(target=worker, daemon=True, name="ProbeAutoTest")
         self._probe_auto_thread.start()
-        self.log(
-            f"探针自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M122→M121）",
-            "INFO",
-        )
+        self.log(f"探针自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.PM 位反向）", "INFO")
     
     def spindle_forward(self):
         """主轴正转"""
