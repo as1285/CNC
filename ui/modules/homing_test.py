@@ -28,8 +28,9 @@ from ui.qt_style import (
     tune_form_control,
     tune_push_button,
 )
-from utils.grbl_errors import get_grbl_error_explanation
+from core.machine_status_parse import parse_machine_status_text
 from core.wifi_wire import format_wifi_response_text
+from utils.grbl_errors import get_grbl_error_explanation
 
 _HOMING_CMDS = {
     "X": "$HX",
@@ -38,6 +39,8 @@ _HOMING_CMDS = {
     "A": "$HA",
     "ALL": "$H",
 }
+_XYZ = ("X", "Y", "Z")
+_XYZA = ("X", "Y", "Z", "A")
 
 
 class HomingTestModule:
@@ -53,6 +56,7 @@ class HomingTestModule:
         self._stop = threading.Event()
         self._stop.set()
         self._thread: threading.Thread | None = None
+        self._has_a_axis: bool | None = None
 
     def create_tab(self) -> None:
         tab = QWidget()
@@ -64,6 +68,7 @@ class HomingTestModule:
         hint = QLabel(
             "单轴：$HX/$HY/$HZ/$HA；全轴：$H。"
             "勾选「回零前反向移动」时，先按设定方向增量移动一小段（离开限位），再回零；"
+            "开始测试前会探测主控是否接受 A 轴指令，无则预移与回零都不发 A/$HA。"
             "反复测试会等待结束并检测 error/Alarm。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
@@ -248,19 +253,82 @@ class HomingTestModule:
         feed = max(1.0, min(feed, 10000.0))
         return enabled, sign, dist, feed
 
+    def _status_fa_hint(self) -> bool | None:
+        """从 ? 的 MS.FA 读第四轴有无；读不到返回 None。"""
+        try:
+            st = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+        except Exception:
+            return None
+        text = self._rx_text(st)
+        m = re.search(r"<[^>]+>", text)
+        data = parse_machine_status_text(m.group(0) if m else text)
+        if "FA" not in data:
+            return None
+        try:
+            return int(data["FA"]) == 1
+        except (TypeError, ValueError):
+            return bool(data["FA"])
+
+    def _probe_has_a_axis(self) -> bool:
+        """探测主控是否接受 A 轴 G 代码（以 G1 A0 实测为准，FA 仅作提示）。"""
+        fa = self._status_fa_hint()
+        # 零位移探测：不移动，只看是否 error:1（Letter expected）
+        probe_cmd = "G21 G91 G1 A0 F1000"
+        self._append(f"A轴检测: 发送 {probe_cmd}\n")
+        try:
+            resp = self.send_command(probe_cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            self._append(f"A轴检测失败（按无A处理）: {e}\n")
+            self._has_a_axis = False
+            return False
+        text = self._rx_text(resp)
+        fault = self._fault_from_text(text)
+        try:
+            self.send_command("G90", quick_debug_ui=False, log_level="DEBUG")
+        except Exception:
+            pass
+        if fault:
+            # error:1 / 不识别 A → 无 A 轴；清掉可能的报警再继续
+            has_a = False
+            self._append(f"A轴检测: 主控拒绝 A（{fault}）→ 跳过 A/$HA\n")
+            try:
+                self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+            except Exception:
+                pass
+        else:
+            has_a = True
+            fa_note = ""
+            if fa is False:
+                fa_note = "（注意：MS.FA=无，但 A0 已接受）"
+            elif fa is True:
+                fa_note = "（MS.FA=有）"
+            self._append(f"A轴检测: 主控接受 A → 含 A{fa_note}\n")
+        self._has_a_axis = has_a
+        return has_a
+
+    def _motion_axes(self, key: str) -> tuple[str, ...]:
+        """反向预移/分轴用到的轴列表（无 A 时不含 A）。"""
+        has_a = self._has_a_axis
+        if has_a is None:
+            has_a = self._probe_has_a_axis()
+        if key == "ALL":
+            return _XYZA if has_a else _XYZ
+        if key == "A" and not has_a:
+            return ()
+        return (key,)
+
     def _reverse_move_before_home(self, key: str) -> tuple[bool, str]:
         """回零前反向小段移动；未启用则直接成功。"""
         enabled, sign, dist, feed = self._rev_params()
         if not enabled:
             return True, "未启用反向移动"
+        axes = self._motion_axes(key)
+        if not axes:
+            return False, "无 A 轴，跳过 A 向预移"
         d = f"{dist:g}"
         f = f"{feed:g}"
-        if key == "ALL":
-            # 全轴：各轴同向小移一段（G1 受 F 控制）
-            words = " ".join(f"{ax}{sign}{d}" for ax in ("X", "Y", "Z", "A"))
-            cmd = f"G21 G91 G1 {words} F{f}"
-        else:
-            cmd = f"G21 G91 G1 {key}{sign}{d} F{f}"
+        words = " ".join(f"{ax}{sign}{d}" for ax in axes)
+        cmd = f"G21 G91 G1 {words} F{f}"
         self._append(f"反向预移: {cmd}\n")
         try:
             resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
@@ -284,6 +352,8 @@ class HomingTestModule:
         """可选反向移动后发送回零并等待结束。"""
         if not self.is_connected():
             return False, "未连接"
+        if key == "A" and not (self._has_a_axis if self._has_a_axis is not None else self._probe_has_a_axis()):
+            return False, "无 A 轴，已跳过 $HA"
         ok, detail = self._reverse_move_before_home(key)
         if not ok:
             return False, f"反向预移失败: {detail}"
@@ -326,28 +396,24 @@ class HomingTestModule:
             time.sleep(0.4)
         return False, f"超时 {timeout_sec:.0f}s 未回到 Idle/Ready"
 
-    def _round_steps(self) -> list[tuple[str, str, str]]:
+    def _round_steps(self, *, has_a: bool) -> list[tuple[str, str, str]]:
         """(显示标签, 轴键, 指令)。"""
         mode = ""
         try:
             mode = self._mode_combo.currentText()
         except Exception:
             mode = "全轴反复($H)"
+        axis_steps = [
+            ("X", "X", "$HX"),
+            ("Y", "Y", "$HY"),
+            ("Z", "Z", "$HZ"),
+        ]
+        if has_a:
+            axis_steps.append(("A", "A", "$HA"))
         if "分轴+全轴" in mode:
-            return [
-                ("X", "X", "$HX"),
-                ("Y", "Y", "$HY"),
-                ("Z", "Z", "$HZ"),
-                ("A", "A", "$HA"),
-                ("全轴", "ALL", "$H"),
-            ]
+            return axis_steps + [("全轴", "ALL", "$H")]
         if "分轴" in mode:
-            return [
-                ("X", "X", "$HX"),
-                ("Y", "Y", "$HY"),
-                ("Z", "Z", "$HZ"),
-                ("A", "A", "$HA"),
-            ]
+            return axis_steps
         return [("全轴", "ALL", "$H")]
 
     def _busy(self) -> bool:
@@ -362,12 +428,18 @@ class HomingTestModule:
             return
         cmd = _HOMING_CMDS.get(key, "$H")
         self._stop.clear()
+        self._has_a_axis = None
         self._clear()
         self._append(f"=== 单次回零: {key} → {cmd} ===\n")
 
         def worker() -> None:
             try:
                 self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                has_a = self._probe_has_a_axis()
+                if key == "A" and not has_a:
+                    self._append("结果: 跳过 — 无 A 轴，不发送 $HA\n")
+                    self.log("回零测试跳过: 无 A 轴", "INFO")
+                    return
                 ok, detail = self._execute_homing_once(key, cmd)
                 if ok:
                     self._append(f"结果: 通过 — {detail}\n")
@@ -407,24 +479,27 @@ class HomingTestModule:
             n = 1
         n = max(1, min(n, 10_000))
         interval_sec = interval_ms / 1000.0
-        steps = self._round_steps()
         enabled, sign, dist, feed = self._rev_params()
 
         self._stop.clear()
+        self._has_a_axis = None
         self._clear()
         self._append(
-            f"=== 回零反复测试（共 {n} 轮，间隔 {interval_ms} ms，"
-            f"每轮 {[c for _, _, c in steps]}）===\n"
+            f"=== 回零反复测试（共 {n} 轮，间隔 {interval_ms} ms）===\n"
         )
         if enabled:
-            self._append(f"反向预移: 方向{sign} 距离{dist:g}mm F{feed:g}\n\n")
+            self._append(f"反向预移: 方向{sign} 距离{dist:g}mm F{feed:g}\n")
         else:
-            self._append("反向预移: 关闭\n\n")
+            self._append("反向预移: 关闭\n")
 
         def worker() -> None:
             ok_n = 0
             fail_n = 0
             try:
+                self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                has_a = self._probe_has_a_axis()
+                steps = self._round_steps(has_a=has_a)
+                self._append(f"每轮指令: {[c for _, _, c in steps]}\n\n")
                 for i in range(n):
                     if self._stop.is_set():
                         self._append(f"在第 {i + 1}/{n} 轮前已停止\n")
