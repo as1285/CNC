@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from . import grpcdata_pb2 as grpcdata__pb2
+from core import grpcdata_pb2 as grpcdata__pb2
 
 GRPC_GENERATED_VERSION = '1.82.0'
 GRPC_VERSION = grpc.__version__

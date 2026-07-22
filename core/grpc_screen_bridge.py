@@ -1,10 +1,15 @@
-"""小屏 gRPC 透传：与 Nest Studio 一致，经 sendMessage 双向流收发主控协议帧。"""
+"""小屏 gRPC 透传：与 Nest Studio 一致，经 sendMessage 双向流收发主控协议帧。
+
+另支持 sendImage 双向流接收摄像头 JPEG（TOPVIEW / OVERALL）。
+"""
 from __future__ import annotations
 
+import base64
 import queue
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import grpc
@@ -23,13 +28,13 @@ _CHANNEL_OPTIONS = (
 )
 _HEARTBEAT_INTERVAL_SEC = 5.0
 _CONNECT_PROBE_COMMAND = b"?"
+_IMAGE_FPS_LIMIT = 12.0
 
 
 class GrpcScreenBridge:
     """经小屏 gRPC 桥接主控，提供 ``write`` / ``read`` / ``in_waiting`` / ``is_open``。"""
 
     def __init__(self) -> None:
-        """????? gRPC ??????????????"""
         self._channel: grpc.Channel | None = None
         self._stub: grpcdata_pb2_grpc.GrpcDataStub | None = None
         self._metadata: tuple[tuple[str, str], ...] = ()
@@ -44,6 +49,17 @@ class GrpcScreenBridge:
         self._last_error = ""
         self.host = ""
         self.port = 0
+        self._image_stream = None
+        self._image_thread: threading.Thread | None = None
+        self._image_running = False
+        self._image_lock = threading.Lock()
+        self._on_camera_frame: Callable[[str, bytes], None] | None = None
+
+    def set_camera_frame_callback(
+        self, callback: Callable[[str, bytes], None] | None
+    ) -> None:
+        """设置回调 ``(camera_kind, jpeg_bytes)``，camera_kind 为 TOPVIEW / OVERALL。"""
+        self._on_camera_frame = callback
 
     def connect(
         self,
@@ -53,7 +69,7 @@ class GrpcScreenBridge:
         port: int = 65002,
         timeout: float = 5.0,
     ) -> tuple[bool, str]:
-        """???? gRPC ?????????????"""
+        """连接小屏 gRPC 并建立 sendMessage 流。"""
         host = (host or "").strip()
         if not host:
             return False, "请填写小屏 IP 地址"
@@ -92,7 +108,6 @@ class GrpcScreenBridge:
                 ):
                     self.close()
                     return False, f"小屏 gRPC 认证失败: {e.details() or code.name}"
-                # 部分固件未实现 Register，仅依赖 sendMessage 元数据认证。
             self._open = True
             self._stream_ready.clear()
             self._heartbeat_stop.clear()
@@ -134,11 +149,9 @@ class GrpcScreenBridge:
             return False, f"小屏 gRPC 连接失败: {e}"
 
     def _run_heartbeat(self) -> None:
-        """??????? gRPC ????"""
         assert self._stub is not None
 
         def _iter():
-            """????????????"""
             while self._open and not self._heartbeat_stop.is_set():
                 yield grpcdata_pb2.HeartbeatRequest(
                     client_timestamp_ms=int(time.time() * 1000),
@@ -155,7 +168,6 @@ class GrpcScreenBridge:
             pass
 
     def _run_stream(self) -> None:
-        """?? sendMessage ???????????"""
         assert self._stub is not None
         try:
             stream = self._stub.sendMessage(self._request_iter(), metadata=self._metadata)
@@ -170,7 +182,6 @@ class GrpcScreenBridge:
             self._stream_ready.set()
 
     def _verify_data_channel(self, timeout: float) -> bool:
-        """连接后轻量探测：发送 ``?``，确认小屏确实把主控数据转发回来。"""
         try:
             self.write(_CONNECT_PROBE_COMMAND)
         except OSError:
@@ -187,7 +198,6 @@ class GrpcScreenBridge:
         return False
 
     def _request_iter(self):
-        """????????? gRPC ???"""
         while self._open or not self._request_queue.empty():
             try:
                 req = self._request_queue.get(timeout=0.1)
@@ -199,7 +209,6 @@ class GrpcScreenBridge:
 
     @staticmethod
     def _frame_bytes_from_raw(raw: bytes) -> bytes:
-        """从二进制或混杂缓冲中提取 FE FE … FA 帧。"""
         if not raw:
             return b""
         if raw[:2] == FRAME_HEADER:
@@ -221,33 +230,13 @@ class GrpcScreenBridge:
             i = end + 1
         return bytes(out)
 
-    @classmethod
-    def _bytes_from_hex_text(cls, text: str) -> bytes:
-        """??????????????????"""
-        if not text:
-            return b""
-        text = text.strip()
-        if text.startswith("[") and text.endswith("]"):
-            text = text[1:-1].strip()
-        if text.startswith("<") and text.endswith(">"):
-            return b""
-        clean = "".join(_HEX_CHARS.findall(text))
-        if len(clean) < 4 or len(clean) % 2 != 0:
-            return b""
-        try:
-            return bytes.fromhex(clean)
-        except ValueError:
-            return b""
-
     def _ingest_bytes(self, data: bytes) -> None:
-        """????????????????????"""
         if not data:
             return
         with self._rx_lock:
             self._rx.extend(data)
 
     def _handle_response(self, resp: grpcdata_pb2.SendMessageResponse) -> None:
-        """处理 sendMessage 响应（对齐 auto_test GrpcClient._handle_message_response）。"""
         raw = bytes(resp.content or b"")
         if not raw:
             return
@@ -271,23 +260,164 @@ class GrpcScreenBridge:
         for chunk in grpc_text_lines_to_rx_chunks(text):
             self._ingest_bytes(chunk)
 
+    def _enqueue_message(self, content: bytes, content_type: int) -> None:
+        if not self._open:
+            raise OSError("小屏 gRPC 未连接")
+        req = grpcdata_pb2.SendMessageRequest(
+            timestamp=int(time.time() * 1000),
+            content=content,
+            type=content_type,
+            **{"from": f"{self.host}_PC"},
+            to=f"{self.host}_CNC",
+        )
+        self._request_queue.put(req)
+
+    def write_image_control(self, text: str) -> int:
+        """经 sendMessage 发送摄像头控制文本（ContentType.Image）。"""
+        payload = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        self._enqueue_message(payload, grpcdata_pb2.Image)
+        return len(payload)
+
+    def open_camera(self, camera_type: str = "TOPVIEW") -> tuple[bool, str]:
+        """发送 START 并启动 sendImage 收流线程。"""
+        kind = (camera_type or "TOPVIEW").strip().upper()
+        if kind not in ("TOPVIEW", "OVERALL"):
+            return False, f"未知摄像头类型: {camera_type}"
+        if not self._open or self._stub is None:
+            return False, "小屏 gRPC 未连接"
+        try:
+            self.write_image_control(f"[START_{kind}]")
+        except OSError as exc:
+            return False, str(exc)
+
+        # 给设备一点启动时间再挂收流（与 auto_test3 一致）
+        time.sleep(0.8)
+
+        with self._image_lock:
+            if self._image_running and self._image_thread and self._image_thread.is_alive():
+                return True, f"已发送 [START_{kind}]（图像流已在运行）"
+            self._image_running = True
+            self._image_thread = threading.Thread(
+                target=self._run_image_stream,
+                name="GrpcScreenImage",
+                daemon=True,
+            )
+            self._image_thread.start()
+        return True, f"已打开摄像头 {kind}，等待图像流…"
+
+    def close_camera(self, camera_type: str = "TOPVIEW") -> tuple[bool, str]:
+        """发送 END 并取消 sendImage 流。"""
+        kind = (camera_type or "TOPVIEW").strip().upper()
+        if kind not in ("TOPVIEW", "OVERALL"):
+            return False, f"未知摄像头类型: {camera_type}"
+        try:
+            if self._open:
+                self.write_image_control(f"[END_{kind}]")
+        except OSError:
+            pass
+        self._stop_image_stream()
+        return True, f"已关闭摄像头 {kind}"
+
+    def _stop_image_stream(self) -> None:
+        self._image_running = False
+        stream = self._image_stream
+        self._image_stream = None
+        if stream is not None:
+            try:
+                stream.cancel()
+            except Exception:
+                pass
+        thread = self._image_thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=1.0)
+        self._image_thread = None
+
+    def _empty_image_generator(self):
+        while self._image_running and self._open:
+            time.sleep(3600)
+            if False:  # pragma: no cover
+                yield grpcdata_pb2.SendImageRequest()
+
+    def _run_image_stream(self) -> None:
+        assert self._stub is not None
+        interval = 1.0 / _IMAGE_FPS_LIMIT
+        last_time = 0.0
+        try:
+            self._image_stream = self._stub.sendImage(
+                self._empty_image_generator(),
+                metadata=self._metadata,
+            )
+            for resp in self._image_stream:
+                if not self._image_running or not self._open:
+                    break
+                now = time.time()
+                if now - last_time < interval:
+                    continue
+                last_time = now
+                kind, jpeg = self._parse_camera_frame(resp)
+                if not kind or not jpeg:
+                    continue
+                cb = self._on_camera_frame
+                if cb is not None:
+                    try:
+                        cb(kind, jpeg)
+                    except Exception:
+                        pass
+        except grpc.RpcError:
+            pass
+        except Exception:
+            pass
+        finally:
+            self._image_stream = None
+            self._image_running = False
+
+    @staticmethod
+    def _parse_camera_frame(resp) -> tuple[str, bytes]:
+        """从 SendImageResponse 解析相机类型与 JPEG bytes。"""
+        image_str = ""
+        if hasattr(resp, "cameraType") and resp.cameraType:
+            image_str = str(resp.cameraType)
+        elif resp.content:
+            raw = bytes(resp.content)
+            try:
+                image_str = raw.decode("utf-8", errors="ignore")
+            except Exception:
+                return "", raw if raw[:2] == b"\xff\xd8" else b""
+
+        if not image_str:
+            return "", b""
+
+        kind = ""
+        payload = image_str
+        for tag in ("[TOPVIEW]", "[OVERALL]"):
+            if image_str.startswith(tag):
+                kind = tag[1:-1]
+                payload = image_str[len(tag) :].strip()
+                break
+        if not kind:
+            return "", b""
+        try:
+            return kind, base64.b64decode(payload)
+        except Exception:
+            return "", b""
+
     @property
     def is_open(self) -> bool:
-        """???? gRPC ?????????"""
         return self._open
 
     def flush(self) -> None:
-        """????????? flush ???"""
         return
 
     @property
     def in_waiting(self) -> int:
-        """????????????????"""
         with self._rx_lock:
             return len(self._rx)
 
     def read(self, size: int = 1) -> bytes:
-        """????????????????"""
         with self._rx_lock:
             if not self._rx:
                 return b""
@@ -297,21 +427,11 @@ class GrpcScreenBridge:
             return out
 
     def write(self, data: bytes) -> int:
-        """????????? sendMessage ??????"""
-        if not self._open:
-            raise OSError("小屏 gRPC 未连接")
-        req = grpcdata_pb2.SendMessageRequest(
-            timestamp=int(time.time() * 1000),
-            content=data,
-            type=grpcdata_pb2.Text,
-            **{"from": f"{self.host}_PC"},
-            to=f"{self.host}_CNC",
-        )
-        self._request_queue.put(req)
+        self._enqueue_message(data, grpcdata_pb2.Text)
         return len(data)
 
     def close(self) -> None:
-        """?? gRPC ?????????????"""
+        self._stop_image_stream()
         self._open = False
         self._heartbeat_stop.set()
         self._request_queue.put(None)

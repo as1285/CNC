@@ -220,6 +220,28 @@ class SerialCommunication:
         """检查串口是否连接"""
         return self.serial_port and self.serial_port.is_open
 
+    def set_camera_frame_callback(self, callback) -> None:
+        """WiFi 模式下注册摄像头帧回调；串口模式忽略。"""
+        port = self.serial_port
+        if port is not None and hasattr(port, "set_camera_frame_callback"):
+            port.set_camera_frame_callback(callback)
+
+    def open_camera(self, camera_type: str = "TOPVIEW") -> tuple[bool, str]:
+        """打开小屏摄像头图像流（需 WiFi/gRPC）。"""
+        if not self.is_wifi_mode:
+            return False, "摄像头预览需要「小屏连接 (gRPC)」，当前为串口模式"
+        port = self.serial_port
+        if port is None or not hasattr(port, "open_camera"):
+            return False, "小屏 gRPC 未连接"
+        return port.open_camera(camera_type)
+
+    def close_camera(self, camera_type: str = "TOPVIEW") -> tuple[bool, str]:
+        """关闭小屏摄像头图像流。"""
+        port = self.serial_port
+        if port is None or not hasattr(port, "close_camera"):
+            return False, "小屏 gRPC 未连接或非 WiFi 模式"
+        return port.close_camera(camera_type)
+
     def _read_raw_response_after_send(
         self,
         *,

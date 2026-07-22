@@ -24,33 +24,33 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0egrpcdata.proto\x12\x13\x65lephant.cnc.net.v1\"\x82\x01\n\x12SendMessageRequest\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x0f\n\x07\x63ontent\x18\x02 \x01(\x0c\x12.\n\x04type\x18\x03 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x04 \x01(\t\x12\n\n\x02to\x18\x05 \x01(\t\"\x83\x01\n\x13SendMessageResponse\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x0f\n\x07\x63ontent\x18\x02 \x01(\x0c\x12.\n\x04type\x18\x03 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x04 \x01(\t\x12\n\n\x02to\x18\x05 \x01(\t\"\x80\x01\n\x10SendImageRequest\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x0f\n\x07\x63ontent\x18\x02 \x01(\x0c\x12.\n\x04type\x18\x03 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x04 \x01(\t\x12\n\n\x02to\x18\x05 \x01(\t\"\x81\x01\n\x11SendImageResponse\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x0f\n\x07\x63ontent\x18\x02 \x01(\x0c\x12.\n\x04type\x18\x03 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x04 \x01(\t\x12\n\n\x02to\x18\x05 \x01(\t\"4\n\x04User\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\x0c\n\x04\x66rom\x18\x03 \x01(\t\"1\n\x05Users\x12(\n\x05users\x18\x01 \x03(\x0b\x32\x19.elephant.cnc.net.v1.User\"4\n\x10RegisterResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x0f\n\x07message\x18\x02 \x01(\t\"/\n\x10HeartbeatRequest\x12\x1b\n\x13\x63lient_timestamp_ms\x18\x01 \x01(\x04\"0\n\x11HeartbeatResponse\x12\x1b\n\x13\x63lient_timestamp_ms\x18\x01 \x01(\x04*:\n\x0b\x43ontentType\x12\x0b\n\x07Unknown\x10\x00\x12\x08\n\x04Text\x10\x01\x12\t\n\x05Image\x10\x02\x12\t\n\x05Gcode\x10\x03\x32\xfe\x02\n\x08GrpcData\x12L\n\x08Register\x12\x19.elephant.cnc.net.v1.User\x1a%.elephant.cnc.net.v1.RegisterResponse\x12\x64\n\x0bsendMessage\x12\'.elephant.cnc.net.v1.SendMessageRequest\x1a(.elephant.cnc.net.v1.SendMessageResponse(\x01\x30\x01\x12^\n\tsendImage\x12%.elephant.cnc.net.v1.SendImageRequest\x1a&.elephant.cnc.net.v1.SendImageResponse(\x01\x30\x01\x12^\n\tHeartbeat\x12%.elephant.cnc.net.v1.HeartbeatRequest\x1a&.elephant.cnc.net.v1.HeartbeatResponse(\x01\x30\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0egrpcdata.proto\x12\x13\x65lephant.cnc.net.v1\"\x82\x01\n\x12SendMessageRequest\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x0f\n\x07\x63ontent\x18\x02 \x01(\x0c\x12.\n\x04type\x18\x03 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x04 \x01(\t\x12\n\n\x02to\x18\x05 \x01(\t\"\x83\x01\n\x13SendMessageResponse\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x0f\n\x07\x63ontent\x18\x02 \x01(\x0c\x12.\n\x04type\x18\x03 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x04 \x01(\t\x12\n\n\x02to\x18\x05 \x01(\t\"\x94\x01\n\x10SendImageRequest\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x12\n\ncameraType\x18\x02 \x01(\t\x12\x0f\n\x07\x63ontent\x18\x03 \x01(\x0c\x12.\n\x04type\x18\x04 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x05 \x01(\t\x12\n\n\x02to\x18\x06 \x01(\t\"\x95\x01\n\x11SendImageResponse\x12\x11\n\ttimestamp\x18\x01 \x01(\x04\x12\x12\n\ncameraType\x18\x02 \x01(\t\x12\x0f\n\x07\x63ontent\x18\x03 \x01(\x0c\x12.\n\x04type\x18\x04 \x01(\x0e\x32 .elephant.cnc.net.v1.ContentType\x12\x0c\n\x04\x66rom\x18\x05 \x01(\t\x12\n\n\x02to\x18\x06 \x01(\t\"4\n\x04User\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x10\n\x08password\x18\x02 \x01(\t\x12\x0c\n\x04\x66rom\x18\x03 \x01(\t\"1\n\x05Users\x12(\n\x05users\x18\x01 \x03(\x0b\x32\x19.elephant.cnc.net.v1.User\"4\n\x10RegisterResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\x12\x0f\n\x07message\x18\x02 \x01(\t\"/\n\x10HeartbeatRequest\x12\x1b\n\x13\x63lient_timestamp_ms\x18\x01 \x01(\x04\"0\n\x11HeartbeatResponse\x12\x1b\n\x13\x63lient_timestamp_ms\x18\x01 \x01(\x04*:\n\x0b\x43ontentType\x12\x0b\n\x07Unknown\x10\x00\x12\x08\n\x04Text\x10\x01\x12\t\n\x05Image\x10\x02\x12\t\n\x05Gcode\x10\x03\x32\xfe\x02\n\x08GrpcData\x12L\n\x08Register\x12\x19.elephant.cnc.net.v1.User\x1a%.elephant.cnc.net.v1.RegisterResponse\x12\x64\n\x0bsendMessage\x12\'.elephant.cnc.net.v1.SendMessageRequest\x1a(.elephant.cnc.net.v1.SendMessageResponse(\x01\x30\x01\x12^\n\tsendImage\x12%.elephant.cnc.net.v1.SendImageRequest\x1a&.elephant.cnc.net.v1.SendImageResponse(\x01\x30\x01\x12^\n\tHeartbeat\x12%.elephant.cnc.net.v1.HeartbeatRequest\x1a&.elephant.cnc.net.v1.HeartbeatResponse(\x01\x30\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'grpcdata_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_CONTENTTYPE']._serialized_start=827
-  _globals['_CONTENTTYPE']._serialized_end=885
+  _globals['_CONTENTTYPE']._serialized_start=867
+  _globals['_CONTENTTYPE']._serialized_end=925
   _globals['_SENDMESSAGEREQUEST']._serialized_start=40
   _globals['_SENDMESSAGEREQUEST']._serialized_end=170
   _globals['_SENDMESSAGERESPONSE']._serialized_start=173
   _globals['_SENDMESSAGERESPONSE']._serialized_end=304
   _globals['_SENDIMAGEREQUEST']._serialized_start=307
-  _globals['_SENDIMAGEREQUEST']._serialized_end=435
-  _globals['_SENDIMAGERESPONSE']._serialized_start=438
-  _globals['_SENDIMAGERESPONSE']._serialized_end=567
-  _globals['_USER']._serialized_start=569
-  _globals['_USER']._serialized_end=621
-  _globals['_USERS']._serialized_start=623
-  _globals['_USERS']._serialized_end=672
-  _globals['_REGISTERRESPONSE']._serialized_start=674
-  _globals['_REGISTERRESPONSE']._serialized_end=726
-  _globals['_HEARTBEATREQUEST']._serialized_start=728
-  _globals['_HEARTBEATREQUEST']._serialized_end=775
-  _globals['_HEARTBEATRESPONSE']._serialized_start=777
-  _globals['_HEARTBEATRESPONSE']._serialized_end=825
-  _globals['_GRPCDATA']._serialized_start=888
-  _globals['_GRPCDATA']._serialized_end=1270
+  _globals['_SENDIMAGEREQUEST']._serialized_end=455
+  _globals['_SENDIMAGERESPONSE']._serialized_start=458
+  _globals['_SENDIMAGERESPONSE']._serialized_end=607
+  _globals['_USER']._serialized_start=609
+  _globals['_USER']._serialized_end=661
+  _globals['_USERS']._serialized_start=663
+  _globals['_USERS']._serialized_end=712
+  _globals['_REGISTERRESPONSE']._serialized_start=714
+  _globals['_REGISTERRESPONSE']._serialized_end=766
+  _globals['_HEARTBEATREQUEST']._serialized_start=768
+  _globals['_HEARTBEATREQUEST']._serialized_end=815
+  _globals['_HEARTBEATRESPONSE']._serialized_start=817
+  _globals['_HEARTBEATRESPONSE']._serialized_end=865
+  _globals['_GRPCDATA']._serialized_start=928
+  _globals['_GRPCDATA']._serialized_end=1310
 # @@protoc_insertion_point(module_scope)

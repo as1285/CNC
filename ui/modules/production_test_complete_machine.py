@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
     QButtonGroup,
     QGroupBox,
@@ -22,6 +23,12 @@ from PySide6.QtWidgets import (
 from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
 
 
+class _CameraFrameHub(QObject):
+    """把后台 gRPC 图像帧抛回 UI 线程。"""
+
+    frame = Signal(str, bytes)  # kind, jpeg
+
+
 class CompleteMachinePanel:
     """整机子 Tab：固件/XYZ/主轴/外设开关等，由 ProductionTestModule 注入发送接口。"""
 
@@ -29,8 +36,13 @@ class CompleteMachinePanel:
         self.host = host
         self._tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tabs: QTabWidget | None = None
-        self._fan_timer: QTimer | None = None
         self._screw_timers: dict[str, QTimer] = {}
+        self._camera_hub = _CameraFrameHub()
+        self._camera_hub.frame.connect(self._on_camera_frame)
+        self._topview_label: QLabel | None = None
+        self._overall_label: QLabel | None = None
+        self._camera_status: dict[str, QLabel] = {}
+        self._ensure_camera_callback()
 
     def build(self, parent: QWidget) -> QTabWidget:
         tabs = QTabWidget(parent)
@@ -40,16 +52,9 @@ class CompleteMachinePanel:
             ("XYZ轴触发运行", self._build_xyz_run),
             ("主轴运行", self._build_spindle_run),
             ("主轴探针", self._build_spindle_probe),
-            ("主轴风道", self._build_spindle_fan),
-            ("真空吸盘", self._build_vacuum),
             ("主轴摄像头", self._build_spindle_camera),
             ("监控摄像头", self._build_monitor_camera),
-            ("主轴照明灯", self._build_light),
-            ("主轴喷雾", self._build_spray),
             ("排渣系统", self._build_slag_discharge),
-            ("吹渣", self._build_slag_blow),
-            ("刀库系统", self._build_tool_hint),
-            ("净风器风扇", self._build_clean_air),
             ("开门检测霍尔", self._build_door_hall),
         ):
             page = QWidget()
@@ -255,121 +260,141 @@ class CompleteMachinePanel:
         self.host._start_poll()
         ctrl.start(w, h, repeat_count=int(self.probe_repeat.value()))
 
-    def _build_spindle_fan(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addWidget(
-            QPushButton(
-                page,
-                text="主轴风扇开（最大转速，约30s自动关）",
-                command=self._fan_open_timed,
-                compact=True,
-            ),
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        lay.addWidget(
-            QPushButton(page, text="主轴风扇关", command=self._fan_close, compact=True),
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        lay.addStretch(1)
-
-    def _fan_open_timed(self) -> None:
-        self._send("M108.100")
-        if self._fan_timer is None:
-            self._fan_timer = QTimer(self.host._timer_parent())
-            self._fan_timer.setSingleShot(True)
-            self._fan_timer.timeout.connect(lambda: self._send("M110"))
-        self._fan_timer.start(30_000)
-
-    def _fan_close(self) -> None:
-        if self._fan_timer is not None and self._fan_timer.isActive():
-            self._fan_timer.stop()
-        self._send("M110")
-
-    def _build_vacuum(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(page, [("开真空吸盘", "M125"), ("关真空吸盘", "M126")])
-        )
-        lay.addStretch(1)
-
     def _build_spindle_camera(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
                 page,
-                "分中摄像头：经小屏发送 [START_TOPVIEW] / [END_TOPVIEW]。"
-                "图像预览通道尚未接入本工具，请在小屏确认画面。",
+                "分中摄像头（TOPVIEW）：需「小屏连接 (gRPC)」。"
+                "打开后本页显示预览；TOPVIEW 画面会旋转 -90° 以匹配安装方向。",
             )
         )
+        status = QLabel(page, text="状态：未打开")
+        self._camera_status["TOPVIEW"] = status
+        lay.addWidget(status)
+        preview = QLabel(page)
+        preview.setMinimumSize(QSize(480, 300))
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview.setStyleSheet("background:#1a1a1a; color:#aaa; border:1px solid #444;")
+        preview.setText("预览区（打开后显示）")
+        self._topview_label = preview
+        lay.addWidget(preview, 1)
         lay.addLayout(
-            self._btn_row(
+            self._btn_row_cmds(
                 page,
                 [
-                    ("打开分中摄像头", "[START_TOPVIEW]"),
-                    ("关闭分中摄像头", "[END_TOPVIEW]"),
+                    ("打开分中摄像头", lambda: self._open_camera("TOPVIEW")),
+                    ("关闭分中摄像头", lambda: self._close_camera("TOPVIEW")),
                 ],
             )
         )
-        lay.addStretch(1)
 
     def _build_monitor_camera(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
                 page,
-                "监控摄像头：发送 [START_OVERALL] / [END_OVERALL]。图像预览待接入。",
+                "监控摄像头（OVERALL）：需「小屏连接 (gRPC)」。打开后本页显示预览。",
             )
         )
+        status = QLabel(page, text="状态：未打开")
+        self._camera_status["OVERALL"] = status
+        lay.addWidget(status)
+        preview = QLabel(page)
+        preview.setMinimumSize(QSize(480, 300))
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview.setStyleSheet("background:#1a1a1a; color:#aaa; border:1px solid #444;")
+        preview.setText("预览区（打开后显示）")
+        self._overall_label = preview
+        lay.addWidget(preview, 1)
         lay.addLayout(
-            self._btn_row(
+            self._btn_row_cmds(
                 page,
                 [
-                    ("打开摄像头", "[START_OVERALL]"),
-                    ("关闭摄像头", "[END_OVERALL]"),
+                    ("打开摄像头", lambda: self._open_camera("OVERALL")),
+                    ("关闭摄像头", lambda: self._close_camera("OVERALL")),
                 ],
             )
         )
-        lay.addStretch(1)
 
-    def _build_light(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addWidget(self._tip(page, "人工观察照明灯是否与按键一致，判定 OK/NG。"))
-        lay.addLayout(self._btn_row(page, [("照明灯开", "M138"), ("照明灯关", "M139")]))
-        lay.addStretch(1)
+    def _btn_row_cmds(
+        self, page: QWidget, items: list[tuple[str, Callable[[], None]]]
+    ) -> QHBoxLayout:
+        row = QHBoxLayout()
+        for text, cmd in items:
+            row.addWidget(QPushButton(page, text=text, command=cmd, compact=True))
+        row.addStretch(1)
+        return row
 
-    def _build_spray(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [("左喷雾", "M7"), ("右喷雾", "M8"), ("喷雾关", "M9")],
+    def _serial_comm(self):
+        parent = getattr(self.host, "parent", None)
+        return getattr(parent, "serial_comm", None)
+
+    def _ensure_camera_callback(self) -> None:
+        sc = self._serial_comm()
+        if sc is None:
+            return
+        sc.set_camera_frame_callback(
+            lambda kind, jpeg: self._camera_hub.frame.emit(kind, jpeg)
+        )
+
+    def _set_camera_status(self, kind: str, text: str) -> None:
+        lab = self._camera_status.get(kind)
+        if lab is not None:
+            lab.setText(text)
+
+    def _open_camera(self, kind: str) -> None:
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        self._ensure_camera_callback()
+        sc = self._serial_comm()
+        if sc is None:
+            QMessageBox.warning(self.host.parent, "提示", "串口模块不可用")
+            return
+        ok, msg = sc.open_camera(kind)
+        self._set_camera_status(kind, f"状态：{msg}")
+        self.host._append_log(f"摄像头 {kind}: {msg}")
+        if not ok:
+            QMessageBox.warning(self.host.parent, "提示", msg)
+            return
+        label = self._topview_label if kind == "TOPVIEW" else self._overall_label
+        if label is not None:
+            label.setText("等待图像流…")
+
+    def _close_camera(self, kind: str) -> None:
+        sc = self._serial_comm()
+        if sc is None:
+            return
+        ok, msg = sc.close_camera(kind)
+        self._set_camera_status(kind, f"状态：{msg}")
+        self.host._append_log(f"摄像头 {kind}: {msg}")
+        label = self._topview_label if kind == "TOPVIEW" else self._overall_label
+        if label is not None:
+            label.clear()
+            label.setText("预览区（已关闭）")
+        if not ok:
+            QMessageBox.warning(self.host.parent, "提示", msg)
+
+    def _on_camera_frame(self, kind: str, jpeg: bytes) -> None:
+        label = self._topview_label if kind == "TOPVIEW" else self._overall_label
+        if label is None or not jpeg:
+            return
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(jpeg) or pixmap.isNull():
+            return
+        if kind == "TOPVIEW":
+            pixmap = pixmap.transformed(
+                QTransform().rotate(-90),
+                Qt.TransformationMode.SmoothTransformation,
             )
+        scaled = pixmap.scaled(
+            label.size() if label.width() > 40 else QSize(580, 350),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
         )
-        lay.addStretch(1)
-
-    def _build_slag_blow(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [
-                    ("左后吹渣开", "M101"),
-                    ("右后吹渣开", "M104"),
-                    ("左中吹渣开", "M105"),
-                    ("右中吹渣开", "M106"),
-                    ("摄像头吹渣开", "M109"),
-                    ("吹渣关", "M107"),
-                ],
-            )
-        )
-        lay.addStretch(1)
-
-    def _build_clean_air(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(page, [("净风器风扇开", "M102"), ("净风器风扇关", "M103")])
-        )
-        lay.addStretch(1)
+        label.setPixmap(scaled)
+        self._set_camera_status(kind, f"状态：预览中（{kind}）")
 
     def _build_door_hall(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
@@ -382,31 +407,6 @@ class CompleteMachinePanel:
         lay.addWidget(
             QPushButton(page, text="进入加工模式 ($BS)", command=lambda: self._send("$BS"), compact=True),
             alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        lay.addStretch(1)
-
-    def _build_tool_hint(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addWidget(
-            self._tip(
-                page,
-                "完整刀库对刀/RFID/开合盖请使用生产测试「刀库」页。"
-                "此处提供常用快捷指令。",
-            )
-        )
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [
-                    ("开门 M117", "M117"),
-                    ("关门 M118", "M118"),
-                    ("对刀 M124", "M124"),
-                    ("松刀 M234", "M234"),
-                    ("紧刀 M233", "M233"),
-                    ("读刀库 $T", "$T"),
-                    ("读RFID $A", "$A"),
-                ],
-            )
         )
         lay.addStretch(1)
 
