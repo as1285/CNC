@@ -19,7 +19,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.gcode_cmd_cases import GCodeCase, build_cases, filter_cases
+from auto_test.gcode_cmd_cases import (
+    GCodeCase,
+    build_cases,
+    effective_safe_cases,
+    filter_cases,
+)
 from ui.qt_style import (
     FONT_UI_SMALL,
     PAD_PAGE,
@@ -60,6 +65,8 @@ class GCodeCmdTestModule:
         self._feed_edit: QLineEdit | None = None
         self._allow_caution: QCheckBox | None = None
         self._allow_dangerous: QCheckBox | None = None
+        self._only_effective: QCheckBox | None = None
+        self._unlock_before_send: QCheckBox | None = None
         self._stop_flag = False
 
     def get_ui_context(self):
@@ -75,9 +82,10 @@ class GCodeCmdTestModule:
         root.addLayout(left, 3)
 
         hint = QLabel(
-            "按 GRBL 官方模态组生成标准语法用例（初始化如 G21 G17 G90 G94）。"
-            "建议先 $H 且 Z 抬高；「危险」项需勾选确认。"
-            "G81/G82/G83/G98/G99 标准 GRBL 不支持，仅作拒收探测。"
+            "按 GRBL 官方规则生成可下发用例（参考 gnea/grbl commands.md）。"
+            "不同模态组可同行（如 G21 G17 G90 G94）；同行不可出现同组指令（error:21）；"
+            "G1/G2/G3 须先有 F（error:22）；G53 必须与 G0/G1 同行（error:30）。"
+            "建议先 $H 且抬 Z。「发送全部有效项」只下发 GRBL 支持的安全用例。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -104,6 +112,12 @@ class GCodeCmdTestModule:
         tune_push_button(btn_sel, role="default")
         btn_sel.clicked.connect(self._send_selected)
         bar.addWidget(btn_sel)
+
+        btn_eff = QPushButton("发送全部有效项")
+        tune_push_button(btn_eff, role="primary")
+        btn_eff.setToolTip("仅发送 GRBL 支持且风险为「安全」的用例（推荐）")
+        btn_eff.clicked.connect(self._send_all_effective)
+        bar.addWidget(btn_eff)
 
         btn_safe = QPushButton("发送全部安全项")
         tune_push_button(btn_safe, role="default")
@@ -133,16 +147,24 @@ class GCodeCmdTestModule:
         left.addLayout(bar)
 
         risk_row = QHBoxLayout()
+        self._only_effective = QCheckBox("仅显示有效指令")
+        self._only_effective.setChecked(True)
+        self._only_effective.setToolTip("隐藏 G81/G82/G83/G98/G99 等拒收探测项")
+        self._only_effective.stateChanged.connect(lambda *_: self._fill_table())
+        self._unlock_before_send = QCheckBox("发送前先 $X 解锁")
+        self._unlock_before_send.setChecked(True)
         self._allow_caution = QCheckBox("允许「注意」项批量/选中发送")
         self._allow_dangerous = QCheckBox("允许「危险」指令（需二次确认）")
+        risk_row.addWidget(self._only_effective)
+        risk_row.addWidget(self._unlock_before_send)
         risk_row.addWidget(self._allow_caution)
         risk_row.addWidget(self._allow_dangerous)
         risk_row.addStretch()
         left.addLayout(risk_row)
 
-        self._table = QTableWidget(0, 6, tab)
+        self._table = QTableWidget(0, 7, tab)
         self._table.setHorizontalHeaderLabels(
-            ("选", "模态组", "指令", "风险", "说明", "用例行")
+            ("选", "模态组", "指令", "风险", "有效", "说明", "用例行")
         )
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -152,8 +174,9 @@ class GCodeCmdTestModule:
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         left.addWidget(self._table, 1)
 
         right = QGroupBox("测试结果")
@@ -191,17 +214,25 @@ class GCodeCmdTestModule:
             return
         step, feed = params
         self._cases = build_cases(step_mm=step, feed=feed)
-        self._fill_table()
+        self._fill_table(precheck_effective_safe=True)
+        n_eff = len(effective_safe_cases(self._cases))
         self._append_result(
-            f"已生成 {len(self._cases)} 条用例（步距={step:g} mm，F={feed:g}）"
+            f"已生成 {len(self._cases)} 条用例（有效安全 {n_eff} 条，"
+            f"步距={step:g} mm，F={feed:g}）"
         )
 
-    def _fill_table(self) -> None:
+    def _visible_cases(self) -> list[GCodeCase]:
+        only_eff = bool(self._only_effective and self._only_effective.isChecked())
+        if only_eff:
+            return [c for c in self._cases if c.effective]
+        return list(self._cases)
+
+    def _fill_table(self, *, precheck_effective_safe: bool = False) -> None:
         table = self._table
         if table is None:
             return
         table.setRowCount(0)
-        for case in self._cases:
+        for case in self._visible_cases():
             row = table.rowCount()
             table.insertRow(row)
             check = QTableWidgetItem()
@@ -210,7 +241,10 @@ class GCodeCmdTestModule:
                 | Qt.ItemFlag.ItemIsEnabled
                 | Qt.ItemFlag.ItemIsSelectable
             )
-            check.setCheckState(Qt.CheckState.Unchecked)
+            if precheck_effective_safe and case.risk == "safe" and case.effective:
+                check.setCheckState(Qt.CheckState.Checked)
+            else:
+                check.setCheckState(Qt.CheckState.Unchecked)
             check.setData(Qt.ItemDataRole.UserRole, case.id)
             table.setItem(row, 0, check)
             table.setItem(row, 1, QTableWidgetItem(case.group))
@@ -218,11 +252,17 @@ class GCodeCmdTestModule:
             risk_item = QTableWidgetItem(_RISK_LABEL.get(case.risk, case.risk))
             risk_item.setForeground(_RISK_COLOR.get(case.risk, QColor("#000")))
             table.setItem(row, 3, risk_item)
-            table.setItem(row, 4, QTableWidgetItem(case.desc))
+            eff_item = QTableWidgetItem("有效" if case.effective else "拒收探测")
+            if case.effective:
+                eff_item.setForeground(QColor("#1b5e20"))
+            else:
+                eff_item.setForeground(QColor("#e65100"))
+            table.setItem(row, 4, eff_item)
+            table.setItem(row, 5, QTableWidgetItem(case.desc))
             preview = " | ".join(case.lines)
             line_item = QTableWidgetItem(preview)
             line_item.setFont(ui_font(8))
-            table.setItem(row, 5, line_item)
+            table.setItem(row, 6, line_item)
 
     def _case_by_id(self, case_id: str) -> GCodeCase | None:
         for c in self._cases:
@@ -315,6 +355,9 @@ class GCodeCmdTestModule:
         if not self._confirm_dangerous(cases):
             return
         self._stop_flag = False
+        if self._unlock_before_send and self._unlock_before_send.isChecked():
+            self.send_command_async("$X", ui_context=self.get_ui_context())
+            self._append_result("发送前解锁: $X")
         for case in cases:
             if self._stop_flag:
                 break
@@ -323,6 +366,10 @@ class GCodeCmdTestModule:
 
     def _send_selected(self) -> None:
         self._send_cases(self._selected_cases())
+
+    def _send_all_effective(self) -> None:
+        """推荐：仅发送 GRBL 支持且安全的有效用例。"""
+        self._send_cases(effective_safe_cases(self._cases))
 
     def _send_all_safe(self) -> None:
         allow_c = bool(self._allow_caution and self._allow_caution.isChecked())

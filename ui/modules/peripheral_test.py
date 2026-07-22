@@ -408,6 +408,21 @@ class PeripheralTestModule:
         self._spindle_auto_thread = None
         self._spindle_auto_interval_ms = QLineEdit("500")
         self._spindle_auto_repeat_count = QLineEdit("500")
+        self._chip_screw_auto_stop = threading.Event()
+        self._chip_screw_auto_stop.set()
+        self._chip_screw_auto_thread = None
+        self._chip_screw_auto_interval_ms = QLineEdit("500")
+        self._chip_screw_auto_repeat_count = QLineEdit("100")
+        self._aux_auto_stop = threading.Event()
+        self._aux_auto_stop.set()
+        self._aux_auto_thread = None
+        self._aux_auto_interval_ms = QLineEdit("500")
+        self._aux_auto_repeat_count = QLineEdit("100")
+        self._vise_auto_stop = threading.Event()
+        self._vise_auto_stop.set()
+        self._vise_auto_thread = None
+        self._vise_auto_interval_ms = QLineEdit("500")
+        self._vise_auto_repeat_count = QLineEdit("100")
         self._tool_change_auto_tools_edit = QLineEdit("1-5")
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
@@ -571,6 +586,30 @@ class PeripheralTestModule:
             row.addWidget(group)
         row.addStretch(1)
         tab_layout.addLayout(row)
+
+        auto_gb = QGroupBox("自动测试")
+        auto_l = QVBoxLayout(auto_gb)
+        auto_l.setContentsMargins(8, 14, 8, 8)
+        auto_l.setSpacing(4)
+        auto_hint = QLabel(
+            "每轮依次：喷淋开→关、吹渣开→关、空气净化风扇开→关、真空吸盘开→关、照明灯开→关。"
+        )
+        auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
+        auto_hint.setWordWrap(True)
+        auto_l.addWidget(auto_hint)
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(6)
+        auto_row.addWidget(QLabel("间隔(ms):"))
+        self._aux_auto_interval_ms.setMaximumWidth(72)
+        auto_row.addWidget(self._aux_auto_interval_ms)
+        auto_row.addWidget(QLabel("次数:"))
+        self._aux_auto_repeat_count.setMaximumWidth(72)
+        auto_row.addWidget(self._aux_auto_repeat_count)
+        auto_row.addWidget(self._pbtn("开始", self._start_aux_auto_test, max_width=52))
+        auto_row.addWidget(self._pbtn("停止", self._stop_aux_auto_test, max_width=52))
+        auto_row.addStretch(1)
+        auto_l.addLayout(auto_row)
+        tab_layout.addWidget(auto_gb)
         tab_layout.addStretch(1)
 
     def create_vise_tab(self):
@@ -613,6 +652,28 @@ class PeripheralTestModule:
         row.addWidget(rf)
         row.addStretch(1)
         layout.addLayout(row)
+
+        auto_gb = QGroupBox("队列自动测试")
+        auto_l = QVBoxLayout(auto_gb)
+        auto_l.setContentsMargins(8, 14, 8, 8)
+        auto_l.setSpacing(4)
+        auto_hint = QLabel("每轮依次发送队列指令：松开(M241) → 加紧(M242) → 停止(M243)。")
+        auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
+        auto_hint.setWordWrap(True)
+        auto_l.addWidget(auto_hint)
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(6)
+        auto_row.addWidget(QLabel("间隔(ms):"))
+        self._vise_auto_interval_ms.setMaximumWidth(72)
+        auto_row.addWidget(self._vise_auto_interval_ms)
+        auto_row.addWidget(QLabel("次数:"))
+        self._vise_auto_repeat_count.setMaximumWidth(72)
+        auto_row.addWidget(self._vise_auto_repeat_count)
+        auto_row.addWidget(self._pbtn("开始", self._start_vise_auto_test, max_width=52))
+        auto_row.addWidget(self._pbtn("停止", self._stop_vise_auto_test, max_width=52))
+        auto_row.addStretch(1)
+        auto_l.addLayout(auto_row)
+        layout.addWidget(auto_gb)
         layout.addStretch()
 
     def create_tool_changer_tab(self):
@@ -1087,6 +1148,32 @@ class PeripheralTestModule:
         dir_l.addWidget(rt_dir)
         dir_l.addStretch(1)
         lay.addWidget(dir_frame)
+
+        auto_gb = QGroupBox("队列自动测试（启停 + 方向）")
+        auto_l = QVBoxLayout(auto_gb)
+        auto_l.setContentsMargins(8, 14, 8, 8)
+        auto_l.setSpacing(4)
+        auto_hint = QLabel(
+            "每轮依次：前/左/右 开→关，再前/左/右 正转→反转（均为队列 0x01）。"
+            "开速度取上方各螺杆「速度%」。"
+        )
+        auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
+        auto_hint.setWordWrap(True)
+        auto_l.addWidget(auto_hint)
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(6)
+        auto_row.addWidget(QLabel("自动测试"))
+        auto_row.addWidget(QLabel("间隔(ms):"))
+        self._chip_screw_auto_interval_ms.setMaximumWidth(72)
+        auto_row.addWidget(self._chip_screw_auto_interval_ms)
+        auto_row.addWidget(QLabel("次数:"))
+        self._chip_screw_auto_repeat_count.setMaximumWidth(72)
+        auto_row.addWidget(self._chip_screw_auto_repeat_count)
+        auto_row.addWidget(self._pbtn("开始", self._start_chip_screw_auto_test, max_width=52))
+        auto_row.addWidget(self._pbtn("停止", self._stop_chip_screw_auto_test, max_width=52))
+        auto_row.addStretch(1)
+        auto_l.addLayout(auto_row)
+        lay.addWidget(auto_gb)
         lay.addStretch()
 
     def create_tool_setting_tab(self):
@@ -1757,6 +1844,295 @@ class PeripheralTestModule:
         self._tool_change_auto_thread.start()
         self.log(
             f"反复换刀自动测试: 已启动（刀号 {tools_text} 循环，间隔 {interval_ms} ms，共 {n} 次）",
+            "INFO",
+        )
+
+    def _stop_vise_auto_test(self) -> None:
+        """停止虎钳队列自动测试。"""
+        self._vise_auto_stop.set()
+        self.log("虎钳自动测试: 已请求停止", "INFO")
+
+    def _start_vise_auto_test(self) -> None:
+        """按间隔与次数循环发送 M241 松开、M242 加紧、M243 停止。"""
+        if self._vise_auto_thread is not None and self._vise_auto_thread.is_alive():
+            self.log("虎钳自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._vise_auto_interval_ms.text() or "500").strip()))
+        except ValueError:
+            interval_ms = 500
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._vise_auto_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 100_000))
+        interval_sec = interval_ms / 1000.0
+
+        steps = (
+            ("虎钳松开", "M241"),
+            ("虎钳加紧", "M242"),
+            ("虎钳停止", "M243"),
+        )
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 虎钳队列自动测试（M241→M242→M243，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+            )
+
+        self._vise_auto_stop.clear()
+
+        def worker() -> None:
+            """后台循环执行虎钳松开/加紧/停止自动测试。"""
+            try:
+                for i in range(n):
+                    if self._vise_auto_stop.is_set():
+                        self.log(f"虎钳自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    stopped = False
+                    for step_idx, (label, cmd) in enumerate(steps):
+                        if self._vise_auto_stop.is_set():
+                            stopped = True
+                            break
+                        self.log(
+                            f"虎钳自动测试: 第 {i + 1}/{n} 轮 — {label} ({cmd})",
+                            "INFO",
+                        )
+                        self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
+                        is_last = i == n - 1 and step_idx == len(steps) - 1
+                        if not is_last and self._vise_auto_stop.wait(interval_sec):
+                            stopped = True
+                            break
+                    if stopped:
+                        self.log(f"虎钳自动测试: 在第 {i + 1}/{n} 轮中已停止", "INFO")
+                        break
+                else:
+                    self.log("虎钳自动测试: 全部轮次已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 虎钳自动测试结束：共完成 {n} 轮 ===\n",
+                        )
+            except Exception as e:
+                self.log(f"虎钳自动测试异常: {e}", "ERROR")
+            finally:
+                self._vise_auto_stop.set()
+
+        self._vise_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="ViseAutoTest"
+        )
+        self._vise_auto_thread.start()
+        self.log(
+            f"虎钳自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，M241→M242→M243）",
+            "INFO",
+        )
+
+    def _stop_aux_auto_test(self) -> None:
+        """停止辅助设备自动测试。"""
+        self._aux_auto_stop.set()
+        self.log("辅助设备自动测试: 已请求停止", "INFO")
+
+    def _start_aux_auto_test(self) -> None:
+        """按间隔与次数循环喷淋/吹渣/风扇/吸盘/照明开与关。"""
+        if self._aux_auto_thread is not None and self._aux_auto_thread.is_alive():
+            self.log("辅助设备自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._aux_auto_interval_ms.text() or "500").strip()))
+        except ValueError:
+            interval_ms = 500
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._aux_auto_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 100_000))
+        interval_sec = interval_ms / 1000.0
+
+        steps = (
+            ("左喷淋开", "M7"),
+            ("右喷淋开", "M8"),
+            ("喷淋关", "M9"),
+            ("前吹渣开", "M104"),
+            ("中吹渣开", "M105"),
+            ("后吹渣开", "M106"),
+            ("吹渣关", "M107"),
+            ("空气净化风扇开", "M102"),
+            ("空气净化风扇关", "M103"),
+            ("真空吸盘开", "M125"),
+            ("真空吸盘关", "M126"),
+            ("照明灯开", "M138"),
+            ("照明灯关", "M139"),
+        )
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 辅助设备自动测试（共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+            )
+
+        self._aux_auto_stop.clear()
+
+        def worker() -> None:
+            """后台循环执行辅助设备开/关自动测试。"""
+            try:
+                for i in range(n):
+                    if self._aux_auto_stop.is_set():
+                        self.log(f"辅助设备自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    self.log(f"辅助设备自动测试: 第 {i + 1}/{n} 轮开始", "INFO")
+                    stopped = False
+                    for step_idx, (label, cmd) in enumerate(steps):
+                        if self._aux_auto_stop.is_set():
+                            stopped = True
+                            break
+                        self.log(
+                            f"辅助设备自动测试: 第 {i + 1}/{n} 轮 — {label} ({cmd})",
+                            "INFO",
+                        )
+                        self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
+                        is_last = i == n - 1 and step_idx == len(steps) - 1
+                        if not is_last and self._aux_auto_stop.wait(interval_sec):
+                            stopped = True
+                            break
+                    if stopped:
+                        self.log(
+                            f"辅助设备自动测试: 在第 {i + 1}/{n} 轮中已停止",
+                            "INFO",
+                        )
+                        break
+                else:
+                    self.log("辅助设备自动测试: 全部轮次已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 辅助设备自动测试结束：共完成 {n} 轮 ===\n",
+                        )
+            except Exception as e:
+                self.log(f"辅助设备自动测试异常: {e}", "ERROR")
+            finally:
+                self._aux_auto_stop.set()
+
+        self._aux_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="AuxAutoTest"
+        )
+        self._aux_auto_thread.start()
+        self.log(
+            f"辅助设备自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮）",
+            "INFO",
+        )
+
+    def _stop_chip_screw_auto_test(self) -> None:
+        """停止排渣螺杆队列自动测试。"""
+        self._chip_screw_auto_stop.set()
+        self.log("排渣螺杆自动测试: 已请求停止", "INFO")
+
+    def _chip_screw_open_cmd(self, m_on: int) -> str:
+        """按当前速度%生成队列开指令（Mxxx.000~100）。"""
+        edit = (getattr(self, "_chip_screw_speed_edits", {}) or {}).get(m_on)
+        try:
+            p = float((edit.text() if edit is not None else "100") or "100")
+        except ValueError:
+            p = 100.0
+        p = max(0.0, min(100.0, p))
+        milli = int(round(p / 100.0 * 100))
+        return f"M{m_on}.{milli:03d}"
+
+    def _start_chip_screw_auto_test(self) -> None:
+        """按间隔与次数循环队列启停与方向指令。"""
+        if self._chip_screw_auto_thread is not None and self._chip_screw_auto_thread.is_alive():
+            self.log("排渣螺杆自动测试已在运行中", "WARNING")
+            return
+        try:
+            interval_ms = int(float((self._chip_screw_auto_interval_ms.text() or "500").strip()))
+        except ValueError:
+            interval_ms = 500
+        interval_ms = max(50, min(interval_ms, 600_000))
+        try:
+            n = int(float((self._chip_screw_auto_repeat_count.text() or "1").strip()))
+        except ValueError:
+            n = 1
+        n = max(1, min(n, 100_000))
+        interval_sec = interval_ms / 1000.0
+
+        # 每轮步骤：(说明, 取指令的可调用对象)
+        steps: list[tuple[str, object]] = [
+            ("前螺杆开", lambda: self._chip_screw_open_cmd(128)),
+            ("前螺杆关", lambda: "M129"),
+            ("左螺杆开", lambda: self._chip_screw_open_cmd(130)),
+            ("左螺杆关", lambda: "M131"),
+            ("右螺杆开", lambda: self._chip_screw_open_cmd(132)),
+            ("右螺杆关", lambda: "M133"),
+            ("前螺杆正转", lambda: "M235"),
+            ("前螺杆反转", lambda: "M236"),
+            ("左螺杆正转", lambda: "M237"),
+            ("左螺杆反转", lambda: "M238"),
+            ("右螺杆正转", lambda: "M239"),
+            ("右螺杆反转", lambda: "M240"),
+        ]
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 排渣螺杆队列自动测试（启停+方向，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+            )
+
+        self._chip_screw_auto_stop.clear()
+
+        def worker() -> None:
+            """后台循环执行排渣螺杆队列自动测试。"""
+            try:
+                for i in range(n):
+                    if self._chip_screw_auto_stop.is_set():
+                        self.log(f"排渣螺杆自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        break
+                    self.log(f"排渣螺杆自动测试: 第 {i + 1}/{n} 轮开始", "INFO")
+                    stopped = False
+                    for step_idx, (label, cmd_fn) in enumerate(steps):
+                        if self._chip_screw_auto_stop.is_set():
+                            stopped = True
+                            break
+                        cmd = cmd_fn()
+                        self.log(
+                            f"排渣螺杆自动测试: 第 {i + 1}/{n} 轮 — {label} ({cmd})",
+                            "INFO",
+                        )
+                        self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
+                        is_last = i == n - 1 and step_idx == len(steps) - 1
+                        if not is_last and self._chip_screw_auto_stop.wait(interval_sec):
+                            stopped = True
+                            break
+                    if stopped:
+                        self.log(
+                            f"排渣螺杆自动测试: 在第 {i + 1}/{n} 轮中已停止",
+                            "INFO",
+                        )
+                        break
+                else:
+                    self.log("排渣螺杆自动测试: 全部轮次已完成", "INFO")
+                    if ui_ctx and ui_ctx[0] is not None:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"\n=== 排渣螺杆自动测试结束：共完成 {n} 轮 ===\n",
+                        )
+            except Exception as e:
+                self.log(f"排渣螺杆自动测试异常: {e}", "ERROR")
+            finally:
+                self._chip_screw_auto_stop.set()
+
+        self._chip_screw_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="ChipScrewAutoTest"
+        )
+        self._chip_screw_auto_thread.start()
+        self.log(
+            f"排渣螺杆自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，队列启停+方向）",
             "INFO",
         )
 

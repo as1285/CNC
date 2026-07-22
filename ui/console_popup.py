@@ -27,13 +27,9 @@ QWidget#ConsolePopupPanel {
 }
 QLabel#ConsolePopupTitle {
     color: #f3f3f3;
+    background: transparent;
     font-size: 13px;
     font-weight: 600;
-}
-QLabel#ConsolePopupIcon {
-    color: #f3f3f3;
-    font-size: 18px;
-    font-weight: 700;
 }
 QWidget#ConsolePopupHeader {
     background: #34393e;
@@ -252,17 +248,9 @@ class ConsolePopup(QWidget):
         header = QHBoxLayout(header_widget)
         header.setContentsMargins(8, 2, 4, 2)
         header.setSpacing(6)
-        back_icon = QLabel("◀", header_widget)
-        back_icon.setObjectName("ConsolePopupIcon")
-        back_icon.installEventFilter(self)
-        home_icon = QLabel("⌂", header_widget)
-        home_icon.setObjectName("ConsolePopupIcon")
-        home_icon.installEventFilter(self)
         title = QLabel("控制台", header_widget)
         title.setObjectName("ConsolePopupTitle")
         title.installEventFilter(self)
-        header.addWidget(back_icon)
-        header.addWidget(home_icon)
         header.addWidget(title)
         header.addStretch(1)
         close_btn = QPushButton("×", header_widget)

@@ -63,6 +63,22 @@ def test_safe_batch_excludes_danger() -> None:
     print(f"[PASS] safe batch has {len(safe)} cases, no probe/G28/G20")
 
 
+def test_effective_safe_and_no_modal_conflict() -> None:
+    from auto_test.gcode_cmd_cases import (
+        effective_safe_cases,
+        validate_cases_no_modal_conflict,
+    )
+
+    cases = build_cases()
+    eff = effective_safe_cases(cases)
+    assert eff, "expected some effective safe cases"
+    assert all(c.effective and c.risk == "safe" for c in eff)
+    assert all(c.code not in ("G81", "G82", "G83", "G98", "G99") for c in eff)
+    bad = validate_cases_no_modal_conflict(cases)
+    assert not bad, bad
+    print(f"[PASS] effective safe={len(eff)}, no modal conflicts")
+
+
 def test_case_lines_nonempty() -> None:
     for c in build_cases(step_mm=1.5, feed=500):
         assert c.lines, c.id
@@ -81,6 +97,7 @@ def test_ui_module_import() -> None:
         encoding="utf-8"
     )
     assert "发送全部安全项" in src
+    assert "发送全部有效项" in src
     assert "允许「危险」指令" in src
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_init_gcode_cmd_test_module" in mw
@@ -95,6 +112,7 @@ def main() -> int:
         test_modal_groups_present,
         test_dangerous_markers,
         test_safe_batch_excludes_danger,
+        test_effective_safe_and_no_modal_conflict,
         test_case_lines_nonempty,
         test_ui_module_import,
     ):

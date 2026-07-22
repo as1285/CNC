@@ -1089,12 +1089,12 @@ class MainWindow(QMainWindow):
         apply_compact_layout(adv_row, margins=(4, 8, 4, 4), spacing=3)
 
         self.flow_control_var = QtStringVar(value="None")
-        flow_control_combo = QComboBox(
+        self.flow_control_combo = QComboBox(
             advanced_frame,
             textvariable=self.flow_control_var,
             values=["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"],
         )
-        tune_form_control(flow_control_combo, chars=10, fixed=True)
+        tune_form_control(self.flow_control_combo, chars=10, fixed=True)
 
         self.timeout_var = QtStringVar(value="3")
         timeout_entry = QLineEdit(advanced_frame, textvariable=self.timeout_var)
@@ -1104,8 +1104,9 @@ class MainWindow(QMainWindow):
             advanced_frame, text="连接", command=self.toggle_connection, primary=True, width=10
         )
 
-        adv_row.addWidget(QLabel(advanced_frame, text="流控制:"))
-        adv_row.addWidget(flow_control_combo)
+        self._flow_control_label = QLabel(advanced_frame, text="流控制:")
+        adv_row.addWidget(self._flow_control_label)
+        adv_row.addWidget(self.flow_control_combo)
         adv_row.addSpacing(4)
         adv_row.addWidget(QLabel(advanced_frame, text="超时(秒):"))
         adv_row.addWidget(timeout_entry)
@@ -1113,6 +1114,7 @@ class MainWindow(QMainWindow):
         adv_row.addWidget(self.connect_button)
         adv_row.addStretch(1)
 
+        self._advanced_settings_frame = advanced_frame
         inner_layout.addWidget(serial_frame)
         inner_layout.addWidget(advanced_frame)
         self._on_connection_mode_changed()
@@ -1354,29 +1356,29 @@ class MainWindow(QMainWindow):
             return False
 
     def _on_connection_mode_changed(self, *_args) -> None:
-        """连接方式切换时启用或禁用串口/gRPC 配置控件。"""
+        """连接方式切换时只显示对应配置区（串口 / 小屏 gRPC）。"""
         wifi = self._connection_mode_is_wifi()
-        if getattr(self, "_wifi_settings_frame", None) is not None:
-            self._wifi_settings_frame.setEnabled(wifi)
+        wifi_frame = getattr(self, "_wifi_settings_frame", None)
+        serial_frame = getattr(self, "_serial_settings_frame", None)
+        if wifi_frame is not None:
+            wifi_frame.setVisible(wifi)
+        if serial_frame is not None:
+            serial_frame.setVisible(not wifi)
+        # 流控制仅串口有效；超时与连接按钮两种方式共用
+        for w in (
+            getattr(self, "_flow_control_label", None),
+            getattr(self, "flow_control_combo", None),
+        ):
+            if w is not None:
+                w.setVisible(not wifi)
         for w in (
             getattr(self, "wifi_ip_edit", None),
             getattr(self, "wifi_password_edit", None),
             getattr(self, "wifi_port_edit", None),
         ):
             if w is not None:
-                w.setEnabled(wifi)
-                w.setReadOnly(not wifi)
-        for w in (
-            getattr(self, "_serial_settings_frame", None),
-            getattr(self, "port_combo", None),
-            getattr(self, "baudrate_combo", None),
-            getattr(self, "data_bits_combo", None),
-            getattr(self, "stop_bits_combo", None),
-            getattr(self, "parity_combo", None),
-            getattr(self, "refresh_button", None),
-        ):
-            if w is not None:
-                w.setEnabled(not wifi)
+                w.setEnabled(True)
+                w.setReadOnly(False)
 
     def _save_connection_prefs(self) -> None:
         """保存当前串口或小屏 gRPC 连接偏好。"""

@@ -32,6 +32,11 @@ class GCodeCase:
     risk: Risk = "safe"
     expect: Expect = "ok"
 
+    @property
+    def effective(self) -> bool:
+        """标准 GRBL 可解析执行（非拒收探测）。"""
+        return self.expect == "ok"
+
 
 ALL_CODES_FROM_SPEC: tuple[str, ...] = (
     "G0",
@@ -133,21 +138,23 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         )
 
     # ----- 基本运动（GRBL Motion Modes）-----
+    # 参考 gnea/grbl commands.md：同一模态组不可同行；G1/G2/G3 必须已定义 F（否则 error:22）
     g = "基本运动指令"
     add(
         "motion_g0",
         g,
         "G0",
         [init, "G91", f"G0 X{sf}", f"G0 X-{sf}", "G90"],
-        "G0 快速定位：增量小位移后回退（GRBL 标准写法）",
+        "G0 快速定位（相对小行程后回退）",
     )
     add(
         "motion_g1",
         g,
         "G1",
-        [init, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf} F{ff}", "G90"],
-        "G1 直线插补：须带 F 进给，否则 error:22",
+        [init, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf}", "G90"],
+        "G1 直线插补：首行须带 F（模态），否则 error:22",
     )
+    # 半圆：终点相对 (step,0)，圆心相对起点 (step/2,0)；IJK 恒为增量（G91.1）
     add(
         "motion_g2",
         g,
@@ -156,10 +163,10 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
             init,
             "G91",
             f"G2 X{sf} Y0 I{r} J0 F{ff}",
-            f"G2 X-{sf} Y0 I-{r} J0 F{ff}",
+            f"G3 X-{sf} Y0 I-{r} J0",
             "G90",
         ],
-        "G2 顺时针圆弧：I/J 为圆心相对当前点增量（G91.1）",
+        "G2 顺圆弧 + G3 回程（I/J 增量圆心，须带 F）",
     )
     add(
         "motion_g3",
@@ -169,10 +176,10 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
             init,
             "G91",
             f"G3 X{sf} Y0 I{r} J0 F{ff}",
-            f"G3 X-{sf} Y0 I-{r} J0 F{ff}",
+            f"G2 X-{sf} Y0 I-{r} J0",
             "G90",
         ],
-        "G3 逆时针圆弧：I/J 增量圆心",
+        "G3 逆圆弧 + G2 回程（I/J 增量圆心，须带 F）",
     )
     for code, tip in (
         ("G38.2", "探针靠近，失败报错"),
@@ -218,23 +225,23 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "plane_g17",
         g,
         "G17",
-        ["G17", "$G"],
-        "G17 选 XY 平面（默认），$G 查看解析器状态",
+        [init, "$G"],
+        "G17 XY 平面（默认）；$G 查看解析器状态",
     )
     add(
         "plane_g18",
         g,
         "G18",
-        ["G18", "$G", "G17"],
-        "G18 选 ZX 平面后还原 G17",
+        [init, "G18", "$G", "G17"],
+        "G18 ZX 平面后还原 G17",
         risk="caution",
     )
     add(
         "plane_g19",
         g,
         "G19",
-        ["G19", "$G", "G17"],
-        "G19 选 YZ 平面后还原 G17",
+        [init, "G19", "$G", "G17"],
+        "G19 YZ 平面后还原 G17",
         risk="caution",
     )
 
@@ -244,15 +251,15 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "dist_g90",
         g,
         "G90",
-        [init, "G90", "$G"],
-        "G90 绝对距离模式（默认）",
+        [init, "$G"],
+        "G90 绝对距离（默认）",
     )
     add(
         "dist_g91",
         g,
         "G91",
         [init, "G91", f"G0 Y{sf}", f"G0 Y-{sf}", "G90"],
-        "G91 增量距离：相对移动后必须切回 G90",
+        "G91 增量距离后必须切回 G90",
     )
 
     # ----- 弧 IJK -----
@@ -261,7 +268,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "arc_ijk_g91_1",
         g,
         "G91.1",
-        ["G91.1", "$G"],
+        [init, "G91.1", "$G"],
         "G91.1 圆弧 IJK 增量（GRBL 仅支持此模式）",
     )
 
@@ -271,7 +278,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "feed_g94",
         g,
         "G94",
-        [init, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf} F{ff}", "G90"],
+        [init, "G91", f"G1 X{sf} F{ff}", f"G1 X-{sf}", "G90"],
         "G94 单位/分钟进给（默认）",
     )
     add(
@@ -293,7 +300,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
 
     # ----- 单位 -----
     g = "单位选择"
-    add("units_g21", g, "G21", ["G21", "$G"], "G21 毫米单位（默认）")
+    add("units_g21", g, "G21", [init, "$G"], "G21 毫米单位（默认）")
     add(
         "units_g20",
         g,
@@ -309,11 +316,11 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "tlo_g43_1",
         g,
         "G43.1",
-        [f"G43.1 Z{_fmt(0.1)}", "$G", "G49"],
-        "G43.1 动态刀长偏置后 G49 取消（须指定刀长轴）",
+        [init, f"G43.1 Z{_fmt(0.1)}", "$G", "G49"],
+        "G43.1 动态刀长偏置后 G49 取消（须指定刀长轴，否则 error:37）",
         risk="caution",
     )
-    add("tlo_g49", g, "G49", ["G49", "$G"], "G49 取消刀具长度偏置（默认）")
+    add("tlo_g49", g, "G49", [init, "G49", "$G"], "G49 取消刀具长度偏置（默认）")
 
     # ----- 半径补偿 -----
     g = "半径补偿"
@@ -321,8 +328,8 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         "comp_g40",
         g,
         "G40",
-        ["G40", "$G"],
-        "G40 取消刀径补偿（GRBL 仅识别关闭，不支持 G41/G42）",
+        [init, "G40", "$G"],
+        "G40 取消刀径补偿（GRBL 仅支持关闭，不支持 G41/G42）",
     )
 
     # ----- 坐标系 -----
@@ -333,7 +340,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
             f"wcs_{code.lower()}",
             g,
             code,
-            [code, "$G", "G54"],
+            [init, code, "$G", "G54"],
             f"{code} 切换工件坐标系后还原 G54",
             risk="caution" if n > 54 else "safe",
         )
@@ -392,7 +399,7 @@ def build_cases(step_mm: float = 2.0, feed: float = 800.0) -> list[GCodeCase]:
         g,
         "G53",
         [init, "G91", f"G53 G0 Z{sf}", f"G53 G0 Z-{sf}", "G90"],
-        "G53 本行用机床坐标，必须与 G0/G1 同行（error:30 否则）",
+        "G53 本行用机床坐标，必须与 G0/G1 同行（否则 error:30）",
         risk="caution",
     )
     add(
@@ -445,14 +452,22 @@ def safe_batch_cases(cases: list[GCodeCase]) -> list[GCodeCase]:
     return [c for c in cases if c.risk == "safe"]
 
 
+def effective_safe_cases(cases: list[GCodeCase]) -> list[GCodeCase]:
+    """可批量下发的有效安全项：GRBL 支持且风险为安全。"""
+    return [c for c in cases if c.risk == "safe" and c.effective]
+
+
 def filter_cases(
     cases: list[GCodeCase],
     *,
     allow_caution: bool = False,
     allow_dangerous: bool = False,
+    only_effective: bool = False,
 ) -> list[GCodeCase]:
     out: list[GCodeCase] = []
     for c in cases:
+        if only_effective and not c.effective:
+            continue
         if c.risk == "safe":
             out.append(c)
         elif c.risk == "caution" and allow_caution:
@@ -460,3 +475,41 @@ def filter_cases(
         elif c.risk == "dangerous" and allow_dangerous:
             out.append(c)
     return out
+
+
+# 同行互斥检测用：同一模态组的 G 字（简化，覆盖本页用例）
+_MODAL_MUTEX_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"G0", "G1", "G2", "G3", "G38.2", "G38.3", "G38.4", "G38.5", "G80"}),
+    frozenset({"G17", "G18", "G19"}),
+    frozenset({"G90", "G91"}),
+    frozenset({"G93", "G94"}),
+    frozenset({"G20", "G21"}),
+    frozenset({"G43.1", "G49"}),
+    frozenset({"G54", "G55", "G56", "G57", "G58", "G59"}),
+)
+
+
+def line_has_modal_conflict(line: str) -> bool:
+    """检测一行内是否含同一模态组多个成员（GRBL error:21）。"""
+    import re
+
+    tokens = set(re.findall(r"G\d+\.\d+|G\d+", line.upper()))
+    for group in _MODAL_MUTEX_GROUPS:
+        hit = tokens & group
+        if len(hit) > 1:
+            return True
+    return False
+
+
+def validate_cases_no_modal_conflict(cases: list[GCodeCase] | None = None) -> list[str]:
+    """返回存在模态冲突的用例 id 列表（应为空）。"""
+    items = cases if cases is not None else build_cases()
+    bad: list[str] = []
+    for c in items:
+        for ln in c.lines:
+            if ln.startswith("$"):
+                continue
+            if line_has_modal_conflict(ln):
+                bad.append(f"{c.id}:{ln}")
+                break
+    return bad
