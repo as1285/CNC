@@ -28,7 +28,6 @@ from ui.qt_style import (
     tune_form_control,
     tune_push_button,
 )
-from core.machine_status_parse import parse_machine_status_text
 from core.wifi_wire import format_wifi_response_text
 from utils.grbl_errors import get_grbl_error_explanation
 
@@ -253,56 +252,22 @@ class HomingTestModule:
         feed = max(1.0, min(feed, 10000.0))
         return enabled, sign, dist, feed
 
-    def _status_fa_hint(self) -> bool | None:
-        """从 ? 的 MS.FA 读第四轴有无；读不到返回 None。"""
-        try:
-            st = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
-        except Exception:
-            return None
-        text = self._rx_text(st)
-        m = re.search(r"<[^>]+>", text)
-        data = parse_machine_status_text(m.group(0) if m else text)
-        if "FA" not in data:
-            return None
-        try:
-            return int(data["FA"]) == 1
-        except (TypeError, ValueError):
-            return bool(data["FA"])
-
     def _probe_has_a_axis(self) -> bool:
-        """探测主控是否接受 A 轴 G 代码（以 G1 A0 实测为准，FA 仅作提示）。"""
-        fa = self._status_fa_hint()
-        # 零位移探测：不移动，只看是否 error:1（Letter expected）
-        probe_cmd = "G21 G91 G1 A0 F1000"
-        self._append(f"A轴检测: 发送 {probe_cmd}\n")
+        """通过 $V 中 extended-axis-version 字段检测是否有第四轴。"""
+        self._append("A轴检测: 发送 $V 查询第四轴版本\n")
         try:
-            resp = self.send_command(probe_cmd, quick_debug_ui=False, log_level="INFO")
+            resp = self.send_command("$V", quick_debug_ui=False, log_level="INFO")
         except Exception as e:
             self._append(f"A轴检测失败（按无A处理）: {e}\n")
             self._has_a_axis = False
             return False
         text = self._rx_text(resp)
-        fault = self._fault_from_text(text)
-        try:
-            self.send_command("G90", quick_debug_ui=False, log_level="DEBUG")
-        except Exception:
-            pass
-        if fault:
-            # error:1 / 不识别 A → 无 A 轴；清掉可能的报警再继续
-            has_a = False
-            self._append(f"A轴检测: 主控拒绝 A（{fault}）→ 跳过 A/$HA\n")
-            try:
-                self.send_command("$X", quick_debug_ui=False, log_level="INFO")
-            except Exception:
-                pass
+        m = re.search(r"extended-axis-version\s*:\s*([^,\]\|]+)", text, re.IGNORECASE)
+        has_a = bool(m and m.group(1).strip())
+        if has_a:
+            self._append(f"A轴检测: 检测到第四轴（extended-axis-version: {m.group(1).strip()}）\n")
         else:
-            has_a = True
-            fa_note = ""
-            if fa is False:
-                fa_note = "（注意：MS.FA=无，但 A0 已接受）"
-            elif fa is True:
-                fa_note = "（MS.FA=有）"
-            self._append(f"A轴检测: 主控接受 A → 含 A{fa_note}\n")
+            self._append("A轴检测: 未检测到第四轴（$V 无 extended-axis-version 字段）→ 跳过 A/$HA\n")
         self._has_a_axis = has_a
         return has_a
 
