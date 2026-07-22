@@ -2134,13 +2134,19 @@ class PeripheralTestModule:
     def _wait_for_ms_bit(self, bit_index: int, target: int, stop: threading.Event, timeout_sec: float = 30.0) -> float:
         """轮询 ? 直至 MS 指定位达到目标值；返回耗时秒数，超时/停止返回 -1。"""
         t0 = time.time()
+        fail_count = 0
         while time.time() - t0 < timeout_sec:
             if stop.is_set():
                 return -1.0
             val = self._query_ms_bit(bit_index)
             if val is not None and val == target:
                 return time.time() - t0
-            time.sleep(0.05)
+            if val is None:
+                fail_count += 1
+            else:
+                fail_count = 0
+            sleep_s = 0.2 + fail_count * 0.1
+            time.sleep(min(sleep_s, 0.5))
         return -1.0
 
     def _start_spindle_auto_test(self) -> None:
