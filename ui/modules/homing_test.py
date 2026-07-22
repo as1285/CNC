@@ -263,11 +263,12 @@ class HomingTestModule:
             return False
         text = self._rx_text(resp)
         m = re.search(r"extended-axis-version\s*:\s*([^,\]\|]+)", text, re.IGNORECASE)
-        has_a = bool(m and m.group(1).strip())
+        ver = m.group(1).strip() if m else ""
+        has_a = bool(ver and ver != "0.0.0")
         if has_a:
-            self._append(f"A轴检测: 检测到第四轴（extended-axis-version: {m.group(1).strip()}）\n")
+            self._append(f"A轴检测: 检测到第四轴（extended-axis-version: {ver}）\n")
         else:
-            self._append("A轴检测: 未检测到第四轴（$V 无 extended-axis-version 字段）→ 跳过 A/$HA\n")
+            self._append(f"A轴检测: 未检测到第四轴（extended-axis-version: {ver or '无'}）→ 跳过 A/$HA\n")
         self._has_a_axis = has_a
         return has_a
 
