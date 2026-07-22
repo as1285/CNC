@@ -2154,8 +2154,28 @@ class PeripheralTestModule:
         self._spindle_auto_stop.set()
         self.log("主轴自动测试: 已请求停止", "INFO")
 
+    def _wait_for_clamp_state(self, target_cm: int, timeout_sec: float = 30.0) -> float:
+        """轮询 ? 直至 MS.CM（拉刀主轴状态, 0=紧, 1=松）达到目标值；返回耗时秒数，超时返回 -1。"""
+        t0 = time.time()
+        while time.time() - t0 < timeout_sec:
+            if self._spindle_auto_stop.is_set():
+                return -1.0
+            try:
+                resp = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+            except Exception:
+                time.sleep(0.1)
+                continue
+            text = resp.decode("utf-8", errors="replace") if isinstance(resp, (bytes, bytearray)) else (str(resp) if resp is not None else "")
+            m = re.search(r"<[^>]*MS:([01]+)", text)
+            if m:
+                bits = m.group(1)
+                if len(bits) > 28 and int(bits[28]) == target_cm:
+                    return time.time() - t0
+            time.sleep(0.05)
+        return -1.0
+
     def _start_spindle_auto_test(self) -> None:
-        """按间隔与次数循环发送 M233 紧刀、M234 松刀（每轮先紧后松）。"""
+        """按次数循环发送 M233 紧刀/M234 松刀，通过 MS.CM 位计算实际耗时。"""
         if self._spindle_auto_thread is not None and self._spindle_auto_thread.is_alive():
             self.log("主轴自动测试已在运行中", "WARNING")
             return
@@ -2169,20 +2189,21 @@ class PeripheralTestModule:
         except ValueError:
             n = 1
         n = max(1, min(n, 100_000))
-        interval_sec = interval_ms / 1000.0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
             self.parent.insert_test_result_block(
                 ui_ctx[0],
-                f"=== 主轴自动测试（M233 紧刀 → M234 松刀，共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+                f"=== 主轴自动测试（M233 紧刀 → M234 松刀，共 {n} 轮，按 MS.CM 位计时）===\n\n",
             )
 
         self._spindle_auto_stop.clear()
+        total_clamp = total_release = 0.0
+        ok_rounds = 0
 
         def worker() -> None:
-            """后台循环执行刀柄紧刀和松刀自动测试。"""
+            nonlocal total_clamp, total_release, ok_rounds
             try:
                 for i in range(n):
                     if self._spindle_auto_stop.is_set():
@@ -2190,19 +2211,49 @@ class PeripheralTestModule:
                         break
                     self.log(f"主轴自动测试: 第 {i + 1}/{n} 轮 — 紧刀 M233", "INFO")
                     self.send_command("M233", ui_context=ui_ctx, clear_result=False)
-                    if self._spindle_auto_stop.wait(interval_sec):
-                        break
+                    clamp_t = self._wait_for_clamp_state(0)
+                    if clamp_t < 0:
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0], f"第 {i+1}/{n} 轮: 紧刀超时/停止\n"
+                        )
+                        if self._spindle_auto_stop.is_set():
+                            break
+                        continue
+
                     self.log(f"主轴自动测试: 第 {i + 1}/{n} 轮 — 松刀 M234", "INFO")
                     self.send_command("M234", ui_context=ui_ctx, clear_result=False)
-                    if i < n - 1 and self._spindle_auto_stop.wait(interval_sec):
-                        break
-                else:
-                    self.log("主轴自动测试: 全部轮次已完成", "INFO")
-                    if ui_ctx and ui_ctx[0] is not None:
+                    release_t = self._wait_for_clamp_state(1)
+                    if release_t < 0:
                         self.parent.insert_test_result_block(
-                            ui_ctx[0],
-                            f"\n=== 主轴自动测试结束：共完成 {n} 轮 ===\n",
+                            ui_ctx[0], f"第 {i+1}/{n} 轮: 紧刀 {clamp_t:.2f}s, 松刀超时/停止\n"
                         )
+                        if self._spindle_auto_stop.is_set():
+                            break
+                        continue
+
+                    total_clamp += clamp_t
+                    total_release += release_t
+                    ok_rounds += 1
+                    self.parent.insert_test_result_block(
+                        ui_ctx[0],
+                        f"第 {i+1}/{n} 轮: 紧刀 {clamp_t:.2f}s, 松刀 {release_t:.2f}s\n",
+                    )
+
+                    if i < n - 1:
+                        self._spindle_auto_stop.wait(interval_ms / 1000.0)
+
+                avg_clamp = total_clamp / ok_rounds if ok_rounds else 0
+                avg_release = total_release / ok_rounds if ok_rounds else 0
+                self.parent.insert_test_result_block(
+                    ui_ctx[0],
+                    f"\n=== 主轴自动测试结束：完成 {ok_rounds}/{n} 轮 ===\n"
+                    f"平均紧刀: {avg_clamp:.2f}s | 平均松刀: {avg_release:.2f}s\n",
+                )
+                self.log(
+                    f"主轴自动测试结束: {ok_rounds}/{n} 轮, "
+                    f"紧刀均值 {avg_clamp:.2f}s, 松刀均值 {avg_release:.2f}s",
+                    "INFO",
+                )
             except Exception as e:
                 self.log(f"主轴自动测试异常: {e}", "ERROR")
             finally:
@@ -2213,7 +2264,7 @@ class PeripheralTestModule:
         )
         self._spindle_auto_thread.start()
         self.log(
-            f"主轴自动测试: 已启动（间隔 {interval_ms} ms，共 {n} 轮，每轮 M233→M234）",
+            f"主轴自动测试: 已启动（共 {n} 轮，按 MS.CM 位计时）",
             "INFO",
         )
 
