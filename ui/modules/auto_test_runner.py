@@ -48,8 +48,6 @@ class _TestItem:
 
 
 class _CmdSequenceRunner(QObject):
-    """Send a sequence of commands with delays, emit finished when done."""
-
     finished = Signal(dict)
 
     def __init__(self, send_cmd, commands: list[str], interval_ms: int = 1000, parent=None):
@@ -82,8 +80,6 @@ class _CmdSequenceRunner(QObject):
 
 
 class _CycleCmdRunner(QObject):
-    """Send a command pair repeatedly, emit finished after N cycles."""
-
     finished = Signal(dict)
 
     def __init__(self, send_cmd, cmd_a: str, cmd_b: str, cycles: int = 5, interval_ms: int = 1500, parent=None):
@@ -123,8 +119,54 @@ class _CycleCmdRunner(QObject):
         QTimer.singleShot(self._interval, self, self._next)
 
 
+class _CollapsibleGroupBox(QWidget):
+    def __init__(self, title: str, expanded: bool = True, parent=None):
+        super().__init__(parent)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+
+        self._btn = QPushButton(self, text=title)
+        self._btn.setCheckable(True)
+        self._btn.setChecked(expanded)
+        self._btn.clicked.connect(self._toggle)
+        self._btn.setStyleSheet(
+            "QPushButton { text-align: left; padding: 4px 8px; "
+            "border: 1px solid #ccc; border-radius: 3px; "
+            "background: #f0f0f0; font-weight: bold; }"
+            "QPushButton:checked { border-bottom: none; border-radius: 3px 3px 0 0; }"
+        )
+        self._layout.addWidget(self._btn)
+
+        self._content = QWidget(self)
+        self._content_layout = QVBoxLayout(self._content)
+        self._content_layout.setContentsMargins(8, 8, 8, 8)
+        self._content.setVisible(expanded)
+        self._layout.addWidget(self._content)
+
+    def content_layout(self) -> QVBoxLayout:
+        return self._content_layout
+
+    def _toggle(self, checked: bool):
+        self._content.setVisible(checked)
+        self._btn.setText(self._btn.text())
+        if checked:
+            self._btn.setStyleSheet(
+                "QPushButton { text-align: left; padding: 4px 8px; "
+                "border: 1px solid #ccc; border-radius: 3px 3px 0 0; "
+                "background: #f0f0f0; font-weight: bold; }"
+            )
+        else:
+            self._btn.setStyleSheet(
+                "QPushButton { text-align: left; padding: 4px 8px; "
+                "border: 1px solid #ccc; border-radius: 3px; "
+                "background: #f0f0f0; font-weight: bold; }"
+            )
+
+
 class AutoTestRunner(QObject):
     _POLL_MS = 300
+    _TEST_TIMEOUT_MS = 600000
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log, serial_comm=None):
         super().__init__()
@@ -143,6 +185,8 @@ class AutoTestRunner(QObject):
         self._running_index = -1
         self._test_items: list[_TestItem] = []
         self._root_tab: QWidget | None = None
+        self._count_label: QLabel | None = None
+        self._timeout_timer: QTimer | None = None
 
     def create_tab(self):
         tab = QWidget(self.notebook)
@@ -154,11 +198,14 @@ class AutoTestRunner(QObject):
         top_row = QHBoxLayout()
         self.select_all_btn = QPushButton(tab, text="全选", command=self._select_all)
         self.deselect_all_btn = QPushButton(tab, text="全不选", command=self._deselect_all)
+        self._count_label = QLabel(tab, text="已选 0/0 项")
+        self._count_label.setStyleSheet("color: #666;")
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
         self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all)
         self.stop_btn.setEnabled(False)
         top_row.addWidget(self.select_all_btn)
         top_row.addWidget(self.deselect_all_btn)
+        top_row.addWidget(self._count_label)
         top_row.addStretch(1)
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.stop_btn)
@@ -274,8 +321,6 @@ class AutoTestRunner(QObject):
             if hasattr(c, "finished"):
                 if name == "XY软限位撞击":
                     c.finished.connect(lambda: self._on_ctrl_finished({"result": "OK"}))
-                elif name == "Z轴探针往复":
-                    pass
                 else:
                     c.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = c
@@ -315,12 +360,14 @@ class AutoTestRunner(QObject):
     def _on_ctrl_finished(self, result):
         if self._shutdown:
             return
+        self._cancel_timeout()
+        elapsed = time.monotonic() - self._test_start_time
         name = self._current_test_name
         item = next((i for i in self._test_items if i.name == name), None)
         if item:
             res = self._ctrl_result_str(result)
             item.result = res
-            self._append_log(f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] 完成: {name} -> {res}")
+            self._append_log(f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] 完成: {name} -> {res} ({elapsed:.1f}s)")
         self.progress_bar.setValue(self._running_index + 1)
         QTimer.singleShot(200, self._root_tab or self.parent, self._run_next_test)
 
@@ -330,9 +377,9 @@ class AutoTestRunner(QObject):
             categories.setdefault(item.category, []).append(item)
 
         for cat, items in categories.items():
-            gb = QGroupBox(cat, parent)
-            gl = QGridLayout(gb)
-            gl.setContentsMargins(8, 16, 8, 8)
+            gb = _CollapsibleGroupBox(cat, expanded=True, parent=parent)
+            gl = QGridLayout()
+            gl.setContentsMargins(0, 4, 0, 4)
             gl.setHorizontalSpacing(12)
             gl.setVerticalSpacing(4)
             for i, item in enumerate(items):
@@ -341,23 +388,35 @@ class AutoTestRunner(QObject):
                 item.enabled = False
                 item.checkbox = cb
                 gl.addWidget(cb, i // 3, i % 3)
+            gb.content_layout().addLayout(gl)
             self._check_layout.addWidget(gb)
         self._check_layout.addStretch(1)
+        self._update_count()
 
     def _on_check_toggle(self, item: _TestItem):
         item.enabled = item.checkbox is not None and item.checkbox.isChecked()
+        self._update_count()
+
+    def _update_count(self):
+        if self._count_label is None:
+            return
+        n = sum(1 for i in self._test_items if i.enabled)
+        total = len(self._test_items)
+        self._count_label.setText(f"已选 {n}/{total} 项")
 
     def _select_all(self):
         for item in self._test_items:
             if item.checkbox:
                 item.checkbox.setChecked(True)
             item.enabled = True
+        self._update_count()
 
     def _deselect_all(self):
         for item in self._test_items:
             if item.checkbox:
                 item.checkbox.setChecked(False)
             item.enabled = False
+        self._update_count()
 
     def _append_log(self, message: str):
         if self._shutdown:
@@ -432,6 +491,7 @@ class AutoTestRunner(QObject):
         self._current_ctrl = ctrl
         self._current_test_name = item.name
         self._test_start_time = time.monotonic()
+        self._arm_timeout()
 
         try:
             if hasattr(ctrl, "start_test"):
@@ -440,20 +500,51 @@ class AutoTestRunner(QObject):
                 ctrl.start(**item.start_kw)
             else:
                 self._append_log(f"   错误: 控制器无 start/start_test 方法")
+                self._cancel_timeout()
                 self._schedule_next(100)
                 return
             if not hasattr(ctrl, "finished"):
                 self._poll_ctrl_running(ctrl, item.name)
         except Exception as e:
+            self._cancel_timeout()
             self._append_log(f"   启动失败: {e}")
             self._append_log(f"   参数: {item.start_kw}")
             self._schedule_next(100)
+
+    def _arm_timeout(self):
+        self._cancel_timeout()
+        t = QTimer(self._root_tab or self.parent)
+        t.setSingleShot(True)
+        t.timeout.connect(self._on_test_timeout)
+        t.start(self._TEST_TIMEOUT_MS)
+        self._timeout_timer = t
+
+    def _cancel_timeout(self):
+        if self._timeout_timer is not None:
+            self._timeout_timer.stop()
+            self._timeout_timer.deleteLater()
+            self._timeout_timer = None
+
+    def _on_test_timeout(self):
+        if self._shutdown:
+            return
+        name = self._current_test_name
+        self._append_log(f"!!! 超时: {name}（{self._TEST_TIMEOUT_MS//60000}min）")
+        if self._current_ctrl is not None and getattr(self._current_ctrl, "running", False):
+            if hasattr(self._current_ctrl, "stop"):
+                try:
+                    self._current_ctrl.stop()
+                except Exception:
+                    pass
+        self._on_ctrl_finished({"result": "TIMEOUT"})
 
     def _poll_ctrl_running(self, ctrl, name: str):
         if self._shutdown:
             return
         if not getattr(ctrl, "running", False):
-            self._append_log(f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] 完成: {name}")
+            elapsed = time.monotonic() - self._test_start_time
+            self._cancel_timeout()
+            self._append_log(f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] 完成: {name} ({elapsed:.1f}s)")
             item = next((i for i in self._test_items if i.name == name), None)
             if item:
                 item.result = "OK"
@@ -470,6 +561,7 @@ class AutoTestRunner(QObject):
 
     def _finish_all(self):
         self._stop_poll()
+        self._cancel_timeout()
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.progress_bar.setValue(self.progress_bar.maximum())
@@ -505,6 +597,7 @@ class AutoTestRunner(QObject):
 
     def _halt_all_controllers(self):
         self._stop_poll()
+        self._cancel_timeout()
         for name, ctrl in self._controllers.items():
             if getattr(ctrl, "running", False) and hasattr(ctrl, "stop"):
                 try:

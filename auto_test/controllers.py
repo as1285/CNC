@@ -728,14 +728,12 @@ class RFIDReadTestController(QObject):
 
     # =============================
     def _next(self):
-        print(1125,self.running)
         if not self.running:
             return
 
         if self.current >= self.total:
             self._finish()
             return
-        print(1132,self.current)
         self.current += 1
         self.waiting = True
 
@@ -2840,22 +2838,25 @@ class TravelSurveyController(QObject):
     def _tick(self):
         if not self.running:
             return
-        if time.time() > self._stage_deadline and self._stage not in (
-            "idle",
-            "done",
-        ):
-            self._abort(f"超时（phase={self.phase}, stage={self._stage}）")
-            return
+        try:
+            if time.time() > self._stage_deadline and self._stage not in (
+                "idle",
+                "done",
+            ):
+                self._abort(f"超时（phase={self.phase}, stage={self._stage}）")
+                return
 
-        if self.phase == "homing":
-            self._tick_homing()
-        elif self.phase == "axis":
-            self._tick_axis()
-        elif self.phase == "finish":
-            self._emit_finish()
-            return
-        elif self.phase == "between_rounds":
-            # 等独立定时器启动下一轮，避免本轮 _tick 继续空转
+            if self.phase == "homing":
+                self._tick_homing()
+            elif self.phase == "axis":
+                self._tick_axis()
+            elif self.phase == "finish":
+                self._emit_finish()
+                return
+            elif self.phase == "between_rounds":
+                return
+        except Exception as e:
+            self._abort(f"异常（phase={self.phase}, stage={self._stage}）: {e}")
             return
 
         if self.running:
