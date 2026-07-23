@@ -337,7 +337,8 @@ class AutoTestRunner(QObject):
             gl.setVerticalSpacing(4)
             for i, item in enumerate(items):
                 cb = QCheckBox(gb, text=item.name, command=lambda i=item: self._on_check_toggle(i))
-                cb.setChecked(True)
+                cb.setChecked(False)
+                item.enabled = False
                 item.checkbox = cb
                 gl.addWidget(cb, i // 3, i % 3)
             self._check_layout.addWidget(gb)
