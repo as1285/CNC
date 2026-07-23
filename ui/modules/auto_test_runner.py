@@ -330,14 +330,15 @@ class AutoTestRunner(QObject):
 
         for cat, items in categories.items():
             gb = QGroupBox(cat, parent)
-            gl = QVBoxLayout(gb)
+            gl = QGridLayout(gb)
             gl.setContentsMargins(8, 16, 8, 8)
-            gl.setSpacing(2)
-            for item in items:
+            gl.setHorizontalSpacing(12)
+            gl.setVerticalSpacing(4)
+            for i, item in enumerate(items):
                 cb = QCheckBox(gb, text=item.name, command=lambda i=item: self._on_check_toggle(i))
                 cb.setChecked(True)
                 item.checkbox = cb
-                gl.addWidget(cb)
+                gl.addWidget(cb, i // 3, i % 3)
             self._check_layout.addWidget(gb)
         self._check_layout.addStretch(1)
 
