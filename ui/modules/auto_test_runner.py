@@ -218,12 +218,12 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("分中测试-50x50", "分中", None, {"width": 50, "height": 50, "repeat_count": 3}))
         self._test_items.append(_TestItem("XY软限位撞击", "软限位", None, {}))
 
-        self._test_items.append(_TestItem("主轴自动测试", "外设-主轴", None, {}))
-        self._test_items.append(_TestItem("探针自动测试", "外设-探针", None, {}))
-        self._test_items.append(_TestItem("刀库门自动测试", "外设-刀库", None, {}))
-        self._test_items.append(_TestItem("虎钳自动测试", "外设-虎钳", None, {}))
-        self._test_items.append(_TestItem("辅助设备自动测试", "外设-辅助", None, {}))
-        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设-副控制器", None, {}))
+        self._test_items.append(_TestItem("主轴自动测试", "外设测试", None, {}))
+        self._test_items.append(_TestItem("探针自动测试", "外设测试", None, {}))
+        self._test_items.append(_TestItem("刀库门自动测试", "外设测试", None, {}))
+        self._test_items.append(_TestItem("虎钳自动测试", "外设测试", None, {}))
+        self._test_items.append(_TestItem("辅助设备自动测试", "外设测试", None, {}))
+        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设测试", None, {}))
 
         self._init_default_controllers()
 
