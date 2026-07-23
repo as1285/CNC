@@ -204,7 +204,9 @@ class AutoTestRunner(QObject):
         self._controllers = {}
         self._test_items = []
 
-        self._test_items.append(_TestItem("行程摸底-XYZ", "行程摸底", None))
+        self._test_items.append(_TestItem("行程摸底-X", "行程摸底", None, {"axes": ["X"]}))
+        self._test_items.append(_TestItem("行程摸底-Y", "行程摸底", None, {"axes": ["Y"]}))
+        self._test_items.append(_TestItem("行程摸底-Z", "行程摸底", None, {"axes": ["Z"]}))
         self._test_items.append(_TestItem("限位触发-XYZ", "限位触发", None))
         self._test_items.append(_TestItem("G53重复精度-X", "精度测试", None))
         self._test_items.append(_TestItem("回程间隙-X", "精度测试", None))
@@ -230,8 +232,9 @@ class AutoTestRunner(QObject):
     def _init_default_controllers(self):
         ctrl = TravelSurveyController(self._executor)
         ctrl.setParent(self._root_tab or self.parent)
-        ctrl.finished.connect(self._on_travel_finished)
-        self._controllers["行程摸底-XYZ"] = ctrl
+        ctrl.finished.connect(self._on_ctrl_finished)
+        for k in ("行程摸底-X", "行程摸底-Y", "行程摸底-Z"):
+            self._controllers[k] = ctrl
 
         ctrl2 = LimitTriggerRepeatController(self._executor)
         ctrl2.setParent(self._root_tab or self.parent)
@@ -299,9 +302,6 @@ class AutoTestRunner(QObject):
         if isinstance(result, tuple):
             return f"axis={result[0]}"
         return str(result)
-
-    def _on_travel_finished(self, result: dict):
-        self._on_ctrl_finished(result)
 
     def _on_limit_trigger_finished(self, result: dict):
         self._on_ctrl_finished(result)
