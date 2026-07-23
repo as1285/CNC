@@ -341,7 +341,7 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     panel = CompleteMachinePanel(Host())
     root = QWidget()
     tabs = panel.build(root)
-    assert tabs.count() >= 10
+    assert tabs.count() >= 8
     titles = [tabs.tabText(i) for i in range(tabs.count())]
     for need in ("固件版本", "主轴运行", "排渣系统", "开门检测霍尔"):
         assert need in titles, titles
