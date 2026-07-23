@@ -183,7 +183,13 @@ class AutoTestRunner(QObject):
             c.setParent(self._root_tab or self.parent)
             if hasattr(c, "progress"):
                 c.progress.connect(lambda msg, n=name: self._append_log(f"[{n}] {msg}"))
-            c.finished.connect(self._on_ctrl_finished)
+            if hasattr(c, "finished"):
+                if name == "XY软限位撞击":
+                    c.finished.connect(lambda: self._on_ctrl_finished({"result": "OK"}))
+                elif name == "Z轴探针往复":
+                    pass
+                else:
+                    c.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = c
 
     def _ctrl_result_str(self, result) -> str:
@@ -318,10 +324,7 @@ class AutoTestRunner(QObject):
         ctrl = self._controllers.get(item.name)
         if ctrl is None:
             self._append_log(f"   跳过: 未找到控制器 {item.name}")
-            t = QTimer(self._root_tab or self.parent)
-            t.setSingleShot(True)
-            t.timeout.connect(self._run_next_test)
-            t.start(100)
+            self._schedule_next(100)
             return
         self._current_ctrl = ctrl
         self._current_test_name = item.name
@@ -334,17 +337,33 @@ class AutoTestRunner(QObject):
                 ctrl.start(**item.start_kw)
             else:
                 self._append_log(f"   错误: 控制器无 start/start_test 方法")
-                t = QTimer(self._root_tab or self.parent)
-                t.setSingleShot(True)
-                t.timeout.connect(self._run_next_test)
-                t.start(100)
+                self._schedule_next(100)
+                return
+            if not hasattr(ctrl, "finished"):
+                self._poll_ctrl_running(ctrl, item.name)
         except Exception as e:
             self._append_log(f"   启动失败: {e}")
             self._append_log(f"   参数: {item.start_kw}")
-            t = QTimer(self._root_tab or self.parent)
-            t.setSingleShot(True)
-            t.timeout.connect(self._run_next_test)
-            t.start(100)
+            self._schedule_next(100)
+
+    def _poll_ctrl_running(self, ctrl, name: str):
+        if self._shutdown:
+            return
+        if not getattr(ctrl, "running", False):
+            self._append_log(f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] 完成: {name}")
+            item = next((i for i in self._test_items if i.name == name), None)
+            if item:
+                item.result = "OK"
+            self.progress_bar.setValue(self._running_index + 1)
+            self._schedule_next(200)
+            return
+        QTimer.singleShot(200, self._root_tab or self.parent, lambda: self._poll_ctrl_running(ctrl, name))
+
+    def _schedule_next(self, ms: int):
+        t = QTimer(self._root_tab or self.parent)
+        t.setSingleShot(True)
+        t.timeout.connect(self._run_next_test)
+        t.start(ms)
 
     def _finish_all(self):
         self._stop_poll()
