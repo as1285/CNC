@@ -1523,6 +1523,8 @@ class ToolChangeRFIDTestController(QObject):
     class State:
         IDLE = "IDLE"
 
+        RETURN_TOOL = "RETURN_TOOL"
+
         WAIT_LOAD_RFID = "WAIT_LOAD_RFID"
 
         WAIT_UNLOAD_RFID = "WAIT_UNLOAD_RFID"
@@ -1574,7 +1576,16 @@ class ToolChangeRFIDTestController(QObject):
             f"开始 RFID 换刀测试 T{tool_no}"
         )
 
-        self._load_tool()
+        from auto_test.common.state import machstate
+
+        if machstate.tool_number != 0:
+            self.state = self.State.RETURN_TOOL
+            self.progress.emit(
+                f"当前刀号为 {machstate.tool_number}，先还刀至 T0"
+            )
+            self.executor.enqueue_list(["T0", "$A"])
+        else:
+            self._load_tool()
 
     # =========================================================
     # 装刀
@@ -1616,6 +1627,14 @@ class ToolChangeRFIDTestController(QObject):
     def on_rfid_result(self, rfid_dict:dict):
 
         if not self.running:
+            return
+
+        # =====================================================
+        # 前置还刀完成 → 开始装刀
+        # =====================================================
+        if self.state == self.State.RETURN_TOOL:
+            self.progress.emit("还刀完成，开始装刀测试")
+            self._load_tool()
             return
 
         # =====================================================

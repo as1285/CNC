@@ -2155,6 +2155,13 @@ class MainWindow(QMainWindow):
                 module.handle_serial_rx(response)
             except Exception:
                 pass
+        # 一键自动化测试的分中控制器也需要 PROBE 事件
+        runner = getattr(self, "auto_test_runner_module", None)
+        if runner is not None and runner.needs_serial_rx(response):
+            try:
+                runner.handle_serial_rx(response)
+            except Exception:
+                pass
         from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
         from core.machine_status_parse import (
             build_machine_status_table_rows,

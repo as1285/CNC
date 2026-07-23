@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QRadioButton,
     QSlider,
     QSpinBox,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.qt_style import make_scroll_text
 from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
 
 
@@ -105,14 +107,27 @@ class CompleteMachinePanel:
 
     def _build_version(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
-        self.version_label = QLabel(page, text="当前固件版本：未读取（发送 $V 后看日志/机器信息）")
+        self.version_label = QLabel(page, text="当前固件版本：未读取")
         self.version_label.setWordWrap(True)
         lay.addWidget(self.version_label)
         lay.addWidget(
-            QPushButton(page, text="获取固件版本 ($V)", command=lambda: self._send("$V"), compact=True),
+            QPushButton(page, text="获取固件版本 ($V)", command=lambda: self._query_version(), compact=True),
             alignment=Qt.AlignmentFlag.AlignLeft,
         )
-        lay.addStretch(1)
+        rt_outer, self._version_result_text = make_scroll_text(
+            page, height_lines=10, read_only=True, pin_scroll_top=False
+        )
+        lay.addWidget(rt_outer, 1)
+
+    def _query_version(self) -> None:
+        self._version_result_text.clear()
+        self.host.parent._send_command_async(
+            "$V",
+            log_level="INFO",
+            quick_debug_ui=True,
+            ui_context=(self._version_result_text, False),
+            clear_result=True,
+        )
 
     def _build_xyz_run(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)

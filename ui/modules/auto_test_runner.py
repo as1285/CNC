@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QScrollArea,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -30,6 +32,7 @@ from auto_test.controllers import (
     XAbsG53RepeatController,
     ZProbeStressTestController,
 )
+from auto_test.dispatch import parse_probe_xyz
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
 from ui.qt_style import make_scroll_text
@@ -181,6 +184,7 @@ class AutoTestRunner(QObject):
         self._executor: CommandExecutor | None = None
         self._poll_timer: QTimer | None = None
         self._controllers: dict = {}
+        self._centering_controller: CenteringController | None = None
         self._shutdown = False
         self._running_index = -1
         self._test_items: list[_TestItem] = []
@@ -324,6 +328,8 @@ class AutoTestRunner(QObject):
                 else:
                     c.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = c
+            if isinstance(c, CenteringController):
+                self._centering_controller = c
 
         peripheral_tests = [
             ("主轴自动测试", ["M03 S3000"], ["M05"], 3, 2000),
@@ -387,7 +393,18 @@ class AutoTestRunner(QObject):
                 cb.setChecked(False)
                 item.enabled = False
                 item.checkbox = cb
-                gl.addWidget(cb, i // 3, i % 3)
+                if item.name == "装取刀RFID测试":
+                    h = QHBoxLayout()
+                    h.setContentsMargins(0, 0, 0, 0)
+                    h.addWidget(QLabel(gb, text="T"))
+                    sp = QSpinBox(gb)
+                    sp.setRange(1, 5)
+                    sp.setValue(item.start_kw.get("tool_no", 1))
+                    sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
+                    h.addWidget(sp)
+                    gl.addLayout(h, i // 3, i % 3, 1, 2)
+                else:
+                    gl.addWidget(cb, i // 3, i % 3)
             gb.content_layout().addLayout(gl)
             self._check_layout.addWidget(gb)
         self._check_layout.addStretch(1)
@@ -581,6 +598,30 @@ class AutoTestRunner(QObject):
                 self._append_log(f"  [SKIP] {item.name}: 未执行")
         self._append_log("=" * 60)
         self._current_ctrl = None
+
+    def needs_serial_rx(self, rx: bytes) -> bool:
+        if not rx or self._shutdown:
+            return False
+        if b"[PROBE:" not in rx:
+            return False
+        cc = self._centering_controller
+        return cc is not None and getattr(cc, "running", False)
+
+    def handle_serial_rx(self, rx: bytes) -> None:
+        if not rx:
+            return
+        cc = self._centering_controller
+        if cc is None:
+            return
+        text = rx.decode("utf-8", errors="ignore")
+        for block in re.split(r"[\r\n]+", text):
+            block = block.strip()
+            if not block:
+                continue
+            if "[PROBE:" in block:
+                xyz = parse_probe_xyz(block)
+                if xyz is not None:
+                    cc.on_probe(*xyz)
 
     def _stop_all(self):
         self._append_log("\n!!! 用户停止测试 !!!")

@@ -16,6 +16,8 @@ class MachineState:
     mpos_a: float = 0.0
     # 刀库安装方向：0 横向($228+)，1 纵向($210+)；来自 MS.TP
     knife_magazine_orientation: int = 1
+    # 当前刀号（来自状态行 T 字段）
+    tool_number: int = 0
 
 
 machstate = MachineState()
@@ -51,5 +53,10 @@ def update_machstate_from_parsed(data: dict[str, Any]) -> None:
     if "TP" in data:
         try:
             machstate.knife_magazine_orientation = int(data["TP"])
+        except (TypeError, ValueError):
+            pass
+    if "T" in data:
+        try:
+            machstate.tool_number = int(data["T"])
         except (TypeError, ValueError):
             pass
