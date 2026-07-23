@@ -92,17 +92,19 @@ class AutoTestRunner(QObject):
         self.progress_bar.setValue(0)
         root.addWidget(self.progress_bar)
 
+        mid_row = QHBoxLayout()
         scroll = QScrollArea(tab)
         scroll.setWidgetResizable(True)
         self._scroll_content = QWidget()
         self._check_layout = QVBoxLayout(self._scroll_content)
         self._check_layout.setContentsMargins(0, 0, 0, 0)
         scroll.setWidget(self._scroll_content)
-        root.addWidget(scroll, 1)
+        mid_row.addWidget(scroll, 1)
 
-        log_wrap, self.result_text = make_scroll_text(tab, height_lines=8, read_only=True)
+        log_wrap, self.result_text = make_scroll_text(tab, height_lines=18, read_only=True)
         self.result_text.setMaximumBlockCount(500)
-        root.addWidget(log_wrap)
+        mid_row.addWidget(log_wrap, 1)
+        root.addLayout(mid_row, 1)
 
         self.parent.schedule_ui(0, self._finish_init)
 
