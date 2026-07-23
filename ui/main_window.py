@@ -3746,7 +3746,6 @@ class MainWindow(QMainWindow):
             self._init_homing_test_module,
             self._init_peripheral_module,
             self._init_realtime_cmd_module,
-            self._init_gcode_cmd_test_module,
             self._init_machine_info_module,
             self._init_machine_params_module,
             self._init_single_board_module,
@@ -3799,18 +3798,6 @@ class MainWindow(QMainWindow):
             self, self.notebook, self._send_command_async, self.log
         )
         self.realtime_cmd_test_module.create_tab()
-
-    def _init_gcode_cmd_test_module(self) -> None:
-        from ui.modules.gcode_cmd_test import GCodeCmdTestModule
-
-        self.gcode_cmd_test_module = GCodeCmdTestModule(
-            self,
-            self.notebook,
-            self._send_command_async,
-            self.serial_comm.is_connected,
-            self.log,
-        )
-        self.gcode_cmd_test_module.create_tab()
 
     def _init_machine_info_module(self) -> None:
         from ui.modules.machine_info import MachineInfoModule
@@ -6206,10 +6193,6 @@ class MainWindow(QMainWindow):
                 return rt
         if tab_text == "实时指令测试" and getattr(self, "realtime_cmd_test_module", None):
             rt = getattr(self.realtime_cmd_test_module, "result_text", None)
-            if rt is not None:
-                return rt
-        if tab_text == "G指令测试" and getattr(self, "gcode_cmd_test_module", None):
-            rt = getattr(self.gcode_cmd_test_module, "result_text", None)
             if rt is not None:
                 return rt
         if tab_text == "机器信息" and getattr(self, "machine_info_module", None):
