@@ -94,13 +94,11 @@ class AutoTestRunner(QObject):
 
         scroll = QScrollArea(tab)
         scroll.setWidgetResizable(True)
-        scroll_content = QWidget()
-        self._check_layout = QVBoxLayout(scroll_content)
+        self._scroll_content = QWidget()
+        self._check_layout = QVBoxLayout(self._scroll_content)
         self._check_layout.setContentsMargins(0, 0, 0, 0)
-        scroll.setWidget(scroll_content)
+        scroll.setWidget(self._scroll_content)
         root.addWidget(scroll, 1)
-
-        self._build_test_list(scroll_content)
 
         log_wrap, self.result_text = make_scroll_text(tab, height_lines=8, read_only=True)
         self.result_text.setMaximumBlockCount(500)
@@ -112,6 +110,7 @@ class AutoTestRunner(QObject):
         if self._shutdown or self._executor is not None:
             return
         self._setup_executor()
+        self._build_test_list(self._scroll_content)
 
     def _setup_executor(self):
         self._client = SerialCommandClient(
