@@ -209,7 +209,7 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("G53重复精度-X", "精度测试", None))
         self._test_items.append(_TestItem("回程间隙-X", "精度测试", None))
         self._test_items.append(_TestItem("对刀重复测试", "刀库", None, {"times": 5}))
-        self._test_items.append(_TestItem("RFID读取测试", "刀库", None, {"times": 3}))
+        self._test_items.append(_TestItem("RFID读取测试", "刀库", None, {"tool_numbers": [1, 2, 3, 4, 5]}))
         self._test_items.append(_TestItem("RFID读写测试", "刀库", None, {}))
         self._test_items.append(_TestItem("RFID擦除测试", "刀库", None, {"tool_numbers": [1, 2]}))
         self._test_items.append(_TestItem("刀库门循环", "刀库", None, {"pair_count": 3}))
