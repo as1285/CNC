@@ -882,7 +882,7 @@ class RFIDEraseController(QObject):
 
     WRITE_GAP_MS = 400
     WRITE_SETTLE_MS = 2000
-    READ_TIMEOUT_MS = 5000
+    READ_TIMEOUT_MS = 10000
 
     class Phase:
         IDLE = "IDLE"
@@ -1129,7 +1129,7 @@ class RFIDWriteReadTestController(QObject):
     WRITE_INTERVAL_MS = 2000
     WRITE_GAP_MS = 400
     READ_INTERVAL_MS = 500
-    READ_TIMEOUT_MS = 5000
+    READ_TIMEOUT_MS = 10000
     DEFAULT_ROUND_COUNT = 10
     READS_PER_ROUND = 10
     BASE_PROFILE = {
