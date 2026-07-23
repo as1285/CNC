@@ -1728,6 +1728,7 @@ class PeripheralTestModule:
             durations: list[tuple[int, str, float]] = []
             cycle_durations: list[tuple[int, float]] = []
             cycle_start_ts: float | None = None
+            prev_start_ts: float | None = None
             try:
                 for i in range(n):
                     if self._tool_change_auto_stop.is_set():
@@ -1758,7 +1759,12 @@ class PeripheralTestModule:
                         _ui_context=ui_ctx,
                         _clear_result_widget=False,
                     )
-                    elapsed = time.perf_counter() - start_ts
+                    # 换刀耗时 = 从上一次指令开始到本次指令开始，反映实际换刀周期
+                    if prev_start_ts is not None:
+                        elapsed = start_ts - prev_start_ts
+                    else:
+                        elapsed = time.perf_counter() - start_ts
+                    prev_start_ts = start_ts
                     durations.append((i + 1, cmd, elapsed))
                     msg = f"第 {i + 1}/{n} 次 {cmd} 换刀耗时: {elapsed:.2f} 秒"
                     self.log(f"反复换刀自动测试: {msg}", "INFO")
