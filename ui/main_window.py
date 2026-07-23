@@ -579,10 +579,17 @@ class MainWindow(QMainWindow):
         self.log(log_message)
         self._halt_stability_test_for_serial_disconnect()
         self._halt_production_test_for_serial_disconnect()
+        self._halt_auto_test_runner_for_serial_disconnect()
 
     def _halt_production_test_for_serial_disconnect(self) -> None:
         """串口断开时停止生产测试并恢复状态。"""
         module = getattr(self, "production_test_module", None)
+        if module is not None:
+            module.halt_for_serial_disconnect()
+
+    def _halt_auto_test_runner_for_serial_disconnect(self) -> None:
+        """串口断开时停止一键自动化测试并恢复状态。"""
+        module = getattr(self, "auto_test_runner_module", None)
         if module is not None:
             module.halt_for_serial_disconnect()
 
@@ -3748,6 +3755,7 @@ class MainWindow(QMainWindow):
             self._init_efficiency_module,
             self._init_stability_module,
             self._init_production_module,
+            self._init_auto_test_runner_module,
         ]
         self._run_next_deferred_module_step()
 
@@ -3860,6 +3868,19 @@ class MainWindow(QMainWindow):
             self.log,
         )
         self.production_test_module.create_tab()
+
+    def _init_auto_test_runner_module(self) -> None:
+        from ui.modules.auto_test_runner import AutoTestRunner
+
+        self.auto_test_runner_module = AutoTestRunner(
+            self,
+            self.notebook,
+            self._send_command_async,
+            self.serial_comm.is_connected,
+            self.log,
+            serial_comm=self.serial_comm,
+        )
+        self.auto_test_runner_module.create_tab()
 
     def create_console_tab(self):
         """创建控制台标签页"""
