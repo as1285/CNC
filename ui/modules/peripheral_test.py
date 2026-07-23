@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -401,7 +402,9 @@ class PeripheralTestModule:
         self._vise_auto_stop.set()
         self._vise_auto_thread = None
         self._vise_auto_repeat_count = QLineEdit("0")
-        self._tool_change_auto_tools_edit = QLineEdit("1-5")
+        self._tool_change_auto_tools_edit = QSpinBox()
+        self._tool_change_auto_tools_edit.setRange(1, 5)
+        self._tool_change_auto_tools_edit.setValue(1)
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
 
@@ -683,9 +686,8 @@ class PeripheralTestModule:
         tool_chg = QHBoxLayout()
         tool_chg.setSpacing(6)
         tool_chg.addWidget(QLabel("反复换刀自动测"))
-        tool_chg.addWidget(QLabel("刀号:"))
-        self._tool_change_auto_tools_edit.setMaximumWidth(72)
-        self._tool_change_auto_tools_edit.setToolTip("支持 1-5、1,3,5、2-4；仅允许 1 到 5 号刀")
+        tool_chg.addWidget(QLabel("刀号 T"))
+        self._tool_change_auto_tools_edit.setMaximumWidth(64)
         tool_chg.addWidget(self._tool_change_auto_tools_edit)
         tool_chg.addWidget(QLabel("间隔(ms):"))
         self._tool_change_auto_interval_ms.setMaximumWidth(72)
@@ -1699,7 +1701,8 @@ class PeripheralTestModule:
         if self._tool_change_auto_thread is not None and self._tool_change_auto_thread.is_alive():
             self.log("反复换刀自动测试已在运行中", "WARNING")
             return
-        tools = tuple(str(t) for t in self._parse_tool_selection(self._tool_change_auto_tools_edit.text()))
+        tool_no = self._tool_change_auto_tools_edit.value()
+        tools = (str(tool_no),)
         tools_text = ",".join(tools)
         try:
             interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "3000").strip()))
