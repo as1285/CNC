@@ -3745,10 +3745,10 @@ class MainWindow(QMainWindow):
         self._deferred_module_steps = [
             self._init_homing_test_module,
             self._init_peripheral_module,
+            self._init_single_board_module,
             self._init_realtime_cmd_module,
             self._init_machine_info_module,
             self._init_machine_params_module,
-            self._init_single_board_module,
             self._init_ota_module,
             self._init_console_module,
             self._init_efficiency_module,
