@@ -228,7 +228,7 @@ class AutoTestRunner(QObject):
             categories.setdefault(item.category, []).append(item)
 
         for cat, items in categories.items():
-            gb = QGroupBox(parent, text=cat)
+            gb = QGroupBox(cat, parent)
             gl = QVBoxLayout(gb)
             gl.setContentsMargins(8, 16, 8, 8)
             gl.setSpacing(2)
