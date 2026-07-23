@@ -1,4 +1,3 @@
-import ast
 import random
 import re
 import threading
@@ -91,24 +90,6 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
                 blobs.append(decoded)
         return blobs
 
-    def _fe_fe_payloads(data: bytes) -> list[bytes]:
-        """从 FE FE...FA 帧中提取载荷片段。"""
-        payloads: list[bytes] = []
-        i = 0
-        while i + 8 <= len(data):
-            start = data.find(b"\xFE\xFE", i)
-            if start < 0 or start + 8 > len(data):
-                break
-            length = data[start + 4]
-            payload_start = start + 5
-            frame_end = payload_start + length + 3
-            if frame_end > len(data):
-                break
-            if data[frame_end - 1] == 0xFA:
-                payloads.append(data[payload_start : payload_start + length])
-            i = frame_end
-        return payloads
-
     candidates: list[bytes] = []
     queue = [rx]
     while queue:
@@ -122,7 +103,7 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
         for decoded_blob in _embedded_ascii_hex_blobs(candidate):
             if decoded_blob and decoded_blob not in candidates:
                 queue.append(decoded_blob)
-        for payload in _fe_fe_payloads(candidate):
+        for payload in _rfid_frame_payloads(candidate):
             if payload and payload not in candidates:
                 queue.append(payload)
 

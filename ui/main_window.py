@@ -3819,7 +3819,7 @@ class MainWindow(QMainWindow):
         from ui.modules.single_board_test import SingleBoardTestModule
 
         self.single_board_module = SingleBoardTestModule(
-            self, self.notebook, self._send_command_async, self.log
+            self, self.peripheral_test_module.peripheral_notebook, self._send_command_async, self.log
         )
         self.single_board_module.create_tab()
 
@@ -6188,7 +6188,13 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             return None
         if tab_text == "外设测试" and getattr(self, "peripheral_test_module", None):
-            rt = getattr(self.peripheral_test_module, "result_text", None)
+            pm = self.peripheral_test_module
+            pn = getattr(pm, "peripheral_notebook", None)
+            if pn is not None and pn.tabText(pn.currentIndex()) == "单板测试" and getattr(self, "single_board_module", None):
+                rt = getattr(self.single_board_module, "result_text", None)
+                if rt is not None:
+                    return rt
+            rt = getattr(pm, "result_text", None)
             if rt is not None:
                 return rt
         if tab_text == "实时指令测试" and getattr(self, "realtime_cmd_test_module", None):
@@ -6201,10 +6207,6 @@ class MainWindow(QMainWindow):
                 return rt
         if tab_text == "机器参数" and getattr(self, "machine_params_module", None):
             rt = getattr(self.machine_params_module, "result_text", None)
-            if rt is not None:
-                return rt
-        if tab_text == "单板测试" and getattr(self, "single_board_module", None):
-            rt = getattr(self.single_board_module, "result_text", None)
             if rt is not None:
                 return rt
         if tab_text == "生产测试" and getattr(self, "production_test_module", None):
@@ -6324,9 +6326,14 @@ class MainWindow(QMainWindow):
         self._run_on_ui_thread(self.insert_test_result_block, result_widget, body)
 
     def _active_tab_is_single_board_test(self) -> bool:
-        """判断当前顶层标签页是否为单板测试页。"""
+        """判断当前是否在 外设测试→单板测试 子页。"""
         try:
-            return self.notebook.tabText(self.notebook.currentIndex()) == "单板测试"
+            if self.notebook.tabText(self.notebook.currentIndex()) != "外设测试":
+                return False
+            pm = getattr(self, "peripheral_test_module", None)
+            if pm is None or not getattr(pm, "peripheral_notebook", None):
+                return False
+            return pm.peripheral_notebook.tabText(pm.peripheral_notebook.currentIndex()) == "单板测试"
         except RuntimeError:
             return False
 
