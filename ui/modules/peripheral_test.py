@@ -1755,19 +1755,26 @@ class PeripheralTestModule:
                     except Exception:
                         pass
 
-                    start_ts = time.perf_counter()
-                    response = self.parent.send_command(
+                    from auto_test.common.state import machstate
+
+                    target_tool = int(tool)
+                    self.parent.send_command(
                         cmd,
                         quick_debug_ui=False,
                         _ui_context=ui_ctx,
                         _clear_result_widget=False,
                     )
-                    # 换刀耗时 = 从上一次指令开始到本次指令开始，反映实际换刀周期
-                    if prev_start_ts is not None:
-                        elapsed = start_ts - prev_start_ts
-                    else:
-                        elapsed = time.perf_counter() - start_ts
-                    prev_start_ts = start_ts
+                    # 换刀耗时 = 从发出指令到 machstate.tool_number 变为目标刀号
+                    elapsed = 0.0
+                    poll_start = time.perf_counter()
+                    while not self._tool_change_auto_stop.is_set():
+                        if machstate.tool_number == target_tool:
+                            elapsed = time.perf_counter() - poll_start
+                            break
+                        if time.perf_counter() - poll_start > 120.0:
+                            elapsed = time.perf_counter() - poll_start
+                            break
+                        self._tool_change_auto_stop.wait(0.1)
                     durations.append((i + 1, cmd, elapsed))
                     msg = f"第 {i + 1}/{n} 次 {cmd} 换刀耗时: {elapsed:.2f} 秒"
                     self.log(f"反复换刀自动测试: {msg}", "INFO")
