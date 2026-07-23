@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -44,6 +44,82 @@ class _TestItem:
         self.enabled = True
         self.checkbox: QCheckBox | None = None
         self.result: str | None = None
+
+
+class _CmdSequenceRunner(QObject):
+    """Send a sequence of commands with delays, emit finished when done."""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_cmd, commands: list[str], interval_ms: int = 1000, parent=None):
+        super().__init__(parent)
+        self._send_cmd = send_cmd
+        self._commands = commands
+        self._interval = interval_ms
+        self._index = 0
+        self.running = False
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self._index = 0
+        self._next()
+
+    def stop(self):
+        self.running = False
+        self._index = 0
+
+    def _next(self):
+        if not self.running or self._index >= len(self._commands):
+            self.running = False
+            self.finished.emit({"result": "OK", "count": self._index})
+            return
+        self._send_cmd(self._commands[self._index])
+        self._index += 1
+        QTimer.singleShot(self._interval, self, self._next)
+
+
+class _CycleCmdRunner(QObject):
+    """Send a command pair repeatedly, emit finished after N cycles."""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_cmd, cmd_a: str, cmd_b: str, cycles: int = 5, interval_ms: int = 1500, parent=None):
+        super().__init__(parent)
+        self._send_cmd = send_cmd
+        self._cmd_a = cmd_a
+        self._cmd_b = cmd_b
+        self._cycles = cycles
+        self._interval = interval_ms
+        self._count = 0
+        self._phase = 0
+        self.running = False
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self._count = 0
+        self._phase = 0
+        self._next()
+
+    def stop(self):
+        self.running = False
+
+    def _next(self):
+        if not self.running or self._count >= self._cycles:
+            self.running = False
+            self.finished.emit({"result": "OK", "cycles": self._count})
+            return
+        if self._phase == 0:
+            self._send_cmd(self._cmd_a)
+            self._phase = 1
+        else:
+            self._send_cmd(self._cmd_b)
+            self._phase = 0
+            self._count += 1
+        QTimer.singleShot(self._interval, self, self._next)
 
 
 class AutoTestRunner(QObject):
@@ -141,6 +217,13 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("分中测试-50x50", "分中", None, {"width": 50, "height": 50, "repeat_count": 3}))
         self._test_items.append(_TestItem("XY软限位撞击", "软限位", None, {}))
 
+        self._test_items.append(_TestItem("主轴自动测试", "外设-主轴", None, {}))
+        self._test_items.append(_TestItem("探针自动测试", "外设-探针", None, {}))
+        self._test_items.append(_TestItem("刀库门自动测试", "外设-刀库", None, {}))
+        self._test_items.append(_TestItem("虎钳自动测试", "外设-虎钳", None, {}))
+        self._test_items.append(_TestItem("辅助设备自动测试", "外设-辅助", None, {}))
+        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设-副控制器", None, {}))
+
         self._init_default_controllers()
 
     def _init_default_controllers(self):
@@ -191,6 +274,22 @@ class AutoTestRunner(QObject):
                     pass
                 else:
                     c.finished.connect(self._on_ctrl_finished)
+            self._controllers[name] = c
+
+        peripheral_tests = [
+            ("主轴自动测试", ["M03 S3000"], ["M05"], 3, 2000),
+            ("探针自动测试", ["M121"], ["M122"], 3, 1500),
+            ("刀库门自动测试", ["M117"], ["M118"], 3, 1500),
+            ("虎钳自动测试", ["M241"], ["M242"], 3, 1500),
+            ("辅助设备自动测试", ["M7", "M104", "M102", "M125", "M138"], [], 2, 1200),
+            ("排渣螺杆自动测试", ["M128.100", "M130.100", "M132.100"], ["M129", "M131", "M133"], 2, 1200),
+        ]
+        for name, cmds_on, cmds_off, cycles, interval in peripheral_tests:
+            if cmds_on and cmds_off:
+                c = _CycleCmdRunner(self.send_command_async, cmds_on[0], cmds_off[0], cycles, interval, self._root_tab or self.parent)
+            else:
+                c = _CmdSequenceRunner(self.send_command_async, cmds_on + cmds_off, interval, self._root_tab or self.parent)
+            c.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = c
 
     def _ctrl_result_str(self, result) -> str:
