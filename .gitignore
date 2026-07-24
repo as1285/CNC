@@ -189,3 +189,15 @@ X轴限位老化.txt
 ~$*.doc*
 ~$*.xls*
 _xlsx_*.json
+
+# Archives
+*.rar
+*.zip
+*.7z
+
+# Distribution docs (copied during build, not tracked in source)
+分发说明.txt
+
+# IDE / editor local configs
+.cursor/
+.githooks/
