@@ -7,13 +7,13 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QSpinBox,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -402,9 +402,11 @@ class PeripheralTestModule:
         self._vise_auto_stop.set()
         self._vise_auto_thread = None
         self._vise_auto_repeat_count = QLineEdit("0")
-        self._tool_change_auto_tools_edit = QSpinBox()
-        self._tool_change_auto_tools_edit.setRange(1, 5)
-        self._tool_change_auto_tools_edit.setValue(1)
+        self._tool_change_auto_checks: list[QCheckBox] = []
+        for i in range(1, 6):
+            cb = QCheckBox(f"T{i}")
+            cb.setChecked(i == 1)
+            self._tool_change_auto_checks.append(cb)
         self._tool_change_auto_interval_ms = QLineEdit("3000")
         self._tool_change_auto_repeat_count = QLineEdit("500")
 
@@ -686,9 +688,9 @@ class PeripheralTestModule:
         tool_chg = QHBoxLayout()
         tool_chg.setSpacing(6)
         tool_chg.addWidget(QLabel("反复换刀自动测"))
-        tool_chg.addWidget(QLabel("刀号 T"))
-        self._tool_change_auto_tools_edit.setMaximumWidth(64)
-        tool_chg.addWidget(self._tool_change_auto_tools_edit)
+        tool_chg.addWidget(QLabel("刀号:"))
+        for cb in self._tool_change_auto_checks:
+            tool_chg.addWidget(cb)
         tool_chg.addWidget(QLabel("间隔(ms):"))
         self._tool_change_auto_interval_ms.setMaximumWidth(72)
         tool_chg.addWidget(self._tool_change_auto_interval_ms)
@@ -1691,18 +1693,28 @@ class PeripheralTestModule:
         self._door_auto_thread.start()
         self.log(f"刀库门自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.TD 位反向）", "INFO")
 
+    def _selected_tool_change_auto_tools(self) -> tuple[str, ...]:
+        """返回勾选的刀号列表（1–5），按刀号升序。"""
+        return tuple(
+            str(i)
+            for i, cb in enumerate(self._tool_change_auto_checks, start=1)
+            if cb.isChecked()
+        )
+
     def _stop_tool_change_auto_test(self) -> None:
         """停止反复换刀自动测试。"""
         self._tool_change_auto_stop.set()
         self.log("反复换刀自动测试: 已请求停止", "INFO")
 
     def _start_tool_change_auto_test(self) -> None:
-        """按间隔与次数循环发送自定义刀号列表（每次换一把刀）。"""
+        """按勾选刀号循环换刀（每次换一把），统计间隔与次数。"""
         if self._tool_change_auto_thread is not None and self._tool_change_auto_thread.is_alive():
             self.log("反复换刀自动测试已在运行中", "WARNING")
             return
-        tool_no = self._tool_change_auto_tools_edit.value()
-        tools = (str(tool_no),)
+        tools = self._selected_tool_change_auto_tools()
+        if not tools:
+            self.log("反复换刀自动测试: 请至少勾选一把刀（T1–T5）", "WARNING")
+            return
         tools_text = ",".join(tools)
         try:
             interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "3000").strip()))
@@ -1731,7 +1743,6 @@ class PeripheralTestModule:
             durations: list[tuple[int, str, float]] = []
             cycle_durations: list[tuple[int, float]] = []
             cycle_start_ts: float | None = None
-            prev_start_ts: float | None = None
             try:
                 for i in range(n):
                     if self._tool_change_auto_stop.is_set():
@@ -1758,7 +1769,7 @@ class PeripheralTestModule:
                     from auto_test.common.state import machstate
 
                     target_tool = int(tool)
-                    self.parent.send_command(
+                    response = self.parent.send_command(
                         cmd,
                         quick_debug_ui=False,
                         _ui_context=ui_ctx,
