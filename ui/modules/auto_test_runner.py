@@ -204,12 +204,20 @@ class AutoTestRunner(QObject):
         self.deselect_all_btn = QPushButton(tab, text="全不选", command=self._deselect_all)
         self._count_label = QLabel(tab, text="已选 0/0 项")
         self._count_label.setStyleSheet("color: #666;")
+        self._rounds_label = QLabel(tab, text="次数:")
+        self._rounds_spin = QSpinBox(tab)
+        self._rounds_spin.setRange(1, 9999)
+        self._rounds_spin.setValue(1)
+        self._rounds_spin.setToolTip("整轮勾选项目重复执行次数")
+        self._rounds_spin.setMaximumWidth(72)
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
         self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all)
         self.stop_btn.setEnabled(False)
         top_row.addWidget(self.select_all_btn)
         top_row.addWidget(self.deselect_all_btn)
         top_row.addWidget(self._count_label)
+        top_row.addWidget(self._rounds_label)
+        top_row.addWidget(self._rounds_spin)
         top_row.addStretch(1)
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.stop_btn)
@@ -479,17 +487,32 @@ class AutoTestRunner(QObject):
         if not selected:
             QMessageBox.warning(self.parent, "提示", "请至少勾选一个测试项")
             return
+        try:
+            rounds = int(self._rounds_spin.value())
+        except Exception:
+            rounds = 1
+        rounds = max(1, min(rounds, 9999))
         for item in self._test_items:
             item.result = None
-        self._queued_tests = list(selected)
+        self._suite_rounds = rounds
+        self._queued_tests = []
+        for r in range(rounds):
+            for item in selected:
+                self._queued_tests.append((r + 1, item))
         self._running_index = -1
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self._append_log("=" * 60)
-        self._append_log(f"开始一键自动化测试，共 {len(selected)} 项")
+        if rounds > 1:
+            self._append_log(
+                f"开始一键自动化测试，共 {len(selected)} 项 × {rounds} 次"
+                f"（合计 {len(self._queued_tests)} 步）"
+            )
+        else:
+            self._append_log(f"开始一键自动化测试，共 {len(selected)} 项")
         self._append_log("=" * 60)
         self.progress_bar.setValue(0)
-        self.progress_bar.setMaximum(len(selected))
+        self.progress_bar.setMaximum(len(self._queued_tests))
         self._start_poll()
         self._run_next_test()
 
@@ -498,8 +521,17 @@ class AutoTestRunner(QObject):
         if self._running_index >= len(self._queued_tests):
             self._finish_all()
             return
-        item = self._queued_tests[self._running_index]
-        self._append_log(f"\n>>> [{self._running_index + 1}/{len(self._queued_tests)}] 正在执行: {item.name}")
+        round_no, item = self._queued_tests[self._running_index]
+        rounds = getattr(self, "_suite_rounds", 1) or 1
+        if rounds > 1:
+            self._append_log(
+                f"\n>>> [{self._running_index + 1}/{len(self._queued_tests)}] "
+                f"第 {round_no}/{rounds} 次 — 正在执行: {item.name}"
+            )
+        else:
+            self._append_log(
+                f"\n>>> [{self._running_index + 1}/{len(self._queued_tests)}] 正在执行: {item.name}"
+            )
         ctrl = self._controllers.get(item.name)
         if ctrl is None:
             self._append_log(f"   跳过: 未找到控制器 {item.name}")
@@ -589,7 +621,14 @@ class AutoTestRunner(QObject):
             if i.enabled and i.result and ("OK" in str(i.result).upper() or "DONE" in str(i.result).upper())
         )
         failed = total - passed
-        self._append_log(f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, 失败 {failed}")
+        rounds = getattr(self, "_suite_rounds", 1) or 1
+        if rounds > 1:
+            self._append_log(
+                f"一键自动化测试完成: {total} 项 × {rounds} 次，"
+                f"通过 {passed}, 失败 {failed}"
+            )
+        else:
+            self._append_log(f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, 失败 {failed}")
         for item in self._test_items:
             if item.enabled and item.result:
                 status = "PASS" if ("OK" in str(item.result).upper() or "DONE" in str(item.result).upper()) else "FAIL"

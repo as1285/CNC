@@ -443,6 +443,16 @@ class MainWindow(QMainWindow):
         self._serial_realtime_stop = threading.Event()
         self._serial_realtime_stop.set()
         self._serial_realtime_thread = None
+        # gRPC/串口自发上报门控：无主动发令时只排空缓冲，不写 MONITOR / 重解析
+        self._rx_interest_lock = threading.Lock()
+        self._rx_interest = 0
+        self._rx_interest_until = 0.0
+        self._RX_INTEREST_GRACE_SEC = 1.75
+        self._RX_MONITOR_POLL_BUSY_SEC = 0.05
+        self._RX_MONITOR_POLL_IDLE_SEC = 0.25
+        self.serial_comm.set_rx_interest_callbacks(
+            self.acquire_rx_interest, self.release_rx_interest
+        )
 
         # 实时日志保存：项目根目录 log/，每满 50 行追加写入 txt
         self._project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -1212,6 +1222,25 @@ class MainWindow(QMainWindow):
         """返回当前连接通道的显示名称。"""
         return "gRPC" if self.serial_comm.is_wifi_mode else "串口"
 
+    def acquire_rx_interest(self) -> None:
+        """标记需要处理自发上报（发令/读应答期间）。"""
+        with self._rx_interest_lock:
+            self._rx_interest += 1
+
+    def release_rx_interest(self) -> None:
+        """结束一次上报兴趣；计数归零后进入宽限期。"""
+        with self._rx_interest_lock:
+            self._rx_interest = max(0, self._rx_interest - 1)
+            if self._rx_interest == 0:
+                self._rx_interest_until = time.monotonic() + self._RX_INTEREST_GRACE_SEC
+
+    def _rx_interest_active(self) -> bool:
+        """是否处于发令窗口或宽限期内（应完整处理上报）。"""
+        with self._rx_interest_lock:
+            if self._rx_interest > 0:
+                return True
+            return time.monotonic() < self._rx_interest_until
+
     def _try_start_log_realtime_monitor_if_enabled(self) -> None:
         """连接已建立时默认启动实时监控。"""
         if not self.serial_comm.is_connected():
@@ -1246,7 +1275,11 @@ class MainWindow(QMainWindow):
         self._serial_realtime_thread.start()
         label = self._transport_label()
         lock_hint = "gRPC 通道锁" if self.serial_comm.is_wifi_mode else "串口锁"
-        self.log(f"实时监控: 已开启（与指令收发共用{lock_hint}，空闲时轮询上报数据）", "INFO")
+        self.log(
+            f"实时监控: 已开启（与指令收发共用{lock_hint}；"
+            f"空闲丢弃自发上报，发令时再处理）",
+            "INFO",
+        )
 
     def _stop_serial_realtime_log(self) -> None:
         """停止实时监控后台线程并在需要时记录关闭日志。"""
@@ -1260,9 +1293,15 @@ class MainWindow(QMainWindow):
             self.log("实时监控: 已关闭", "INFO")
 
     def _serial_realtime_log_loop(self) -> None:
-        """后台线程：短周期读连接缓冲区，避免与 send_command 并发裸读。"""
+        """后台线程：短周期读连接缓冲区；空闲只排空并丢弃，发令窗口才写 MONITOR。"""
         while not self._serial_realtime_stop.is_set():
-            if self._serial_realtime_stop.wait(0.05):
+            busy = self._rx_interest_active()
+            wait_sec = (
+                self._RX_MONITOR_POLL_BUSY_SEC
+                if busy
+                else self._RX_MONITOR_POLL_IDLE_SEC
+            )
+            if self._serial_realtime_stop.wait(wait_sec):
                 break
             if not self.serial_comm.is_connected():
                 continue
@@ -1287,9 +1326,13 @@ class MainWindow(QMainWindow):
                 continue
             if not data:
                 continue
+            # 安全急停始终检测，即使空闲丢弃上报
             safety_reason = detect_device_safety_halt_in_bytes(data)
             if safety_reason:
                 self._request_stability_halt_for_safety(safety_reason)
+            if not self._rx_interest_active():
+                # 空闲：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
+                continue
             ota_data = strip_cnc_status_reports_from_rx(data)
             ota_mirror = self._should_mirror_serial_to_ota(ota_data)
             report_label = f"{transport}上报"
@@ -6474,6 +6517,7 @@ class MainWindow(QMainWindow):
         发送失败（异常等）时设置 ``self._last_send_command_failure``；
         成功则保持为 ``None``。GCODE 等可根据此字段立即中止。"""
         self._last_send_command_failure = None
+        self.acquire_rx_interest()
         try:
             with self._send_command_lock:
                 return self._send_command_impl(
@@ -6504,6 +6548,8 @@ class MainWindow(QMainWindow):
                 self._notify_serial_access_denied()
             self._last_peripheral_send_attempt = None
             return None
+        finally:
+            self.release_rx_interest()
 
     def _send_command_impl(
         self,

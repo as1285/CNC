@@ -86,6 +86,29 @@ class SerialCommunication:
         # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
         self._port_lock = threading.RLock()
         self.connection_mode = "serial"  # serial | wifi
+        self._rx_interest_acquire = None
+        self._rx_interest_release = None
+
+    def set_rx_interest_callbacks(self, acquire, release) -> None:
+        """UI 层上报门控：发令期间打开 MONITOR 处理窗口。"""
+        self._rx_interest_acquire = acquire
+        self._rx_interest_release = release
+
+    def _begin_rx_interest(self) -> None:
+        cb = self._rx_interest_acquire
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _end_rx_interest(self) -> None:
+        cb = self._rx_interest_release
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     @property
     def is_wifi_mode(self) -> bool:
@@ -113,20 +136,24 @@ class SerialCommunication:
         串口模式发送完整 FE FE … FA 帧；小屏 gRPC 模式仅发送裸载荷（如 ``M138``、``0x18``）。
         ``total_timeout`` / ``idle_sec`` 可覆盖默认读包时序（如 ``$A`` 长响应）。
         """
-        with self._port_lock:
-            if not (self.serial_port and self.serial_port.is_open):
-                return b""
-            wire = command_to_wifi_wire(frame) if self.is_wifi_mode else frame
-            try:
-                self.serial_port.write(wire)
-            except Exception as e:
-                self._notify_io_failure(e, "write_frame")
-                return b""
-            return self._read_raw_response_after_send(
-                port_lock_held=True,
-                total_timeout=total_timeout,
-                idle_sec=idle_sec,
-            )
+        self._begin_rx_interest()
+        try:
+            with self._port_lock:
+                if not (self.serial_port and self.serial_port.is_open):
+                    return b""
+                wire = command_to_wifi_wire(frame) if self.is_wifi_mode else frame
+                try:
+                    self.serial_port.write(wire)
+                except Exception as e:
+                    self._notify_io_failure(e, "write_frame")
+                    return b""
+                return self._read_raw_response_after_send(
+                    port_lock_held=True,
+                    total_timeout=total_timeout,
+                    idle_sec=idle_sec,
+                )
+        finally:
+            self._end_rx_interest()
     
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -377,6 +404,14 @@ class SerialCommunication:
         """发送命令。未连接时立即返回失败，避免空转循环刷日志。"""
         if not self.is_connected():
             return False, self._not_connected_message()
+        self._begin_rx_interest()
+        try:
+            return self._send_command_body(command, message_type=message_type, max_retries=max_retries)
+        finally:
+            self._end_rx_interest()
+
+    def _send_command_body(self, command, message_type=None, max_retries=3):
+        """send_command 实际发送/重试逻辑（须已 begin RX interest）。"""
         retries = 0
         while retries < max_retries:
             try:

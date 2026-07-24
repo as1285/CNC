@@ -380,8 +380,6 @@ class PeripheralTestModule:
         self._rfid_auto_tools_edit = QLineEdit("1-5")
         self._rfid_auto_round_count = QLineEdit("1")
         self._rfid_p43 = QLineEdit("50")
-        self._rfid_p44 = QLineEdit("20")
-        self._rfid_p45 = QLineEdit("1.5")
         self._rfid_p46 = QLineEdit("20")
         self._probe_auto_repeat_count = QLineEdit("0")
         self._spindle_auto_stop = threading.Event()
@@ -396,19 +394,20 @@ class PeripheralTestModule:
         self._aux_auto_stop = threading.Event()
         self._aux_auto_stop.set()
         self._aux_auto_thread = None
-        self._aux_auto_interval_ms = QLineEdit("500")
-        self._aux_auto_repeat_count = QLineEdit("100")
+        self._aux_auto_interval_ms = QLineEdit("2000")
+        self._aux_auto_repeat_count = QLineEdit("10")
         self._vise_auto_stop = threading.Event()
         self._vise_auto_stop.set()
         self._vise_auto_thread = None
+        self._vise_auto_interval_ms = QLineEdit("3000")
         self._vise_auto_repeat_count = QLineEdit("0")
         self._tool_change_auto_checks: list[QCheckBox] = []
         for i in range(1, 6):
             cb = QCheckBox(f"T{i}")
             cb.setChecked(i == 1)
             self._tool_change_auto_checks.append(cb)
-        self._tool_change_auto_interval_ms = QLineEdit("3000")
-        self._tool_change_auto_repeat_count = QLineEdit("500")
+        self._tool_change_auto_interval_ms = QLineEdit("39000")
+        self._tool_change_auto_repeat_count = QLineEdit("1")
 
     def _apply_peripheral_result_sash(self, retry: int = 0) -> None:
         """首次显示后调整外设测试左右分隔条比例。"""
@@ -640,12 +639,18 @@ class PeripheralTestModule:
         auto_l = QVBoxLayout(auto_gb)
         auto_l.setContentsMargins(8, 14, 8, 8)
         auto_l.setSpacing(4)
-        auto_hint = QLabel("按 MS.VCS 位状态发反向指令（松开M241 / 夹紧M242）并计时。")
+        auto_hint = QLabel(
+            "按 MS.VCS 位状态发反向指令（松开M241 / 夹紧M242）并计时；"
+            "指令交替间隔可手动设置（默认 3 秒）。"
+        )
         auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
         auto_hint.setWordWrap(True)
         auto_l.addWidget(auto_hint)
         auto_row = QHBoxLayout()
         auto_row.setSpacing(6)
+        auto_row.addWidget(QLabel("间隔(ms):"))
+        self._vise_auto_interval_ms.setMaximumWidth(72)
+        auto_row.addWidget(self._vise_auto_interval_ms)
         auto_row.addWidget(QLabel("次数(0=无限):"))
         self._vise_auto_repeat_count.setMaximumWidth(72)
         auto_row.addWidget(self._vise_auto_repeat_count)
@@ -784,9 +789,7 @@ class PeripheralTestModule:
         pgrid.setVerticalSpacing(4)
         for r, c, label, edit, key in (
             (0, 0, "$43 读取次数", self._rfid_p43, "43"),
-            (0, 1, "$44 读取阈值", self._rfid_p44, "44"),
-            (1, 0, "$45 左右读取距离", self._rfid_p45, "45"),
-            (1, 1, "$46 RFID功率", self._rfid_p46, "46"),
+            (0, 1, "$46 RFID功率", self._rfid_p46, "46"),
         ):
             cell = QWidget()
             cell_g = QGridLayout(cell)
@@ -1254,19 +1257,17 @@ class PeripheralTestModule:
             pass
 
     def schedule_rfid_params_from_sa_response(self, rx: bytes) -> None:
-        """从 ``$SA`` 回显解析 RFID 参数（$43-$46）并更新 RFID 参数输入框。"""
+        """从 ``$SA`` 回显解析 RFID 参数（$43/$46）并更新 RFID 参数输入框。"""
         if not rx:
             return
         mapping = parse_dollar_param_lines_from_controller_rx(rx)
         fields = {
             43: self._rfid_p43,
-            44: self._rfid_p44,
-            45: self._rfid_p45,
             46: self._rfid_p46,
         }
         parsed = {key: mapping[key] for key in fields if key in mapping}
         if not parsed:
-            self.log("RFID参数: $SA 回显未解析到 $43-$46", "WARNING")
+            self.log("RFID参数: $SA 回显未解析到 $43/$46", "WARNING")
             return
 
         def apply():
@@ -1275,7 +1276,7 @@ class PeripheralTestModule:
                 fields[param].setText(val)
             if self.result_text is not None:
                 lines = ["RFID 参数解析（$SA）:"]
-                for param in (43, 44, 45, 46):
+                for param in (43, 46):
                     if param in parsed:
                         lines.append(f"  ${param} = {parsed[param]}")
                 self.parent.insert_test_result_block(self.result_text, "\n".join(lines) + "\n")
@@ -1717,9 +1718,9 @@ class PeripheralTestModule:
             return
         tools_text = ",".join(tools)
         try:
-            interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "3000").strip()))
+            interval_ms = int(float((self._tool_change_auto_interval_ms.text() or "39000").strip()))
         except ValueError:
-            interval_ms = 3000
+            interval_ms = 39000
         interval_ms = max(200, min(interval_ms, 600_000))
         try:
             n = int(float((self._tool_change_auto_repeat_count.text() or "1").strip()))
@@ -1861,27 +1862,40 @@ class PeripheralTestModule:
             self.log("虎钳自动测试已在运行中", "WARNING")
             return
         try:
+            interval_ms = int(float((self._vise_auto_interval_ms.text() or "3000").strip()))
+        except ValueError:
+            interval_ms = 3000
+        interval_ms = max(50, min(interval_ms, 600_000))
+        interval_sec = interval_ms / 1000.0
+        try:
             n = int(float((self._vise_auto_repeat_count.text() or "0").strip()))
         except ValueError:
             n = 0
-        if n < 0: n = 0
+        if n < 0:
+            n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            label = f"=== 虎钳自动测试（按 MS.VCS 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            label = (
+                f"=== 虎钳自动测试（按 MS.VCS 位反向"
+                f"{'无限' if n == 0 else str(n) + ' 轮'}，间隔 {interval_ms} ms）===\n\n"
+            )
             self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._vise_auto_stop.clear()
-        total_a = total_b = 0.0; ok_rounds = 0
+        total_a = total_b = 0.0
+        ok_rounds = 0
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
             try:
                 counter = 0
                 while True:
-                    if self._vise_auto_stop.is_set(): break
-                    if n > 0 and counter >= n: break
+                    if self._vise_auto_stop.is_set():
+                        break
+                    if n > 0 and counter >= n:
+                        break
                     cur = self._query_ms_bit(37)
                     if cur == 0:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M242", "夹紧", 1, "M241", "松开", 0
@@ -1890,23 +1904,47 @@ class PeripheralTestModule:
                     self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
                     t1 = self._wait_for_ms_bit(37, tgt1, self._vise_auto_stop)
                     if t1 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
-                        if self._vise_auto_stop.is_set(): break
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0], f"第 {counter + 1} 轮: {lbl1}超时/停止\n"
+                        )
+                        if self._vise_auto_stop.is_set():
+                            break
                         continue
+                    if self._vise_auto_stop.wait(interval_sec):
+                        break
                     self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
                     t2 = self._wait_for_ms_bit(37, tgt2, self._vise_auto_stop)
                     if t2 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
-                        if self._vise_auto_stop.is_set(): break
+                        self.parent.insert_test_result_block(
+                            ui_ctx[0],
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n",
+                        )
+                        if self._vise_auto_stop.is_set():
+                            break
                         continue
-                    total_a += t1; total_b += t2; ok_rounds += 1
-                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    total_a += t1
+                    total_b += t2
+                    ok_rounds += 1
+                    self.parent.insert_test_result_block(
+                        ui_ctx[0],
+                        f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n",
+                    )
                     counter += 1
+                    if n == 0 or counter < n:
+                        if self._vise_auto_stop.wait(interval_sec):
+                            break
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
-                n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 虎钳自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均松开: {avg_a:.2f}s | 平均夹紧: {avg_b:.2f}s\n")
-                self.log(f"虎钳自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
+                n_str = f"{'∞ 无限' if n == 0 else str(n)}"
+                self.parent.insert_test_result_block(
+                    ui_ctx[0],
+                    f"\n=== 虎钳自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n"
+                    f"平均松开: {avg_a:.2f}s | 平均夹紧: {avg_b:.2f}s\n",
+                )
+                self.log(
+                    f"虎钳自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s",
+                    "INFO",
+                )
             except Exception as e:
                 self.log(f"虎钳自动测试异常: {e}", "ERROR")
             finally:
@@ -1914,7 +1952,11 @@ class PeripheralTestModule:
 
         self._vise_auto_thread = threading.Thread(target=worker, daemon=True, name="ViseAutoTest")
         self._vise_auto_thread.start()
-        self.log(f"虎钳自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.VCS 位反向）", "INFO")
+        self.log(
+            f"虎钳自动测试: 已启动（{'无限' if n == 0 else str(n) + ' 轮'}，"
+            f"间隔 {interval_ms} ms，MS.VCS 位反向）",
+            "INFO",
+        )
 
     def _stop_aux_auto_test(self) -> None:
         """停止辅助设备自动测试。"""
@@ -1927,14 +1969,14 @@ class PeripheralTestModule:
             self.log("辅助设备自动测试已在运行中", "WARNING")
             return
         try:
-            interval_ms = int(float((self._aux_auto_interval_ms.text() or "500").strip()))
+            interval_ms = int(float((self._aux_auto_interval_ms.text() or "2000").strip()))
         except ValueError:
-            interval_ms = 500
+            interval_ms = 2000
         interval_ms = max(50, min(interval_ms, 600_000))
         try:
-            n = int(float((self._aux_auto_repeat_count.text() or "1").strip()))
+            n = int(float((self._aux_auto_repeat_count.text() or "10").strip()))
         except ValueError:
-            n = 1
+            n = 10
         n = max(1, min(n, 100_000))
         interval_sec = interval_ms / 1000.0
 
