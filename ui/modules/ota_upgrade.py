@@ -346,7 +346,7 @@ class OTAUpgradeModule:
 
         scroll, inner, inner_layout = make_scroll_page(self.ota_splitter)
         self.ota_splitter.addWidget(scroll)
-        apply_compact_layout(inner_layout)
+        apply_compact_layout(inner_layout, margins=(4, 2, 4, 2), spacing=2)
 
         def _ota_btn(text, slot, *, role="compact", tip: str | None = None):
             """创建 OTA 页按钮；可选 tooltip 承载完整说明。"""
@@ -359,12 +359,14 @@ class OTAUpgradeModule:
             return b
 
         align_l = Qt.AlignmentFlag.AlignLeft
+        _tight = (2, 2, 2, 2)
 
         # --- 版本 / Bootloader 入口 ---
-        ver_frame = QGroupBox("版本与 Bootloader")
+        ver_frame = QWidget()
         ver_layout = QVBoxLayout(ver_frame)
-        apply_compact_layout(ver_layout, margins=(8, 14, 8, 8))
+        apply_compact_layout(ver_layout, margins=_tight, spacing=2)
         ver_row = QHBoxLayout()
+        ver_row.setSpacing(4)
         ver_row.addWidget(_ota_btn("$V 查询版本", lambda: self.send_app_command("$V")))
         ver_row.addWidget(
             _ota_btn(
@@ -378,10 +380,9 @@ class OTAUpgradeModule:
         inner_layout.addWidget(ver_frame)
 
         # --- 六目标 + 停止/退出：单行排列 ---
-        boot_frame = QGroupBox("Bootloader 升级命令")
+        boot_frame = QWidget()
         boot_layout = QHBoxLayout(boot_frame)
-        apply_compact_layout(boot_layout, margins=(8, 14, 8, 8))
-        boot_layout.setSpacing(6)
+        apply_compact_layout(boot_layout, margins=_tight, spacing=4)
         boot_btns: list[tuple[str, object, str | None]] = []
         for target in OTA_UPGRADE_TARGETS:
             cmd = target["command"]
@@ -401,11 +402,12 @@ class OTAUpgradeModule:
         inner_layout.addWidget(boot_frame)
 
         # --- Ymodem 固件传输 ---
-        ymodem_frame = QGroupBox("Ymodem 固件传输")
+        ymodem_frame = QWidget()
         ymodem_layout = QVBoxLayout(ymodem_frame)
-        apply_compact_layout(ymodem_layout, margins=(8, 14, 8, 8))
+        apply_compact_layout(ymodem_layout, margins=_tight, spacing=2)
 
         bins_row = QHBoxLayout()
+        bins_row.setSpacing(4)
         lbl_a = QLabel("固件 A:")
         lbl_a.setFont(ui_font(8))
         bins_row.addWidget(lbl_a)
@@ -426,6 +428,7 @@ class OTAUpgradeModule:
         ymodem_layout.addLayout(bins_row)
 
         transfer_row = QHBoxLayout()
+        transfer_row.setSpacing(4)
         self.start_transfer_btn = _ota_btn("开始传输", self.start_ymodem_transfer, role="primary")
         transfer_row.addWidget(self.start_transfer_btn)
         prog_lbl = QLabel("传输进度:")
@@ -445,9 +448,11 @@ class OTAUpgradeModule:
         inner_layout.addWidget(ymodem_frame)
 
         # --- 自动化测试 ---
-        test_frame = QGroupBox("自动化测试")
+        test_frame = QWidget()
         test_grid = QGridLayout(test_frame)
-        compact_group_grid(test_grid)
+        test_grid.setContentsMargins(*_tight)
+        test_grid.setHorizontalSpacing(6)
+        test_grid.setVerticalSpacing(2)
         test_grid.addWidget(QLabel("测试项:"), 0, 0)
         self.test_item_combo = QComboBox()
         self.test_item_combo.setFont(ui_font(8))
