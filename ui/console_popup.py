@@ -195,6 +195,20 @@ QLabel#ConsoleCoordValue {
     font-weight: 600;
     padding: 2px 6px;
 }
+QLabel#ConsoleCoordValueWork {
+    background: #777d83;
+    color: #ffffff;
+    border-radius: 5px;
+    min-width: 56px;
+    min-height: 22px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 6px;
+}
+QLabel#ConsoleCoordValueWork:hover {
+    background: #8a9096;
+    border: 1px solid #a8b0b8;
+}
 """
 
 
@@ -210,6 +224,7 @@ class ConsolePopup(QWidget):
         on_unlock,
         on_estop,
         on_work_home=None,
+        on_set_work_zero=None,
     ) -> None:
         """初始化控制台弹窗的控件、回调和拖动状态。"""
         super().__init__(host, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
@@ -217,10 +232,13 @@ class ConsolePopup(QWidget):
         self._on_jog = on_jog
         self._on_home = on_home
         self._on_work_home = on_work_home
+        self._on_set_work_zero = on_set_work_zero
         self._on_unlock = on_unlock
         self._on_estop = on_estop
         self._drag_offset: QPoint | None = None
         self._coord_labels: dict[tuple[str, str], QLabel] = {}
+        self._work_zero_labels: dict[QLabel, str] = {}
+        self._drag_widgets: set[QWidget] = set()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setObjectName("ConsolePopupRoot")
 
@@ -245,12 +263,14 @@ class ConsolePopup(QWidget):
         header_widget.setObjectName("ConsolePopupHeader")
         header_widget.setCursor(Qt.CursorShape.SizeAllCursor)
         header_widget.installEventFilter(self)
+        self._drag_widgets.add(header_widget)
         header = QHBoxLayout(header_widget)
         header.setContentsMargins(8, 2, 4, 2)
         header.setSpacing(6)
         title = QLabel("控制台", header_widget)
         title.setObjectName("ConsolePopupTitle")
         title.installEventFilter(self)
+        self._drag_widgets.add(title)
         header.addWidget(title)
         header.addStretch(1)
         close_btn = QPushButton("×", header_widget)
@@ -391,8 +411,15 @@ class ConsolePopup(QWidget):
             axis_lbl.setObjectName("ConsoleCoordAxis")
             axis_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             val_lbl = QLabel("0.00", self)
-            val_lbl.setObjectName("ConsoleCoordValue")
             val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            if key == "work":
+                val_lbl.setObjectName("ConsoleCoordValueWork")
+                val_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+                val_lbl.setToolTip(f"双击设置 {axis} 轴工件零点（G10 L20 P1 {axis}0）")
+                val_lbl.installEventFilter(self)
+                self._work_zero_labels[val_lbl] = axis
+            else:
+                val_lbl.setObjectName("ConsoleCoordValue")
             self._coord_labels[(key, axis)] = val_lbl
             cell.addWidget(axis_lbl)
             cell.addWidget(val_lbl)
@@ -448,7 +475,21 @@ class ConsolePopup(QWidget):
         self._on_jog(delta, rate)
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt API name
-        """处理浮动控制台标题区的鼠标拖动事件。"""
+        """标题拖动；工作坐标双击设零。"""
+        axis = self._work_zero_labels.get(obj)
+        if axis is not None:
+            if (
+                event.type() == QEvent.Type.MouseButtonDblClick
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                if self._on_set_work_zero is not None:
+                    self._on_set_work_zero(axis)
+                event.accept()
+                return True
+            return super().eventFilter(obj, event)
+
+        if obj not in self._drag_widgets:
+            return super().eventFilter(obj, event)
         if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()

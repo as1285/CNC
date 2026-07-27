@@ -1985,6 +1985,7 @@ class MainWindow(QMainWindow):
             ),
             on_home=lambda: self._send_command_async("$H"),
             on_work_home=self._console_work_home,
+            on_set_work_zero=self._console_set_work_zero,
             on_unlock=self.unlock_machine,
             on_estop=self.send_main_control_emergency_stop,
         )
@@ -2003,6 +2004,16 @@ class MainWindow(QMainWindow):
             "G54 G90 G0 Z10",
         ):
             self._send_command_async(cmd)
+
+    def _console_set_work_zero(self, axis: str) -> None:
+        """控制台双击工作坐标：将该轴当前位置设为工件零点。"""
+        ax = (axis or "").strip().upper()
+        if ax not in ("X", "Y", "Z", "A"):
+            return
+        cmd = f"G10 L20 P1 {ax}0"
+        self.log(f"控制台: 设置{ax}轴工件零点 → {cmd}", "INFO")
+        self._send_command_async(cmd)
+        self._request_machine_status_refresh(silent=True)
 
     def _ctx_open_gcode(self) -> None:
         """切换到控制台页中的 Gcode 子页。"""

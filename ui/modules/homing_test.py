@@ -57,6 +57,8 @@ class HomingTestModule:
         self._thread: threading.Thread | None = None
         self._run_gen = 0
         self._has_a_axis: bool | None = None
+        self._home_times: list[float] = []
+        self._stats_label: QLabel | None = None
 
     def create_tab(self) -> None:
         tab = QWidget()
@@ -67,7 +69,7 @@ class HomingTestModule:
 
         hint = QLabel(
             "单轴：$HX/$HY/$HZ/$HA；全轴：$H。"
-            "勾选「回零前反向移动」时，先按设定方向、各轴距离增量移动（离开限位），再回零；"
+            "勾选「回零前反向移动」时，先确认 MPos 是否在零位（不在则先回零），再按各轴距离离开限位，最后正式回零；"
             "开始测试前会探测主控是否接受 A 轴指令，无则预移与回零都不发 A/$HA。"
             "回零完成后查询坐标，MPos≈0 才算成功；反复测试会等待结束并检测 Alarm。"
         )
@@ -84,7 +86,8 @@ class HomingTestModule:
         prep_l.addWidget(self._rev_enable)
         prep_l.addWidget(QLabel("方向:"))
         self._rev_dir = QComboBox()
-        self._rev_dir.addItems(["正向(+)", "负向(-)"])
+        self._rev_dir.addItems(["负向(-)", "正向(+)"])
+        self._rev_dir.setCurrentText("负向(-)")
         tune_form_control(self._rev_dir, chars=10, fixed=True)
         prep_l.addWidget(self._rev_dir)
         prep_l.addWidget(QLabel("距离mm:"))
@@ -153,6 +156,10 @@ class HomingTestModule:
         result = QGroupBox("测试结果")
         result_l = QVBoxLayout(result)
         apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
+        self._stats_label = QLabel("回零耗时: 暂无")
+        self._stats_label.setFont(QFont(FONT_UI_SMALL, 9))
+        self._stats_label.setToolTip("统计正式回零（离开零位后再 $H）的耗时")
+        result_l.addWidget(self._stats_label)
         _wrap, self.result_text = make_scroll_text(
             result, height_lines=18, mono_size=9, pin_scroll_top=True
         )
@@ -179,6 +186,37 @@ class HomingTestModule:
             self.parent.run_on_ui(apply)
         except Exception:
             pass
+
+    def _reset_home_stats(self) -> None:
+        self._home_times = []
+        self._set_stats_text("回零耗时: 暂无")
+
+    def _set_stats_text(self, text: str) -> None:
+        def apply() -> None:
+            if self._stats_label is not None:
+                self._stats_label.setText(text)
+
+        try:
+            self.parent.run_on_ui(apply)
+        except Exception:
+            pass
+
+    def _record_home_time(self, elapsed_sec: float | None) -> None:
+        """记录一次正式回零耗时并刷新统计条。"""
+        if elapsed_sec is None or elapsed_sec < 0:
+            return
+        self._home_times.append(float(elapsed_sec))
+        times = self._home_times
+        avg = sum(times) / len(times)
+        self._set_stats_text(
+            f"回零耗时: 最近 {times[-1]:.2f}s | 平均 {avg:.2f}s | "
+            f"最小 {min(times):.2f}s | 最大 {max(times):.2f}s | 次数 {len(times)}"
+        )
+
+    def _fmt_sec(self, elapsed_sec: float | None) -> str:
+        if elapsed_sec is None:
+            return ""
+        return f" 耗时 {elapsed_sec:.2f}s"
 
     def _rx_text(self, response) -> str:
         if response is None:
@@ -380,6 +418,109 @@ class HomingTestModule:
             return f"__query_fail__:{e}"
         return self._rx_text(st)
 
+    def _run_home_command(
+        self,
+        key: str,
+        cmd: str,
+        *,
+        timeout_sec: float = 180.0,
+        label: str = "回零",
+    ) -> tuple[bool, str, float]:
+        """发送回零指令，等待结束并以 MPos≈0 判定。返回 (成功, 说明, 耗时秒)。"""
+        self._append(f"发送{label}: {cmd}\n")
+        self.log(f"回零测试: 发送 {cmd}（{label}），等待完成…", "INFO")
+        t0 = time.time()
+
+        def _elapsed() -> float:
+            return max(0.0, time.time() - t0)
+
+        try:
+            resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            return False, f"发送失败: {e}", _elapsed()
+        text = self._rx_text(resp)
+        if text.strip():
+            self._append(f"  即时应答: {text.strip()[:300]}\n")
+        # 即时应答常夹带 [error: $H]/error:1，有状态行则不据此失败
+        fault = self._fault_from_text(text, status_poll=bool(self._status_name(text)))
+        if fault:
+            return False, fault, _elapsed()
+
+        saw_busy = self._is_busy_status(text)
+        last_progress = 0.0
+        while time.time() - t0 < timeout_sec:
+            if self._stop.is_set():
+                return False, "已停止", _elapsed()
+            st_text = self._query_status_text()
+            if st_text.startswith("__query_fail__:"):
+                return False, f"状态查询失败: {st_text.split(':', 1)[-1]}", _elapsed()
+            fault = self._fault_from_text(st_text, status_poll=True)
+            if fault:
+                return False, fault, _elapsed()
+            if not self._status_name(st_text):
+                time.sleep(0.4)
+                continue
+            status = self._status_name(st_text) or "?"
+            now = time.time()
+            if now - last_progress >= 2.0:
+                elapsed = now - t0
+                self._append(f"  {label}中… {elapsed:.0f}s 状态={status}\n")
+                self.log(f"回零测试: {label}中 {elapsed:.0f}s 状态={status}", "INFO")
+                last_progress = now
+            if self._is_busy_status(st_text):
+                saw_busy = True
+                time.sleep(0.4)
+                continue
+            if self._is_idle_status(st_text):
+                if saw_busy or (now - t0) > 1.5:
+                    time.sleep(0.3)
+                    verify_text = self._query_status_text()
+                    if verify_text.startswith("__query_fail__:"):
+                        return (
+                            False,
+                            f"{label}后坐标查询失败: {verify_text.split(':', 1)[-1]}",
+                            _elapsed(),
+                        )
+                    if not self._parse_mpos(verify_text):
+                        verify_text = st_text
+                    ok_m, detail_m = self._verify_home_mpos(key, verify_text)
+                    sec = _elapsed()
+                    self._append(f"  {label}后校验: {detail_m}（{sec:.2f}s）\n")
+                    self.log(
+                        f"回零测试: {detail_m}（{sec:.2f}s）",
+                        "INFO" if ok_m else "ERROR",
+                    )
+                    if ok_m:
+                        return True, detail_m, sec
+                    if (now - t0) < timeout_sec - 2.0:
+                        time.sleep(0.6)
+                        continue
+                    return False, detail_m, sec
+            time.sleep(0.4)
+        return False, f"超时 {timeout_sec:.0f}s 未回到 Idle/Ready 或坐标未归零", _elapsed()
+
+    def _ensure_at_zero(
+        self, key: str, cmd: str, *, timeout_sec: float = 180.0
+    ) -> tuple[bool, str, float | None]:
+        """查询当前坐标；若不在零位则先回零。返回 (ok, 说明, 预回零耗时或 None)。"""
+        st_text = self._query_status_text()
+        if st_text.startswith("__query_fail__:"):
+            return False, f"坐标查询失败: {st_text.split(':', 1)[-1]}", None
+        if self._parse_mpos(st_text):
+            ok_m, detail_m = self._verify_home_mpos(key, st_text)
+            if ok_m:
+                self._append(f"当前已在零位: {detail_m}\n")
+                return True, detail_m, None
+            self._append(f"当前不在零位: {detail_m} → 先回零\n")
+            self.log(f"回零测试: 当前不在零位，先执行 {cmd}", "INFO")
+        else:
+            self._append("当前坐标未知 → 先回零\n")
+            self.log(f"回零测试: 坐标未知，先执行 {cmd}", "INFO")
+        ok, detail, sec = self._run_home_command(
+            key, cmd, timeout_sec=timeout_sec, label="预回零"
+        )
+        return ok, detail, sec
+
     def _reverse_move_before_home(self, key: str) -> tuple[bool, str]:
         """回零前反向小段移动；未启用则直接成功。"""
         enabled, sign, dists, feed = self._rev_params()
@@ -423,80 +564,38 @@ class HomingTestModule:
             pass
         return True, detail
 
-    def _execute_homing_once(self, key: str, cmd: str, *, timeout_sec: float = 180.0) -> tuple[bool, str]:
-        """反向预移后发回零；完成后查 MPos≈0 才算成功。"""
+    def _execute_homing_once(
+        self, key: str, cmd: str, *, timeout_sec: float = 180.0
+    ) -> tuple[bool, str, float | None]:
+        """先确认零位→可选反向预移→再回零。返回 (成功, 说明, 正式回零耗时秒)。"""
         if not self.is_connected():
-            return False, "未连接"
-        if key == "A" and not (self._has_a_axis if self._has_a_axis is not None else self._probe_has_a_axis()):
-            return False, "无 A 轴，已跳过 $HA"
+            return False, "未连接", None
+        if key == "A" and not (
+            self._has_a_axis if self._has_a_axis is not None else self._probe_has_a_axis()
+        ):
+            return False, "无 A 轴，已跳过 $HA", None
+
+        # 1) 当前不在零位则先回零
+        ok, detail, pre_sec = self._ensure_at_zero(key, cmd, timeout_sec=timeout_sec)
+        if not ok:
+            return False, f"预回零失败: {detail}", pre_sec
+
+        enabled, _, _, _ = self._rev_params()
+        # 未启用反向预移：已在零位即可（若刚做了预回零，记入耗时）
+        if not enabled:
+            return True, detail, pre_sec
+
+        # 2) 从零位反向离开
         ok, detail = self._reverse_move_before_home(key)
         if not ok:
-            return False, f"反向预移失败: {detail}"
+            return False, f"反向预移失败: {detail}", None
         if detail and "未启用" not in detail:
             self._append(f"  {detail}\n")
+        if "跳过反向预移" in detail or "已跳过" in detail:
+            return True, detail if "MPos" in detail else "已在零位（预移跳过）", None
 
-        self._append(f"发送回零: {cmd}\n")
-        self.log(f"回零测试: 发送 {cmd}，等待完成…", "INFO")
-        t0 = time.time()
-        try:
-            resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
-        except Exception as e:
-            return False, f"发送失败: {e}"
-        text = self._rx_text(resp)
-        if text.strip():
-            self._append(f"  即时应答: {text.strip()[:300]}\n")
-        # 即时应答常夹带 [error: ?]/error:1，有状态行则不据此失败
-        fault = self._fault_from_text(text, status_poll=bool(self._status_name(text)))
-        if fault:
-            return False, fault
-
-        saw_busy = self._is_busy_status(text)
-        last_progress = 0.0
-        while time.time() - t0 < timeout_sec:
-            if self._stop.is_set():
-                return False, "已停止"
-            st_text = self._query_status_text()
-            if st_text.startswith("__query_fail__:"):
-                return False, f"状态查询失败: {st_text.split(':', 1)[-1]}"
-            fault = self._fault_from_text(st_text, status_poll=True)
-            if fault:
-                return False, fault
-            # 纯 error:1 噪声且无状态行：跳过本轮继续等
-            if not self._status_name(st_text):
-                time.sleep(0.4)
-                continue
-            status = self._status_name(st_text) or "?"
-            now = time.time()
-            if now - last_progress >= 2.0:
-                elapsed = now - t0
-                self._append(f"  回零中… {elapsed:.0f}s 状态={status}\n")
-                self.log(f"回零测试: 回零中 {elapsed:.0f}s 状态={status}", "INFO")
-                last_progress = now
-            if self._is_busy_status(st_text):
-                saw_busy = True
-                time.sleep(0.4)
-                continue
-            if self._is_idle_status(st_text):
-                if saw_busy or (now - t0) > 1.5:
-                    time.sleep(0.3)
-                    verify_text = self._query_status_text()
-                    if verify_text.startswith("__query_fail__:"):
-                        return False, f"回零后坐标查询失败: {verify_text.split(':', 1)[-1]}"
-                    # 校验查询也可能只有噪声，再用当前空闲状态行兜底
-                    if not self._parse_mpos(verify_text):
-                        verify_text = st_text
-                    ok_m, detail_m = self._verify_home_mpos(key, verify_text)
-                    self._append(f"  回零后校验: {detail_m}\n")
-                    self.log(f"回零测试: {detail_m}", "INFO" if ok_m else "ERROR")
-                    if ok_m:
-                        return True, detail_m
-                    # 坐标尚未刷到 0 时再等一会儿继续轮询
-                    if (now - t0) < timeout_sec - 2.0:
-                        time.sleep(0.6)
-                        continue
-                    return False, detail_m
-            time.sleep(0.4)
-        return False, f"超时 {timeout_sec:.0f}s 未回到 Idle/Ready 或坐标未归零"
+        # 3) 正式回零并校验（此项计入统计）
+        return self._run_home_command(key, cmd, timeout_sec=timeout_sec, label="回零")
 
     def _round_steps(self, *, has_a: bool) -> list[tuple[str, str, str]]:
         """(显示标签, 轴键, 指令)。"""
@@ -565,6 +664,7 @@ class HomingTestModule:
         gen = self._run_gen
         self._has_a_axis = None
         self._clear()
+        self._reset_home_stats()
         self._append(f"=== 单次回零: {key} → {cmd} ===\n")
 
         def worker() -> None:
@@ -581,15 +681,23 @@ class HomingTestModule:
                 if gen != self._run_gen or self._stop.is_set():
                     self._append("已停止\n")
                     return
-                ok, detail = self._execute_homing_once(key, cmd)
+                ok, detail, home_sec = self._execute_homing_once(key, cmd)
                 if gen != self._run_gen:
                     return
                 if ok:
-                    self._append(f"结果: 通过 — {detail}\n")
-                    self.log(f"回零测试通过: {cmd} — {detail}", "INFO")
+                    if home_sec is not None:
+                        self._record_home_time(home_sec)
+                    self._append(f"结果: 通过 — {detail}{self._fmt_sec(home_sec)}\n")
+                    self.log(
+                        f"回零测试通过: {cmd} — {detail}{self._fmt_sec(home_sec)}",
+                        "INFO",
+                    )
                 else:
-                    self._append(f"结果: 失败 — {detail}\n")
-                    self.log(f"回零测试失败: {cmd} — {detail}", "ERROR")
+                    self._append(f"结果: 失败 — {detail}{self._fmt_sec(home_sec)}\n")
+                    self.log(
+                        f"回零测试失败: {cmd} — {detail}{self._fmt_sec(home_sec)}",
+                        "ERROR",
+                    )
             except Exception as e:
                 self._append(f"回零异常: {e}\n")
                 self.log(f"回零测试异常: {e}", "ERROR")
@@ -629,6 +737,7 @@ class HomingTestModule:
         gen = self._run_gen
         self._has_a_axis = None
         self._clear()
+        self._reset_home_stats()
         self._append(
             f"=== 回零反复测试（共 {n} 轮，间隔 {interval_ms} ms）===\n"
         )
@@ -664,17 +773,23 @@ class HomingTestModule:
                             round_ok = False
                             self._append("已停止\n")
                             break
-                        ok, detail = self._execute_homing_once(key, cmd)
+                        ok, detail, home_sec = self._execute_homing_once(key, cmd)
                         if gen != self._run_gen:
                             round_ok = False
                             self._append("已停止\n")
                             break
                         if ok:
-                            self._append(f"  [{label}] 通过 — {detail}\n")
+                            if home_sec is not None:
+                                self._record_home_time(home_sec)
+                            self._append(
+                                f"  [{label}] 通过 — {detail}{self._fmt_sec(home_sec)}\n"
+                            )
                         else:
                             round_ok = False
                             fail_n += 1
-                            self._append(f"  [{label}] 失败 — {detail}\n")
+                            self._append(
+                                f"  [{label}] 失败 — {detail}{self._fmt_sec(home_sec)}\n"
+                            )
                             self.log(
                                 f"回零反复失败 第{i + 1}轮 {label} {cmd}: {detail}",
                                 "ERROR",
@@ -695,11 +810,22 @@ class HomingTestModule:
                         continue
                     break
                 else:
+                    times = self._home_times
+                    if times:
+                        avg = sum(times) / len(times)
+                        time_summary = (
+                            f"，回零耗时 平均 {avg:.2f}s / "
+                            f"最小 {min(times):.2f}s / 最大 {max(times):.2f}s "
+                            f"（{len(times)} 次）"
+                        )
+                    else:
+                        time_summary = ""
                     self._append(
-                        f"\n=== 回零反复结束：成功轮次 {ok_n}/{n}，失败指令次数 {fail_n} ===\n"
+                        f"\n=== 回零反复结束：成功轮次 {ok_n}/{n}，失败指令次数 {fail_n}"
+                        f"{time_summary} ===\n"
                     )
                     self.log(
-                        f"回零反复结束: 成功轮次 {ok_n}/{n}，失败指令 {fail_n}",
+                        f"回零反复结束: 成功轮次 {ok_n}/{n}，失败指令 {fail_n}{time_summary}",
                         "INFO",
                     )
             except Exception as e:
