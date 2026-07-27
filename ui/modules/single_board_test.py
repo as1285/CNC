@@ -933,10 +933,6 @@ class SingleBoardTestModule:
         self._poll_set_spin("total_length", p.total_length)
         self.log("已从下方发送帧读回刀库轮询参数")
 
-    def _tc_root(self):
-        """返回可用于调度刀库自动任务的根对象。"""
-        return getattr(self.parent, "root", self.parent)
-
     def _tc_set_auto_ui(self, running: bool) -> None:
         """按自动任务运行状态启用或禁用刀库自动测试按钮。"""
         st = not running

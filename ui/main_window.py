@@ -2183,10 +2183,6 @@ class MainWindow(QMainWindow):
         self._monitor_log_last_emit = now
         return True
 
-    def _should_emit_wifi_monitor_log(self, monitor_text: str) -> bool:
-        """兼容旧调用名。"""
-        return self._should_emit_monitor_log(monitor_text)
-
     def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
         """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
         if not response:
@@ -6227,10 +6223,6 @@ class MainWindow(QMainWindow):
             return text or ""
         return self._strip_cnc_status_report_lines(text)
 
-    # 兼容旧名
-    def _should_skip_production_test_exchange_log(self, command, result_widget) -> bool:
-        return self._should_skip_status_poll_exchange_log(command, result_widget)
-
     def _resolve_test_result_widget_for_send_command(self):
         """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
         try:
@@ -6281,13 +6273,6 @@ class MainWindow(QMainWindow):
             and command.strip().startswith("$")
         ):
             mp.schedule_params_update_from_rx(response)
-
-    def _maybe_refresh_machine_info_ms_table(self, result_widget, response: bytes) -> None:
-        """兼容旧调用：仅刷新 MS（无 command 时）。"""
-        mi = getattr(self, "machine_info_module", None)
-        if mi is None or result_widget is not getattr(mi, "result_text", None):
-            return
-        mi.schedule_ms_update_from_rx(response)
 
     def _maybe_apply_peripheral_tool_setting_from_t_response(
         self, command, result_widget, response: bytes

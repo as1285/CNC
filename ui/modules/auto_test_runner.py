@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import (
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QMessageBox,
     QPlainTextEdit,
@@ -17,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.executor import CommandExecutor, executor_is_connected
+from auto_test.common.executor import CommandExecutor
 from auto_test.common.port import SerialCommandClient
 from auto_test.controllers import (
     BacklashGapController,

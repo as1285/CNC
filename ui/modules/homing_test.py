@@ -55,6 +55,7 @@ class HomingTestModule:
         self._stop = threading.Event()
         self._stop.set()
         self._thread: threading.Thread | None = None
+        self._run_gen = 0
         self._has_a_axis: bool | None = None
 
     def create_tab(self) -> None:
@@ -66,9 +67,9 @@ class HomingTestModule:
 
         hint = QLabel(
             "单轴：$HX/$HY/$HZ/$HA；全轴：$H。"
-            "勾选「回零前反向移动」时，先按设定方向增量移动一小段（离开限位），再回零；"
+            "勾选「回零前反向移动」时，先按设定方向、各轴距离增量移动（离开限位），再回零；"
             "开始测试前会探测主控是否接受 A 轴指令，无则预移与回零都不发 A/$HA。"
-            "反复测试会等待结束并检测 error/Alarm。"
+            "回零完成后查询坐标，MPos≈0 才算成功；反复测试会等待结束并检测 Alarm。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -87,9 +88,14 @@ class HomingTestModule:
         tune_form_control(self._rev_dir, chars=10, fixed=True)
         prep_l.addWidget(self._rev_dir)
         prep_l.addWidget(QLabel("距离mm:"))
-        self._rev_dist = QLineEdit("5")
-        tune_form_control(self._rev_dist, chars=5, fixed=True)
-        prep_l.addWidget(self._rev_dist)
+        self._rev_dist_x = QLineEdit("5")
+        self._rev_dist_y = QLineEdit("5")
+        self._rev_dist_z = QLineEdit("5")
+        for ax, edit in (("X", self._rev_dist_x), ("Y", self._rev_dist_y), ("Z", self._rev_dist_z)):
+            prep_l.addWidget(QLabel(f"{ax}:"))
+            tune_form_control(edit, chars=5, fixed=True)
+            edit.setToolTip(f"{ax} 轴反向预移距离(mm)，填 0 则该轴不预移")
+            prep_l.addWidget(edit)
         prep_l.addWidget(QLabel("进给F:"))
         self._rev_feed = QLineEdit("1000")
         tune_form_control(self._rev_feed, chars=6, fixed=True)
@@ -153,9 +159,6 @@ class HomingTestModule:
         result_l.addWidget(_wrap, 1)
         root.addWidget(result, 1)
 
-    def get_ui_context(self):
-        return (self.result_text, False)
-
     def _append(self, text: str) -> None:
         """线程安全追加结果。"""
         def apply() -> None:
@@ -187,28 +190,59 @@ class HomingTestModule:
             return bytes(response).decode("utf-8", errors="replace")
         return str(response)
 
-    def _fault_from_text(self, text: str) -> str | None:
+    def _status_name(self, text: str) -> str:
+        """从状态行提取状态名，如 Ready / Moving / Homing。"""
+        m = re.search(r"<([A-Za-z]+)", text or "")
+        return m.group(1) if m else ""
+
+    def _is_busy_status(self, text: str) -> bool:
+        low = (text or "").lower()
+        return any(
+            s in low
+            for s in ("<homing", "<home", "<run", "<jog", "<moving", "<hold", "<check")
+        )
+
+    def _is_idle_status(self, text: str) -> bool:
+        low = (text or "").lower()
+        return "<ready" in low or "<idle" in low
+
+    def _fault_from_text(self, text: str, *, status_poll: bool = False) -> str | None:
         if not text:
             return None
-        m = re.search(r"(?i)error:\s*(\d+)", text)
-        if m:
-            code = m.group(1)
-            return f"error:{code} — {get_grbl_error_explanation(code)}"
-        m = re.search(r"(?i)alarm:\s*(\d+)", text)
-        if m:
-            return f"alarm:{m.group(1)}"
         low = text.lower()
         if "<alarm" in low:
             snippet = text.strip().replace("\n", " ")
             if len(snippet) > 160:
                 snippet = snippet[:160] + "…"
             return f"状态 Alarm（{snippet}）"
+        m = re.search(r"(?i)alarm:\s*(\d+)", text)
+        if m:
+            return f"alarm:{m.group(1)}"
+        # 状态轮询时常夹带 [error: ?]/error:1 等噪声；有状态行则忽略全部 error
+        if status_poll and self._status_name(text):
+            return None
+        m = re.search(r"(?i)error:\s*(\d+)", text)
+        if m:
+            code = m.group(1)
+            # 仅 error:1（Letter expected）在 ? 轮询中多为噪声，不当作失败
+            if status_poll and code == "1":
+                return None
+            return f"error:{code} — {get_grbl_error_explanation(code)}"
         return None
 
+    def _hold_rx_interest(self):
+        """整段回零流程保持上报处理窗口，避免等待期间日志静默。"""
+        acquire = getattr(self.parent, "acquire_rx_interest", None)
+        release = getattr(self.parent, "release_rx_interest", None)
+        if callable(acquire):
+            acquire()
+        return release if callable(release) else None
+
     def _wait_idle(self, *, timeout_sec: float = 60.0, label: str = "运动") -> tuple[bool, str]:
-        """轮询 ? 直至 Idle/Ready 或报错。"""
+        """轮询 ? 直至 Idle/Ready 或报错；周期性写进度。"""
         t0 = time.time()
         saw_busy = False
+        last_progress = 0.0
         while time.time() - t0 < timeout_sec:
             if self._stop.is_set():
                 return False, "已停止"
@@ -217,22 +251,36 @@ class HomingTestModule:
             except Exception as e:
                 return False, f"状态查询失败: {e}"
             st_text = self._rx_text(st)
-            fault = self._fault_from_text(st_text)
+            fault = self._fault_from_text(st_text, status_poll=True)
             if fault:
                 return False, fault
-            low = st_text.lower()
-            if "<homing" in low or "<home" in low or "<run" in low or "<jog" in low:
+            status = self._status_name(st_text) or "?"
+            now = time.time()
+            if now - last_progress >= 2.0:
+                elapsed = now - t0
+                self._append(f"  {label}中… {elapsed:.0f}s 状态={status}\n")
+                self.log(f"回零测试: {label}中 {elapsed:.0f}s 状态={status}", "INFO")
+                last_progress = now
+            if self._is_busy_status(st_text):
                 saw_busy = True
                 time.sleep(0.35)
                 continue
-            if "<ready" in low or "<idle" in low:
-                if saw_busy or (time.time() - t0) > 0.8:
-                    return True, f"{label}完成（Idle/Ready）"
+            if self._is_idle_status(st_text):
+                if saw_busy or (now - t0) > 0.8:
+                    return True, f"{label}完成（{status or 'Idle/Ready'}）"
             time.sleep(0.35)
         return False, f"{label}超时 {timeout_sec:.0f}s"
 
-    def _rev_params(self) -> tuple[bool, str, float, float]:
-        """返回 (启用, 符号+/- , 距离mm, 进给)。"""
+    def _parse_axis_dist(self, edit: QLineEdit, *, default: float = 5.0) -> float:
+        """解析单轴距离；0 表示该轴不预移，上限 50mm。"""
+        try:
+            dist = float((edit.text() or str(default)).strip())
+        except ValueError:
+            dist = default
+        return max(0.0, min(dist, 50.0))
+
+    def _rev_params(self) -> tuple[bool, str, dict[str, float], float]:
+        """返回 (启用, 符号+/- , 各轴距离mm, 进给)。A 轴无单独框时沿用 Z 距离。"""
         enabled = bool(self._rev_enable.isChecked())
         sign = "+"
         try:
@@ -240,17 +288,16 @@ class HomingTestModule:
                 sign = "-"
         except Exception:
             pass
-        try:
-            dist = float((self._rev_dist.text() or "5").strip())
-        except ValueError:
-            dist = 5.0
-        dist = max(0.1, min(dist, 50.0))
+        dx = self._parse_axis_dist(self._rev_dist_x)
+        dy = self._parse_axis_dist(self._rev_dist_y)
+        dz = self._parse_axis_dist(self._rev_dist_z)
+        dists = {"X": dx, "Y": dy, "Z": dz, "A": dz}
         try:
             feed = float((self._rev_feed.text() or "1000").strip())
         except ValueError:
             feed = 1000.0
         feed = max(1.0, min(feed, 10000.0))
-        return enabled, sign, dist, feed
+        return enabled, sign, dists, feed
 
     def _probe_has_a_axis(self) -> bool:
         """通过 $V 中 extended-axis-version 字段检测是否有第四轴。"""
@@ -283,25 +330,82 @@ class HomingTestModule:
             return ()
         return (key,)
 
+    def _parse_mpos(self, text: str) -> list[float] | None:
+        """从状态文本解析 MPos 坐标列表。"""
+        m = re.search(r"MPos:([^|>\r\n]+)", text or "", re.IGNORECASE)
+        if not m:
+            return None
+        parts = [p.strip() for p in m.group(1).split(",") if p.strip() != ""]
+        try:
+            return [float(p) for p in parts]
+        except ValueError:
+            return None
+
+    def _axes_to_verify(self, key: str) -> tuple[str, ...]:
+        """回零成功后需校验为 0 的轴。"""
+        has_a = bool(self._has_a_axis)
+        if key == "ALL":
+            return _XYZA if has_a else _XYZ
+        if key == "A":
+            return ("A",) if has_a else ()
+        return (key,)
+
+    def _verify_home_mpos(self, key: str, text: str, *, tol: float = 0.05) -> tuple[bool, str]:
+        """回零完成后以 MPos≈0 判定成功。"""
+        coords = self._parse_mpos(text)
+        if not coords:
+            return False, "未解析到 MPos，无法判定回零"
+        axis_index = {"X": 0, "Y": 1, "Z": 2, "A": 3}
+        axes = self._axes_to_verify(key)
+        if not axes:
+            return False, "无待校验轴"
+        bad: list[str] = []
+        for ax in axes:
+            i = axis_index[ax]
+            if i >= len(coords):
+                bad.append(f"{ax}=缺失")
+                continue
+            if abs(coords[i]) > tol:
+                bad.append(f"{ax}={coords[i]:.3f}")
+        shown = ",".join(f"{c:.3f}" for c in coords[: max(3, len(axes))])
+        if bad:
+            return False, f"MPos:[{shown}] 未回零（{', '.join(bad)}）"
+        return True, f"MPos:[{shown}] 已回零"
+
+    def _query_status_text(self) -> str:
+        """发送 ? 并返回可读文本。"""
+        try:
+            st = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+        except Exception as e:
+            return f"__query_fail__:{e}"
+        return self._rx_text(st)
+
     def _reverse_move_before_home(self, key: str) -> tuple[bool, str]:
         """回零前反向小段移动；未启用则直接成功。"""
-        enabled, sign, dist, feed = self._rev_params()
+        enabled, sign, dists, feed = self._rev_params()
         if not enabled:
             return True, "未启用反向移动"
         axes = self._motion_axes(key)
         if not axes:
             return False, "无 A 轴，跳过 A 向预移"
-        d = f"{dist:g}"
+        words: list[str] = []
+        for ax in axes:
+            d = float(dists.get(ax, 0.0) or 0.0)
+            if d <= 0:
+                continue
+            words.append(f"{ax}{sign}{d:g}")
+        if not words:
+            return True, "各轴距离为 0，跳过反向预移"
         f = f"{feed:g}"
-        words = " ".join(f"{ax}{sign}{d}" for ax in axes)
-        cmd = f"G21 G91 G1 {words} F{f}"
+        cmd = f"G21 G91 G1 {' '.join(words)} F{f}"
         self._append(f"反向预移: {cmd}\n")
         try:
             resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
         except Exception as e:
             return False, f"反向移动发送失败: {e}"
         text = self._rx_text(resp)
-        fault = self._fault_from_text(text)
+        # 有状态行时忽略夹杂的 error:1 噪声
+        fault = self._fault_from_text(text, status_poll=bool(self._status_name(text)))
         if fault:
             if "error:1" in fault:
                 self._append(f"  反向预移被主控拒绝（{fault}），跳过预移直接回零\n")
@@ -313,7 +417,6 @@ class HomingTestModule:
                 self._append(f"  反向预移被主控拒绝（{detail}），跳过预移直接回零\n")
                 return True, "已跳过（主控拒绝预移指令）"
             return False, detail
-        # 切回绝对，避免后续模态残留
         try:
             self.send_command("G90", quick_debug_ui=False, log_level="INFO")
         except Exception:
@@ -321,7 +424,7 @@ class HomingTestModule:
         return True, detail
 
     def _execute_homing_once(self, key: str, cmd: str, *, timeout_sec: float = 180.0) -> tuple[bool, str]:
-        """可选反向移动后发送回零并等待结束。"""
+        """反向预移后发回零；完成后查 MPos≈0 才算成功。"""
         if not self.is_connected():
             return False, "未连接"
         if key == "A" and not (self._has_a_axis if self._has_a_axis is not None else self._probe_has_a_axis()):
@@ -333,6 +436,7 @@ class HomingTestModule:
             self._append(f"  {detail}\n")
 
         self._append(f"发送回零: {cmd}\n")
+        self.log(f"回零测试: 发送 {cmd}，等待完成…", "INFO")
         t0 = time.time()
         try:
             resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
@@ -341,32 +445,58 @@ class HomingTestModule:
         text = self._rx_text(resp)
         if text.strip():
             self._append(f"  即时应答: {text.strip()[:300]}\n")
-        fault = self._fault_from_text(text)
+        # 即时应答常夹带 [error: ?]/error:1，有状态行则不据此失败
+        fault = self._fault_from_text(text, status_poll=bool(self._status_name(text)))
         if fault:
             return False, fault
 
-        saw_busy = False
+        saw_busy = self._is_busy_status(text)
+        last_progress = 0.0
         while time.time() - t0 < timeout_sec:
             if self._stop.is_set():
                 return False, "已停止"
-            try:
-                st = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
-            except Exception as e:
-                return False, f"状态查询失败: {e}"
-            st_text = self._rx_text(st)
-            fault = self._fault_from_text(st_text)
+            st_text = self._query_status_text()
+            if st_text.startswith("__query_fail__:"):
+                return False, f"状态查询失败: {st_text.split(':', 1)[-1]}"
+            fault = self._fault_from_text(st_text, status_poll=True)
             if fault:
                 return False, fault
-            low = st_text.lower()
-            if "<homing" in low or "<home" in low or "<run" in low:
+            # 纯 error:1 噪声且无状态行：跳过本轮继续等
+            if not self._status_name(st_text):
+                time.sleep(0.4)
+                continue
+            status = self._status_name(st_text) or "?"
+            now = time.time()
+            if now - last_progress >= 2.0:
+                elapsed = now - t0
+                self._append(f"  回零中… {elapsed:.0f}s 状态={status}\n")
+                self.log(f"回零测试: 回零中 {elapsed:.0f}s 状态={status}", "INFO")
+                last_progress = now
+            if self._is_busy_status(st_text):
                 saw_busy = True
                 time.sleep(0.4)
                 continue
-            if "<ready" in low or "<idle" in low:
-                if saw_busy or "ok" in text.lower() or (time.time() - t0) > 1.0:
-                    return True, "回零完成（Idle/Ready）"
+            if self._is_idle_status(st_text):
+                if saw_busy or (now - t0) > 1.5:
+                    time.sleep(0.3)
+                    verify_text = self._query_status_text()
+                    if verify_text.startswith("__query_fail__:"):
+                        return False, f"回零后坐标查询失败: {verify_text.split(':', 1)[-1]}"
+                    # 校验查询也可能只有噪声，再用当前空闲状态行兜底
+                    if not self._parse_mpos(verify_text):
+                        verify_text = st_text
+                    ok_m, detail_m = self._verify_home_mpos(key, verify_text)
+                    self._append(f"  回零后校验: {detail_m}\n")
+                    self.log(f"回零测试: {detail_m}", "INFO" if ok_m else "ERROR")
+                    if ok_m:
+                        return True, detail_m
+                    # 坐标尚未刷到 0 时再等一会儿继续轮询
+                    if (now - t0) < timeout_sec - 2.0:
+                        time.sleep(0.6)
+                        continue
+                    return False, detail_m
             time.sleep(0.4)
-        return False, f"超时 {timeout_sec:.0f}s 未回到 Idle/Ready"
+        return False, f"超时 {timeout_sec:.0f}s 未回到 Idle/Ready 或坐标未归零"
 
     def _round_steps(self, *, has_a: bool) -> list[tuple[str, str, str]]:
         """(显示标签, 轴键, 指令)。"""
@@ -389,30 +519,71 @@ class HomingTestModule:
         return [("全轴", "ALL", "$H")]
 
     def _busy(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        """仅在「线程仍活着且未请求停止」时视为占用，避免停止后仍弹「正在进行中」。"""
+        t = self._thread
+        return t is not None and t.is_alive() and not self._stop.is_set()
 
-    def _start_oneshot(self, key: str) -> None:
+    def _prepare_start(self) -> bool:
+        """开始前清理上一轮；若仍在跑则提示。成功返回 True。"""
         if self._busy():
             QMessageBox.warning(self.parent, "提示", "回零测试正在进行中，请先停止")
+            return False
+        t = self._thread
+        if t is not None and t.is_alive():
+            # 已点过停止，后台尚未退出：等一会
+            t.join(timeout=2.0)
+            if t.is_alive():
+                self._run_gen += 1
+                self._append("上一轮后台尚未退出，已强制结束占用，可重新开始\n")
+            self._thread = None
+        return True
+
+    def _stop_auto(self) -> None:
+        self._stop.set()
+        self._run_gen += 1
+        self._append("回零测试: 已请求停止\n")
+        self.log("回零测试: 已请求停止", "INFO")
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.5)
+        # 无论是否已退出，都释放占用，避免再点开始时误弹框
+        if t is None or not t.is_alive():
+            self._thread = None
+        else:
+            self._thread = None
+            self._append("回零测试: 停止已生效（后台通信若未返回会自行结束）\n")
+
+    def _start_oneshot(self, key: str) -> None:
+        if not self._prepare_start():
             return
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
         cmd = _HOMING_CMDS.get(key, "$H")
         self._stop.clear()
+        self._run_gen += 1
+        gen = self._run_gen
         self._has_a_axis = None
         self._clear()
         self._append(f"=== 单次回零: {key} → {cmd} ===\n")
 
         def worker() -> None:
+            release_rx = self._hold_rx_interest()
             try:
+                if gen != self._run_gen or self._stop.is_set():
+                    return
                 self.send_command("$X", quick_debug_ui=False, log_level="INFO")
                 has_a = self._probe_has_a_axis()
                 if key == "A" and not has_a:
                     self._append("结果: 跳过 — 无 A 轴，不发送 $HA\n")
                     self.log("回零测试跳过: 无 A 轴", "INFO")
                     return
+                if gen != self._run_gen or self._stop.is_set():
+                    self._append("已停止\n")
+                    return
                 ok, detail = self._execute_homing_once(key, cmd)
+                if gen != self._run_gen:
+                    return
                 if ok:
                     self._append(f"结果: 通过 — {detail}\n")
                     self.log(f"回零测试通过: {cmd} — {detail}", "INFO")
@@ -423,19 +594,19 @@ class HomingTestModule:
                 self._append(f"回零异常: {e}\n")
                 self.log(f"回零测试异常: {e}", "ERROR")
             finally:
-                self._stop.set()
+                if release_rx is not None:
+                    try:
+                        release_rx()
+                    except Exception:
+                        pass
+                if gen == self._run_gen:
+                    self._stop.set()
 
         self._thread = threading.Thread(target=worker, daemon=True, name="HomingOneShot")
         self._thread.start()
 
-    def _stop_auto(self) -> None:
-        self._stop.set()
-        self._append("回零测试: 已请求停止\n")
-        self.log("回零测试: 已请求停止", "INFO")
-
     def _start_auto(self) -> None:
-        if self._busy():
-            QMessageBox.warning(self.parent, "提示", "回零测试正在进行中")
+        if not self._prepare_start():
             return
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
@@ -451,40 +622,53 @@ class HomingTestModule:
             n = 1
         n = max(1, min(n, 10_000))
         interval_sec = interval_ms / 1000.0
-        enabled, sign, dist, feed = self._rev_params()
+        enabled, sign, dists, feed = self._rev_params()
 
         self._stop.clear()
+        self._run_gen += 1
+        gen = self._run_gen
         self._has_a_axis = None
         self._clear()
         self._append(
             f"=== 回零反复测试（共 {n} 轮，间隔 {interval_ms} ms）===\n"
         )
         if enabled:
-            self._append(f"反向预移: 方向{sign} 距离{dist:g}mm F{feed:g}\n")
+            self._append(
+                f"反向预移: 方向{sign} "
+                f"X={dists['X']:g} Y={dists['Y']:g} Z={dists['Z']:g}mm F{feed:g}\n"
+            )
         else:
             self._append("反向预移: 关闭\n")
 
         def worker() -> None:
             ok_n = 0
             fail_n = 0
+            release_rx = self._hold_rx_interest()
             try:
+                if gen != self._run_gen or self._stop.is_set():
+                    return
                 self.send_command("$X", quick_debug_ui=False, log_level="INFO")
                 has_a = self._probe_has_a_axis()
                 steps = self._round_steps(has_a=has_a)
                 self._append(f"每轮指令: {[c for _, _, c in steps]}\n\n")
                 for i in range(n):
-                    if self._stop.is_set():
+                    if gen != self._run_gen or self._stop.is_set():
                         self._append(f"在第 {i + 1}/{n} 轮前已停止\n")
                         break
                     self._append(f"—— 第 {i + 1}/{n} 轮 ——\n")
+                    self.log(f"回零反复: 第 {i + 1}/{n} 轮开始", "INFO")
                     self.send_command("$X", quick_debug_ui=False, log_level="INFO")
                     round_ok = True
                     for label, key, cmd in steps:
-                        if self._stop.is_set():
+                        if gen != self._run_gen or self._stop.is_set():
                             round_ok = False
                             self._append("已停止\n")
                             break
                         ok, detail = self._execute_homing_once(key, cmd)
+                        if gen != self._run_gen:
+                            round_ok = False
+                            self._append("已停止\n")
+                            break
                         if ok:
                             self._append(f"  [{label}] 通过 — {detail}\n")
                         else:
@@ -499,9 +683,15 @@ class HomingTestModule:
                     else:
                         if round_ok:
                             ok_n += 1
-                        if i < n - 1 and self._stop.wait(interval_sec):
-                            self._append(f"在第 {i + 1}/{n} 轮后已停止\n")
-                            break
+                        if i < n - 1:
+                            self._append(f"等待间隔 {interval_ms} ms…\n")
+                            self.log(
+                                f"回零反复: 第 {i + 1} 轮结束，等待 {interval_ms} ms",
+                                "INFO",
+                            )
+                            if self._stop.wait(interval_sec) or gen != self._run_gen:
+                                self._append(f"在第 {i + 1}/{n} 轮后已停止\n")
+                                break
                         continue
                     break
                 else:
@@ -516,7 +706,13 @@ class HomingTestModule:
                 self._append(f"回零反复异常: {e}\n")
                 self.log(f"回零反复异常: {e}", "ERROR")
             finally:
-                self._stop.set()
+                if release_rx is not None:
+                    try:
+                        release_rx()
+                    except Exception:
+                        pass
+                if gen == self._run_gen:
+                    self._stop.set()
 
         self._thread = threading.Thread(target=worker, daemon=True, name="HomingAutoTest")
         self._thread.start()
