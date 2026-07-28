@@ -621,8 +621,9 @@ cnc4_test_tool/
 - **顶部连接条**：波特率 / 数据位默认 115200 / 8；串口高级参数在「高级…」对话框；连接按钮靠右。
 - **日志**：过滤条固定顶栏，日志区自滚动（无外层双重滚动）；主控测试「协议定义」树关闭交替行色，避免 Fusion 主题下深蓝条纹。
 - **单板测试**（外设子页）：左右可拖分隔条；未实现的预留页不展示。
+- **生产测试**：子页与底栏日志可拖分栏，减轻空页被固定日志占高的问题。
 - **`ui/qt_widget_shims.py`**：修复 `QSplitter(Qt.Orientation)`、`QLabel("文本")`、`QComboBox.get()` 等 shim 兼容问题。
-- 遗留 `pack`/`grid` 调用仍可通过 `ui/qt_widget_shims.py` 桥接，新增界面请优先原生 Qt 布局。
+- 遗留 `pack`/`grid` 调用仍可通过 `ui/qt_widget_shims.py` 桥接，新增界面请优先原生 Qt 布局；页边距统一优先 `PAD_PAGE` / `apply_compact_layout`，主操作按钮用 `primary`。
 
 ---
 
