@@ -590,6 +590,9 @@ class MainWindow(QMainWindow):
         self._halt_stability_test_for_serial_disconnect()
         self._halt_production_test_for_serial_disconnect()
         self._halt_auto_test_runner_for_serial_disconnect()
+        mod = getattr(self, "realtime_cmd_test_module", None)
+        if mod is not None:
+            mod.stop_pause_resume_cycle()
 
     def _halt_production_test_for_serial_disconnect(self) -> None:
         """串口断开时停止生产测试并恢复状态。"""
@@ -1177,17 +1180,21 @@ class MainWindow(QMainWindow):
             )
         )
 
-        self.log_display_enabled_var = QtBooleanVar(value=False)
-        self.log_display_checkbox = QCheckBox(
+        self.log_realtime_refresh_var = QtBooleanVar(value=False)
+        self.log_realtime_refresh_checkbox = QCheckBox(
             search_frame,
-            text="日志显示",
-            variable=self.log_display_enabled_var,
-            command=self._on_log_display_toggle,
+            text="实时刷新",
+            variable=self.log_realtime_refresh_var,
+            command=self._on_log_realtime_refresh_toggle,
         )
-        self.log_display_checkbox.setToolTip(
-            "关闭（默认）：不刷新下方日志区；开启：显示全部日志（不做级别/内容过滤）"
+        self.log_realtime_refresh_checkbox.setToolTip(
+            "关闭（默认）：不刷新下方日志区；开启：实时刷全部日志（不过滤），"
+            "并持续记录 gRPC/串口上报（空闲也不丢弃）"
         )
-        search_row.addWidget(self.log_display_checkbox)
+        search_row.addWidget(self.log_realtime_refresh_checkbox)
+        # 兼容旧属性名（若外部仍引用）
+        self.log_display_enabled_var = self.log_realtime_refresh_var
+        self.log_display_checkbox = self.log_realtime_refresh_checkbox
 
         self.log_level_var = QtStringVar(value="全部")
         search_row.addWidget(QLabel(search_frame, text="日志级别:"))
@@ -1307,7 +1314,7 @@ class MainWindow(QMainWindow):
     def _serial_realtime_log_loop(self) -> None:
         """后台线程：短周期读连接缓冲区；空闲只排空并丢弃，发令窗口才写 MONITOR。"""
         while not self._serial_realtime_stop.is_set():
-            busy = self._rx_interest_active()
+            busy = self._rx_interest_active() or self._is_log_realtime_refresh_enabled()
             wait_sec = (
                 self._RX_MONITOR_POLL_BUSY_SEC
                 if busy
@@ -1342,15 +1349,20 @@ class MainWindow(QMainWindow):
             safety_reason = detect_device_safety_halt_in_bytes(data)
             if safety_reason:
                 self._request_stability_halt_for_safety(safety_reason)
-            if not self._rx_interest_active():
-                # 空闲：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
+            idle = not self._rx_interest_active()
+            # 「实时刷新」开启时：空闲也写 MONITOR（不过滤 gRPC/串口上报）；仍跳过重解析
+            log_idle_monitor = idle and self._is_log_realtime_refresh_enabled()
+            if idle and not log_idle_monitor:
+                # 空闲且未开实时刷新：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
                 continue
             ota_data = strip_cnc_status_reports_from_rx(data)
-            ota_mirror = self._should_mirror_serial_to_ota(ota_data)
+            ota_mirror = self._should_mirror_serial_to_ota(ota_data) if not idle else False
             report_label = f"{transport}上报"
             if self.serial_comm.is_wifi_mode:
                 monitor_text = format_wifi_monitor_log(data)
-                ota_monitor_text = format_wifi_monitor_log(ota_data) if ota_data else ""
+                ota_monitor_text = (
+                    format_wifi_monitor_log(ota_data) if ota_data and ota_mirror else ""
+                )
             else:
                 max_chars = 4000
                 monitor_text = " ".join(f"{b:02X}" for b in data)
@@ -1360,14 +1372,21 @@ class MainWindow(QMainWindow):
                         + f" …(共 {len(data)} 字节，已截断显示)"
                     )
                 ota_monitor_text = (
-                    " ".join(f"{b:02X}" for b in ota_data) if ota_data else ""
+                    " ".join(f"{b:02X}" for b in ota_data)
+                    if ota_data and ota_mirror
+                    else ""
                 )
                 if len(ota_monitor_text) > max_chars:
                     ota_monitor_text = (
                         ota_monitor_text[:max_chars]
                         + f" …(共 {len(ota_data)} 字节，已截断显示)"
                     )
-            emit_monitor = self._should_emit_monitor_log(monitor_text)
+            # 实时刷新开启：不过滤 gRPC/串口 MONITOR；否则仍限流防刷屏
+            emit_monitor = (
+                True
+                if self._is_log_realtime_refresh_enabled()
+                else self._should_emit_monitor_log(monitor_text)
+            )
             if emit_monitor:
                 suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
                 self.log(f"{report_label}{suffix}: {monitor_text}", "MONITOR")
@@ -1375,6 +1394,9 @@ class MainWindow(QMainWindow):
                 self._append_ota_monitor_log(
                     f"{report_label}: {ota_monitor_text}", "MONITOR"
                 )
+            if idle:
+                # 空闲仅写日志，不做弹窗/协议重解析
+                continue
             self._maybe_refresh_machine_status_popup(data)
             # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
             if b"\xfe\xfe" in data and (
@@ -1629,11 +1651,11 @@ class MainWindow(QMainWindow):
                     if len(self.original_log_content) > self.log_max_length:
                         self.original_log_content = self.original_log_content[-self.log_max_length:]
                     
-                    # 「日志显示」开启：全部写入界面，不做级别过滤；关闭则不刷屏
+                    # 「实时刷新」开启：全部写入界面，不做级别过滤；关闭则不刷屏
                     if (
                         hasattr(self, "log_text")
                         and not getattr(self, "_log_refresh_paused", False)
-                        and self._is_log_display_enabled()
+                        and self._is_log_realtime_refresh_enabled()
                     ):
                         def update_ui(logs):
                             """主线程批量刷新日志控件，避免后台线程直接操作 UI。"""
@@ -1667,9 +1689,11 @@ class MainWindow(QMainWindow):
                 # 避免日志处理线程崩溃
                 pass
     
-    def _is_log_display_enabled(self) -> bool:
-        """日志页「日志显示」开关；默认关，开启后才刷新下方日志区。"""
-        var = getattr(self, "log_display_enabled_var", None)
+    def _is_log_realtime_refresh_enabled(self) -> bool:
+        """日志页「实时刷新」开关；默认关，开启后才刷新下方日志区并记录空闲上报。"""
+        var = getattr(self, "log_realtime_refresh_var", None)
+        if var is None:
+            var = getattr(self, "log_display_enabled_var", None)
         if var is None:
             return False
         try:
@@ -1677,18 +1701,31 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
 
-    def _on_log_display_toggle(self) -> None:
+    def _is_log_display_enabled(self) -> bool:
+        """兼容旧名：等同于「实时刷新」是否开启。"""
+        return self._is_log_realtime_refresh_enabled()
+
+    def _on_log_realtime_refresh_toggle(self) -> None:
         """开启：缓存日志全部刷到界面（不过滤）；关闭：清空可见区。"""
         if not (hasattr(self, "log_text") and _widget_alive(self.log_text)):
             return
-        if self._is_log_display_enabled():
-            # 打开 = 全部显示，忽略搜索/级别过滤
+        if self._is_log_realtime_refresh_enabled():
+            self._log_refresh_paused = False
+            btn = getattr(self, "toggle_log_refresh_button", None)
+            if btn is not None:
+                btn.setText("停止刷新")
+            # 打开 = 全部显示，忽略搜索/级别过滤；gRPC 上报也不再丢弃
             self._update_log_display(list(self.original_log_content))
+            self.log("实时刷新已开启：显示全部日志，不过滤 gRPC/串口上报")
         else:
             try:
                 self.log_text.clear()
             except Exception:
                 pass
+
+    def _on_log_display_toggle(self) -> None:
+        """兼容旧名。"""
+        self._on_log_realtime_refresh_toggle()
 
     def _on_log_realtime_save_toggle(self) -> None:
         """开启/关闭实时日志保存（每 50 行写入项目 log/ 目录）。"""
@@ -1786,7 +1823,7 @@ class MainWindow(QMainWindow):
         btn = getattr(self, "toggle_log_refresh_button", None)
         if btn is not None:
             btn.setText("继续刷新" if self._log_refresh_paused else "停止刷新")
-        if not self._log_refresh_paused and self._is_log_display_enabled():
+        if not self._log_refresh_paused and self._is_log_realtime_refresh_enabled():
             # 继续刷新时：开关开启则显示全部，不过滤
             self._update_log_display(list(self.original_log_content))
 
@@ -1830,8 +1867,8 @@ class MainWindow(QMainWindow):
         return filtered_logs
 
     def _update_log_display(self, filtered_logs):
-        """更新日志显示（「日志显示」关闭时不刷新可见区）。"""
-        if not self._is_log_display_enabled():
+        """更新日志显示（「实时刷新」关闭时不刷新可见区）。"""
+        if not self._is_log_realtime_refresh_enabled():
             return 0
         # 添加安全检查，确保log_text组件仍然存在
         if not (hasattr(self, "log_text") and _widget_alive(self.log_text)):
@@ -1846,9 +1883,9 @@ class MainWindow(QMainWindow):
             return 0
 
     def search_log(self):
-        """搜索日志（「日志显示」开启时仍显示全部，搜索结果仅用于提示命中数）。"""
-        if not self._is_log_display_enabled():
-            QMessageBox.information(self, "提示", "请先勾选「日志显示」")
+        """搜索日志（「实时刷新」开启时仍显示全部，搜索结果仅用于提示命中数）。"""
+        if not self._is_log_realtime_refresh_enabled():
+            QMessageBox.information(self, "提示", "请先勾选「实时刷新」")
             return
         if not (hasattr(self, "search_var") and hasattr(self, "log_text") and _widget_alive(self.log_text)):
             return
@@ -1858,26 +1895,26 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "请输入搜索内容")
             return
 
-        # 日志显示开启 = 界面不过滤；仅统计命中并仍刷全部
+        # 实时刷新开启 = 界面不过滤；仅统计命中并仍刷全部
         hits = sum(1 for msg, _ in self.original_log_content if search_text in msg.lower())
         self._update_log_display(list(self.original_log_content))
-        self.log(f"搜索「{search_text}」命中 {hits} 条（日志显示开启，界面仍显示全部）")
+        self.log(f"搜索「{search_text}」命中 {hits} 条（实时刷新开启，界面仍显示全部）")
 
     def apply_filter(self):
-        """日志显示开启时不做过滤，始终显示全部。"""
-        if not self._is_log_display_enabled():
-            QMessageBox.information(self, "提示", "请先勾选「日志显示」")
+        """实时刷新开启时不做过滤，始终显示全部。"""
+        if not self._is_log_realtime_refresh_enabled():
+            QMessageBox.information(self, "提示", "请先勾选「实时刷新」")
             return
         count = self._update_log_display(list(self.original_log_content))
-        self.log(f"日志显示已开启，不做过滤，共显示 {count} 条")
+        self.log(f"实时刷新已开启，不做过滤，共显示 {count} 条")
 
     def apply_level_filter(self):
-        """日志显示开启时不做级别过滤，始终显示全部。"""
-        if not self._is_log_display_enabled():
-            QMessageBox.information(self, "提示", "请先勾选「日志显示」")
+        """实时刷新开启时不做级别过滤，始终显示全部。"""
+        if not self._is_log_realtime_refresh_enabled():
+            QMessageBox.information(self, "提示", "请先勾选「实时刷新」")
             return
         count = self._update_log_display(list(self.original_log_content))
-        self.log(f"日志显示已开启，不做级别过滤，共显示 {count} 条")
+        self.log(f"实时刷新已开启，不做级别过滤，共显示 {count} 条")
 
     def reset_log_filters(self):
         """重置日志过滤"""
@@ -1885,11 +1922,11 @@ class MainWindow(QMainWindow):
         self.filter_var.set("全部")
         self.log_level_var.set("全部")
 
-        if self._is_log_display_enabled():
+        if self._is_log_realtime_refresh_enabled():
             filtered_count = self._update_log_display(list(self.original_log_content))
             self.log(f"日志过滤已重置，显示全部 {filtered_count} 条")
         else:
-            self.log("日志过滤已重置（日志显示未开启，界面不刷新）")
+            self.log("日志过滤已重置（实时刷新未开启，界面不刷新）")
 
     def export_log(self):
         """导出日志"""
@@ -3885,7 +3922,11 @@ class MainWindow(QMainWindow):
         from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 
         self.realtime_cmd_test_module = RealtimeCmdTestModule(
-            self, self.notebook, self._send_command_async, self.log
+            self,
+            self.notebook,
+            self._send_command_async,
+            self.log,
+            is_connected=self.serial_comm.is_connected,
         )
         self.realtime_cmd_test_module.create_tab()
 
@@ -4350,6 +4391,42 @@ class MainWindow(QMainWindow):
         row2.addStretch(1)
         run_l.addLayout(row1)
         run_l.addLayout(row2)
+
+        # 反复暂停/开始：委托实时指令测试模块（~ / !）
+        cycle_row = QHBoxLayout()
+        cycle_row.setSpacing(6)
+        cycle_row.addWidget(QLabel(run_gb, text="反复暂停/开始 间隔(ms):"))
+        self.console_pause_resume_interval_var = QtStringVar(value="2000")
+        cycle_interval_edit = QLineEdit(
+            run_gb, textvariable=self.console_pause_resume_interval_var, width=8
+        )
+        cycle_interval_edit.setToolTip("交替发送开始(~)与暂停(!)的间隔，最小 100ms")
+        cycle_row.addWidget(cycle_interval_edit)
+        cycle_row.addWidget(QLabel(run_gb, text="次数:"))
+        self.console_pause_resume_count_var = QtStringVar(value="0")
+        cycle_count_edit = QLineEdit(
+            run_gb, textvariable=self.console_pause_resume_count_var, width=6
+        )
+        cycle_count_edit.setToolTip("完整「开始→暂停」轮数；0=无限直到停止")
+        cycle_row.addWidget(cycle_count_edit)
+        cycle_row.addWidget(
+            QPushButton(
+                run_gb,
+                text="开始反复",
+                command=self._start_console_pause_resume_cycle,
+                compact=True,
+            )
+        )
+        cycle_row.addWidget(
+            QPushButton(
+                run_gb,
+                text="停止反复",
+                command=self._stop_console_pause_resume_cycle,
+                compact=True,
+            )
+        )
+        cycle_row.addStretch(1)
+        run_l.addLayout(cycle_row)
         right_l.addWidget(run_gb, alignment=Qt.AlignmentFlag.AlignTop)
 
     def create_stability_test_tab(self):
@@ -5777,6 +5854,30 @@ class MainWindow(QMainWindow):
         """请求停止正在执行的 GCODE（工作线程在行间检测后退出，不发急停）。"""
         self._gcode_stop_event.set()
         self.log("已请求停止 GCODE 执行", level="GCODE")
+
+    def _start_console_pause_resume_cycle(self) -> None:
+        """控制台：启动反复暂停/开始加工（委托实时指令测试模块）。"""
+        mod = getattr(self, "realtime_cmd_test_module", None)
+        if mod is None:
+            QMessageBox.warning(self, "提示", "实时指令测试模块尚未就绪，请稍后再试")
+            return
+        try:
+            interval_ms = int(
+                float((self.console_pause_resume_interval_var.get() or "2000").strip())
+            )
+        except ValueError:
+            interval_ms = 2000
+        try:
+            count = int(float((self.console_pause_resume_count_var.get() or "0").strip()))
+        except ValueError:
+            count = 0
+        mod.start_pause_resume_cycle(interval_ms=interval_ms, count=count)
+
+    def _stop_console_pause_resume_cycle(self) -> None:
+        """控制台：停止反复暂停/开始加工。"""
+        mod = getattr(self, "realtime_cmd_test_module", None)
+        if mod is not None:
+            mod.stop_pause_resume_cycle()
 
     def on_gcode_pause_during_machining(self):
         """加工中暂停：先停止继续下发 GCODE，再发设备暂停帧（与控制台方向区「||」同一逻辑）。"""
