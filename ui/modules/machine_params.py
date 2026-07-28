@@ -40,10 +40,11 @@ class MachineParamsModule:
         rt = self.result_text
         return (rt, False) if rt is not None else None
 
-    def create_tab(self) -> None:
-        """创建机器参数查询、编辑和协议解析标签页。"""
+    def create_tab(self, notebook=None) -> None:
+        """创建机器参数页；notebook 默认用构造时的主 notebook（可挂到「机器」子页）。"""
+        target = notebook if notebook is not None else self.notebook
         tab = QWidget()
-        self.notebook.addTab(tab, "机器参数")
+        target.addTab(tab, "机器参数")
         tab_layout = QVBoxLayout(tab)
         tab_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
         tab_layout.setSpacing(4)

@@ -524,18 +524,13 @@ class MainWindow(QMainWindow):
         ):
             top_row.addWidget(QPushButton(top_frame, text=label, command=handler, toolbar=True))
 
+        # 连接配置常驻顶部（原「串口配置」页），置于指令栏之上
+        self.create_connection_bar()
+
         self._central_layout.addWidget(top_frame)
+
         self.notebook = QTabWidget(self._central)
         self._central_layout.addWidget(self.notebook, 1)
-        
-        # 创建串口配置标签页
-        self.create_serial_tab()
-        
-
-        
-
-        
-
         
         # 创建日志标签页
         self.create_log_tab()
@@ -1001,148 +996,159 @@ class MainWindow(QMainWindow):
 
         tree.customContextMenuRequested.connect(show_menu)
     
-    def create_serial_tab(self):
-        """创建串口配置标签页"""
-        serial_tab = QWidget()
-        self.notebook.add(serial_tab, text="串口配置")
-        inner_layout = QVBoxLayout(serial_tab)
-        apply_compact_layout(inner_layout, spacing=2)
+    def create_connection_bar(self):
+        """顶部常驻连接条：串口 / 小屏 gRPC + 连接按钮（替代原「串口配置」页）。"""
+        bar = QWidget(self._central)
+        self._connection_bar = bar
+        root = QVBoxLayout(bar)
+        root.setContentsMargins(PAD_PAGE[0], 0, PAD_PAGE[0], 4)
+        root.setSpacing(2)
 
-        mode_frame = QGroupBox(serial_tab, text="连接方式")
-        mode_row = QHBoxLayout(mode_frame)
-        apply_compact_layout(mode_row, margins=(4, 6, 4, 4), spacing=6)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+
         self.connection_mode_var = QtStringVar(value="serial")
         self._conn_serial_radio = QRadioButton(
-            mode_frame, text="串口连接", variable=self.connection_mode_var, value="serial",
+            bar,
+            text="串口",
+            variable=self.connection_mode_var,
+            value="serial",
             command=self._on_connection_mode_changed,
         )
         self._conn_wifi_radio = QRadioButton(
-            mode_frame, text="小屏连接 (gRPC)", variable=self.connection_mode_var, value="wifi",
+            bar,
+            text="小屏 gRPC",
+            variable=self.connection_mode_var,
+            value="wifi",
             command=self._on_connection_mode_changed,
         )
-        mode_row.addWidget(self._conn_serial_radio)
-        mode_row.addWidget(self._conn_wifi_radio)
-        mode_row.addStretch(1)
-        inner_layout.addWidget(mode_frame)
+        row.addWidget(self._conn_serial_radio)
+        row.addWidget(self._conn_wifi_radio)
+        row.addSpacing(8)
 
-        wifi_frame = QGroupBox(serial_tab, text="小屏 gRPC")
-        wifi_row = QHBoxLayout(wifi_frame)
-        apply_compact_layout(wifi_row, margins=(4, 6, 4, 4), spacing=4)
+        # —— 小屏 gRPC ——
+        wifi_host = QWidget(bar)
+        self._wifi_settings_frame = wifi_host
+        wifi_row = QHBoxLayout(wifi_host)
+        wifi_row.setContentsMargins(0, 0, 0, 0)
+        wifi_row.setSpacing(4)
         self.wifi_ip_var = QtStringVar(value="192.168.7.183")
         self.wifi_password_var = QtStringVar(value="")
         self.wifi_port_var = QtStringVar(value=str(DEFAULT_WIFI_SCREEN_PORT))
-        self.wifi_ip_edit = QLineEdit(wifi_frame, textvariable=self.wifi_ip_var, width=16)
-        tune_form_control(self.wifi_ip_edit, chars=15, max_chars=15)
-        self.wifi_password_edit = QLineEdit(wifi_frame, textvariable=self.wifi_password_var, width=12)
+        self.wifi_ip_edit = QLineEdit(wifi_host, textvariable=self.wifi_ip_var, width=14)
+        tune_form_control(self.wifi_ip_edit, chars=14, max_chars=15)
+        self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
         self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Password)
-        tune_form_control(self.wifi_password_edit, chars=10, max_chars=16)
-        self.wifi_port_edit = QLineEdit(wifi_frame, textvariable=self.wifi_port_var, width=6)
+        tune_form_control(self.wifi_password_edit, chars=8, max_chars=16)
+        self.wifi_port_edit = QLineEdit(wifi_host, textvariable=self.wifi_port_var, width=6)
         tune_form_control(self.wifi_port_edit, chars=5, fixed=True)
-        wifi_row.addWidget(QLabel(wifi_frame, text="IP:"))
+        wifi_row.addWidget(QLabel(wifi_host, text="IP"))
         wifi_row.addWidget(self.wifi_ip_edit)
-        wifi_row.addWidget(QLabel(wifi_frame, text="密码:"))
+        wifi_row.addWidget(QLabel(wifi_host, text="密码"))
         wifi_row.addWidget(self.wifi_password_edit)
-        wifi_row.addWidget(QLabel(wifi_frame, text="端口:"))
+        wifi_row.addWidget(QLabel(wifi_host, text="端口"))
         wifi_row.addWidget(self.wifi_port_edit)
-        wifi_row.addStretch(1)
-        self._wifi_settings_frame = wifi_frame
-        inner_layout.addWidget(wifi_frame)
+        row.addWidget(wifi_host)
 
-        serial_frame = QGroupBox(serial_tab, text="串口设置")
-        serial_l = QVBoxLayout(serial_frame)
-        apply_compact_layout(serial_l, margins=(4, 8, 4, 4), spacing=2)
-
+        # —— 串口 ——
+        serial_host = QWidget(bar)
+        self._serial_settings_frame = serial_host
+        serial_row = QHBoxLayout(serial_host)
+        serial_row.setContentsMargins(0, 0, 0, 0)
+        serial_row.setSpacing(4)
         self.port_var = QtStringVar()
-        self.port_combo = QComboBox(serial_frame, textvariable=self.port_var)
+        self.port_combo = QComboBox(serial_host, textvariable=self.port_var)
         self.port_combo._before_show_popup = self._refresh_port_list_for_combo
         self.port_combo["values"] = self.serial_comm.get_available_ports()
         tune_form_control(self.port_combo, chars=8, max_chars=14)
-
         self.baudrate_var = QtStringVar(value=str(DEFAULT_BAUDRATE))
-        self.baudrate_combo = QComboBox(serial_frame, textvariable=self.baudrate_var)
+        self.baudrate_combo = QComboBox(serial_host, textvariable=self.baudrate_var)
         self.baudrate_combo["values"] = ["9600", "19200", "38400", "57600", "115200"]
         tune_form_control(self.baudrate_combo, chars=8, fixed=True)
-
-        self.data_bits_var = QtStringVar(value=str(DEFAULT_DATA_BITS))
-        self.data_bits_combo = QComboBox(serial_frame, textvariable=self.data_bits_var)
-        self.data_bits_combo["values"] = ["5", "6", "7", "8"]
-        tune_form_control(self.data_bits_combo, chars=4, fixed=True)
-
-        self.stop_bits_var = QtStringVar(value="1")
-        self.stop_bits_combo = QComboBox(serial_frame, textvariable=self.stop_bits_var)
-        self.stop_bits_combo["values"] = ["1", "1.5", "2"]
-        tune_form_control(self.stop_bits_combo, chars=4, fixed=True)
-
-        self.parity_var = QtStringVar(value="None")
-        self.parity_combo = QComboBox(serial_frame, textvariable=self.parity_var)
-        self.parity_combo["values"] = ["None", "Even", "Odd", "Mark", "Space"]
-        tune_form_control(self.parity_combo, chars=6, fixed=True)
-
         self.refresh_button = QPushButton(
-            serial_frame, text="刷新串口", command=self.refresh_ports, compact=True
+            serial_host, text="刷新", command=self.refresh_ports, compact=True
         )
+        serial_row.addWidget(QLabel(serial_host, text="端口"))
+        serial_row.addWidget(self.port_combo)
+        serial_row.addWidget(QLabel(serial_host, text="波特率"))
+        serial_row.addWidget(self.baudrate_combo)
+        serial_row.addWidget(self.refresh_button)
+        row.addWidget(serial_host)
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(4)
-        row1.addWidget(QLabel(serial_frame, text="串口:"))
-        row1.addWidget(self.port_combo)
-        row1.addWidget(QLabel(serial_frame, text="波特率:"))
-        row1.addWidget(self.baudrate_combo)
-        row1.addWidget(self.refresh_button)
-        row1.addStretch(1)
-
-        row2 = QHBoxLayout()
-        row2.setSpacing(4)
-        row2.addWidget(QLabel(serial_frame, text="数据位:"))
-        row2.addWidget(self.data_bits_combo)
-        row2.addWidget(QLabel(serial_frame, text="停止位:"))
-        row2.addWidget(self.stop_bits_combo)
-        row2.addWidget(QLabel(serial_frame, text="校验位:"))
-        row2.addWidget(self.parity_combo)
-        row2.addStretch(1)
-        serial_l.addLayout(row1)
-        serial_l.addLayout(row2)
-        self._serial_settings_frame = serial_frame
-
-        advanced_frame = QGroupBox(serial_tab, text="高级设置")
-        adv_row = QHBoxLayout(advanced_frame)
-        apply_compact_layout(adv_row, margins=(4, 8, 4, 4), spacing=3)
-
+        # 高级串口参数（对话框编辑；默认值仍挂在本窗口上）
+        self.data_bits_var = QtStringVar(value=str(DEFAULT_DATA_BITS))
+        self.stop_bits_var = QtStringVar(value="1")
+        self.parity_var = QtStringVar(value="None")
         self.flow_control_var = QtStringVar(value="None")
-        self.flow_control_combo = QComboBox(
-            advanced_frame,
-            textvariable=self.flow_control_var,
-            values=["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"],
-        )
-        tune_form_control(self.flow_control_combo, chars=10, fixed=True)
+        # 兼容旧逻辑里对 combo 的引用
+        self.data_bits_combo = None
+        self.stop_bits_combo = None
+        self.parity_combo = None
+        self.flow_control_combo = None
+        self._flow_control_label = None
 
         self.timeout_var = QtStringVar(value="3")
-        timeout_entry = QLineEdit(advanced_frame, textvariable=self.timeout_var)
+        timeout_entry = QLineEdit(bar, textvariable=self.timeout_var)
         tune_form_control(timeout_entry, chars=3, fixed=True)
+        row.addWidget(QLabel(bar, text="超时"))
+        row.addWidget(timeout_entry)
+
+        self._serial_advanced_btn = QPushButton(
+            bar, text="高级…", command=self._open_serial_advanced_dialog, compact=True
+        )
+        row.addWidget(self._serial_advanced_btn)
 
         self.connect_button = QPushButton(
-            advanced_frame, text="连接", command=self.toggle_connection, primary=True, width=10
+            bar, text="连接", command=self.toggle_connection, primary=True, width=8
+        )
+        row.addWidget(self.connect_button)
+        row.addStretch(1)
+        root.addLayout(row)
+        self._central_layout.addWidget(bar)
+        self._on_connection_mode_changed()
+
+    def _open_serial_advanced_dialog(self) -> None:
+        """编辑串口高级参数（数据位/停止位/校验/流控）。"""
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("串口高级设置")
+        form = QFormLayout(dlg)
+        data_bits = QComboBox(dlg)
+        data_bits.addItems(["5", "6", "7", "8"])
+        data_bits.setCurrentText(self.data_bits_var.get() or "8")
+        stop_bits = QComboBox(dlg)
+        stop_bits.addItems(["1", "1.5", "2"])
+        stop_bits.setCurrentText(self.stop_bits_var.get() or "1")
+        parity = QComboBox(dlg)
+        parity.addItems(["None", "Even", "Odd", "Mark", "Space"])
+        parity.setCurrentText(self.parity_var.get() or "None")
+        flow = QComboBox(dlg)
+        flow.addItems(["None", "XON/XOFF", "RTS/CTS", "DSR/DTR"])
+        flow.setCurrentText(self.flow_control_var.get() or "None")
+        form.addRow("数据位", data_bits)
+        form.addRow("停止位", stop_bits)
+        form.addRow("校验位", parity)
+        form.addRow("流控制", flow)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.data_bits_var.set(data_bits.currentText())
+        self.stop_bits_var.set(stop_bits.currentText())
+        self.parity_var.set(parity.currentText())
+        self.flow_control_var.set(flow.currentText())
+        self.log(
+            f"串口高级设置已更新: 数据位={self.data_bits_var.get()} "
+            f"停止位={self.stop_bits_var.get()} 校验={self.parity_var.get()} "
+            f"流控={self.flow_control_var.get()}"
         )
 
-        self._flow_control_label = QLabel(advanced_frame, text="流控制:")
-        adv_row.addWidget(self._flow_control_label)
-        adv_row.addWidget(self.flow_control_combo)
-        adv_row.addSpacing(4)
-        adv_row.addWidget(QLabel(advanced_frame, text="超时(秒):"))
-        adv_row.addWidget(timeout_entry)
-        adv_row.addSpacing(6)
-        adv_row.addWidget(self.connect_button)
-        adv_row.addStretch(1)
-
-        self._advanced_settings_frame = advanced_frame
-        inner_layout.addWidget(serial_frame)
-        inner_layout.addWidget(advanced_frame)
-        self._on_connection_mode_changed()
-    
-
-    
-
-    
     def create_log_tab(self):
         """创建日志标签页"""
         log_tab = QWidget()
@@ -1459,7 +1465,9 @@ class MainWindow(QMainWindow):
             wifi_frame.setVisible(wifi)
         if serial_frame is not None:
             serial_frame.setVisible(not wifi)
-        # 流控制仅串口有效；超时与连接按钮两种方式共用
+        adv_btn = getattr(self, "_serial_advanced_btn", None)
+        if adv_btn is not None:
+            adv_btn.setVisible(not wifi)
         for w in (
             getattr(self, "_flow_control_label", None),
             getattr(self, "flow_control_combo", None),
@@ -2038,7 +2046,7 @@ class MainWindow(QMainWindow):
         menu.addAction("查看测试结果", self._ctx_view_test_results)
         menu.addSeparator()
         menu.addAction("查看机器状态", self._ctx_view_machine_status)
-        menu.addAction("查看/修改 主控机器参数", lambda: self._switch_main_tab("机器参数"))
+        menu.addAction("查看/修改 主控机器参数", self._ctx_open_machine_params)
         menu.addAction("查看/播放 gcode刀路", self._ctx_open_gcode)
         menu.addSeparator()
         menu.addAction("更改主题色", self.switch_theme)
@@ -2064,12 +2072,33 @@ class MainWindow(QMainWindow):
         menu.exec(global_pos)
 
     def _switch_main_tab(self, tab_name: str) -> bool:
-        """按标签名切换主功能页并返回是否成功。"""
+        """按标签名切换主功能页（含「机器」「专项测试」子页）并返回是否成功。"""
         for i in range(self.notebook.count()):
             if self.notebook.tabText(i) == tab_name:
                 self.notebook.setCurrentIndex(i)
                 return True
+        # 「专项测试」内子页：回零 / 换刀专项 / 稳定性 / 一键自动化
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if sub is not None:
+            for i in range(sub.count()):
+                if sub.tabText(i) == tab_name:
+                    if self._switch_main_tab("专项测试"):
+                        sub.setCurrentIndex(i)
+                        return True
+                    break
         return False
+
+    def _ctx_open_machine_params(self) -> None:
+        """右键菜单：打开「机器」页并切到机器参数子页。"""
+        if not self._switch_main_tab("机器"):
+            return
+        sub = getattr(self, "_machine_sub_notebook", None)
+        if sub is None:
+            return
+        for i in range(sub.count()):
+            if sub.tabText(i) == "机器参数":
+                sub.setCurrentIndex(i)
+                return
 
     def _ctx_open_console(self) -> None:
         """处理工具菜单的控制台入口。"""
@@ -3909,19 +3938,15 @@ class MainWindow(QMainWindow):
     def init_test_modules(self):
         """分帧初始化测试模块，避免首 tick 长时间占满主线程。"""
         self._deferred_module_steps = [
-            self._init_homing_test_module,
-            self._init_tool_change_special_module,
             self._init_peripheral_module,
             self._init_single_board_module,
             self._init_realtime_cmd_module,
-            self._init_machine_info_module,
-            self._init_machine_params_module,
+            self._init_machine_modules,
             self._init_ota_module,
             self._init_console_module,
             self._init_efficiency_module,
-            self._init_stability_module,
             self._init_production_module,
-            self._init_auto_test_runner_module,
+            self._init_special_test_modules,
         ]
         self._run_next_deferred_module_step()
 
@@ -3938,8 +3963,22 @@ class MainWindow(QMainWindow):
             # 让出事件循环，保持首屏可响应
             self.schedule_ui(0, self._run_next_deferred_module_step)
 
-    def _init_homing_test_module(self) -> None:
+    def _init_special_test_modules(self) -> None:
+        """回零 / 换刀专项 / 稳定性 / 一键自动化 → 顶层「专项测试」子页。"""
+        from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
+
+        from ui.modules.auto_test_runner import AutoTestRunner
         from ui.modules.homing_test import HomingTestModule
+        from ui.modules.tool_change_special_test import ToolChangeSpecialTestModule
+
+        shell = QWidget()
+        self.notebook.addTab(shell, "专项测试")
+        shell_l = QVBoxLayout(shell)
+        shell_l.setContentsMargins(0, 0, 0, 0)
+        shell_l.setSpacing(0)
+        sub = QTabWidget()
+        self._special_test_sub_notebook = sub
+        shell_l.addWidget(sub)
 
         self.homing_test_module = HomingTestModule(
             self,
@@ -3948,10 +3987,7 @@ class MainWindow(QMainWindow):
             self.serial_comm.is_connected,
             self.log,
         )
-        self.homing_test_module.create_tab()
-
-    def _init_tool_change_special_module(self) -> None:
-        from ui.modules.tool_change_special_test import ToolChangeSpecialTestModule
+        self.homing_test_module.create_tab(sub)
 
         self.tool_change_special_module = ToolChangeSpecialTestModule(
             self,
@@ -3960,7 +3996,19 @@ class MainWindow(QMainWindow):
             self.serial_comm.is_connected,
             self.log,
         )
-        self.tool_change_special_module.create_tab()
+        self.tool_change_special_module.create_tab(sub)
+
+        self.create_stability_test_tab(sub)
+
+        self.auto_test_runner_module = AutoTestRunner(
+            self,
+            self.notebook,
+            self._send_command_async,
+            self.serial_comm.is_connected,
+            self.log,
+            serial_comm=self.serial_comm,
+        )
+        self.auto_test_runner_module.create_tab(sub)
 
     def _init_peripheral_module(self) -> None:
         from ui.modules.peripheral_test import PeripheralTestModule
@@ -3982,21 +4030,31 @@ class MainWindow(QMainWindow):
         )
         self.realtime_cmd_test_module.create_tab()
 
-    def _init_machine_info_module(self) -> None:
+    def _init_machine_modules(self) -> None:
+        """机器信息 + 机器参数合并为顶层「机器」页，内用子标签切换。"""
+        from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
+
         from ui.modules.machine_info import MachineInfoModule
+        from ui.modules.machine_params import MachineParamsModule
+
+        shell = QWidget()
+        self.notebook.addTab(shell, "机器")
+        shell_l = QVBoxLayout(shell)
+        shell_l.setContentsMargins(0, 0, 0, 0)
+        shell_l.setSpacing(0)
+        sub = QTabWidget()
+        self._machine_sub_notebook = sub
+        shell_l.addWidget(sub)
 
         self.machine_info_module = MachineInfoModule(
             self, self.notebook, self._send_command_async, self.log
         )
-        self.machine_info_module.create_tab()
-
-    def _init_machine_params_module(self) -> None:
-        from ui.modules.machine_params import MachineParamsModule
+        self.machine_info_module.create_tab(sub)
 
         self.machine_params_module = MachineParamsModule(
             self, self.notebook, self._send_command_async, self.log
         )
-        self.machine_params_module.create_tab()
+        self.machine_params_module.create_tab(sub)
 
     def _init_single_board_module(self) -> None:
         from ui.modules.single_board_test import SingleBoardTestModule
@@ -4024,9 +4082,6 @@ class MainWindow(QMainWindow):
         )
         self.efficiency_tools_module.create_tab()
 
-    def _init_stability_module(self) -> None:
-        self.create_stability_test_tab()
-
     def _init_production_module(self) -> None:
         from ui.modules.production_test import ProductionTestModule
 
@@ -4038,19 +4093,6 @@ class MainWindow(QMainWindow):
             self.log,
         )
         self.production_test_module.create_tab()
-
-    def _init_auto_test_runner_module(self) -> None:
-        from ui.modules.auto_test_runner import AutoTestRunner
-
-        self.auto_test_runner_module = AutoTestRunner(
-            self,
-            self.notebook,
-            self._send_command_async,
-            self.serial_comm.is_connected,
-            self.log,
-            serial_comm=self.serial_comm,
-        )
-        self.auto_test_runner_module.create_tab()
 
     def create_console_tab(self):
         """创建控制台标签页"""
@@ -4502,10 +4544,11 @@ class MainWindow(QMainWindow):
         right_split.setStretchFactor(1, 2)
         right_split.setSizes([360, 240])
 
-    def create_stability_test_tab(self):
-        """创建稳定性测试标签页"""
+    def create_stability_test_tab(self, notebook=None):
+        """创建稳定性测试标签页；notebook 可挂到「专项测试」子页。"""
+        target = notebook if notebook is not None else self.notebook
         stability_tab = QWidget()
-        self.notebook.addTab(stability_tab, "稳定性测试")
+        target.addTab(stability_tab, "稳定性测试")
         root = QVBoxLayout(stability_tab)
         apply_compact_layout(root, spacing=4)
 
@@ -6555,18 +6598,38 @@ class MainWindow(QMainWindow):
             rt = getattr(self.realtime_cmd_test_module, "result_text", None)
             if rt is not None:
                 return rt
-        if tab_text == "换刀专项测试" and getattr(self, "tool_change_special_module", None):
-            rt = getattr(self.tool_change_special_module, "result_text", None)
-            if rt is not None:
-                return rt
-        if tab_text == "机器信息" and getattr(self, "machine_info_module", None):
-            rt = getattr(self.machine_info_module, "result_text", None)
-            if rt is not None:
-                return rt
-        if tab_text == "机器参数" and getattr(self, "machine_params_module", None):
-            rt = getattr(self.machine_params_module, "result_text", None)
-            if rt is not None:
-                return rt
+        if tab_text == "专项测试":
+            sub = getattr(self, "_special_test_sub_notebook", None)
+            sub_name = ""
+            if sub is not None:
+                try:
+                    sub_name = sub.tabText(sub.currentIndex())
+                except RuntimeError:
+                    sub_name = ""
+            if sub_name == "换刀专项测试" and getattr(self, "tool_change_special_module", None):
+                rt = getattr(self.tool_change_special_module, "result_text", None)
+                if rt is not None:
+                    return rt
+            if sub_name == "回零测试" and getattr(self, "homing_test_module", None):
+                rt = getattr(self.homing_test_module, "result_text", None)
+                if rt is not None:
+                    return rt
+        if tab_text == "机器":
+            sub = getattr(self, "_machine_sub_notebook", None)
+            sub_name = ""
+            if sub is not None:
+                try:
+                    sub_name = sub.tabText(sub.currentIndex())
+                except RuntimeError:
+                    sub_name = ""
+            if sub_name == "机器参数" and getattr(self, "machine_params_module", None):
+                rt = getattr(self.machine_params_module, "result_text", None)
+                if rt is not None:
+                    return rt
+            if getattr(self, "machine_info_module", None):
+                rt = getattr(self.machine_info_module, "result_text", None)
+                if rt is not None:
+                    return rt
         if tab_text == "生产测试" and getattr(self, "production_test_module", None):
             rt = getattr(self.production_test_module, "result_text", None)
             if rt is not None:
@@ -6768,7 +6831,7 @@ class MainWindow(QMainWindow):
                     self,
                     "串口写入失败",
                     "检测到「拒绝访问」或端口无写权限。串口可能未连接、已被其他程序占用或连接已失效。\n\n"
-                    "请检查线缆与端口，在「串口配置」中重新连接，或关闭占用该串口的程序后重试。",
+                    "请检查线缆与端口，在顶部连接条重新连接，或关闭占用该串口的程序后重试。",
                 )
             except RuntimeError:
                 pass
@@ -6797,7 +6860,7 @@ class MainWindow(QMainWindow):
         parts.append(f"发送外设指令失败: {type(exc).__name__}: {exc}\n")
         if isinstance(ctx, dict):
             parts.append(
-                "\n请检查串口是否已连接、是否被其他程序占用，或重新在「串口配置」中连接。\n"
+                "\n请检查串口是否已连接、是否被其他程序占用，或重新在顶部连接条连接。\n"
             )
         else:
             parts.append(f"\n指令: {command!r}\n")

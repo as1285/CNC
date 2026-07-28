@@ -497,10 +497,12 @@ class AutoTestRunner(QObject):
         time.sleep(0.15)
         return None
 
-    def create_tab(self):
-        tab = QWidget(self.notebook)
+    def create_tab(self, notebook=None):
+        """创建一键自动化页；notebook 可挂到「专项测试」子页。"""
+        target = notebook if notebook is not None else self.notebook
+        tab = QWidget(target)
         self._root_tab = tab
-        self.notebook.addTab(tab, "一键自动化")
+        target.addTab(tab, "一键自动化")
         root = QVBoxLayout(tab)
         root.setContentsMargins(4, 4, 4, 4)
 

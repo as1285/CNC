@@ -350,9 +350,11 @@ class ToolChangeSpecialTestModule:
         self._tool_edit: QLineEdit | None = None
         self._current_tool_edit: QLineEdit | None = None
 
-    def create_tab(self) -> None:
+    def create_tab(self, notebook=None) -> None:
+        """创建换刀专项页；notebook 可挂到「专项测试」子页。"""
+        target = notebook if notebook is not None else self.notebook
         tab = QWidget()
-        self.notebook.addTab(tab, "换刀专项测试")
+        target.addTab(tab, "换刀专项测试")
         root = QVBoxLayout(tab)
         root.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
         apply_compact_layout(root, spacing=6)

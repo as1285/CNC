@@ -49,10 +49,11 @@ class MachineInfoModule:
         self._body_splitter = None
         self._top_splitter = None
 
-    def create_tab(self) -> None:
-        """创建机器信息标签页及状态行、MS 表和协议结果区。"""
+    def create_tab(self, notebook=None) -> None:
+        """创建机器信息页；notebook 默认用构造时的主 notebook（可挂到「机器」子页）。"""
+        target = notebook if notebook is not None else self.notebook
         tab = QWidget()
-        self.notebook.addTab(tab, "机器信息")
+        target.addTab(tab, "机器信息")
         tab_layout = QVBoxLayout(tab)
         apply_compact_layout(
             tab_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
