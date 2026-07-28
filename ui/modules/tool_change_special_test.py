@@ -421,7 +421,7 @@ class ToolChangeSpecialTestModule:
         self._refresh_summary()
 
     def _build_helper_bar(self, parent: QWidget) -> QWidget:
-        gb = QGroupBox(parent, text="辅助操作（队列指令）")
+        gb = QGroupBox("辅助操作（队列指令）", parent)
         lay = QVBoxLayout(gb)
         apply_compact_layout(lay, margins=(8, 14, 8, 8), spacing=4)
 
