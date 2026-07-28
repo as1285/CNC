@@ -1177,6 +1177,18 @@ class MainWindow(QMainWindow):
             )
         )
 
+        self.log_display_enabled_var = QtBooleanVar(value=False)
+        self.log_display_checkbox = QCheckBox(
+            search_frame,
+            text="日志显示",
+            variable=self.log_display_enabled_var,
+            command=self._on_log_display_toggle,
+        )
+        self.log_display_checkbox.setToolTip(
+            "关闭（默认）：不刷新下方日志区；开启：显示全部日志（不做级别/内容过滤）"
+        )
+        search_row.addWidget(self.log_display_checkbox)
+
         self.log_level_var = QtStringVar(value="全部")
         search_row.addWidget(QLabel(search_frame, text="日志级别:"))
         search_row.addWidget(
@@ -1617,40 +1629,33 @@ class MainWindow(QMainWindow):
                     if len(self.original_log_content) > self.log_max_length:
                         self.original_log_content = self.original_log_content[-self.log_max_length:]
                     
-                    # 根据当前显示级别过滤，批量更新UI
+                    # 「日志显示」开启：全部写入界面，不做级别过滤；关闭则不刷屏
                     if (
-                        hasattr(self, 'log_level_var')
-                        and hasattr(self, 'log_text')
+                        hasattr(self, "log_text")
                         and not getattr(self, "_log_refresh_paused", False)
+                        and self._is_log_display_enabled()
                     ):
-                        current_level = self.log_level_var.get()
-                        filtered_logs = [(msg, lvl) for msg, lvl in batch_logs if current_level == "全部" or lvl == current_level]
-                        
-                        if filtered_logs:
-                            # 使用after方法在主线程更新UI
-                            def update_ui(logs):
-                                """主线程批量刷新日志控件，避免后台线程直接操作 UI。"""
-                                # 添加安全检查，确保log_text组件仍然存在
-                                if hasattr(self, 'log_text') and _widget_alive(self.log_text):
-                                    try:
-                                        for log_message, _level in logs:
-                                            self.log_text.appendPlainText(log_message.rstrip("\n"))
-                                        if _plain_text_line_count(self.log_text) > self.log_max_length:
-                                            # 丢弃最旧行，避免 clear() 整框闪断
-                                            doc = self.log_text.document()
-                                            overflow = doc.blockCount() - self.log_max_length
-                                            if overflow > 0:
-                                                cursor = self.log_text.textCursor()
-                                                cursor.movePosition(cursor.MoveOperation.Start)
-                                                for _ in range(overflow):
-                                                    cursor.select(cursor.SelectionType.BlockUnderCursor)
-                                                    cursor.removeSelectedText()
-                                                    cursor.deleteChar()
-                                        scroll_text_to_end(self.log_text)
-                                    except Exception:
-                                        pass
-                            
-                            self.run_on_ui(update_ui, filtered_logs)
+                        def update_ui(logs):
+                            """主线程批量刷新日志控件，避免后台线程直接操作 UI。"""
+                            if hasattr(self, "log_text") and _widget_alive(self.log_text):
+                                try:
+                                    for log_message, _level in logs:
+                                        self.log_text.appendPlainText(log_message.rstrip("\n"))
+                                    if _plain_text_line_count(self.log_text) > self.log_max_length:
+                                        doc = self.log_text.document()
+                                        overflow = doc.blockCount() - self.log_max_length
+                                        if overflow > 0:
+                                            cursor = self.log_text.textCursor()
+                                            cursor.movePosition(cursor.MoveOperation.Start)
+                                            for _ in range(overflow):
+                                                cursor.select(cursor.SelectionType.BlockUnderCursor)
+                                                cursor.removeSelectedText()
+                                                cursor.deleteChar()
+                                    scroll_text_to_end(self.log_text)
+                                except Exception:
+                                    pass
+
+                        self.run_on_ui(update_ui, batch_logs)
                     
                     # 标记所有任务完成
                     for _ in batch_logs:
@@ -1662,6 +1667,29 @@ class MainWindow(QMainWindow):
                 # 避免日志处理线程崩溃
                 pass
     
+    def _is_log_display_enabled(self) -> bool:
+        """日志页「日志显示」开关；默认关，开启后才刷新下方日志区。"""
+        var = getattr(self, "log_display_enabled_var", None)
+        if var is None:
+            return False
+        try:
+            return bool(var.get())
+        except Exception:
+            return False
+
+    def _on_log_display_toggle(self) -> None:
+        """开启：缓存日志全部刷到界面（不过滤）；关闭：清空可见区。"""
+        if not (hasattr(self, "log_text") and _widget_alive(self.log_text)):
+            return
+        if self._is_log_display_enabled():
+            # 打开 = 全部显示，忽略搜索/级别过滤
+            self._update_log_display(list(self.original_log_content))
+        else:
+            try:
+                self.log_text.clear()
+            except Exception:
+                pass
+
     def _on_log_realtime_save_toggle(self) -> None:
         """开启/关闭实时日志保存（每 50 行写入项目 log/ 目录）。"""
         if self.log_realtime_save_var.get():
@@ -1758,27 +1786,32 @@ class MainWindow(QMainWindow):
         btn = getattr(self, "toggle_log_refresh_button", None)
         if btn is not None:
             btn.setText("继续刷新" if self._log_refresh_paused else "停止刷新")
-        if not self._log_refresh_paused:
-            filtered = self._filter_logs()
-            if filtered is not None:
-                self._update_log_display(filtered)
-    
+        if not self._log_refresh_paused and self._is_log_display_enabled():
+            # 继续刷新时：开关开启则显示全部，不过滤
+            self._update_log_display(list(self.original_log_content))
+
     def _filter_logs(self):
         """通用日志过滤方法"""
         # 添加安全检查，确保相关组件仍然存在
-        if not (hasattr(self, 'search_var') and hasattr(self, 'filter_var') and hasattr(self, 'log_level_var') and hasattr(self, 'log_text') and _widget_alive(self.log_text)):
+        if not (
+            hasattr(self, "search_var")
+            and hasattr(self, "filter_var")
+            and hasattr(self, "log_level_var")
+            and hasattr(self, "log_text")
+            and _widget_alive(self.log_text)
+        ):
             return
-        
+
         search_text = self.search_var.get().lower()
         filter_type = self.filter_var.get()
         log_level = self.log_level_var.get()
-        
+
         filtered_logs = []
         for log_message, level in self.original_log_content:
             # 应用内容搜索过滤
             if search_text and search_text not in log_message.lower():
                 continue
-            
+
             # 应用类型过滤
             if filter_type != "全部":
                 if filter_type == "错误" and "错误" not in log_message:
@@ -1787,21 +1820,23 @@ class MainWindow(QMainWindow):
                     continue
                 elif filter_type == "警告" and "警告" not in log_message:
                     continue
-            
+
             # 应用日志级别过滤
             if log_level != "全部" and level != log_level:
                 continue
-            
+
             filtered_logs.append((log_message, level))
-        
+
         return filtered_logs
-    
+
     def _update_log_display(self, filtered_logs):
-        """更新日志显示"""
-        # 添加安全检查，确保log_text组件仍然存在
-        if not (hasattr(self, 'log_text') and _widget_alive(self.log_text)):
+        """更新日志显示（「日志显示」关闭时不刷新可见区）。"""
+        if not self._is_log_display_enabled():
             return 0
-        
+        # 添加安全检查，确保log_text组件仍然存在
+        if not (hasattr(self, "log_text") and _widget_alive(self.log_text)):
+            return 0
+
         try:
             self.log_text.clear()
             for log_message, _level in filtered_logs:
@@ -1809,54 +1844,52 @@ class MainWindow(QMainWindow):
             return len(filtered_logs)
         except Exception:
             return 0
-    
+
     def search_log(self):
-        """搜索日志"""
-        # 添加安全检查，确保相关组件仍然存在
-        if not (hasattr(self, 'search_var') and hasattr(self, 'log_text') and _widget_alive(self.log_text)):
+        """搜索日志（「日志显示」开启时仍显示全部，搜索结果仅用于提示命中数）。"""
+        if not self._is_log_display_enabled():
+            QMessageBox.information(self, "提示", "请先勾选「日志显示」")
             return
-        
+        if not (hasattr(self, "search_var") and hasattr(self, "log_text") and _widget_alive(self.log_text)):
+            return
+
         search_text = self.search_var.get().lower()
         if not search_text:
             QMessageBox.information(self, "提示", "请输入搜索内容")
             return
-        
-        # 过滤日志
-        filtered_logs = self._filter_logs()
-        # 更新显示
-        filtered_count = self._update_log_display(filtered_logs)
-        
-        self.log(f"搜索完成，找到 {filtered_count} 条匹配的日志")
-    
+
+        # 日志显示开启 = 界面不过滤；仅统计命中并仍刷全部
+        hits = sum(1 for msg, _ in self.original_log_content if search_text in msg.lower())
+        self._update_log_display(list(self.original_log_content))
+        self.log(f"搜索「{search_text}」命中 {hits} 条（日志显示开启，界面仍显示全部）")
+
     def apply_filter(self):
-        """应用过滤"""
-        # 过滤日志
-        filtered_logs = self._filter_logs()
-        # 更新显示
-        filtered_count = self._update_log_display(filtered_logs)
-        
-        self.log(f"应用过滤完成，显示 {filtered_count} 条日志")
-    
+        """日志显示开启时不做过滤，始终显示全部。"""
+        if not self._is_log_display_enabled():
+            QMessageBox.information(self, "提示", "请先勾选「日志显示」")
+            return
+        count = self._update_log_display(list(self.original_log_content))
+        self.log(f"日志显示已开启，不做过滤，共显示 {count} 条")
+
     def apply_level_filter(self):
-        """应用日志级别过滤"""
-        # 过滤日志
-        filtered_logs = self._filter_logs()
-        # 更新显示
-        filtered_count = self._update_log_display(filtered_logs)
-        
-        self.log(f"应用日志级别过滤完成，显示 {filtered_count} 条日志")
-    
+        """日志显示开启时不做级别过滤，始终显示全部。"""
+        if not self._is_log_display_enabled():
+            QMessageBox.information(self, "提示", "请先勾选「日志显示」")
+            return
+        count = self._update_log_display(list(self.original_log_content))
+        self.log(f"日志显示已开启，不做级别过滤，共显示 {count} 条")
+
     def reset_log_filters(self):
         """重置日志过滤"""
-        # 清空搜索框和过滤选项
         self.search_var.set("")
         self.filter_var.set("全部")
         self.log_level_var.set("全部")
-        
-        # 显示所有原始日志
-        filtered_count = self._update_log_display(self.original_log_content)
-        
-        self.log("日志过滤已重置")
+
+        if self._is_log_display_enabled():
+            filtered_count = self._update_log_display(list(self.original_log_content))
+            self.log(f"日志过滤已重置，显示全部 {filtered_count} 条")
+        else:
+            self.log("日志过滤已重置（日志显示未开启，界面不刷新）")
 
     def export_log(self):
         """导出日志"""
@@ -2205,7 +2238,7 @@ class MainWindow(QMainWindow):
                 module.handle_serial_rx(response)
             except Exception:
                 pass
-        # 一键自动化测试的分中控制器也需要 PROBE 事件
+        # 一键自动化：PROBE / toolData / $$（软限位）需独立转发
         runner = getattr(self, "auto_test_runner_module", None)
         if runner is not None and runner.needs_serial_rx(response):
             try:

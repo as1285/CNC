@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -30,7 +31,7 @@ from auto_test.controllers import (
     XAbsG53RepeatController,
     ZProbeStressTestController,
 )
-from auto_test.dispatch import parse_probe_xyz
+from auto_test.dispatch import ProductionTestDispatch
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
 from ui.qt_style import make_scroll_text
@@ -46,6 +47,7 @@ class _TestItem:
         self.enabled = True
         self.checkbox: QCheckBox | None = None
         self.result: str | None = None
+        self.results: list[str] = []
 
 
 class _CmdSequenceRunner(QObject):
@@ -120,6 +122,299 @@ class _CycleCmdRunner(QObject):
         QTimer.singleShot(self._interval, self, self._next)
 
 
+class _MsBitCycleRunner(QObject):
+    """对齐外设测试：按 MS 位反向发令并等待到位（线程内同步 ? 轮询）。"""
+
+    finished = Signal(dict)
+
+    def __init__(
+        self,
+        send_sync,
+        *,
+        bit_index: int,
+        cmd_set_1: str,
+        cmd_set_0: str,
+        label_1: str,
+        label_0: str,
+        cycles: int = 3,
+        interval_ms: int = 0,
+        timeout_sec: float = 30.0,
+        parent=None,
+        on_log=None,
+    ):
+        super().__init__(parent)
+        self._send_sync = send_sync
+        self._bit_index = bit_index
+        self._cmd_set_1 = cmd_set_1
+        self._cmd_set_0 = cmd_set_0
+        self._label_1 = label_1
+        self._label_0 = label_0
+        self._cycles = max(1, int(cycles))
+        self._interval_sec = max(0.0, interval_ms / 1000.0)
+        self._timeout_sec = timeout_sec
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+
+    def start(self, cycles: int | None = None):
+        if self.running:
+            return
+        if cycles is not None:
+            try:
+                self._cycles = max(1, int(cycles))
+            except (TypeError, ValueError):
+                pass
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, daemon=True, name="MsBitCycle")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _rx_text(self, response) -> str:
+        if response is None:
+            return ""
+        if isinstance(response, (bytes, bytearray)):
+            return bytes(response).decode("utf-8", errors="replace")
+        return str(response)
+
+    def _query_ms_bit(self) -> int | None:
+        try:
+            resp = self._send_sync("?")
+        except Exception:
+            return None
+        text = self._rx_text(resp)
+        m = re.search(r"<[^>]*MS:([01]+)", text)
+        if m and len(m.group(1)) > self._bit_index:
+            return int(m.group(1)[self._bit_index])
+        return None
+
+    def _wait_bit(self, target: int) -> float:
+        t0 = time.time()
+        fail = 0
+        while time.time() - t0 < self._timeout_sec:
+            if self._stop.is_set():
+                return -1.0
+            val = self._query_ms_bit()
+            if val is not None and val == target:
+                return time.time() - t0
+            fail = fail + 1 if val is None else 0
+            time.sleep(min(0.2 + fail * 0.1, 0.5))
+        return -1.0
+
+    def _worker(self) -> None:
+        ok_rounds = 0
+        try:
+            for i in range(self._cycles):
+                if self._stop.is_set():
+                    break
+                cur = self._query_ms_bit()
+                if cur is None:
+                    cur = 0
+                if cur == 0:
+                    cmd1, lbl1, tgt1 = self._cmd_set_1, self._label_1, 1
+                    cmd2, lbl2, tgt2 = self._cmd_set_0, self._label_0, 0
+                else:
+                    cmd1, lbl1, tgt1 = self._cmd_set_0, self._label_0, 0
+                    cmd2, lbl2, tgt2 = self._cmd_set_1, self._label_1, 1
+                self._send_sync(cmd1)
+                t1 = self._wait_bit(tgt1)
+                if t1 < 0:
+                    self._log(f"第 {i + 1} 轮: {lbl1}超时/停止")
+                    if self._stop.is_set():
+                        break
+                    continue
+                if self._interval_sec > 0 and self._stop.wait(self._interval_sec):
+                    break
+                self._send_sync(cmd2)
+                t2 = self._wait_bit(tgt2)
+                if t2 < 0:
+                    self._log(f"第 {i + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止")
+                    if self._stop.is_set():
+                        break
+                    continue
+                ok_rounds += 1
+                self._log(f"第 {i + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s")
+                if self._interval_sec > 0 and i < self._cycles - 1:
+                    if self._stop.wait(self._interval_sec):
+                        break
+            result = "OK" if ok_rounds >= self._cycles else ("STOPPED" if self._stop.is_set() else "NG")
+            self.finished.emit({"result": result, "ok_rounds": ok_rounds, "cycles": self._cycles})
+        except Exception as e:
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
+class _StepListRunner(QObject):
+    """多步指令序列 × cycles（辅助设备 / 排渣螺杆）。"""
+
+    finished = Signal(dict)
+
+    def __init__(
+        self,
+        send_async,
+        steps: list[tuple[str, str]],
+        *,
+        cycles: int = 2,
+        interval_ms: int = 1200,
+        parent=None,
+        on_log=None,
+    ):
+        super().__init__(parent)
+        self._send_async = send_async
+        self._steps = list(steps)
+        self._cycles = max(1, int(cycles))
+        self._interval = max(50, int(interval_ms))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+
+    def start(self, cycles: int | None = None):
+        if self.running:
+            return
+        if cycles is not None:
+            try:
+                self._cycles = max(1, int(cycles))
+            except (TypeError, ValueError):
+                pass
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, daemon=True, name="StepList")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _worker(self) -> None:
+        done = 0
+        try:
+            for i in range(self._cycles):
+                if self._stop.is_set():
+                    break
+                self._log(f"第 {i + 1}/{self._cycles} 轮开始")
+                stopped = False
+                for si, (label, cmd) in enumerate(self._steps):
+                    if self._stop.is_set():
+                        stopped = True
+                        break
+                    self._log(f"  {label}: {cmd}")
+                    self._send_async(cmd)
+                    is_last = i == self._cycles - 1 and si == len(self._steps) - 1
+                    if not is_last and self._stop.wait(self._interval / 1000.0):
+                        stopped = True
+                        break
+                if stopped:
+                    break
+                done += 1
+            result = "OK" if done >= self._cycles else ("STOPPED" if self._stop.is_set() else "NG")
+            self.finished.emit({"result": result, "ok_rounds": done, "cycles": self._cycles})
+        except Exception as e:
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
+class _HomeAllRunner(QObject):
+    """一键自动化内嵌全轴回零：$H 后轮询直至 Idle/Ready。"""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_sync, *, timeout_sec: float = 180.0, parent=None, on_log=None):
+        super().__init__(parent)
+        self._send_sync = send_sync
+        self._timeout_sec = timeout_sec
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, daemon=True, name="HomeAll")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _rx_text(self, response) -> str:
+        if response is None:
+            return ""
+        if isinstance(response, (bytes, bytearray)):
+            return bytes(response).decode("utf-8", errors="replace")
+        return str(response)
+
+    def _worker(self) -> None:
+        t0 = time.time()
+        try:
+            self._log("发送回零: $H")
+            self._send_sync("$H")
+            while time.time() - t0 < self._timeout_sec:
+                if self._stop.is_set():
+                    self.finished.emit({"result": "STOPPED"})
+                    return
+                try:
+                    resp = self._send_sync("?")
+                except Exception as e:
+                    self.finished.emit({"result": f"FAIL: {e}"})
+                    return
+                text = self._rx_text(resp).lower()
+                if "<alarm" in text:
+                    self.finished.emit({"result": "NG:Alarm"})
+                    return
+                if "<ready" in text or "<idle" in text:
+                    # 简单校验 MPos 接近 0
+                    m = re.search(r"mpos:([^|>\r\n]+)", text, re.IGNORECASE)
+                    if m:
+                        try:
+                            coords = [float(p) for p in m.group(1).split(",") if p.strip()]
+                            if coords and all(abs(c) <= 0.5 for c in coords[:3]):
+                                sec = time.time() - t0
+                                self.finished.emit({"result": "OK", "elapsed": sec})
+                                return
+                        except ValueError:
+                            pass
+                    elif time.time() - t0 > 2.0:
+                        self.finished.emit({"result": "OK", "elapsed": time.time() - t0})
+                        return
+                time.sleep(0.4)
+            self.finished.emit({"result": "TIMEOUT"})
+        except Exception as e:
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
 class _CollapsibleGroupBox(QWidget):
     def __init__(self, title: str, expanded: bool = True, parent=None):
         super().__init__(parent)
@@ -183,12 +478,24 @@ class AutoTestRunner(QObject):
         self._poll_timer: QTimer | None = None
         self._controllers: dict = {}
         self._centering_controller: CenteringController | None = None
+        self._dispatch = ProductionTestDispatch()
         self._shutdown = False
         self._running_index = -1
         self._test_items: list[_TestItem] = []
         self._root_tab: QWidget | None = None
         self._count_label: QLabel | None = None
         self._timeout_timer: QTimer | None = None
+        self._round_history: list[dict] = []
+        self._limit_repeat_spin: QSpinBox | None = None
+
+    def _send_sync(self, cmd: str):
+        """同步发令（外设 MS 位轮询 / 回零等待用）。"""
+        send = getattr(self.parent, "send_command", None)
+        if callable(send):
+            return send(cmd, quick_debug_ui=False, log_level="DEBUG")
+        self.send_command_async(cmd, log_level="INFO", quick_debug_ui=False, clear_result=False)
+        time.sleep(0.15)
+        return None
 
     def create_tab(self):
         tab = QWidget(self.notebook)
@@ -264,7 +571,9 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("行程摸底-X", "行程摸底", None, {"axes": ["X"]}))
         self._test_items.append(_TestItem("行程摸底-Y", "行程摸底", None, {"axes": ["Y"]}))
         self._test_items.append(_TestItem("行程摸底-Z", "行程摸底", None, {"axes": ["Z"]}))
-        self._test_items.append(_TestItem("限位触发-XYZ", "限位触发", None))
+        self._test_items.append(
+            _TestItem("限位触发-XYZ", "限位触发", None, {"repeat_count": 10})
+        )
         self._test_items.append(_TestItem("G53重复精度-X", "精度测试", None))
         self._test_items.append(_TestItem("回程间隙-X", "精度测试", None))
         self._test_items.append(_TestItem("对刀重复测试", "刀库", None, {"times": 5}))
@@ -275,14 +584,15 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("装取刀RFID测试", "刀库", None, {"tool_no": 1, "total_count": 5}))
         self._test_items.append(_TestItem("Z轴探针往复", "探针", None, {"times": 10}))
         self._test_items.append(_TestItem("分中测试-50x50", "分中", None, {"width": 50, "height": 50, "repeat_count": 3}))
-        self._test_items.append(_TestItem("XY软限位撞击", "软限位", None, {}))
+        self._test_items.append(_TestItem("XY软限位撞击", "软限位", None, {"max_cycles": 3}))
+        self._test_items.append(_TestItem("全轴回零($H)", "回零", None, {}))
 
-        self._test_items.append(_TestItem("主轴自动测试", "外设测试", None, {}))
-        self._test_items.append(_TestItem("探针自动测试", "外设测试", None, {}))
-        self._test_items.append(_TestItem("刀库门自动测试", "外设测试", None, {}))
-        self._test_items.append(_TestItem("虎钳自动测试", "外设测试", None, {}))
-        self._test_items.append(_TestItem("辅助设备自动测试", "外设测试", None, {}))
-        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设测试", None, {}))
+        self._test_items.append(_TestItem("主轴刀柄自动测试", "外设测试", None, {"cycles": 3}))
+        self._test_items.append(_TestItem("探针自动测试", "外设测试", None, {"cycles": 3}))
+        self._test_items.append(_TestItem("刀库门自动测试", "外设测试", None, {"cycles": 3}))
+        self._test_items.append(_TestItem("虎钳自动测试", "外设测试", None, {"cycles": 3}))
+        self._test_items.append(_TestItem("辅助设备自动测试", "外设测试", None, {"cycles": 2}))
+        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设测试", None, {"cycles": 2}))
 
         self._init_default_controllers()
 
@@ -330,28 +640,160 @@ class AutoTestRunner(QObject):
                 c.progress.connect(lambda msg, n=name: self._append_log(f"[{n}] {msg}"))
             if hasattr(c, "finished"):
                 if name == "XY软限位撞击":
-                    c.finished.connect(lambda: self._on_ctrl_finished({"result": "OK"}))
+                    c.finished.connect(self._on_soft_limit_finished)
                 else:
                     c.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = c
             if isinstance(c, CenteringController):
                 self._centering_controller = c
 
-        peripheral_tests = [
-            ("主轴自动测试", ["M03 S3000"], ["M05"], 3, 2000),
-            ("探针自动测试", ["M121"], ["M122"], 3, 13000),
-            ("刀库门自动测试", ["M117"], ["M118"], 3, 1000),
-            ("虎钳自动测试", ["M241"], ["M242"], 3, 3000),
-            ("辅助设备自动测试", ["M7", "M104", "M102", "M125", "M138"], [], 2, 1200),
-            ("排渣螺杆自动测试", ["M128.100", "M130.100", "M132.100"], ["M129", "M131", "M133"], 2, 1200),
+        self._wire_dispatch_handlers()
+
+        # 外设：对齐外设测试页（MS 位等待 / 完整步骤序列）
+        parent_w = self._root_tab or self.parent
+        log_fn = lambda msg, n="外设": self._append_log(f"[{n}] {msg}")
+
+        spindle = _MsBitCycleRunner(
+            self._send_sync,
+            bit_index=28,
+            cmd_set_1="M234",
+            cmd_set_0="M233",
+            label_1="松刀",
+            label_0="紧刀",
+            cycles=3,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "主轴刀柄"),
+        )
+        spindle.finished.connect(self._on_ctrl_finished)
+        self._controllers["主轴刀柄自动测试"] = spindle
+
+        probe = _MsBitCycleRunner(
+            self._send_sync,
+            bit_index=29,
+            cmd_set_1="M122",
+            cmd_set_0="M121",
+            label_1="下移",
+            label_0="上移",
+            cycles=3,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "探针"),
+        )
+        probe.finished.connect(self._on_ctrl_finished)
+        self._controllers["探针自动测试"] = probe
+
+        door = _MsBitCycleRunner(
+            self._send_sync,
+            bit_index=27,
+            cmd_set_1="M117",
+            cmd_set_0="M118",
+            label_1="开门",
+            label_0="关门",
+            cycles=3,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "刀库门"),
+        )
+        door.finished.connect(self._on_ctrl_finished)
+        self._controllers["刀库门自动测试"] = door
+
+        vise = _MsBitCycleRunner(
+            self._send_sync,
+            bit_index=37,
+            cmd_set_1="M242",
+            cmd_set_0="M241",
+            label_1="夹紧",
+            label_0="松开",
+            cycles=3,
+            interval_ms=3000,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "虎钳"),
+        )
+        vise.finished.connect(self._on_ctrl_finished)
+        self._controllers["虎钳自动测试"] = vise
+
+        aux_steps = [
+            ("左喷淋开", "M7"),
+            ("右喷淋开", "M8"),
+            ("喷淋关", "M9"),
+            ("前吹渣开", "M104"),
+            ("中吹渣开", "M105"),
+            ("后吹渣开", "M106"),
+            ("吹渣关", "M107"),
+            ("空气净化风扇开", "M102"),
+            ("空气净化风扇关", "M103"),
+            ("真空吸盘开", "M125"),
+            ("真空吸盘关", "M126"),
+            ("照明灯开", "M138"),
+            ("照明灯关", "M139"),
         ]
-        for name, cmds_on, cmds_off, cycles, interval in peripheral_tests:
-            if cmds_on and cmds_off:
-                c = _CycleCmdRunner(self.send_command_async, cmds_on[0], cmds_off[0], cycles, interval, self._root_tab or self.parent)
-            else:
-                c = _CmdSequenceRunner(self.send_command_async, cmds_on + cmds_off, interval, self._root_tab or self.parent)
-            c.finished.connect(self._on_ctrl_finished)
-            self._controllers[name] = c
+        aux = _StepListRunner(
+            lambda cmd: self._send_sync(cmd),
+            aux_steps,
+            cycles=2,
+            interval_ms=1200,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "辅助"),
+        )
+        aux.finished.connect(self._on_ctrl_finished)
+        self._controllers["辅助设备自动测试"] = aux
+
+        chip_steps = [
+            ("前螺杆开", "M128.100"),
+            ("前螺杆关", "M129"),
+            ("左螺杆开", "M130.100"),
+            ("左螺杆关", "M131"),
+            ("右螺杆开", "M132.100"),
+            ("右螺杆关", "M133"),
+            ("前螺杆正转", "M235"),
+            ("前螺杆反转", "M236"),
+            ("左螺杆正转", "M237"),
+            ("左螺杆反转", "M238"),
+            ("右螺杆正转", "M239"),
+            ("右螺杆反转", "M240"),
+        ]
+        chip = _StepListRunner(
+            lambda cmd: self._send_sync(cmd),
+            chip_steps,
+            cycles=2,
+            interval_ms=500,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "排渣"),
+        )
+        chip.finished.connect(self._on_ctrl_finished)
+        self._controllers["排渣螺杆自动测试"] = chip
+
+        home = _HomeAllRunner(
+            self._send_sync,
+            parent=parent_w,
+            on_log=lambda m: self._append_log(f"[回零] {m}"),
+        )
+        home.finished.connect(self._on_ctrl_finished)
+        self._controllers["全轴回零($H)"] = home
+
+    def _wire_dispatch_handlers(self) -> None:
+        """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""
+        self._dispatch.clear()
+        probe = self._controllers.get("对刀重复测试")
+        if probe is not None and hasattr(probe, "on_probe_result"):
+            self._dispatch.register_probe_z(probe.on_probe_result)
+        centering = self._controllers.get("分中测试-50x50")
+        if centering is not None and hasattr(centering, "on_probe"):
+            self._dispatch.register_probe_xyz(centering.on_probe)
+        for name in ("RFID读取测试", "RFID读写测试", "RFID擦除测试"):
+            ctrl = self._controllers.get(name)
+            if ctrl is not None and hasattr(ctrl, "on_rfid_result"):
+                self._dispatch.register_rfid(ctrl.on_rfid_result)
+        tool_chg = self._controllers.get("装取刀RFID测试")
+        if tool_chg is not None and hasattr(tool_chg, "on_rfid_result"):
+            self._dispatch.register_tool_change(tool_chg.on_rfid_result)
+
+    def _on_soft_limit_finished(self):
+        ctrl = self._controllers.get("XY软限位撞击")
+        result = getattr(ctrl, "last_result", "OK") if ctrl is not None else "OK"
+        hits = getattr(ctrl, "_hit_count", 0) if ctrl is not None else 0
+        cycles = getattr(ctrl, "_cycle", 0) if ctrl is not None else 0
+        self._on_ctrl_finished(
+            {"result": result, "cycles": cycles, "hits": hits}
+        )
 
     def _ctrl_result_str(self, result) -> str:
         if isinstance(result, dict):
@@ -376,10 +818,23 @@ class AutoTestRunner(QObject):
         elapsed = time.monotonic() - self._test_start_time
         name = self._current_test_name
         item = next((i for i in self._test_items if i.name == name), None)
+        res = self._ctrl_result_str(result)
+        round_no = getattr(self, "_current_round_no", 1)
         if item:
-            res = self._ctrl_result_str(result)
             item.result = res
-            self._append_log(f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] 完成: {name} -> {res} ({elapsed:.1f}s)")
+            item.results.append(res)
+            self._append_log(
+                f"<<< [{self._running_index + 1}/{len(self._queued_tests)}] "
+                f"完成: {name} -> {res} ({elapsed:.1f}s)"
+            )
+        self._round_history.append(
+            {
+                "round": round_no,
+                "name": name,
+                "result": res,
+                "elapsed": elapsed,
+            }
+        )
         self.progress_bar.setValue(self._running_index + 1)
         QTimer.singleShot(200, self._root_tab or self.parent, self._run_next_test)
 
@@ -402,13 +857,31 @@ class AutoTestRunner(QObject):
                 if item.name == "装取刀RFID测试":
                     h = QHBoxLayout()
                     h.setContentsMargins(0, 0, 0, 0)
+                    h.addWidget(cb)
                     h.addWidget(QLabel(gb, text="T"))
                     sp = QSpinBox(gb)
                     sp.setRange(1, 5)
                     sp.setValue(item.start_kw.get("tool_no", 1))
                     sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
                     h.addWidget(sp)
-                    gl.addLayout(h, i // 3, i % 3, 1, 2)
+                    h.addStretch(1)
+                    gl.addLayout(h, i // 3, i % 3)
+                elif item.name == "限位触发-XYZ":
+                    h = QHBoxLayout()
+                    h.setContentsMargins(0, 0, 0, 0)
+                    h.addWidget(cb)
+                    h.addWidget(QLabel(gb, text="次/侧"))
+                    sp = QSpinBox(gb)
+                    sp.setRange(1, 500)
+                    sp.setValue(int(item.start_kw.get("repeat_count", 10)))
+                    sp.setToolTip("每侧限位触发重复次数（默认 10）")
+                    sp.valueChanged.connect(
+                        lambda v, kw=item: kw.start_kw.update({"repeat_count": int(v)})
+                    )
+                    self._limit_repeat_spin = sp
+                    h.addWidget(sp)
+                    h.addStretch(1)
+                    gl.addLayout(h, i // 3, i % 3)
                 else:
                     gl.addWidget(cb, i // 3, i % 3)
             gb.content_layout().addLayout(gl)
@@ -492,7 +965,9 @@ class AutoTestRunner(QObject):
         rounds = max(1, min(rounds, 9999))
         for item in self._test_items:
             item.result = None
+            item.results = []
         self._suite_rounds = rounds
+        self._round_history = []
         self._queued_tests = []
         for r in range(rounds):
             for item in selected:
@@ -520,6 +995,7 @@ class AutoTestRunner(QObject):
             self._finish_all()
             return
         round_no, item = self._queued_tests[self._running_index]
+        self._current_round_no = round_no
         rounds = getattr(self, "_suite_rounds", 1) or 1
         if rounds > 1:
             self._append_log(
@@ -541,10 +1017,29 @@ class AutoTestRunner(QObject):
         self._arm_timeout()
 
         try:
+            if item.name in ("G53重复精度-X", "回程间隙-X"):
+                import auto_test.controllers as _ac
+
+                if getattr(_ac, "_grating_scale_reader", None) is None:
+                    self._cancel_timeout()
+                    self._append_log("   跳过: 请先在生产测试「光栅尺」页打开光栅尺串口")
+                    item.result = "SKIP:无光栅尺"
+                    item.results.append(item.result)
+                    self._round_history.append(
+                        {
+                            "round": round_no,
+                            "name": item.name,
+                            "result": item.result,
+                            "elapsed": 0.0,
+                        }
+                    )
+                    self._schedule_next(100)
+                    return
+            kw = dict(item.start_kw)
             if hasattr(ctrl, "start_test"):
-                ctrl.start_test(**item.start_kw)
+                ctrl.start_test(**kw)
             elif hasattr(ctrl, "start"):
-                ctrl.start(**item.start_kw)
+                ctrl.start(**kw)
             else:
                 self._append_log(f"   错误: 控制器无 start/start_test 方法")
                 self._cancel_timeout()
@@ -556,6 +1051,16 @@ class AutoTestRunner(QObject):
             self._cancel_timeout()
             self._append_log(f"   启动失败: {e}")
             self._append_log(f"   参数: {item.start_kw}")
+            item.result = f"FAIL: {e}"
+            item.results.append(item.result)
+            self._round_history.append(
+                {
+                    "round": round_no,
+                    "name": item.name,
+                    "result": item.result,
+                    "elapsed": 0.0,
+                }
+            )
             self._schedule_next(100)
 
     def _arm_timeout(self):
@@ -613,52 +1118,105 @@ class AutoTestRunner(QObject):
         self.stop_btn.setEnabled(False)
         self.progress_bar.setValue(self.progress_bar.maximum())
         self._append_log("=" * 60)
-        total = len([i for i in self._test_items if i.enabled])
-        passed = sum(
-            1 for i in self._test_items
-            if i.enabled and i.result and ("OK" in str(i.result).upper() or "DONE" in str(i.result).upper())
-        )
-        failed = total - passed
+
+        def _is_pass(res: str | None) -> bool:
+            if not res:
+                return False
+            u = str(res).upper()
+            if u.startswith("SKIP") or u.startswith("FAIL") or "NG" in u or "TIMEOUT" in u or "STOPPED" in u:
+                return False
+            return "OK" in u or "DONE" in u or "PASS" in u
+
         rounds = getattr(self, "_suite_rounds", 1) or 1
+        history = getattr(self, "_round_history", []) or []
+
+        if rounds > 1 and history:
+            for r in range(1, rounds + 1):
+                steps = [h for h in history if h.get("round") == r]
+                if not steps:
+                    continue
+                ok_n = sum(1 for h in steps if _is_pass(h.get("result")))
+                fail_n = len(steps) - ok_n
+                self._append_log(f"—— 第 {r}/{rounds} 轮汇总：通过 {ok_n}，失败 {fail_n} ——")
+                for h in steps:
+                    st = "PASS" if _is_pass(h.get("result")) else "FAIL"
+                    self._append_log(
+                        f"  [{st}] {h.get('name')}: {h.get('result')} ({h.get('elapsed', 0):.1f}s)"
+                    )
+
+        enabled_items = [i for i in self._test_items if i.enabled]
+        total = len(enabled_items)
+        # 末轮结果口径（兼容单项勾选摘要）
+        passed = sum(1 for i in enabled_items if _is_pass(i.result))
+        failed = total - passed
         if rounds > 1:
+            step_ok = sum(1 for h in history if _is_pass(h.get("result")))
+            step_fail = len(history) - step_ok
             self._append_log(
                 f"一键自动化测试完成: {total} 项 × {rounds} 次，"
-                f"通过 {passed}, 失败 {failed}"
+                f"步骤通过 {step_ok}，步骤失败 {step_fail}；"
+                f"末轮项通过 {passed}/{total}"
             )
         else:
             self._append_log(f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, 失败 {failed}")
-        for item in self._test_items:
-            if item.enabled and item.result:
-                status = "PASS" if ("OK" in str(item.result).upper() or "DONE" in str(item.result).upper()) else "FAIL"
-                self._append_log(f"  [{status}] {item.name}: {item.result}")
-            elif item.enabled and item.result is None:
-                self._append_log(f"  [SKIP] {item.name}: 未执行")
+            for item in enabled_items:
+                if item.result:
+                    status = "PASS" if _is_pass(item.result) else "FAIL"
+                    self._append_log(f"  [{status}] {item.name}: {item.result}")
+                else:
+                    self._append_log(f"  [SKIP] {item.name}: 未执行")
+        # 多轮时再输出各项目历次结果
+        if rounds > 1:
+            for item in enabled_items:
+                if item.results:
+                    joined = " | ".join(item.results)
+                    self._append_log(f"  [历次] {item.name}: {joined}")
+                else:
+                    self._append_log(f"  [SKIP] {item.name}: 未执行")
         self._append_log("=" * 60)
         self._current_ctrl = None
+
+    def _any_dispatch_test_running(self) -> bool:
+        names = (
+            "对刀重复测试",
+            "RFID读取测试",
+            "RFID读写测试",
+            "RFID擦除测试",
+            "装取刀RFID测试",
+            "分中测试-50x50",
+        )
+        for name in names:
+            ctrl = self._controllers.get(name)
+            if ctrl is not None and getattr(ctrl, "running", False):
+                return True
+        return False
 
     def needs_serial_rx(self, rx: bytes) -> bool:
         if not rx or self._shutdown:
             return False
-        if b"[PROBE:" not in rx:
+        soft = self._controllers.get("XY软限位撞击")
+        if soft is not None and getattr(soft, "running", False) and b"$" in rx:
+            return True
+        if not self._any_dispatch_test_running():
             return False
-        cc = self._centering_controller
-        return cc is not None and getattr(cc, "running", False)
+        return b"[PROBE:" in rx or b"toolData" in rx
 
     def handle_serial_rx(self, rx: bytes) -> None:
-        if not rx:
+        if not rx or self._shutdown:
             return
-        cc = self._centering_controller
-        if cc is None:
-            return
+        if self._any_dispatch_test_running() and (b"[PROBE:" in rx or b"toolData" in rx):
+            self._dispatch.handle_rx(rx)
+        soft = self._controllers.get("XY软限位撞击")
+        if soft is not None and getattr(soft, "running", False):
+            self._inject_machine_params_from_rx(rx, soft)
+
+    def _inject_machine_params_from_rx(self, rx: bytes, soft) -> None:
         text = rx.decode("utf-8", errors="ignore")
-        for block in re.split(r"[\r\n]+", text):
-            block = block.strip()
-            if not block:
-                continue
-            if "[PROBE:" in block:
-                xyz = parse_probe_xyz(block)
-                if xyz is not None:
-                    cc.on_probe(*xyz)
+        matches = re.findall(r"\$(\d+)=([^\s\r\n'$]+)", text)
+        if not matches:
+            return
+        values = {int(param): value.strip() for param, value in matches}
+        soft.on_machine_params(values)
 
     def _stop_all(self):
         self._append_log("\n!!! 用户停止测试 !!!")
@@ -670,7 +1228,7 @@ class AutoTestRunner(QObject):
                     pass
         self._halt_all_controllers()
         self._queued_tests = []
-        self._running_index = len(self._queued_tests) if hasattr(self, "_queued_tests") else 0
+        self._running_index = 0
         self._finish_all()
 
     def _halt_all_controllers(self):
@@ -688,10 +1246,23 @@ class AutoTestRunner(QObject):
             self._executor.clear()
 
     def halt_for_serial_disconnect(self):
+        self._append_log("\n!!! 连接断开，停止一键自动化 !!!")
         self._halt_all_controllers()
+        self._queued_tests = []
+        self._running_index = 0
+        try:
+            self._finish_all()
+        except Exception:
+            # 断连时 UI 可能已半销毁，至少恢复按钮
+            try:
+                self.start_btn.setEnabled(True)
+                self.stop_btn.setEnabled(False)
+            except Exception:
+                pass
 
     def shutdown(self):
         if self._shutdown:
             return
         self._shutdown = True
         self._halt_all_controllers()
+        self._dispatch.clear()

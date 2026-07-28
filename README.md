@@ -102,6 +102,23 @@ flowchart TB
 | 12 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
 | 13 | **稳定性测试** | 定时/定次数循环发令、统计与图表导出；**固件场景**按外设部件拆分（主控 M 字 / 单板 HEX）；预设**追加**到命令列表；可选 **XYZ 轴 G91 移动**；检测到锁定/急停（如 `[MSG:Please unlock]`）或**串口断开**时自动停发；支持**导出 Word 报告**（`.docx`，需 `python-docx`）。 |
 | 14 | **生产测试** | 产线筛测合集（见下表）；子页懒加载；底部统一测试日志；串口断开时自动停止；依赖 `auto_test/config.template.json`；烧录固件放本地 `auto_test/hex/`。 |
+| 15 | **回零测试** | 单轴/全轴 `$H`、反向预移（XYZ 分距）、回零后 MPos≈0 判定、耗时统计、反复测试（`ui/modules/homing_test.py`）。 |
+| 16 | **一键自动化** | 勾选多项顺序执行（行程/限位/精度/刀库 RFID/探针/分中/软限位/回零/外设）；支持整轮重复次数；串口断开自动停止（`ui/modules/auto_test_runner.py`）。 |
+
+### 一键自动化（`ui/modules/auto_test_runner.py`）
+
+勾选测试项后点「开始测试」，按队列顺序跑完；「次数」为整轮勾选项目的重复遍数。结果区显示每步耗时与多轮汇总。
+
+| 分类 | 典型项 | 说明 |
+|------|--------|------|
+| 行程摸底 / 限位触发 | X/Y/Z 摸底、限位触发-XYZ | 限位「次/侧」可配（默认 10） |
+| 精度 | G53 重复精度、回程间隙 | 需先在生产测试「光栅尺」打开串口，否则 SKIP |
+| 刀库 / 探针 / 分中 | 对刀、RFID、装取刀、Z 探针、分中 | 本页独立 PROBE/`toolData` 分发 |
+| 软限位 | XY 软限位撞击 | 注入 `$$`，默认 3 个来回后结束 |
+| 回零 | 全轴回零($H) | 轮询至 Ready 且 MPos≈0 |
+| 外设 | 主轴刀柄/探针/刀库门/虎钳/辅助/排渣 | 对齐外设页：MS 位等待反向；排渣为三路启停+方向序列 |
+
+离线自测：`py -3 scripts/selftest_auto_test_runner.py`。
 
 ### 生产测试子标签（`ui/modules/production_test.py`）
 
@@ -122,7 +139,7 @@ flowchart TB
 | **自动烧录** | 主控/刀库/第四轴/虎钳/副控/主轴末端板 J-Link；手轮 esptool Type-C（`production_test_auto_burn.py`，固件目录 `auto_test/hex/`） |
 | **维护** | 批量恢复主控默认 `$` 参数 |
 
-逻辑位于 `auto_test/controllers.py`、`auto_test/soft_limit_xy.py`、`auto_test/common/`、`auto_test/limit_aging.py`、`auto_test/grating.py` 等；离线自测见 `scripts/selftest_new_features.py`、`scripts/selftest_merged_auto_test_pages.py`。
+逻辑位于 `auto_test/controllers.py`、`auto_test/soft_limit_xy.py`、`auto_test/common/`、`auto_test/limit_aging.py`、`auto_test/grating.py` 等；离线自测见 `scripts/selftest_new_features.py`、`scripts/selftest_merged_auto_test_pages.py`、`scripts/selftest_auto_test_runner.py`。
 ### 外设测试子标签
 
 刀库测试（含 **换刀** / **对刀 M124**）、主轴控制、辅助设备、**虎钳**（含回零/设置零点等运动控制）、副控制器、对刀测试等。

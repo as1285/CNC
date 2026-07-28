@@ -44,13 +44,15 @@ class SoftLimitXYHitController(QObject):
         self._stage_deadline = 0.0
         self._saved_auto_unlock = False
         self._hit_count = 0
+        self._max_cycles: int | None = None
+        self.last_result: str = "OK"
         self._params: dict[int, float] = {}
         self._neg_target = (
             -self.DEFAULT_TRAVEL_X,
             -self.DEFAULT_TRAVEL_Y,
         )
 
-    def start(self):
+    def start(self, max_cycles: int | None = None):
         if self.running:
             self.progress.emit("XY 软限位撞击测试正在进行中")
             return
@@ -66,14 +68,25 @@ class SoftLimitXYHitController(QObject):
         self._was_alarm = False
         self._wait_ready_since = 0.0
         self._hit_count = 0
+        self.last_result = "OK"
+        # None = 持续撞击直到手动停止；一键自动化传入有限次数
+        try:
+            self._max_cycles = None if max_cycles is None else max(1, int(max_cycles))
+        except (TypeError, ValueError):
+            self._max_cycles = None
         self._params = {}
         self._saved_auto_unlock = bool(self.executor.auto_unlock_enabled)
         self.executor.auto_unlock_enabled = True
         self.executor.clear()
 
+        cycles_tip = (
+            f"，计划 {self._max_cycles} 个来回"
+            if self._max_cycles is not None
+            else "（持续至手动停止）"
+        )
         self.progress.emit(
             "开始 XY 持续撞击软限位：先读取 $130/$131，"
-            "撞击目标与最大行程一致"
+            f"撞击目标与最大行程一致{cycles_tip}"
         )
         self._send("$$")
         self._arm_deadline(self.PARAM_TIMEOUT_MS)
@@ -122,6 +135,7 @@ class SoftLimitXYHitController(QObject):
         if client is not None:
             client.send_text("0x85")
             client.send_text("$X")
+        self.last_result = "STOPPED"
         self.progress.emit(
             f"XY 软限位撞击已停止：共完成 {self._cycle} 个来回，"
             f"报警撞击约 {self._hit_count} 次"
@@ -153,6 +167,19 @@ class SoftLimitXYHitController(QObject):
         self.running = False
         self.phase = "idle"
         self._stage = "idle"
+        self.last_result = "NG"
+        self.executor.auto_unlock_enabled = self._saved_auto_unlock
+        self.finished.emit()
+
+    def _complete_ok(self):
+        self.progress.emit(
+            f"XY 软限位撞击完成：共 {self._cycle} 个来回，"
+            f"报警撞击约 {self._hit_count} 次"
+        )
+        self.running = False
+        self.phase = "idle"
+        self._stage = "done"
+        self.last_result = "OK"
         self.executor.auto_unlock_enabled = self._saved_auto_unlock
         self.finished.emit()
 
@@ -307,4 +334,7 @@ class SoftLimitXYHitController(QObject):
             self._toward_neg = True
             self._cycle += 1
             self.progress.emit(f"完成第 {self._cycle} 个 XY 软限位来回")
+            if self._max_cycles is not None and self._cycle >= self._max_cycles:
+                self._complete_ok()
+                return
         self._send_next_move()
