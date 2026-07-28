@@ -10,6 +10,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -423,28 +424,40 @@ class ToolChangeSpecialTestModule:
     def _build_helper_bar(self, parent: QWidget) -> QWidget:
         gb = QGroupBox("辅助操作（队列指令）", parent)
         lay = QVBoxLayout(gb)
-        apply_compact_layout(lay, margins=(8, 14, 8, 8), spacing=4)
+        apply_compact_layout(lay, margins=(8, 14, 8, 8), spacing=6)
 
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("当前刀号 $200="))
+        row_tool = QHBoxLayout()
+        row_tool.setSpacing(6)
+        row_tool.addWidget(QLabel("当前刀号 $200="))
         self._current_tool_edit = QLineEdit("0")
         self._current_tool_edit.setFixedWidth(48)
         tune_form_control(self._current_tool_edit)
-        row1.addWidget(self._current_tool_edit)
+        row_tool.addWidget(self._current_tool_edit)
         b_set = QPushButton("设置")
         tune_push_button(b_set, role="compact")
         b_set.clicked.connect(self._set_current_tool)
-        row1.addWidget(b_set)
-
-        row1.addWidget(QLabel("目标刀 Tn:"))
+        row_tool.addWidget(b_set)
+        row_tool.addSpacing(12)
+        row_tool.addWidget(QLabel("目标刀 Tn:"))
         self._tool_edit = QLineEdit("1")
         self._tool_edit.setFixedWidth(48)
         tune_form_control(self._tool_edit)
-        row1.addWidget(self._tool_edit)
+        row_tool.addWidget(self._tool_edit)
+        for label, cmd in (("还刀 T0", "T0"), ("换刀 Tn", None), ("解锁 $X", "$X")):
+            btn = QPushButton(label)
+            tune_push_button(btn, role="compact")
+            if cmd is None:
+                btn.clicked.connect(self._send_target_tool)
+            else:
+                btn.clicked.connect(lambda checked=False, c=cmd: self._send(c))
+            row_tool.addWidget(btn)
+        row_tool.addStretch(1)
+        lay.addLayout(row_tool)
 
-        for label, cmd in (
-            ("还刀 T0", "T0"),
-            ("换刀 Tn", None),
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(4)
+        helpers = (
             ("$T 刀库信息", "$T"),
             ("$A RFID", "$A"),
             ("对刀 M124", "M124"),
@@ -454,30 +467,19 @@ class ToolChangeSpecialTestModule:
             ("松刀 M234", "M234"),
             ("探针上 M121", "M121"),
             ("探针下 M122", "M122"),
-            ("解锁 $X", "$X"),
-        ):
+            ("暂停 !", "!"),
+            ("恢复 ~", "~"),
+        )
+        for i, (label, cmd) in enumerate(helpers):
             btn = QPushButton(label)
             tune_push_button(btn, role="compact")
-            if cmd is None:
-                btn.clicked.connect(self._send_target_tool)
-            else:
-                btn.clicked.connect(lambda checked=False, c=cmd: self._send(c))
-            row1.addWidget(btn)
-        row1.addStretch(1)
-        lay.addLayout(row1)
-
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("极端场景辅助（实时）:"))
-        for label, payload in (("暂停 !", "!"), ("恢复 ~", "~")):
-            btn = QPushButton(label)
-            tune_push_button(btn, role="compact")
-            btn.clicked.connect(lambda checked=False, p=payload: self._send(p))
-            row2.addWidget(btn)
-        tip = QLabel("仅用于还刀场景六：流程中暂停→塞刀→恢复")
+            btn.clicked.connect(lambda checked=False, c=cmd: self._send(c))
+            grid.addWidget(btn, i // 6, i % 6)
+        lay.addLayout(grid)
+        tip = QLabel("暂停/恢复仅用于还刀场景六：流程中暂停→塞刀→再恢复")
         tip.setFont(QFont(FONT_UI_SMALL, 8))
-        row2.addWidget(tip)
-        row2.addStretch(1)
-        lay.addLayout(row2)
+        tip.setStyleSheet("color: #666;")
+        lay.addWidget(tip)
         return gb
 
     def _build_scenario_card(self, sc: _Scenario) -> QFrame:

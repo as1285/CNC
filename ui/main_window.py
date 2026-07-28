@@ -4073,9 +4073,8 @@ class MainWindow(QMainWindow):
         sub_notebook = QTabWidget()
         self._console_sub_notebook = sub_notebook
         left_l.addWidget(sub_notebook)
-        left.setMinimumWidth(480)
-        left.setMaximumWidth(620)
-        main_row.addWidget(left, stretch=2)
+        left.setMinimumWidth(520)
+        main_row.addWidget(left, stretch=3)
 
         # —— 控制台子页：点动与主轴 ——
         control_tab = QWidget()
@@ -4276,35 +4275,29 @@ class MainWindow(QMainWindow):
         file_g.setColumnStretch(4, 1)
         gcode_l.addWidget(file_gb)
 
+        # 换刀清理：仅保留实际生效的选项（去掉未接线的拟合/补偿勾选）
         strip_gb = QGroupBox(gcode_tab, text="换刀清理")
-        strip_l = QVBoxLayout(strip_gb)
+        strip_l = QHBoxLayout(strip_gb)
         strip_l.setContentsMargins(8, 14, 8, 8)
-        strip_l.setSpacing(4)
-        option_row = QHBoxLayout()
-        option_row.addWidget(QCheckBox(gcode_tab, text="圆弧拟合"))
-        option_row.addWidget(QCheckBox(gcode_tab, text="曲面拟合"))
-        option_row.addWidget(QCheckBox(gcode_tab, text="角度补偿"))
-        option_row.addStretch(1)
-        strip_l.addLayout(option_row)
-        strip_row = QHBoxLayout()
+        strip_l.setSpacing(8)
         self.gcode_strip_m6_var = QtBooleanVar(value=True)
-        strip_row.addWidget(
+        strip_l.addWidget(
             QCheckBox(
                 gcode_tab,
-                text="清理：删除 M6/M06 换刀",
+                text="删除 M6/M06",
                 variable=self.gcode_strip_m6_var,
             )
         )
         self.gcode_strip_tonly_var = QtBooleanVar(value=True)
-        strip_row.addWidget(
+        strip_l.addWidget(
             QCheckBox(
                 gcode_tab,
-                text="清理：删除仅含 T 刀号的行",
+                text="删除仅 T 刀号行",
                 variable=self.gcode_strip_tonly_var,
             )
         )
         self.gcode_strip_after_import_var = QtBooleanVar(value=False)
-        strip_row.addWidget(
+        strip_l.addWidget(
             QCheckBox(
                 gcode_tab,
                 text="导入后自动清理",
@@ -4313,34 +4306,37 @@ class MainWindow(QMainWindow):
         )
         self.strip_tool_change_btn = QPushButton(
             gcode_tab,
-            text="立即清理换刀相关",
+            text="立即清理",
             command=self.strip_tool_change_in_editor,
             compact=True,
         )
-        strip_row.addWidget(self.strip_tool_change_btn)
-        strip_row.addStretch(1)
-        strip_l.addLayout(strip_row)
+        strip_l.addWidget(self.strip_tool_change_btn)
+        strip_l.addStretch(1)
         gcode_l.addWidget(strip_gb)
 
         gcode_content = QGroupBox(gcode_tab, text="GCODE内容")
         gcode_content_l = QVBoxLayout(gcode_content)
+        apply_compact_layout(gcode_content_l, margins=(6, 12, 6, 6), spacing=4)
         gcode_split = QSplitter(Qt.Orientation.Horizontal)
         gcode_left = QWidget()
         gcode_left_l = QVBoxLayout(gcode_left)
         gcode_left_l.setContentsMargins(0, 0, 0, 0)
-        gt_wrap, self.gcode_text = make_scroll_text(gcode_left, height_lines=20, mono_size=10)
-        gcode_left_l.addWidget(gt_wrap)
+        gcode_left_l.addWidget(QLabel("源码", font=ui_font(9, bold=True)))
+        gt_wrap, self.gcode_text = make_scroll_text(gcode_left, height_lines=18, mono_size=10)
+        gcode_left_l.addWidget(gt_wrap, 1)
         gcode_right = QWidget()
         gcode_right_l = QVBoxLayout(gcode_right)
         gcode_right_l.setContentsMargins(0, 0, 0, 0)
-        gcode_right_l.addWidget(QLabel(gcode_right, text="GCODE解释", font=ui_font(10, bold=True)))
-        ge_wrap, self.gcode_explanation_text = make_scroll_text(gcode_right, height_lines=18, mono_size=10)
-        gcode_right_l.addWidget(ge_wrap)
+        gcode_right_l.addWidget(QLabel("解释", font=ui_font(9, bold=True)))
+        ge_wrap, self.gcode_explanation_text = make_scroll_text(
+            gcode_right, height_lines=18, mono_size=10
+        )
+        gcode_right_l.addWidget(ge_wrap, 1)
         gcode_split.addWidget(gcode_left)
         gcode_split.addWidget(gcode_right)
         gcode_split.setStretchFactor(0, 1)
         gcode_split.setStretchFactor(1, 1)
-        gcode_content_l.addWidget(gcode_split)
+        gcode_content_l.addWidget(gcode_split, 1)
         gcode_l.addWidget(gcode_content, stretch=1)
 
         self.gcode_text.textChanged.connect(self.update_gcode_explanation)
@@ -4354,64 +4350,80 @@ class MainWindow(QMainWindow):
         self.debug_input_var = QtStringVar()
         debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var, width=50)
         debug_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        debug_edit.setPlaceholderText("单行指令…")
         debug_row.addWidget(debug_edit, stretch=1)
         debug_row.addWidget(
             QPushButton(
                 gcode_tab,
                 text="发送",
                 command=lambda: self._send_command_async(self.debug_input_var.get()),
+                compact=True,
             )
         )
         debug_row.addWidget(
-            QPushButton(gcode_tab, text="清除", command=lambda: self.debug_input_var.set(""))
+            QPushButton(
+                gcode_tab,
+                text="清除",
+                command=lambda: self.debug_input_var.set(""),
+                compact=True,
+            )
         )
         gcode_l.addLayout(debug_row)
 
-        # 右侧：加工进度与控制
+        # 右侧：进度日志 | 程序控制 | 反复测试（纵向分隔，避免挤成一团）
         right = QWidget()
         right_l = QVBoxLayout(right)
         right_l.setContentsMargins(0, 0, 0, 0)
-        main_row.addWidget(right, stretch=1)
+        right_l.setSpacing(6)
+        main_row.addWidget(right, stretch=2)
 
-        progress_group = QGroupBox(right, text="加工进度")
+        right_split = QSplitter(Qt.Orientation.Vertical)
+        right_l.addWidget(right_split, 1)
+
+        progress_group = QGroupBox(right, text="加工进度 / 执行日志")
         progress_l = QVBoxLayout(progress_group)
+        apply_compact_layout(progress_l, margins=(8, 14, 8, 8), spacing=4)
         self.progress_var = QtDoubleVar(value=0)
         self.progress_bar = QProgressBar(progress_group, variable=self.progress_var, maximum=100)
         self.progress_bar.setFixedHeight(14)
-        self.progress_bar.setMaximumWidth(320)
-        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.progress_bar.setMinimumWidth(160)
+        self.progress_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         progress_bar_row = QHBoxLayout()
         progress_bar_row.setContentsMargins(0, 0, 0, 0)
-        progress_bar_row.addWidget(self.progress_bar, 0, Qt.AlignmentFlag.AlignLeft)
-        progress_bar_row.addStretch(1)
+        progress_bar_row.setSpacing(8)
+        self.progress_percent_var = QtStringVar(value="0%")
+        progress_bar_row.addWidget(self.progress_bar, 1)
+        progress_bar_row.addWidget(QLabel(progress_group, textvariable=self.progress_percent_var))
         progress_l.addLayout(progress_bar_row)
 
         progress_info = QHBoxLayout()
-        self.progress_percent_var = QtStringVar(value="0%")
-        progress_info.addWidget(QLabel(progress_group, textvariable=self.progress_percent_var))
-        progress_info.addStretch(1)
-        self.gcode_estimated_time_var = QtStringVar(value="预计时间: 00:00:00")
+        self.gcode_estimated_time_var = QtStringVar(value="预计: 00:00:00")
         self.gcode_remaining_time_var = QtStringVar(value="剩余: 00:00:00")
         progress_info.addWidget(QLabel(progress_group, textvariable=self.gcode_remaining_time_var))
         progress_info.addWidget(QLabel(progress_group, textvariable=self.gcode_estimated_time_var))
-        progress_l.addLayout(progress_info)
-
+        progress_info.addStretch(1)
         self.gcode_stop_reason_var = QtStringVar(value="停止原因: —")
-        progress_l.addWidget(
+        progress_info.addWidget(
             QLabel(
                 progress_group,
                 textvariable=self.gcode_stop_reason_var,
                 foreground="#555555",
             )
         )
+        progress_l.addLayout(progress_info)
 
         gx_wrap, self.gcode_execution_text = make_scroll_text(
-            progress_group, height_lines=10, mono_size=10
+            progress_group, height_lines=8, mono_size=10
         )
         progress_l.addWidget(gx_wrap, stretch=1)
-        right_l.addWidget(progress_group, stretch=1)
+        right_split.addWidget(progress_group)
 
-        run_gb = QGroupBox(right, text="程序控制")
+        ctrl_host = QWidget()
+        ctrl_l = QVBoxLayout(ctrl_host)
+        ctrl_l.setContentsMargins(0, 0, 0, 0)
+        ctrl_l.setSpacing(6)
+
+        run_gb = QGroupBox(ctrl_host, text="程序控制")
         run_l = QVBoxLayout(run_gb)
         run_l.setContentsMargins(8, 14, 8, 8)
         run_l.setSpacing(6)
@@ -4420,55 +4432,44 @@ class MainWindow(QMainWindow):
             ("执行GCODE", self.execute_gcode, True),
             ("停止GCODE", self.stop_gcode_execution, False),
             ("加工中暂停", self.on_gcode_pause_during_machining, False),
-            ("加工暂停后开始", lambda: self._send_command_async("FE FE 04 00 01 7E 89 68 FA"), False),
+            ("加工暂停后开始", lambda: self._send_command_async("~"), False),
             ("gcode结束", self.on_gcode_end_button, False),
         )
-        run_btn_w = max(len(label) for label, _, _ in run_specs) * BTN_CHAR_WIDTH + 24
-        row1 = QHBoxLayout()
-        row1.setSpacing(8)
-        row2 = QHBoxLayout()
-        row2.setSpacing(8)
+        run_grid = QGridLayout()
+        run_grid.setHorizontalSpacing(8)
+        run_grid.setVerticalSpacing(6)
         for i, (label, handler, accent) in enumerate(run_specs):
             btn = QPushButton(
-                right,
+                run_gb,
                 text=label,
                 command=handler,
                 style="Accent.TButton" if accent else "",
                 compact=True,
             )
             tune_push_button(btn, role="compact")
-            btn.setFixedWidth(run_btn_w)
-            (row1 if i < 3 else row2).addWidget(btn)
-        row1.addStretch(1)
-        row2.addStretch(1)
-        run_l.addLayout(row1)
-        run_l.addLayout(row2)
+            run_grid.addWidget(btn, i // 3, i % 3)
+        run_l.addLayout(run_grid)
+        ctrl_l.addWidget(run_gb)
 
-        # 反复开始/结束加工：队列 $BS / $BE（非实时 !/~）
+        # 反复开始/结束：独立区块，不嵌套在程序控制里
         self._console_cycle_stop = threading.Event()
         self._console_cycle_stop.set()
         self._console_cycle_gen = 0
         self._console_cycle_thread = None
-        cycle_gb = QGroupBox(run_gb, text="反复开始/结束加工测试")
+        cycle_gb = QGroupBox(ctrl_host, text="反复开始/结束加工（$BS / $BE）")
         cycle_l = QVBoxLayout(cycle_gb)
-        cycle_l.setContentsMargins(6, 12, 6, 6)
+        cycle_l.setContentsMargins(8, 14, 8, 8)
         cycle_l.setSpacing(4)
-        cycle_hint = QLabel(
-            cycle_gb,
-            text="按间隔交替发送队列指令 $BS（运行程序）与 $BE（gcode结束），不发实时 !/~。次数 0=无限。",
-        )
-        cycle_hint.setWordWrap(True)
-        cycle_l.addWidget(cycle_hint)
         cycle_row = QHBoxLayout()
         cycle_row.setSpacing(6)
-        cycle_row.addWidget(QLabel(cycle_gb, text="间隔(ms):"))
+        cycle_row.addWidget(QLabel(cycle_gb, text="间隔(ms)"))
         self.console_pause_resume_interval_var = QtStringVar(value="2000")
         cycle_interval_edit = QLineEdit(
             cycle_gb, textvariable=self.console_pause_resume_interval_var, width=8
         )
-        cycle_interval_edit.setToolTip("每次 $BS / $BE 之间的等待毫秒数，最小 100")
+        cycle_interval_edit.setToolTip("交替发送队列 $BS / $BE 的间隔，最小 100ms；不发实时指令")
         cycle_row.addWidget(cycle_interval_edit)
-        cycle_row.addWidget(QLabel(cycle_gb, text="次数:"))
+        cycle_row.addWidget(QLabel(cycle_gb, text="次数"))
         self.console_pause_resume_count_var = QtStringVar(value="0")
         cycle_count_edit = QLineEdit(
             cycle_gb, textvariable=self.console_pause_resume_count_var, width=6
@@ -4494,8 +4495,12 @@ class MainWindow(QMainWindow):
         cycle_l.addLayout(cycle_row)
         self.console_pause_resume_status_var = QtStringVar(value="状态: 空闲")
         cycle_l.addWidget(QLabel(cycle_gb, textvariable=self.console_pause_resume_status_var))
-        run_l.addWidget(cycle_gb)
-        right_l.addWidget(run_gb, alignment=Qt.AlignmentFlag.AlignTop)
+        ctrl_l.addWidget(cycle_gb)
+        ctrl_l.addStretch(1)
+        right_split.addWidget(ctrl_host)
+        right_split.setStretchFactor(0, 3)
+        right_split.setStretchFactor(1, 2)
+        right_split.setSizes([360, 240])
 
     def create_stability_test_tab(self):
         """创建稳定性测试标签页"""
