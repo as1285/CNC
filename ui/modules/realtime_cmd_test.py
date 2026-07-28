@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import threading
-
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
@@ -11,22 +9,12 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from ui.qt_style import (
-    FONT_UI_SMALL,
-    PAD_PAGE,
-    make_scroll_page,
-    make_scroll_text,
-    tune_form_control,
-    tune_push_button,
-    ui_font,
-)
+from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button, ui_font
 
 # (分组标题, [(hex, M字/符号, 功能说明), ...])
 _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
@@ -101,10 +89,6 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
     ),
 ]
 
-# 加工暂停 / 恢复（实时单字节）
-_CMD_PAUSE = 0x21  # !
-_CMD_RESUME = 0x7E  # ~
-
 
 class RealtimeCmdTestModule:
     def __init__(self, parent, notebook, send_command_async, log, is_connected=None):
@@ -113,23 +97,9 @@ class RealtimeCmdTestModule:
         self.notebook = notebook
         self.send_command_async = send_command_async
         self.log = log
-        if is_connected is not None:
-            self.is_connected = is_connected
-        else:
-            self.is_connected = lambda: bool(
-                getattr(parent, "serial_comm", None)
-                and parent.serial_comm.is_connected()
-            )
         self.result_text = None
-        self._cycle_stop = threading.Event()
-        self._cycle_stop.set()
-        self._cycle_thread: threading.Thread | None = None
-        self._cycle_gen = 0
-        self._interval_edit: QLineEdit | None = None
-        self._count_edit: QLineEdit | None = None
-        self._cycle_status: QLabel | None = None
-        self._btn_cycle_start: QPushButton | None = None
-        self._btn_cycle_stop: QPushButton | None = None
+        # is_connected 保留兼容旧调用签名
+        self.is_connected = is_connected
 
     def get_ui_context(self):
         """返回实时指令页的测试结果写入上下文。"""
@@ -155,8 +125,6 @@ class RealtimeCmdTestModule:
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
         inner_layout.addWidget(hint)
-
-        self._add_pause_resume_cycle_group(inner, inner_layout)
 
         for title, items in _REALTIME_CMD_GROUPS:
             cols = 2 if len(items) > 2 else len(items)
@@ -201,211 +169,3 @@ class RealtimeCmdTestModule:
             if m_ref and m_ref != "—":
                 tip_parts.append(m_ref)
             btn.setToolTip(" · ".join(tip_parts))
-
-    def _add_pause_resume_cycle_group(self, parent: QWidget, parent_layout: QVBoxLayout) -> None:
-        """反复交替发送「开始(~)」与「暂停(!)」，间隔可自定义。"""
-        gb = QGroupBox("反复暂停/开始加工测试")
-        parent_layout.addWidget(gb)
-        lay = QVBoxLayout(gb)
-        lay.setContentsMargins(8, 14, 8, 8)
-        lay.setSpacing(6)
-
-        tip = QLabel(
-            "按设定间隔交替发送 ~（加工暂停后开始）与 !（加工中暂停）。"
-            "次数填 0 表示一直循环直到点停止。"
-        )
-        tip.setFont(QFont(FONT_UI_SMALL, 9))
-        tip.setWordWrap(True)
-        lay.addWidget(tip)
-
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        row.addWidget(QLabel("间隔(ms):"))
-        self._interval_edit = QLineEdit("2000")
-        self._interval_edit.setFixedWidth(80)
-        self._interval_edit.setToolTip("每次开始/暂停之间的等待毫秒数，最小 100")
-        tune_form_control(self._interval_edit)
-        row.addWidget(self._interval_edit)
-
-        row.addWidget(QLabel("次数:"))
-        self._count_edit = QLineEdit("0")
-        self._count_edit.setFixedWidth(64)
-        self._count_edit.setToolTip("完整「开始→暂停」轮数；0=无限循环")
-        tune_form_control(self._count_edit)
-        row.addWidget(self._count_edit)
-
-        self._btn_cycle_start = QPushButton("开始测试")
-        tune_push_button(self._btn_cycle_start, role="compact")
-        self._btn_cycle_start.clicked.connect(self.start_pause_resume_cycle)
-        row.addWidget(self._btn_cycle_start)
-
-        self._btn_cycle_stop = QPushButton("停止")
-        tune_push_button(self._btn_cycle_stop, role="compact")
-        self._btn_cycle_stop.clicked.connect(self.stop_pause_resume_cycle)
-        self._btn_cycle_stop.setEnabled(False)
-        row.addWidget(self._btn_cycle_stop)
-        row.addStretch(1)
-        lay.addLayout(row)
-
-        self._cycle_status = QLabel("状态: 空闲")
-        self._cycle_status.setFont(QFont(FONT_UI_SMALL, 9))
-        lay.addWidget(self._cycle_status)
-
-    def _append_result(self, message: str) -> None:
-        """把一行结果写到本页结果区与主日志。"""
-        line = message.rstrip("\n") + "\n"
-
-        def _ui() -> None:
-            rt = self.result_text
-            if rt is None:
-                return
-            try:
-                rt.appendPlainText(line.rstrip("\n"))
-            except Exception:
-                pass
-
-        run_on_ui = getattr(self.parent, "run_on_ui", None)
-        if callable(run_on_ui):
-            run_on_ui(_ui)
-        else:
-            _ui()
-        try:
-            self.log(message.rstrip("\n"), "INFO")
-        except Exception:
-            pass
-
-    def _set_cycle_ui_running(self, running: bool) -> None:
-        """更新开始/停止按钮与状态文案。"""
-
-        def _ui() -> None:
-            if self._btn_cycle_start is not None:
-                self._btn_cycle_start.setEnabled(not running)
-            if self._btn_cycle_stop is not None:
-                self._btn_cycle_stop.setEnabled(running)
-            if self._interval_edit is not None:
-                self._interval_edit.setEnabled(not running)
-            if self._count_edit is not None:
-                self._count_edit.setEnabled(not running)
-            if self._cycle_status is not None and not running:
-                self._cycle_status.setText("状态: 空闲")
-
-        run_on_ui = getattr(self.parent, "run_on_ui", None)
-        if callable(run_on_ui):
-            run_on_ui(_ui)
-        else:
-            _ui()
-
-    def _set_cycle_status(self, text: str) -> None:
-        """刷新状态标签。"""
-
-        def _ui() -> None:
-            if self._cycle_status is not None:
-                self._cycle_status.setText(text)
-
-        run_on_ui = getattr(self.parent, "run_on_ui", None)
-        if callable(run_on_ui):
-            run_on_ui(_ui)
-        else:
-            _ui()
-
-    def start_pause_resume_cycle(
-        self,
-        *,
-        interval_ms: int | None = None,
-        count: int | None = None,
-    ) -> None:
-        """开始反复发送开始(~) / 暂停(!)。interval_ms/count 可从控制台覆盖。"""
-        if not self._cycle_stop.is_set():
-            QMessageBox.information(self.parent, "提示", "反复暂停/开始测试已在进行中")
-            return
-        if not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接串口或小屏 gRPC")
-            return
-
-        if interval_ms is None:
-            try:
-                interval_ms = int(
-                    float((self._interval_edit.text() if self._interval_edit else "2000").strip())
-                )
-            except ValueError:
-                interval_ms = 2000
-        interval_ms = max(100, min(int(interval_ms), 600_000))
-
-        if count is None:
-            try:
-                count = int(float((self._count_edit.text() if self._count_edit else "0").strip()))
-            except ValueError:
-                count = 0
-        count = max(0, min(int(count), 100_000))
-        infinite = count == 0
-        interval_sec = interval_ms / 1000.0
-
-        # 同步控件显示（控制台启动时）
-        if self._interval_edit is not None:
-            self._interval_edit.setText(str(interval_ms))
-        if self._count_edit is not None:
-            self._count_edit.setText(str(count))
-
-        self._cycle_stop.clear()
-        self._cycle_gen += 1
-        gen = self._cycle_gen
-        self._set_cycle_ui_running(True)
-        rounds_desc = "无限" if infinite else str(count)
-        self._append_result(
-            f"=== 反复暂停/开始加工：间隔 {interval_ms} ms，轮数 {rounds_desc} ==="
-        )
-        self._set_cycle_status(f"状态: 运行中（间隔 {interval_ms} ms）")
-
-        def worker() -> None:
-            round_i = 0
-            stopped_early = False
-            try:
-                while True:
-                    if self._cycle_stop.is_set() or gen != self._cycle_gen:
-                        stopped_early = True
-                        break
-                    if not self.is_connected():
-                        self._append_result("连接已断开，停止反复暂停/开始测试")
-                        stopped_early = True
-                        break
-                    if not infinite and round_i >= count:
-                        break
-                    round_i += 1
-                    label = f"{round_i}" if infinite else f"{round_i}/{count}"
-                    self._set_cycle_status(f"状态: 第 {label} 轮 — 发送开始(~)")
-                    self._append_result(f"[{label}] 开始加工 ~ (0x7E)")
-                    self._send_byte(_CMD_RESUME)
-                    if self._cycle_stop.wait(interval_sec) or gen != self._cycle_gen:
-                        stopped_early = True
-                        break
-                    if not self.is_connected():
-                        self._append_result("连接已断开，停止反复暂停/开始测试")
-                        stopped_early = True
-                        break
-                    self._set_cycle_status(f"状态: 第 {label} 轮 — 发送暂停(!)")
-                    self._append_result(f"[{label}] 暂停加工 ! (0x21)")
-                    self._send_byte(_CMD_PAUSE)
-                    if self._cycle_stop.wait(interval_sec) or gen != self._cycle_gen:
-                        stopped_early = True
-                        break
-                if stopped_early:
-                    self._append_result(f"已停止（完成 {round_i} 轮）")
-                else:
-                    self._append_result(f"反复暂停/开始加工完成，共 {round_i} 轮")
-            except Exception as e:
-                self._append_result(f"反复暂停/开始异常: {e}")
-            finally:
-                if gen == self._cycle_gen:
-                    self._cycle_stop.set()
-                    self._set_cycle_ui_running(False)
-
-        self._cycle_thread = threading.Thread(
-            target=worker, daemon=True, name="PauseResumeCycle"
-        )
-        self._cycle_thread.start()
-
-    def stop_pause_resume_cycle(self) -> None:
-        """停止反复暂停/开始循环（由后台线程收尾并写日志）。"""
-        if self._cycle_stop.is_set():
-            return
-        self._cycle_stop.set()
