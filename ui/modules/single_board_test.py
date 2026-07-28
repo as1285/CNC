@@ -30,6 +30,7 @@ from ui.modules.single_board_fields_qt import (
 )
 from ui.qt_style import (
     PAD_PAGE,
+    apply_compact_layout,
     make_scroll_page,
     make_scroll_text,
     scroll_text_to_top,
@@ -152,34 +153,43 @@ class SingleBoardTestModule:
 
     def create_tab(self):
         """创建单板测试主标签页和各单板子页。"""
+        from PySide6.QtWidgets import QSplitter
+
         tab = QWidget()
         self.notebook.addTab(tab, "单板测试")
-        grid = QGridLayout(tab)
-        grid.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
+        root = QHBoxLayout(tab)
+        apply_compact_layout(
+            root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        root.addWidget(split, 1)
 
         left = QWidget()
         left_l = QVBoxLayout(left)
+        left_l.setContentsMargins(0, 0, 0, 0)
         self.sb_notebook = QTabWidget()
         left_l.addWidget(self.sb_notebook)
-        grid.addWidget(left, 0, 0)
+        split.addWidget(left)
 
         right = QGroupBox("测试结果")
         right_l = QVBoxLayout(right)
+        apply_compact_layout(right_l, margins=(8, 14, 8, 8), spacing=4)
         rt_outer, self.result_text = make_scroll_text(
             right, height_lines=30, read_only=False, pin_scroll_top=True
         )
-        right_l.addWidget(rt_outer)
-        grid.addWidget(right, 0, 1)
-        grid.setColumnStretch(0, 15)
-        grid.setColumnStretch(1, 1)
+        right_l.addWidget(rt_outer, 1)
+        split.addWidget(right)
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 1)
+        split.setSizes([800, 400])
 
         self.create_tool_changer_tab()
         self.create_spindle_end_tab()
         self.create_sub_controller_tab()
         self.create_fourth_axis_tab()
         self.create_electric_vise_tab()
-        self.create_reserve_tab5()
-        self.create_reserve_tab6()
+        # 预留功能5/6 暂未实现，不挂到 notebook，避免空白页
 
     def _scroll_tab(self, title: str):
         """创建带滚动区域的单板子标签页布局。"""
@@ -273,7 +283,7 @@ class SingleBoardTestModule:
         """创建刀库单板组帧、解析和自动测试子页。"""
         lay = self._scroll_tab("刀库测试")
         lay.addWidget(
-            QLabel("上方区域可滚动；拖动中间分隔条可增大「收发结果」高度。")
+            QLabel("上方区域可滚动；拖动中间分隔条可调整「测试结果」宽度。")
         )
         quick = QGroupBox(
             f"轮询组帧（长度字节 0x{POLL_LENGTH_BYTE:02X}=含帧头共33B，"

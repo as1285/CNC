@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from ui.qt_style import (
     FONT_UI_SMALL,
-    PAD_PAGE,
     apply_compact_layout,
     make_scroll_text,
     tune_form_control,
@@ -66,17 +65,16 @@ class HomingTestModule:
         tab = QWidget()
         target.addTab(tab, "回零测试")
         root = QVBoxLayout(tab)
-        root.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
         apply_compact_layout(root, spacing=6)
 
-        hint = QLabel(
-            "单轴：$HX/$HY/$HZ/$HA；全轴：$H。"
-            "勾选「回零前反向移动」时，先确认 MPos 是否在零位（不在则先回零），再按各轴距离离开限位，最后正式回零；"
-            "开始测试前会探测主控是否接受 A 轴指令，无则预移与回零都不发 A/$HA。"
-            "回零完成后查询坐标，MPos≈0 才算成功；反复测试会等待结束并检测 Alarm。"
-        )
+        hint = QLabel("单轴 $HX…$HA / 全轴 $H；可先反向预移再回零，完成后要求 MPos≈0。")
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
+        hint.setToolTip(
+            "勾选「回零前反向移动」时，先确认 MPos 是否在零位（不在则先回零），"
+            "再按各轴距离离开限位，最后正式回零；开始前会探测是否接受 A 轴指令；"
+            "反复测试会等待结束并检测 Alarm。"
+        )
         root.addWidget(hint)
 
         prep = QGroupBox("回零前反向移动")

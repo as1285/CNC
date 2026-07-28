@@ -4,7 +4,7 @@ import re
 import threading
 import time
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -34,7 +35,7 @@ from auto_test.controllers import (
 from auto_test.dispatch import ProductionTestDispatch
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
-from ui.qt_style import make_scroll_text
+from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button, tune_spin_box
 from ui.qt_widget_shims import QCheckBox, QLabel, QPushButton, QProgressBar
 
 
@@ -504,11 +505,15 @@ class AutoTestRunner(QObject):
         self._root_tab = tab
         target.addTab(tab, "一键自动化")
         root = QVBoxLayout(tab)
-        root.setContentsMargins(4, 4, 4, 4)
+        apply_compact_layout(
+            root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
 
         top_row = QHBoxLayout()
-        self.select_all_btn = QPushButton(tab, text="全选", command=self._select_all)
-        self.deselect_all_btn = QPushButton(tab, text="全不选", command=self._deselect_all)
+        self.select_all_btn = QPushButton(tab, text="全选", command=self._select_all, compact=True)
+        self.deselect_all_btn = QPushButton(tab, text="全不选", command=self._deselect_all, compact=True)
+        tune_push_button(self.select_all_btn, role="compact")
+        tune_push_button(self.deselect_all_btn, role="compact")
         self._count_label = QLabel(tab, text="已选 0/0 项")
         self._count_label.setStyleSheet("color: #666;")
         self._rounds_label = QLabel(tab, text="次数:")
@@ -516,9 +521,9 @@ class AutoTestRunner(QObject):
         self._rounds_spin.setRange(1, 9999)
         self._rounds_spin.setValue(1)
         self._rounds_spin.setToolTip("整轮勾选项目重复执行次数")
-        self._rounds_spin.setMaximumWidth(72)
+        tune_spin_box(self._rounds_spin, chars=4)
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
-        self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all)
+        self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all, compact=True)
         self.stop_btn.setEnabled(False)
         top_row.addWidget(self.select_all_btn)
         top_row.addWidget(self.deselect_all_btn)
@@ -535,19 +540,22 @@ class AutoTestRunner(QObject):
         self.progress_bar.setValue(0)
         root.addWidget(self.progress_bar)
 
-        mid_row = QHBoxLayout()
+        split = QSplitter(Qt.Orientation.Horizontal)
         scroll = QScrollArea(tab)
         scroll.setWidgetResizable(True)
         self._scroll_content = QWidget()
         self._check_layout = QVBoxLayout(self._scroll_content)
         self._check_layout.setContentsMargins(0, 0, 0, 0)
         scroll.setWidget(self._scroll_content)
-        mid_row.addWidget(scroll, 1)
+        split.addWidget(scroll)
 
         log_wrap, self.result_text = make_scroll_text(tab, height_lines=18, read_only=True)
         self.result_text.setMaximumBlockCount(500)
-        mid_row.addWidget(log_wrap, 1)
-        root.addLayout(mid_row, 1)
+        split.addWidget(log_wrap)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+        split.setSizes([520, 520])
+        root.addWidget(split, 1)
 
         self.parent.schedule_ui(0, self._finish_init)
 

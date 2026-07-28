@@ -518,11 +518,7 @@ class PeripheralTestModule:
 
     def create_auxiliary_tab(self):
         """创建喷淋、吹渣和其他辅助设备控制页。"""
-        tab = QWidget()
-        self.peripheral_notebook.addTab(tab, "辅助设备")
-        tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(8, 8, 8, 8)
-        tab_layout.setSpacing(8)
+        _inner, tab_layout = self._scroll_tab("辅助设备")
 
         sections = (
             (
@@ -564,9 +560,7 @@ class PeripheralTestModule:
             group_l = QVBoxLayout(group)
             group_l.setContentsMargins(8, 14, 8, 8)
             group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
-            group_l.addStretch(1)
             row.addWidget(group)
-        row.addStretch(1)
         tab_layout.addLayout(row)
 
         auto_gb = QGroupBox("自动测试")
@@ -592,14 +586,10 @@ class PeripheralTestModule:
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
         tab_layout.addWidget(auto_gb)
-        tab_layout.addStretch(1)
 
     def create_vise_tab(self):
         """创建虎钳队列指令和实时指令测试页。"""
-        tab = QWidget()
-        self.peripheral_notebook.addTab(tab, "虎钳")
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(8, 8, 8, 8)
+        _inner, layout = self._scroll_tab("虎钳")
         tip = QLabel("左侧队列为 M 字（0x01）；右侧实时为单字节（0x04），使用「实时消息序号」。")
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -632,7 +622,6 @@ class PeripheralTestModule:
         )
         row.addWidget(qf)
         row.addWidget(rf)
-        row.addStretch(1)
         layout.addLayout(row)
 
         auto_gb = QGroupBox("队列自动测试")
@@ -659,7 +648,6 @@ class PeripheralTestModule:
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
         layout.addWidget(auto_gb)
-        layout.addStretch()
 
     def create_tool_changer_tab(self):
         """刀库测试（简化 Qt 布局，保留核心业务控件）"""

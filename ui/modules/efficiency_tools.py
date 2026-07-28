@@ -6,7 +6,7 @@ import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from ui.qt_style import compact_group_grid, make_scroll_page, make_scroll_text
+from ui.qt_style import PAD_PAGE, apply_compact_layout, compact_group_grid, make_scroll_text
 from ui.qt_widget_shims import QGroupBox, QLabel, QPushButton, QtStringVar
 
 
@@ -24,17 +24,17 @@ class EfficiencyToolsModule:
         tool_tab = QWidget(self.notebook)
         self.notebook.addTab(tool_tab, "效率")
         tab_layout = QVBoxLayout(tool_tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        scroll, scrollable_frame, inner_layout = make_scroll_page(tool_tab)
-        tab_layout.addWidget(scroll)
-        inner_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        apply_compact_layout(
+            tab_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
+        tab_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        hex_ascii_frame = QGroupBox(scrollable_frame, text="16进制、10进制与ASCII码转换")
+        hex_ascii_frame = QGroupBox(tool_tab, text="16进制、10进制与ASCII码转换")
         hex_ascii_frame.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
         )
-        inner_layout.addWidget(hex_ascii_frame, 1, Qt.AlignmentFlag.AlignTop)
+        tab_layout.addWidget(hex_ascii_frame, 0, Qt.AlignmentFlag.AlignTop)
 
         hg = compact_group_grid(QGridLayout(hex_ascii_frame))
         hex_ascii_frame._qt_grid = hg
@@ -54,17 +54,15 @@ class EfficiencyToolsModule:
         self._conv_row(
             6, "10进制转16进制:", "dec_to_hex_var", self.decimal_to_hex, "dec_to_hex_result_var", hex_ascii_frame
         )
-        hg.setRowStretch(8, 1)
-        inner_layout.addStretch(1)
 
     def _conv_row(self, row, label, var_attr, cmd, result_var_attr, host) -> None:
         """创建一组转换输入、按钮和结果输出控件。"""
         QLabel(host, text=label).grid(row=row, column=0, padx=2, pady=2, sticky="nw")
         var = QtStringVar()
         setattr(self, var_attr, var)
-        in_wrap, in_edit = make_scroll_text(host, height_lines=5, read_only=False, mono_size=10)
+        in_wrap, in_edit = make_scroll_text(host, height_lines=3, read_only=False, mono_size=10)
         var._bind_widget(in_edit)
-        in_wrap.setMinimumWidth(420)
+        in_wrap.setMinimumWidth(320)
         in_wrap.grid(row=row, column=1, padx=2, pady=2, sticky="ew")
         QPushButton(host, text="转换", command=cmd, compact=True).grid(
             row=row, column=2, padx=4, pady=2, sticky="nw"
@@ -72,9 +70,9 @@ class EfficiencyToolsModule:
         QLabel(host, text="结果:").grid(row=row + 1, column=0, padx=2, pady=2, sticky="nw")
         rvar = QtStringVar()
         setattr(self, result_var_attr, rvar)
-        out_wrap, out_edit = make_scroll_text(host, height_lines=4, read_only=True, mono_size=10)
+        out_wrap, out_edit = make_scroll_text(host, height_lines=2, read_only=True, mono_size=10)
         rvar._bind_widget(out_edit)
-        out_wrap.setMinimumWidth(420)
+        out_wrap.setMinimumWidth(320)
         out_wrap.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
 
     def hex_to_ascii(self) -> None:

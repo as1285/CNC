@@ -10,11 +10,21 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
-from ui.qt_style import FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button, ui_font
+from ui.qt_style import (
+    FONT_UI_SMALL,
+    PAD_PAGE,
+    apply_compact_layout,
+    compact_group_grid,
+    make_scroll_page,
+    make_scroll_text,
+    tune_push_button,
+    ui_font,
+)
 
 # (分组标题, [(hex, M字/符号, 功能说明), ...])
 _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
@@ -114,11 +124,14 @@ class RealtimeCmdTestModule:
         tab = QWidget()
         self.notebook.addTab(tab, "实时指令测试")
         content = QHBoxLayout(tab)
-        content.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
+        apply_compact_layout(
+            content, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        content.addWidget(split, 1)
 
         scroll, inner, inner_layout = make_scroll_page(tab)
-        content.addWidget(scroll, 1)
-
         hint = QLabel(
             "载荷为单字节 hex，走实时消息 0x04（与队列 M 字不同通道）；序号使用「实时消息序号」。"
         )
@@ -130,16 +143,20 @@ class RealtimeCmdTestModule:
             cols = 2 if len(items) > 2 else len(items)
             self._add_button_group(inner, inner_layout, title, items, cols=cols)
 
-        inner_layout.addStretch()
+        split.addWidget(scroll)
 
         right = QGroupBox("测试结果")
-        right.setMinimumWidth(400)
+        right.setMinimumWidth(320)
         right_layout = QVBoxLayout(right)
+        apply_compact_layout(right_layout, margins=(8, 14, 8, 8), spacing=4)
         rt_outer, self.result_text = make_scroll_text(
             right, height_lines=30, read_only=False, pin_scroll_top=True
         )
-        right_layout.addWidget(rt_outer)
-        content.addWidget(right, 1)
+        right_layout.addWidget(rt_outer, 1)
+        split.addWidget(right)
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 3)
+        split.setSizes([480, 560])
 
     def _add_button_group(
         self,
@@ -154,7 +171,7 @@ class RealtimeCmdTestModule:
         lf = QGroupBox(title)
         parent_layout.addWidget(lf)
         grid = QGridLayout(lf)
-        grid.setContentsMargins(6, 12, 6, 6)
+        compact_group_grid(grid)
         grid.setHorizontalSpacing(3)
         grid.setVerticalSpacing(3)
         for i, (hx, m_ref, desc) in enumerate(items):

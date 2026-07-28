@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QPushButton,
+    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -18,7 +18,8 @@ from core.machine_param_settings import (
     iter_machine_param_spec_rows,
     parse_dollar_settings_from_rx,
 )
-from ui.qt_style import PAD_PAGE, make_scroll_text
+from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
+from ui.qt_widget_shims import QPushButton
 
 
 class MachineParamsModule:
@@ -46,28 +47,27 @@ class MachineParamsModule:
         tab = QWidget()
         target.addTab(tab, "机器参数")
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
-        tab_layout.setSpacing(4)
+        apply_compact_layout(
+            tab_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
 
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(4)
-        btn_query = QPushButton("查询机器参数 ($$)")
-        btn_query.clicked.connect(self._on_query)
-        btn_write = QPushButton("写入选中项")
-        btn_write.clicked.connect(self._on_write_selected)
-        btn_clear = QPushButton("清空")
-        btn_clear.clicked.connect(self._clear_result)
+        btn_row.setSpacing(6)
+        btn_query = QPushButton(tab, text="查询机器参数 ($$)", command=self._on_query, primary=True)
+        btn_write = QPushButton(tab, text="写入选中项", command=self._on_write_selected, compact=True)
+        btn_clear = QPushButton(tab, text="清空", command=self._clear_result, compact=True)
         btn_row.addWidget(btn_query)
         btn_row.addWidget(btn_write)
         btn_row.addWidget(btn_clear)
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
 
-        outer = QHBoxLayout()
-        tab_layout.addLayout(outer, 1)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        tab_layout.addWidget(split, 1)
 
         left = QGroupBox("机器参数 ($$ · 协议表)")
         left_layout = QVBoxLayout(left)
+        apply_compact_layout(left_layout, margins=(8, 14, 8, 8), spacing=4)
         self._param_status_label = QLabel(
             "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值"
         )
@@ -86,15 +86,19 @@ class MachineParamsModule:
         self._param_tree.itemDoubleClicked.connect(self._on_param_item_double_clicked)
         left_layout.addWidget(self._param_tree, 1)
         self._init_machine_param_tree()
-        outer.addWidget(left, 3)
+        split.addWidget(left)
 
         right = QGroupBox("协议解析 / 收发")
         right_layout = QVBoxLayout(right)
+        apply_compact_layout(right_layout, margins=(8, 14, 8, 8), spacing=4)
         rt_outer, self.result_text = make_scroll_text(
             right, read_only=False, pin_scroll_top=True
         )
-        right_layout.addWidget(rt_outer)
-        outer.addWidget(right, 2)
+        right_layout.addWidget(rt_outer, 1)
+        split.addWidget(right)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([720, 480])
 
     def _init_machine_param_tree(self) -> None:
         """按协议表初始化机器参数树和默认显示值。"""

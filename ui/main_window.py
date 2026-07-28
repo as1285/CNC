@@ -93,7 +93,6 @@ from ui.qt_style import (
     apply_app_style,
     apply_compact_layout,
     compact_group_grid,
-    make_scroll_page,
     make_scroll_text,
     mono_font,
     is_pin_top_text_edit,
@@ -488,7 +487,8 @@ class MainWindow(QMainWindow):
         top_frame = QWidget(self._central)
         self._top_toolbar_frame = top_frame
         top_row = QHBoxLayout(top_frame)
-        top_row.setContentsMargins(PAD_PAGE[0], 4, PAD_PAGE[0], 2)
+        # 左右边距由中央布局统一提供，避免与连接条双重缩进
+        top_row.setContentsMargins(0, 4, 0, 2)
         top_row.setSpacing(4)
 
         self._top_cmd_var = QtStringVar(value="")
@@ -747,7 +747,7 @@ class MainWindow(QMainWindow):
         self.notebook.add(main_control_tab, text="主控测试")
 
         root = QVBoxLayout(main_control_tab)
-        apply_compact_layout(root, margins=(4, 4, 4, 4))
+        apply_compact_layout(root)
 
         paned = QSplitter(main_control_tab, orient="horizontal")
         root.addWidget(paned, 1)
@@ -794,7 +794,7 @@ class MainWindow(QMainWindow):
         input_entry = QLineEdit(config_frame, textvariable=self.main_control_input_var, mono_size=9)
         tune_form_control(input_entry, chars=28, max_chars=36)
 
-        btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command, compact=True)
+        btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command, primary=True)
         btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc, compact=True)
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
@@ -1001,7 +1001,7 @@ class MainWindow(QMainWindow):
         bar = QWidget(self._central)
         self._connection_bar = bar
         root = QVBoxLayout(bar)
-        root.setContentsMargins(PAD_PAGE[0], 0, PAD_PAGE[0], 4)
+        root.setContentsMargins(0, 0, 0, 4)
         root.setSpacing(2)
 
         row = QHBoxLayout()
@@ -1098,12 +1098,11 @@ class MainWindow(QMainWindow):
             bar, text="高级…", command=self._open_serial_advanced_dialog, compact=True
         )
         row.addWidget(self._serial_advanced_btn)
-
+        row.addStretch(1)
         self.connect_button = QPushButton(
             bar, text="连接", command=self.toggle_connection, primary=True, width=8
         )
         row.addWidget(self.connect_button)
-        row.addStretch(1)
         root.addLayout(row)
         self._central_layout.addWidget(bar)
         self._on_connection_mode_changed()
@@ -1150,21 +1149,21 @@ class MainWindow(QMainWindow):
         )
 
     def create_log_tab(self):
-        """创建日志标签页"""
+        """创建日志标签页（过滤条固定顶栏，日志区自滚动，避免双重滚动）。"""
         log_tab = QWidget()
         self.notebook.add(log_tab, text="日志")
         tab_layout = QVBoxLayout(log_tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        scroll, inner, inner_layout = make_scroll_page(log_tab)
-        tab_layout.addWidget(scroll)
+        apply_compact_layout(tab_layout, spacing=4)
 
-        search_frame = QGroupBox(inner, text="搜索和过滤")
+        search_frame = QGroupBox(log_tab, text="搜索和过滤")
         search_row = QHBoxLayout(search_frame)
         apply_compact_layout(search_row, margins=(8, 14, 8, 8), spacing=4)
 
         self.search_var = QtStringVar()
         search_row.addWidget(QLabel(search_frame, text="搜索:"))
-        search_row.addWidget(QLineEdit(search_frame, textvariable=self.search_var))
+        search_edit = QLineEdit(search_frame, textvariable=self.search_var)
+        tune_form_control(search_edit, chars=14, max_chars=28)
+        search_row.addWidget(search_edit)
         search_row.addWidget(QPushButton(search_frame, text="搜索", command=self.search_log, compact=True))
 
         self.filter_var = QtStringVar(value="全部")
@@ -1172,6 +1171,7 @@ class MainWindow(QMainWindow):
         self.log_filter_combo = QComboBox(
             search_frame, textvariable=self.filter_var, values=["全部", "错误", "成功", "警告"]
         )
+        tune_form_control(self.log_filter_combo, chars=6, fixed=True)
         search_row.addWidget(self.log_filter_combo)
         search_row.addWidget(QPushButton(search_frame, text="应用过滤", command=self.apply_filter, compact=True))
 
@@ -1209,6 +1209,7 @@ class MainWindow(QMainWindow):
             values=["全部", "INFO", "ERROR", "WARNING", "DEBUG", "GCODE", "MONITOR"],
             width=10,
         )
+        tune_form_control(self.log_level_combo, chars=8, fixed=True)
         search_row.addWidget(self.log_level_combo)
         search_row.addWidget(
             QPushButton(search_frame, text="应用级别过滤", command=self.apply_level_filter, compact=True)
@@ -1227,7 +1228,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        log_frame = QGroupBox(inner, text="日志内容")
+        log_frame = QGroupBox(log_tab, text="日志内容")
         log_frame_l = QVBoxLayout(log_frame)
         apply_compact_layout(log_frame_l, margins=(8, 14, 8, 8), spacing=4)
         _lg, self.log_text = make_scroll_text(log_frame, mono_size=9, height_lines=18)
@@ -1238,19 +1239,19 @@ class MainWindow(QMainWindow):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         self._log_refresh_paused = False
-        self.clear_log_button = QPushButton(inner, text="清空日志", command=self.clear_log, compact=True)
-        self.export_log_button = QPushButton(inner, text="导出日志", command=self.export_log, compact=True)
+        self.clear_log_button = QPushButton(log_tab, text="清空日志", command=self.clear_log, compact=True)
+        self.export_log_button = QPushButton(log_tab, text="导出日志", command=self.export_log, compact=True)
         self.toggle_log_refresh_button = QPushButton(
-            inner, text="停止刷新", command=self.toggle_log_refresh, compact=True
+            log_tab, text="停止刷新", command=self.toggle_log_refresh, compact=True
         )
         btn_row.addWidget(self.toggle_log_refresh_button)
         btn_row.addWidget(self.clear_log_button)
         btn_row.addWidget(self.export_log_button)
         btn_row.addStretch(1)
 
-        inner_layout.addWidget(search_frame)
-        inner_layout.addWidget(log_frame, 1)
-        inner_layout.addLayout(btn_row)
+        tab_layout.addWidget(search_frame)
+        tab_layout.addWidget(log_frame, 1)
+        tab_layout.addLayout(btn_row)
 
     def _transport_label(self) -> str:
         """返回当前连接通道的显示名称。"""
@@ -4118,9 +4119,9 @@ class MainWindow(QMainWindow):
         left.setMinimumWidth(520)
         main_row.addWidget(left, stretch=3)
 
-        # —— 控制台子页：点动与主轴 ——
+        # —— 点动子页：快捷指令 / 主轴 / 方向 ——
         control_tab = QWidget()
-        sub_notebook.addTab(control_tab, "控制台")
+        sub_notebook.addTab(control_tab, "点动")
         control_l = QVBoxLayout(control_tab)
         apply_compact_layout(control_l, spacing=6)
 
@@ -4260,8 +4261,6 @@ class MainWindow(QMainWindow):
         close_row.addStretch(1)
         jog_outer.addLayout(close_row)
         control_l.addWidget(jog_gb)
-
-        control_l.addStretch(1)
 
         # —— Gcode 子页 ——
         gcode_tab = QWidget()
@@ -4470,7 +4469,7 @@ class MainWindow(QMainWindow):
         run_l.setContentsMargins(8, 14, 8, 8)
         run_l.setSpacing(6)
         run_specs = (
-            ("运行程序", lambda: self._send_command_async("$BS"), True),
+            ("运行程序", lambda: self._send_command_async("$BS"), False),
             ("执行GCODE", self.execute_gcode, True),
             ("停止GCODE", self.stop_gcode_execution, False),
             ("加工中暂停", self.on_gcode_pause_during_machining, False),
@@ -4480,15 +4479,16 @@ class MainWindow(QMainWindow):
         run_grid = QGridLayout()
         run_grid.setHorizontalSpacing(8)
         run_grid.setVerticalSpacing(6)
-        for i, (label, handler, accent) in enumerate(run_specs):
+        for i, (label, handler, is_primary) in enumerate(run_specs):
             btn = QPushButton(
                 run_gb,
                 text=label,
                 command=handler,
-                style="Accent.TButton" if accent else "",
-                compact=True,
+                primary=is_primary,
+                compact=not is_primary,
             )
-            tune_push_button(btn, role="compact")
+            if not is_primary:
+                tune_push_button(btn, role="compact")
             run_grid.addWidget(btn, i // 3, i % 3)
         run_l.addLayout(run_grid)
         ctrl_l.addWidget(run_gb)
@@ -4509,6 +4509,7 @@ class MainWindow(QMainWindow):
         cycle_interval_edit = QLineEdit(
             cycle_gb, textvariable=self.console_pause_resume_interval_var, width=8
         )
+        tune_form_control(cycle_interval_edit, chars=6, fixed=True)
         cycle_interval_edit.setToolTip("交替发送队列 $BS / $BE 的间隔，最小 100ms；不发实时指令")
         cycle_row.addWidget(cycle_interval_edit)
         cycle_row.addWidget(QLabel(cycle_gb, text="次数"))
@@ -4516,13 +4517,14 @@ class MainWindow(QMainWindow):
         cycle_count_edit = QLineEdit(
             cycle_gb, textvariable=self.console_pause_resume_count_var, width=6
         )
+        tune_form_control(cycle_count_edit, chars=5, fixed=True)
         cycle_count_edit.setToolTip("完整「$BS→$BE」轮数；0=无限直到停止")
         cycle_row.addWidget(cycle_count_edit)
         self._console_cycle_start_btn = QPushButton(
             cycle_gb,
             text="开始测试",
             command=self._start_console_pause_resume_cycle,
-            compact=True,
+            primary=True,
         )
         self._console_cycle_stop_btn = QPushButton(
             cycle_gb,
@@ -4571,30 +4573,30 @@ class MainWindow(QMainWindow):
 
         param_grid.addWidget(QLabel(config_group, text="测试时间:"), 0, 0, Qt.AlignmentFlag.AlignRight)
         self.stability_test_hours_var = QtStringVar(value="0")
-        param_grid.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_hours_var, width=4), 0, 1
-        )
+        hours_edit = QLineEdit(config_group, textvariable=self.stability_test_hours_var, width=4)
+        tune_form_control(hours_edit, chars=3, fixed=True)
+        param_grid.addWidget(hours_edit, 0, 1)
         param_grid.addWidget(QLabel(config_group, text="小时"), 0, 2)
         self.stability_test_minutes_var = QtStringVar(value="1")
-        param_grid.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_minutes_var, width=4), 0, 3
-        )
+        minutes_edit = QLineEdit(config_group, textvariable=self.stability_test_minutes_var, width=4)
+        tune_form_control(minutes_edit, chars=3, fixed=True)
+        param_grid.addWidget(minutes_edit, 0, 3)
         param_grid.addWidget(QLabel(config_group, text="分钟"), 0, 4)
 
         param_grid.addWidget(QLabel(config_group, text="测试次数:"), 0, 5, Qt.AlignmentFlag.AlignRight)
         self.stability_test_max_count_var = QtStringVar(value="0")
-        param_grid.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_max_count_var, width=6), 0, 6
-        )
+        count_edit = QLineEdit(config_group, textvariable=self.stability_test_max_count_var, width=6)
+        tune_form_control(count_edit, chars=5, fixed=True)
+        param_grid.addWidget(count_edit, 0, 6)
         param_grid.addWidget(QLabel(config_group, text="(0=无限)"), 0, 7)
 
         param_grid.addWidget(
             QLabel(config_group, text="发送间隔:"), 1, 0, Qt.AlignmentFlag.AlignRight
         )
         self.stability_test_interval_var = QtStringVar(value="1")
-        param_grid.addWidget(
-            QLineEdit(config_group, textvariable=self.stability_test_interval_var, width=6), 1, 1
-        )
+        interval_edit = QLineEdit(config_group, textvariable=self.stability_test_interval_var, width=6)
+        tune_form_control(interval_edit, chars=4, fixed=True)
+        param_grid.addWidget(interval_edit, 1, 1)
         param_grid.addWidget(QLabel(config_group, text="秒 (0=0.5s)"), 1, 2, 1, 2)
         config_l.addLayout(param_grid)
 
@@ -4607,6 +4609,7 @@ class MainWindow(QMainWindow):
             state="readonly",
             width=28,
         )
+        tune_form_control(self.stability_firmware_combo, chars=22, max_chars=36)
         fw_row.addWidget(self.stability_firmware_combo)
         self.stability_firmware_combo.current(0)
         for label, cmd in (
@@ -4667,16 +4670,24 @@ class MainWindow(QMainWindow):
         )
         axis_row.addWidget(QLabel(axis_group, text="X:"))
         self.stability_axis_step_x_var = QtStringVar(value="5")
-        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_step_x_var, width=5))
+        ax_x = QLineEdit(axis_group, textvariable=self.stability_axis_step_x_var, width=5)
+        tune_form_control(ax_x, chars=4, fixed=True)
+        axis_row.addWidget(ax_x)
         axis_row.addWidget(QLabel(axis_group, text="Y:"))
         self.stability_axis_step_y_var = QtStringVar(value="5")
-        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_step_y_var, width=5))
+        ax_y = QLineEdit(axis_group, textvariable=self.stability_axis_step_y_var, width=5)
+        tune_form_control(ax_y, chars=4, fixed=True)
+        axis_row.addWidget(ax_y)
         axis_row.addWidget(QLabel(axis_group, text="Z:"))
         self.stability_axis_step_z_var = QtStringVar(value="5")
-        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_step_z_var, width=5))
+        ax_z = QLineEdit(axis_group, textvariable=self.stability_axis_step_z_var, width=5)
+        tune_form_control(ax_z, chars=4, fixed=True)
+        axis_row.addWidget(ax_z)
         axis_row.addWidget(QLabel(axis_group, text="F:"))
         self.stability_axis_feed_var = QtStringVar(value="2000")
-        axis_row.addWidget(QLineEdit(axis_group, textvariable=self.stability_axis_feed_var, width=6))
+        ax_f = QLineEdit(axis_group, textvariable=self.stability_axis_feed_var, width=6)
+        tune_form_control(ax_f, chars=5, fixed=True)
+        axis_row.addWidget(ax_f)
         axis_row.addWidget(
             QPushButton(
                 axis_group,
@@ -4760,21 +4771,22 @@ class MainWindow(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(4)
-        for text, cmd in (
-            ("开始测试", self.start_stability_test),
-            ("停止测试", self.stop_stability_test),
-            ("解锁", self.stability_test_unlock),
-            ("机器信息", self.get_machine_info),
-            ("导出 CSV", self.export_stability_test),
-            ("Word 报告", self.export_stability_test_word),
+        for text, cmd, is_primary in (
+            ("开始测试", self.start_stability_test, True),
+            ("停止测试", self.stop_stability_test, False),
+            ("解锁", self.stability_test_unlock, False),
+            ("机器信息", self.get_machine_info, False),
+            ("导出 CSV", self.export_stability_test, False),
+            ("Word 报告", self.export_stability_test_word, False),
         ):
             btn_row.addWidget(
                 QPushButton(
                     lower_pane,
                     text=text,
                     command=cmd,
-                    style="Stability.Accent.TButton",
-                    compact=True,
+                    primary=is_primary,
+                    compact=not is_primary,
+                    style="" if is_primary else "Stability.Accent.TButton",
                 )
             )
         btn_row.addStretch(1)

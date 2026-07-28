@@ -356,19 +356,22 @@ class ToolChangeSpecialTestModule:
         tab = QWidget()
         target.addTab(tab, "换刀专项测试")
         root = QVBoxLayout(tab)
-        root.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
         apply_compact_layout(root, spacing=6)
 
-        hint = QLabel(
+        hint = QLabel("按场景前置条件摆机 → 执行触发 → 对照预期 → 登记通过/失败（多数需人工配合）。")
+        hint.setFont(QFont(FONT_UI_SMALL, 9))
+        hint.setWordWrap(True)
+        hint.setToolTip(
             "按换刀逻辑场景做专项联调：先按「前置条件」摆好主轴/刀库/RFID 状态，"
             "再点「执行触发」下发指令，观察是否符合「预期」，最后登记通过/失败。"
             "多数场景需人工配合（塞刀、关门、掉线等），本页不自动判定报警文案。"
         )
-        hint.setFont(QFont(FONT_UI_SMALL, 9))
-        hint.setWordWrap(True)
         root.addWidget(hint)
 
-        root.addWidget(self._build_helper_bar(tab))
+        helper_sec = _CollapsibleSection("辅助操作（队列指令）", expanded=False)
+        helper_sec.body_layout.setContentsMargins(0, 0, 0, 0)
+        helper_sec.body_layout.addWidget(self._build_helper_bar(helper_sec._body))
+        root.addWidget(helper_sec)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         root.addWidget(split, 1)
@@ -378,8 +381,7 @@ class ToolChangeSpecialTestModule:
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         left_host = QWidget()
         left_l = QVBoxLayout(left_host)
-        left_l.setContentsMargins(2, 2, 2, 2)
-        left_l.setSpacing(8)
+        apply_compact_layout(left_l, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=8)
 
         for cat_title, items in _CATEGORIES:
             sec = _CollapsibleSection(cat_title, expanded=True)
@@ -419,14 +421,15 @@ class ToolChangeSpecialTestModule:
         split.addWidget(right)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
+        split.setSizes([720, 480])
 
         self._append("=== 换刀专项测试就绪 ===")
         self._refresh_summary()
 
     def _build_helper_bar(self, parent: QWidget) -> QWidget:
-        gb = QGroupBox("辅助操作（队列指令）", parent)
-        lay = QVBoxLayout(gb)
-        apply_compact_layout(lay, margins=(8, 14, 8, 8), spacing=6)
+        host = QWidget(parent)
+        lay = QVBoxLayout(host)
+        apply_compact_layout(lay, margins=(4, 4, 4, 4), spacing=6)
 
         row_tool = QHBoxLayout()
         row_tool.setSpacing(6)
@@ -482,7 +485,7 @@ class ToolChangeSpecialTestModule:
         tip.setFont(QFont(FONT_UI_SMALL, 8))
         tip.setStyleSheet("color: #666;")
         lay.addWidget(tip)
-        return gb
+        return host
 
     def _build_scenario_card(self, sc: _Scenario) -> QFrame:
         card = QFrame()

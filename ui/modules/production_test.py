@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QRadioButton,
+    QSplitter,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -60,7 +61,7 @@ from ui.modules.production_test_auto_burn import AutoBurnPanel
 from ui.modules.production_test_complete_machine import CompleteMachinePanel
 from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
 from ui.modules.production_test_tool_library import ToolLibraryPanel
-from ui.qt_style import make_scroll_text
+from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QCheckBox, QLabel, QLineEdit, QPushButton, QtStringVar
 
 
@@ -102,13 +103,22 @@ class ProductionTestModule:
         self._root_tab = tab
         self.notebook.addTab(tab, "生产测试")
         root = QVBoxLayout(tab)
-        root.setContentsMargins(0, 0, 0, 0)
+        apply_compact_layout(
+            root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
+        )
 
-        log_wrap, self.result_text = make_scroll_text(tab, height_lines=8, read_only=True)
-        self.result_text.setMaximumBlockCount(500)
+        split = QSplitter(Qt.Orientation.Vertical)
+        root.addWidget(split, 1)
+
         self._sub_tabs = QTabWidget(tab)
-        root.addWidget(self._sub_tabs, 1)
-        root.addWidget(log_wrap)
+        split.addWidget(self._sub_tabs)
+
+        log_wrap, self.result_text = make_scroll_text(tab, height_lines=5, read_only=True)
+        self.result_text.setMaximumBlockCount(500)
+        split.addWidget(log_wrap)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        split.setSizes([520, 140])
 
         for title, builder in (
             ("整机", self._build_complete_machine_tab),

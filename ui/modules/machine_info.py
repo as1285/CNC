@@ -61,7 +61,7 @@ class MachineInfoModule:
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
-        btn_get = QPushButton(tab, text="获取机器信息", command=self._on_get_machine_info)
+        btn_get = QPushButton(tab, text="获取机器信息", command=self._on_get_machine_info, primary=True)
         btn_clear = QPushButton(tab, text="清空结果", command=self._clear_result, compact=True)
         btn_row.addWidget(btn_get)
         btn_row.addWidget(btn_clear)

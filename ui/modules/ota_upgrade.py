@@ -379,9 +379,9 @@ class OTAUpgradeModule:
         ver_layout.addLayout(ver_row)
         inner_layout.addWidget(ver_frame)
 
-        # --- 六目标 + 停止/退出：单行排列 ---
+        # --- 六目标 + 停止/退出：网格换行，避免窄窗横向溢出 ---
         boot_frame = QWidget()
-        boot_layout = QHBoxLayout(boot_frame)
+        boot_layout = QGridLayout(boot_frame)
         apply_compact_layout(boot_layout, margins=_tight, spacing=4)
         boot_btns: list[tuple[str, object, str | None]] = []
         for target in OTA_UPGRADE_TARGETS:
@@ -395,10 +395,9 @@ class OTAUpgradeModule:
             )
         boot_btns.append(("0xFF 停止升级", lambda: self.send_bootloader_command(0xFF), None))
         boot_btns.append(("0xEE 退出 Bootloader", lambda: self.send_bootloader_command(0xEE), None))
-        for text, slot, tip in boot_btns:
+        for i, (text, slot, tip) in enumerate(boot_btns):
             kwargs = {"tip": tip} if tip else {}
-            boot_layout.addWidget(_ota_btn(text, slot, **kwargs))
-        boot_layout.addStretch()
+            boot_layout.addWidget(_ota_btn(text, slot, **kwargs), i // 4, i % 4)
         inner_layout.addWidget(boot_frame)
 
         # --- Ymodem 固件传输 ---
@@ -515,8 +514,8 @@ class OTAUpgradeModule:
         log_outer, self.log_text = make_scroll_text(log_frame, read_only=False, mono_size=fs)
         log_layout.addWidget(log_outer, 1)
         self.ota_splitter.addWidget(log_frame)
-        self.ota_splitter.setStretchFactor(0, 5)
-        self.ota_splitter.setStretchFactor(1, 1)
+        self.ota_splitter.setStretchFactor(0, 3)
+        self.ota_splitter.setStretchFactor(1, 2)
         self.ota_splitter.splitterMoved.connect(self._on_ota_splitter_moved)
 
         # --- 开发板进入升级模式（底部固定，短标签 + tooltip）---
