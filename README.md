@@ -551,33 +551,33 @@ cnc4_test_tool/
 
 ## 代码规模（Python，源码）
 
-统计范围：Git 已跟踪的 `*.py`，不含 `hex/`、`_internal/`、`dist/`、`build/` 等本地/生成目录；有效代码行不含空行和纯 `#` 注释行，**2026-07-21** 快照。
+统计范围：Git 已跟踪的 `*.py`，不含 `hex/`、`_internal/`、`dist/`、`build/` 等本地/生成目录；有效代码行不含空行和纯 `#` 注释行，**2026-07-28** 快照。
 
 | 区域 | 文件数 | 代码行数 | 说明 |
 |------|--------|---------|------|
-| `ui/`（含 `modules/`） | 19 | 15,747 | 主窗口及各功能页（含整机/烧录/散热） |
-| `core/` | 17 | 5,523 | 串口、WiFi/gRPC、协议及 OTA |
-| `utils/` | 16 | 3,796 | G-code、CRC、用例/报告生成脚本 |
-| `auto_test/` | 14 | 3,682 | 生产测试控制器、软限位、光栅尺等 |
-| `scripts/` | 2+ | 345+ | 行数统计与离线自测（合入页自测见下） |
+| `ui/`（含 `modules/`） | 22 | 19,139 | 主窗口及各功能页（含整机/烧录/散热、专项测试等） |
+| `core/` | 18 | 5,782 | 串口、WiFi/gRPC、协议及 OTA |
+| `utils/` | 17 | 3,796 | G-code、CRC、用例/报告生成脚本 |
+| `auto_test/` | 14 | 3,731 | 生产测试控制器、软限位、光栅尺等 |
+| `scripts/` | 4 | 784 | 行数统计与离线自测 |
 | `config/` | 3 | 196 | 默认常量 + `ConfigManager` |
 | `main.py` | 1 | 18 | 应用入口 |
-| **合计** | **72** | **29,307** | 源码总行数约 33,986，空行约 3,805 |
+| **合计** | **79** | **33,446** | 源码总行数约 38,544，空行约 4,214 |
 
 ### 各文件行数（Top 10）
 
 | 行数 | 文件 |
 |------|------|
-| 5,737 | `ui/main_window.py` |
-| 2,404 | `auto_test/controllers.py` |
-| 1,675 | `ui/modules/peripheral_test.py` |
+| 6,216 | `ui/main_window.py` |
+| 2,419 | `auto_test/controllers.py` |
+| 2,142 | `ui/modules/peripheral_test.py` |
 | 1,574 | `core/single_board_protocol.py` |
-| 1,559 | `ui/modules/single_board_test.py` |
-| 1,191 | `ui/modules/production_test.py` |
-| 1,111 | `ui/modules/ota_upgrade.py` |
+| 1,563 | `ui/modules/single_board_test.py` |
+| 1,183 | `ui/modules/production_test.py` |
+| 1,152 | `ui/modules/auto_test_runner.py` |
+| 909 | `ui/modules/ota_upgrade.py` |
 | 805 | `utils/tool_library_testcase_docx.py` |
-| 625 | `ui/modules/production_test_tool_library.py` |
-| 621 | `utils/firmware_test_framework_docx.py` |
+| 775 | `ui/modules/homing_test.py` |
 
 重新统计：`py -3 scripts/count_lines.py git-py`。
 
