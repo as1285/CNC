@@ -68,7 +68,7 @@ from ui.qt_widget_shims import QCheckBox, QLabel, QLineEdit, QPushButton, QtStri
 class ProductionTestModule:
     """生产测试主模块：子页涵盖三轴、刀库、探针、第四轴等。"""
 
-    _POLL_MS = 300
+    _POLL_MS = 200
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log) -> None:
         self.parent = parent

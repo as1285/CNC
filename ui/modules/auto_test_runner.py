@@ -462,7 +462,7 @@ class _CollapsibleGroupBox(QWidget):
 
 
 class AutoTestRunner(QObject):
-    _POLL_MS = 300
+    _POLL_MS = 200
     _TEST_TIMEOUT_MS = 600000
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log, serial_comm=None):

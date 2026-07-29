@@ -1316,6 +1316,26 @@ class PeripheralTestModule:
         rt = self.result_text
         return (rt, False) if rt is not None else None
 
+    def _make_result_line_batcher(self, text_widget, *, every_n: int = 5):
+        """工作线程：按轮次合并结果行，经 insert_test_result_block（内部 run_on_ui）回写。"""
+        buf: list[str] = []
+
+        def append_line(line: str) -> None:
+            if not text_widget or not line:
+                return
+            buf.append(line)
+            if len(buf) >= every_n:
+                flush()
+
+        def flush() -> None:
+            if not text_widget or not buf:
+                return
+            chunk = "".join(buf)
+            buf.clear()
+            self.parent.insert_test_result_block(text_widget, chunk)
+
+        return append_line, flush
+
     def _append_rfid_auto_result(self, ui_ctx, body: str) -> None:
         """缓存 RFID 自动写入结果并安排批量刷新。"""
         if not ui_ctx or ui_ctx[0] is None:
@@ -1640,6 +1660,8 @@ class PeripheralTestModule:
 
         self._door_auto_stop.clear()
         total_a = total_b = 0.0; ok_rounds = 0
+        tw = ui_ctx[0] if ui_ctx else None
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
@@ -1656,26 +1678,28 @@ class PeripheralTestModule:
                     self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
                     t1 = self._wait_for_ms_bit(27, tgt1, self._door_auto_stop)
                     if t1 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
                         if self._door_auto_stop.is_set(): break
                         continue
                     self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
                     t2 = self._wait_for_ms_bit(27, tgt2, self._door_auto_stop)
                     if t2 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
                         if self._door_auto_stop.is_set(): break
                         continue
                     total_a += t1; total_b += t2; ok_rounds += 1
-                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
                     counter += 1
+                flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
                 n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 刀库门自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n")
+                self.parent.insert_test_result_block(tw, f"\n=== 刀库门自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n")
                 self.log(f"刀库门自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"刀库门自动测试异常: {e}", "ERROR")
             finally:
+                flush_lines()
                 self._door_auto_stop.set()
 
         self._door_auto_thread = threading.Thread(target=worker, daemon=True, name="DoorOpenCloseAutoTest")
@@ -2206,6 +2230,8 @@ class PeripheralTestModule:
 
         self._spindle_auto_stop.clear()
         total_a = total_b = 0.0; ok_rounds = 0
+        tw = ui_ctx[0] if ui_ctx else None
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
@@ -2222,26 +2248,28 @@ class PeripheralTestModule:
                     self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
                     t1 = self._wait_for_ms_bit(28, tgt1, self._spindle_auto_stop)
                     if t1 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
                         if self._spindle_auto_stop.is_set(): break
                         continue
                     self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
                     t2 = self._wait_for_ms_bit(28, tgt2, self._spindle_auto_stop)
                     if t2 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
                         if self._spindle_auto_stop.is_set(): break
                         continue
                     total_a += t1; total_b += t2; ok_rounds += 1
-                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
                     counter += 1
+                flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
                 n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 主轴自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
+                self.parent.insert_test_result_block(tw, f"\n=== 主轴自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
                 self.log(f"主轴自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"主轴自动测试异常: {e}", "ERROR")
             finally:
+                flush_lines()
                 self._spindle_auto_stop.set()
 
         self._spindle_auto_thread = threading.Thread(target=worker, daemon=True, name="SpindleAutoTest")
@@ -2271,6 +2299,8 @@ class PeripheralTestModule:
 
         self._probe_auto_stop.clear()
         total_a = total_b = 0.0; ok_rounds = 0
+        tw = ui_ctx[0] if ui_ctx else None
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
@@ -2287,26 +2317,28 @@ class PeripheralTestModule:
                     self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
                     t1 = self._wait_for_ms_bit(29, tgt1, self._probe_auto_stop)
                     if t1 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1}超时/停止\n")
+                        append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
                         if self._probe_auto_stop.is_set(): break
                         continue
                     self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
                     t2 = self._wait_for_ms_bit(29, tgt2, self._probe_auto_stop)
                     if t2 < 0:
-                        self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
+                        append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
                         if self._probe_auto_stop.is_set(): break
                         continue
                     total_a += t1; total_b += t2; ok_rounds += 1
-                    self.parent.insert_test_result_block(ui_ctx[0], f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
                     counter += 1
+                flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
                 n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(ui_ctx[0], f"\n=== 探针自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
+                self.parent.insert_test_result_block(tw, f"\n=== 探针自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
                 self.log(f"探针自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
             except Exception as e:
                 self.log(f"探针自动测试异常: {e}", "ERROR")
             finally:
+                flush_lines()
                 self._probe_auto_stop.set()
 
         self._probe_auto_thread = threading.Thread(target=worker, daemon=True, name="ProbeAutoTest")

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
+from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -332,7 +336,7 @@ _CATEGORIES: list[tuple[str, list[_Scenario]]] = [
     ("一、还刀流程场景", _RETURN_SCENARIOS),
     ("二、拿刀流程场景", _PICK_SCENARIOS),
     ("三、刀库 / 对刀仪相关", _MAGAZINE_SCENARIOS),
-    ("三、主轴末端板相关", _SPINDLE_SCENARIOS),
+    ("四、主轴末端板相关", _SPINDLE_SCENARIOS),
 ]
 
 
@@ -364,6 +368,9 @@ class _CollapsibleSection(QWidget):
     def _on_toggle(self, checked: bool) -> None:
         self._body.setVisible(checked)
 
+    def set_expanded(self, expanded: bool) -> None:
+        self._btn.setChecked(expanded)
+
 
 class ToolChangeSpecialTestModule:
     """换刀专项：场景清单 + 辅助发令 + 通过/失败登记。"""
@@ -379,6 +386,10 @@ class ToolChangeSpecialTestModule:
         for _, items in _CATEGORIES:
             self._scenarios.extend(items)
         self._verdict_groups: dict[str, QButtonGroup] = {}
+        self._scenario_cards: dict[str, QFrame] = {}
+        self._category_sections: list[_CollapsibleSection] = []
+        self._opt_section: _CollapsibleSection | None = None
+        self._filter_untested: QCheckBox | None = None
         self._summary_label: QLabel | None = None
         self._tool_edit: QLineEdit | None = None
         self._current_tool_edit: QLineEdit | None = None
@@ -401,9 +412,11 @@ class ToolChangeSpecialTestModule:
         )
         root.addWidget(hint)
 
-        helper_sec = _CollapsibleSection("辅助操作（队列指令）", expanded=False)
+        root.addWidget(self._build_sticky_toolbar(tab))
+
+        helper_sec = _CollapsibleSection("更多辅助指令（探针/紧松刀等）", expanded=False)
         helper_sec.body_layout.setContentsMargins(0, 0, 0, 0)
-        helper_sec.body_layout.addWidget(self._build_helper_bar(helper_sec._body))
+        helper_sec.body_layout.addWidget(self._build_helper_extra(helper_sec._body))
         root.addWidget(helper_sec)
 
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -416,15 +429,19 @@ class ToolChangeSpecialTestModule:
         left_l = QVBoxLayout(left_host)
         apply_compact_layout(left_l, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=8)
 
+        self._category_sections.clear()
         for cat_title, items in _CATEGORIES:
             sec = _CollapsibleSection(cat_title, expanded=True)
             for sc in items:
-                sec.body_layout.addWidget(self._build_scenario_card(sc))
+                card = self._build_scenario_card(sc)
+                self._scenario_cards[sc.sid] = card
+                sec.body_layout.addWidget(card)
+            self._category_sections.append(sec)
             left_l.addWidget(sec)
 
-        opt = _CollapsibleSection("四、换刀逻辑优化项", expanded=False)
-        opt.body_layout.addWidget(QLabel(_OPTIMIZE_NOTES))
-        left_l.addWidget(opt)
+        self._opt_section = _CollapsibleSection("五、换刀逻辑优化项", expanded=False)
+        self._opt_section.body_layout.addWidget(QLabel(_OPTIMIZE_NOTES))
+        left_l.addWidget(self._opt_section)
         left_l.addStretch(1)
         left_scroll.setWidget(left_host)
         split.addWidget(left_scroll)
@@ -433,6 +450,7 @@ class ToolChangeSpecialTestModule:
         right_l = QVBoxLayout(right)
         self._summary_label = QLabel("汇总: 未测 —")
         self._summary_label.setFont(ui_font(9))
+        self._summary_label.setWordWrap(True)
         right_l.addWidget(self._summary_label)
         btn_row = QHBoxLayout()
         for text, handler in (
@@ -459,28 +477,29 @@ class ToolChangeSpecialTestModule:
         self._append("=== 换刀专项测试就绪 ===")
         self._refresh_summary()
 
-    def _build_helper_bar(self, parent: QWidget) -> QWidget:
-        host = QWidget(parent)
+    def _build_sticky_toolbar(self, parent: QWidget) -> QWidget:
+        host = QFrame(parent)
+        host.setFrameShape(QFrame.Shape.StyledPanel)
+        host.setStyleSheet("QFrame { background: #f7f7f7; border: 1px solid #e0e0e0; border-radius: 4px; }")
         lay = QVBoxLayout(host)
-        apply_compact_layout(lay, margins=(4, 4, 4, 4), spacing=6)
+        apply_compact_layout(lay, margins=(6, 4, 6, 4), spacing=4)
 
-        row_tool = QHBoxLayout()
-        row_tool.setSpacing(6)
-        row_tool.addWidget(QLabel("当前刀号 $200="))
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+        row1.addWidget(QLabel("$200="))
         self._current_tool_edit = QLineEdit("0")
-        self._current_tool_edit.setFixedWidth(48)
+        self._current_tool_edit.setFixedWidth(40)
         tune_form_control(self._current_tool_edit)
-        row_tool.addWidget(self._current_tool_edit)
+        row1.addWidget(self._current_tool_edit)
         b_set = QPushButton("设置")
         tune_push_button(b_set, role="compact")
         b_set.clicked.connect(self._set_current_tool)
-        row_tool.addWidget(b_set)
-        row_tool.addSpacing(12)
-        row_tool.addWidget(QLabel("目标刀 Tn:"))
+        row1.addWidget(b_set)
+        row1.addWidget(QLabel("Tn:"))
         self._tool_edit = QLineEdit("1")
-        self._tool_edit.setFixedWidth(48)
+        self._tool_edit.setFixedWidth(40)
         tune_form_control(self._tool_edit)
-        row_tool.addWidget(self._tool_edit)
+        row1.addWidget(self._tool_edit)
         for label, cmd in (("还刀 T0", "T0"), ("换刀 Tn", None), ("解锁 $X", "$X")):
             btn = QPushButton(label)
             tune_push_button(btn, role="compact")
@@ -488,33 +507,59 @@ class ToolChangeSpecialTestModule:
                 btn.clicked.connect(self._send_target_tool)
             else:
                 btn.clicked.connect(lambda checked=False, c=cmd: self._send(c))
-            row_tool.addWidget(btn)
-        row_tool.addStretch(1)
-        lay.addLayout(row_tool)
+            row1.addWidget(btn)
+        for label, cmd in (("$T", "$T"), ("$A", "$A"), ("开门", "M117"), ("关门", "M118"), ("暂停", "!"), ("恢复", "~")):
+            btn = QPushButton(label)
+            tune_push_button(btn, role="compact")
+            btn.clicked.connect(lambda checked=False, c=cmd: self._send(c))
+            row1.addWidget(btn)
+        row1.addStretch(1)
+        lay.addLayout(row1)
 
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        self._filter_untested = QCheckBox("仅未测")
+        self._filter_untested.setFont(QFont(FONT_UI_SMALL, 8))
+        self._filter_untested.setToolTip("勾选后只显示尚未登记通过/失败/跳过的场景")
+        self._filter_untested.toggled.connect(self._apply_untested_filter)
+        row2.addWidget(self._filter_untested)
+        b_exp = QPushButton("全部展开")
+        tune_push_button(b_exp, role="compact")
+        b_exp.clicked.connect(lambda: self._set_all_sections_expanded(True))
+        row2.addWidget(b_exp)
+        b_col = QPushButton("全部折叠")
+        tune_push_button(b_col, role="compact")
+        b_col.clicked.connect(lambda: self._set_all_sections_expanded(False))
+        row2.addWidget(b_col)
+        row2.addStretch(1)
+        tip = QLabel("探针/紧松刀等见下方「更多辅助指令」")
+        tip.setFont(QFont(FONT_UI_SMALL, 8))
+        tip.setStyleSheet("color: #666;")
+        row2.addWidget(tip)
+        lay.addLayout(row2)
+        return host
+
+    def _build_helper_extra(self, parent: QWidget) -> QWidget:
+        host = QWidget(parent)
+        lay = QVBoxLayout(host)
+        apply_compact_layout(lay, margins=(4, 4, 4, 4), spacing=4)
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(4)
         helpers = (
-            ("$T 刀库信息", "$T"),
-            ("$A RFID", "$A"),
             ("对刀 M124", "M124"),
-            ("开门 M117", "M117"),
-            ("关门 M118", "M118"),
             ("紧刀 M233", "M233"),
             ("松刀 M234", "M234"),
             ("探针上 M121", "M121"),
             ("探针下 M122", "M122"),
-            ("暂停 !", "!"),
-            ("恢复 ~", "~"),
         )
         for i, (label, cmd) in enumerate(helpers):
             btn = QPushButton(label)
             tune_push_button(btn, role="compact")
             btn.clicked.connect(lambda checked=False, c=cmd: self._send(c))
-            grid.addWidget(btn, i // 6, i % 6)
+            grid.addWidget(btn, 0, i)
         lay.addLayout(grid)
-        tip = QLabel("暂停/恢复仅用于还刀场景六：流程中暂停→塞刀→再恢复")
+        tip = QLabel("暂停/恢复用于还刀场景六：流程中暂停→塞刀→再恢复（快捷条已有）")
         tip.setFont(QFont(FONT_UI_SMALL, 8))
         tip.setStyleSheet("color: #666;")
         lay.addWidget(tip)
@@ -560,6 +605,16 @@ class ToolChangeSpecialTestModule:
                 lambda checked=False, c=cmd, s=sc: self._run_scenario_trigger(s, c)
             )
             ctrl.addWidget(run_btn)
+
+        for short, verdict in (("过", _Verdict.PASS), ("败", _Verdict.FAIL), ("跳", _Verdict.SKIP)):
+            qb = QPushButton(short)
+            tune_push_button(qb, role="compact")
+            qb.setFixedWidth(28)
+            qb.setToolTip(verdict.value)
+            qb.clicked.connect(
+                lambda checked=False, s=sc, vv=verdict: self._set_verdict_via_ui(s, vv)
+            )
+            ctrl.addWidget(qb)
 
         grp = QButtonGroup(card)
         self._verdict_groups[sc.sid] = grp
@@ -621,17 +676,35 @@ class ToolChangeSpecialTestModule:
         self._append(f"前置: {sc.setup}")
         self._append(f"预期: {sc.expect}")
         self._send(cmd)
+        self._scroll_log_to_end()
+
+    def _set_verdict_via_ui(self, sc: _Scenario, verdict: _Verdict) -> None:
+        grp = self._verdict_groups.get(sc.sid)
+        if grp is None:
+            self._on_verdict(sc, verdict)
+            return
+        for btn in grp.buttons():
+            if btn.text() == verdict.value:
+                btn.setChecked(True)
+                return
+        self._on_verdict(sc, verdict)
 
     def _on_verdict(self, sc: _Scenario, verdict: _Verdict) -> None:
         sc.verdict = verdict
-        self._append(f"登记 {sc.sid}: {verdict.value}")
+        ts = datetime.now().strftime("%H:%M:%S")
+        self._append(f"[{ts}] 登记 {sc.sid}: {verdict.value}")
         self._refresh_summary()
+        self._apply_untested_filter()
 
     def _refresh_summary(self) -> None:
         counts = {v: 0 for v in _Verdict}
         for sc in self._scenarios:
             counts[sc.verdict] = counts.get(sc.verdict, 0) + 1
         total = len(self._scenarios)
+        untested_ids = [sc.sid for sc in self._scenarios if sc.verdict is _Verdict.UNTESTED]
+        untested_preview = ", ".join(untested_ids[:12])
+        if len(untested_ids) > 12:
+            untested_preview += f" …(+{len(untested_ids) - 12})"
         text = (
             f"汇总: 共 {total} 项 | "
             f"通过 {counts[_Verdict.PASS]} | "
@@ -639,8 +712,41 @@ class ToolChangeSpecialTestModule:
             f"跳过 {counts[_Verdict.SKIP]} | "
             f"未测 {counts[_Verdict.UNTESTED]}"
         )
+        if untested_ids:
+            text += f"\n未测: {untested_preview}"
+        else:
+            text += "\n未测: （无）"
         if self._summary_label is not None:
             self._summary_label.setText(text)
+
+    def _apply_untested_filter(self, *_args) -> None:
+        only = bool(self._filter_untested and self._filter_untested.isChecked())
+        for sc in self._scenarios:
+            card = self._scenario_cards.get(sc.sid)
+            if card is None:
+                continue
+            if only:
+                card.setVisible(sc.verdict is _Verdict.UNTESTED)
+            else:
+                card.setVisible(True)
+        # 分类：过滤开启且组内全无可见卡时仍保留标题，避免布局跳动过大
+        for sec in self._category_sections:
+            if not only:
+                sec.setVisible(True)
+                continue
+            any_visible = False
+            for i in range(sec.body_layout.count()):
+                w = sec.body_layout.itemAt(i).widget()
+                if w is not None and w.isVisible():
+                    any_visible = True
+                    break
+            sec.setVisible(any_visible)
+
+    def _set_all_sections_expanded(self, expanded: bool) -> None:
+        for sec in self._category_sections:
+            sec.set_expanded(expanded)
+        if self._opt_section is not None:
+            self._opt_section.set_expanded(expanded)
 
     def _reset_all_verdicts(self) -> None:
         for sc in self._scenarios:
@@ -652,11 +758,17 @@ class ToolChangeSpecialTestModule:
                 if btn.text() == _Verdict.UNTESTED.value:
                     btn.setChecked(True)
                     break
-        self._append("已重置全部场景判定")
+        self._append(f"[{datetime.now().strftime('%H:%M:%S')}] 已重置全部场景判定")
         self._refresh_summary()
+        self._apply_untested_filter()
 
-    def _export_results(self) -> None:
-        lines = ["# 换刀专项测试记录", ""]
+    def _build_export_markdown(self) -> str:
+        lines = [
+            "# 换刀专项测试记录",
+            "",
+            f"导出时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "",
+        ]
         for cat, items in _CATEGORIES:
             lines.append(f"## {cat}")
             for sc in items:
@@ -665,16 +777,37 @@ class ToolChangeSpecialTestModule:
                 lines.append(f"  操作: {sc.action}")
                 lines.append(f"  预期: {sc.expect}")
             lines.append("")
-        lines.append("## 四、换刀逻辑优化项")
+        lines.append("## 五、换刀逻辑优化项")
         lines.append(_OPTIMIZE_NOTES)
-        body = "\n".join(lines)
+        return "\n".join(lines)
+
+    def _export_results(self) -> None:
+        body = self._build_export_markdown()
         if self.result_text is not None:
             try:
                 self.result_text.appendPlainText("\n" + body)
             except Exception:
                 pass
-        self._append("已将判定结果追加到右侧记录区（可复制保存）")
-        self.log("[换刀专项] 已导出场景判定到结果区", "INFO")
+        default_name = f"换刀专项测试记录_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+        path, _ = QFileDialog.getSaveFileName(
+            self.parent,
+            "导出换刀专项测试记录",
+            str(Path.home() / default_name),
+            "Markdown (*.md);;All Files (*)",
+        )
+        if path:
+            try:
+                Path(path).write_text(body, encoding="utf-8")
+                self._append(f"[{datetime.now().strftime('%H:%M:%S')}] 已导出到文件: {path}")
+                self.log(f"[换刀专项] 已导出场景判定到 {path}", "INFO")
+            except Exception as e:
+                QMessageBox.critical(self.parent, "错误", f"保存失败: {e}")
+                self._append(f"导出文件失败: {e}")
+        else:
+            self._append(
+                f"[{datetime.now().strftime('%H:%M:%S')}] 已将判定结果追加到右侧记录区（未选择文件）"
+            )
+            self.log("[换刀专项] 已导出场景判定到结果区", "INFO")
 
     def _clear_log(self) -> None:
         if self.result_text is not None:
@@ -683,10 +816,22 @@ class ToolChangeSpecialTestModule:
             except Exception:
                 pass
 
+    def _scroll_log_to_end(self) -> None:
+        if self.result_text is None:
+            return
+        try:
+            cursor = self.result_text.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.result_text.setTextCursor(cursor)
+            self.result_text.ensureCursorVisible()
+        except Exception:
+            pass
+
     def _append(self, message: str) -> None:
         if self.result_text is None:
             return
         try:
             self.result_text.appendPlainText(message.rstrip("\n"))
+            self._scroll_log_to_end()
         except Exception:
             pass

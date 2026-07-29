@@ -464,9 +464,12 @@ class MainWindow(QMainWindow):
         self._gcode_stop_event = threading.Event()
         # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
         self._send_command_lock = threading.RLock()
-        # 串口按钮类操作统一进入单工作队列，避免 UI 线程等待串口超时或瞬时创建大量线程
-        self._serial_cmd_queue: queue.Queue = queue.Queue(maxsize=200)
+        # 串口快/慢车道：点动/?/实时优先，避免 $H 等长命令堵住快路径
+        self._serial_cmd_queue: queue.Queue = queue.Queue(maxsize=200)  # 慢车道
+        self._serial_cmd_queue_fast: queue.Queue = queue.Queue(maxsize=100)  # 快车道
         self._serial_cmd_stop = threading.Event()
+        self._status_poll_queued = False
+        self._status_poll_lock = threading.Lock()
         self._serial_cmd_thread = threading.Thread(
             target=self._serial_command_worker_loop,
             daemon=True,
@@ -607,17 +610,24 @@ class MainWindow(QMainWindow):
         detail = reason if not source else f"{reason} ({source})"
 
         def _do() -> None:
-            """主线程执行延迟的串口断开和 UI 清理动作。"""
+            """主线程安排后台断开，完成后更新 UI。"""
             self._serial_io_disconnect_pending = False
             if not self.serial_comm.is_connected():
                 return
-            try:
-                success, message = self.serial_comm.disconnect()
-            except Exception as e:
-                self.log(f"主动断开串口失败: {e}", "ERROR")
-                return
-            suffix = message if success else detail
-            self._apply_serial_disconnected_ui(f"串口异常，主动断开: {detail} — {suffix}")
+
+            def on_done(success, message, _was_wifi):
+                if success:
+                    self._apply_serial_disconnected_ui(
+                        f"串口异常，主动断开: {detail} — {message}"
+                    )
+                else:
+                    self.log(f"主动断开串口失败: {message}", "ERROR")
+
+            if not self._disconnect_serial_async(on_done, source="io-error"):
+                # 已有断开进行中：仍刷新一次断开态 UI
+                self._apply_serial_disconnected_ui(
+                    f"串口异常，主动断开: {detail} — 断开进行中"
+                )
 
         if threading.current_thread() is threading.main_thread():
             _do()
@@ -1397,15 +1407,13 @@ class MainWindow(QMainWindow):
                         ota_monitor_text[:max_chars]
                         + f" …(共 {len(ota_data)} 字节，已截断显示)"
                     )
-            # 实时刷新开启：不过滤 gRPC/串口 MONITOR；否则仍限流防刷屏
-            emit_monitor = (
-                True
-                if self._is_log_realtime_refresh_enabled()
-                else self._should_emit_monitor_log(monitor_text)
+            # 始终节流 MONITOR；「实时刷新」开启时用更短间隔（~150ms），并合并省略计数
+            emit_monitor, monitor_out = self._should_emit_monitor_log(
+                monitor_text, byte_len=len(data)
             )
             if emit_monitor:
                 suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
-                self.log(f"{report_label}{suffix}: {monitor_text}", "MONITOR")
+                self.log(f"{report_label}{suffix}: {monitor_out}", "MONITOR")
             if ota_mirror and ota_monitor_text:
                 self._append_ota_monitor_log(
                     f"{report_label}: {ota_monitor_text}", "MONITOR"
@@ -1418,13 +1426,11 @@ class MainWindow(QMainWindow):
             if b"\xfe\xfe" in data and (
                 ota_mirror or self._is_log_tab_active()
             ):
-                self.log(f"协议解析: 开始解析{transport}上报…", "INFO")
-                if ota_mirror:
-                    self._append_ota_monitor_log(
-                        f"协议解析: 开始解析{transport}上报…", "INFO"
-                    )
-                _, monitor_fc = self._scan_fe_fe_buffer(data, ota_mirror=ota_mirror)
-                if monitor_fc > 0:
+                # 热路径不逐帧刷 INFO，仅汇总帧数；细节错误仍由 scan 内 quiet 模式上报
+                _, monitor_fc = self._scan_fe_fe_buffer(
+                    data, ota_mirror=ota_mirror, quiet=True
+                )
+                if monitor_fc > 0 and self._should_emit_protocol_scan_summary():
                     done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
                     self.log(done_msg, "INFO")
                     if ota_mirror:
@@ -1500,16 +1506,65 @@ class MainWindow(QMainWindow):
         cm.set("serial.timeout", float(self.timeout_var.get()))
         cm.save_if_modified()
 
+    def _disconnect_serial_async(self, on_done=None, *, source: str = "manual") -> bool:
+        """在短生命周期线程中执行 disconnect，完成后回主线程回调。
+
+        Returns:
+            False 若已有断开进行中（忽略本次请求）；True 表示已启动后台断开。
+        """
+        if getattr(self, "_disconnect_busy", False):
+            return False
+        self._disconnect_busy = True
+        was_wifi = bool(getattr(self.serial_comm, "is_wifi_mode", False))
+
+        def worker():
+            """后台执行串口/gRPC 断开，避免主线程 join 卡顿。"""
+            success, message = False, "未连接"
+            try:
+                success, message = self.serial_comm.disconnect()
+            except Exception as e:
+                success, message = False, str(e)
+
+            def done():
+                self._disconnect_busy = False
+                if on_done is not None:
+                    on_done(success, message, was_wifi)
+                elif success:
+                    kind = "小屏 gRPC" if was_wifi else "串口"
+                    self._apply_serial_disconnected_ui(f"{kind}断开: {message}")
+                else:
+                    self.log(f"断开失败 ({source}): {message}", level="ERROR")
+
+            if getattr(self, "_closing", False):
+                self._disconnect_busy = False
+                return
+            self.run_on_ui(done)
+
+        threading.Thread(
+            target=worker, daemon=True, name=f"SerialDisconnect-{source}"
+        ).start()
+        return True
+
     def toggle_connection(self):
         """切换连接状态（串口或小屏 gRPC）"""
         if self.serial_comm.is_connected():
-            was_wifi = self.serial_comm.is_wifi_mode
-            success, message = self.serial_comm.disconnect()
-            if success:
-                kind = "小屏 gRPC" if was_wifi else "串口"
-                self._apply_serial_disconnected_ui(f"{kind}断开: {message}")
-            else:
-                QMessageBox.critical(self, "错误", message)
+            if getattr(self, "_disconnect_busy", False):
+                self.log("正在断开连接，请稍候", level="WARNING")
+                return
+            btn = getattr(self, "connect_button", None)
+            if btn is not None:
+                btn.setEnabled(False)
+
+            def on_done(success, message, was_wifi):
+                if btn is not None:
+                    btn.setEnabled(True)
+                if success:
+                    kind = "小屏 gRPC" if was_wifi else "串口"
+                    self._apply_serial_disconnected_ui(f"{kind}断开: {message}")
+                else:
+                    QMessageBox.critical(self, "错误", message)
+
+            self._disconnect_serial_async(on_done, source="toggle")
             return
 
         timeout = float(self.timeout_var.get())
@@ -1686,8 +1741,11 @@ class MainWindow(QMainWindow):
                                 """主线程批量刷新日志控件，避免后台线程直接操作 UI。"""
                                 if hasattr(self, "log_text") and _widget_alive(self.log_text):
                                     try:
-                                        for log_message, _level in logs:
-                                            self.log_text.appendPlainText(log_message.rstrip("\n"))
+                                        # 一次拼接写入，减少多次 append 触发的重绘
+                                        chunk = "\n".join(
+                                            m.rstrip("\n") for m, _lvl in logs
+                                        )
+                                        self.log_text.appendPlainText(chunk)
                                         if _plain_text_line_count(self.log_text) > self.log_max_length:
                                             doc = self.log_text.document()
                                             overflow = doc.blockCount() - self.log_max_length
@@ -2240,7 +2298,7 @@ class MainWindow(QMainWindow):
         self._start_machine_status_popup_auto_refresh()
 
     def _start_machine_status_popup_auto_refresh(self) -> None:
-        """连接已建立且机器状态弹框可见时，每 300ms 主动查询一次。"""
+        """连接已建立且机器状态弹框可见时，每 200ms 主动查询一次（与 ? 去重配合）。"""
         if not self.serial_comm.is_connected():
             return
         popup = getattr(self, "_machine_status_popup", None)
@@ -2252,7 +2310,7 @@ class MainWindow(QMainWindow):
         timer = getattr(self, "_machine_status_popup_timer", None)
         if timer is None:
             timer = QTimer(self)
-            timer.setInterval(300)
+            timer.setInterval(200)
             timer.timeout.connect(self._on_machine_status_popup_auto_refresh_tick)
             self._machine_status_popup_timer = timer
         if not timer.isActive():
@@ -2318,19 +2376,55 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             return False
 
-    def _should_emit_monitor_log(self, monitor_text: str) -> bool:
-        """串口/gRPC 上报限流，避免 MONITOR 刷屏拖垮 UI。"""
+    def _should_emit_monitor_log(
+        self, monitor_text: str, *, byte_len: int = 0
+    ) -> tuple[bool, str]:
+        """串口/gRPC 上报限流，避免 MONITOR 刷屏拖垮 UI。
+
+        「实时刷新」开启时仍保留最小间隔（约 150ms）；节流期间累计字节，
+        下次写出时附带合并摘要，避免每帧全量 hex。
+        """
         import time
 
         now = time.monotonic()
         last_text = getattr(self, "_monitor_log_last_text", "")
         last_emit = getattr(self, "_monitor_log_last_emit", 0.0)
-        if monitor_text == last_text:
-            return False
-        if now - last_emit < 0.4:
-            return False
+        suppressed_bytes = getattr(self, "_monitor_log_suppressed_bytes", 0)
+        suppressed_count = getattr(self, "_monitor_log_suppressed_count", 0)
+        min_interval = (
+            0.15 if self._is_log_realtime_refresh_enabled() else 0.4
+        )
+
+        if monitor_text == last_text or (now - last_emit) < min_interval:
+            self._monitor_log_suppressed_bytes = suppressed_bytes + max(0, byte_len)
+            self._monitor_log_suppressed_count = suppressed_count + 1
+            return False, ""
+
+        out = monitor_text
+        # 高流量：用摘要代替过长 hex（实时刷新时更激进）
+        max_chars = 800 if self._is_log_realtime_refresh_enabled() else 4000
+        if len(out) > max_chars:
+            out = out[:max_chars] + f" …(共 {byte_len or '?'} 字节，已截断显示)"
+        if suppressed_count > 0:
+            out = (
+                f"(已合并省略 {suppressed_count} 次上报"
+                f"共 {suppressed_bytes} 字节) {out}"
+            )
         self._monitor_log_last_text = monitor_text
         self._monitor_log_last_emit = now
+        self._monitor_log_suppressed_bytes = 0
+        self._monitor_log_suppressed_count = 0
+        return True, out
+
+    def _should_emit_protocol_scan_summary(self) -> bool:
+        """协议扫描完成摘要限流（热路径避免每包 INFO）。"""
+        import time
+
+        now = time.monotonic()
+        last = getattr(self, "_protocol_scan_summary_last", 0.0)
+        if now - last < 0.5:
+            return False
+        self._protocol_scan_summary_last = now
         return True
 
     def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
@@ -2414,12 +2508,8 @@ class MainWindow(QMainWindow):
         self.log("已清空工具栏报警状态并关闭错误/报警弹窗", level="INFO")
 
     def batch_send_payloads(self):
-        """批量发送载荷数据"""
+        """批量发送载荷数据（后台线程发令，避免阻塞 UI）。"""
         try:
-            # 清空结果文本框
-            self.main_control_result_text.clear()
-
-            # 获取当前消息序列号
             ch = self._main_control_sequence_channel_label()
             seq_var = self._get_main_control_sequence_var()
             current_seq = self.get_current_sequence()
@@ -2432,93 +2522,80 @@ class MainWindow(QMainWindow):
                     except ValueError:
                         current_seq = 0
                         seq_var.set(f"{current_seq:X}")
-                self.main_control_result_text.appendPlainText(f"从{ch}序号输入框获取: 0x{current_seq:02X}\n\n")
+                seq_note = f"从{ch}序号输入框获取: 0x{current_seq:02X}\n\n"
             else:
-                self.main_control_result_text.appendPlainText(f"当前{ch}消息序列号: 0x{current_seq:02X} ({current_seq})\n\n",)
-            # 获取测试配置
+                seq_note = f"当前{ch}消息序列号: 0x{current_seq:02X} ({current_seq})\n\n"
             message_type = self.main_control_message_type_var.get()
-            
-            # 确定消息ID
-            if message_type == "队列消息":
-                message_id = 0x01
-            else:
-                message_id = 0x04
-            
-            # 构建帧
-            frame_header = b'\xFE\xFE'
-            frame_tail = b'\xFA'
-            
-            # 获取多行载荷数据
-            payloads = self.main_control_payload_text.toPlainText().strip().split('\n')
-            # 过滤空行
-            payloads = [p.strip() for p in payloads if p.strip()]
-            
+            message_id = 0x01 if message_type == "队列消息" else 0x04
+            payloads = [
+                p.strip()
+                for p in self.main_control_payload_text.toPlainText().strip().split("\n")
+                if p.strip()
+            ]
             if not payloads:
-                self.main_control_result_text.appendPlainText( "没有有效的载荷数据\n")
+                self.main_control_result_text.clear()
+                self.main_control_result_text.appendPlainText("没有有效的载荷数据\n")
                 return
-            
-            # 生成所有协议帧并拼接
-            combined_frame = b''
-            sequence = current_seq
-            
-            for i, payload in enumerate(payloads):
-                # 处理载荷（队列消息：缺换行则补 \\n，与 send_command 一致）
-                if message_type == "队列消息":
-                    payload = _append_grbl_line_terminator_if_needed(payload)
-                payload_bytes = payload.encode('utf-8')
-                payload_length = len(payload_bytes)
-                
-                # 构建帧内容
-                frame = frame_header
-                frame += message_id.to_bytes(1, byteorder='big')
-                frame += sequence.to_bytes(1, byteorder='big')
-                frame += payload_length.to_bytes(1, byteorder='big')
-                frame += payload_bytes
-                
-                # 计算CRC
-                crc = calculate_crc(frame)
-                frame += crc.to_bytes(2, byteorder='big')
-                frame += frame_tail
-                
-                # 拼接帧
-                combined_frame += frame
-                
-                # 显示当前帧信息
-                hex_frame = ' '.join(f'{b:02X}' for b in frame)
-                self.main_control_result_text.appendPlainText( f"帧 {i+1} (十六进制):\n{hex_frame}\n")
-                self.main_control_result_text.appendPlainText( f"  消息序号: 0x{sequence:02X}\n")
-                self.main_control_result_text.appendPlainText( f"  载荷: {payload!r}\n\n")
-                
-                # 序列号自增
-                sequence = (sequence + 1) % 256
-            
-            # 显示组合帧
-            hex_combined = ' '.join(f'{b:02X}' for b in combined_frame)
-            self.main_control_result_text.appendPlainText( f"组合帧 (十六进制):\n{hex_combined}\n\n")
-            
-            # 发送帧
-            success, response_info = self.serial_comm.send_command(combined_frame)
-            response = response_info.get('raw', b'') if success else b''
-            
-            # 记录接收到的响应数据
-            if response:
-                self.log(f"从send_command读取到批量发送响应数据: {response.hex().upper()}")
-            else:
-                self.log("未接收到批量发送响应数据")
 
-            # 显示响应信息
-            if response:
-                # 显示原始响应数据
-                hex_response = ' '.join(f'{b:02X}' for b in response)
-                self.main_control_result_text.appendPlainText( f"\n接收数据 (十六进制):\n{hex_response}\n\n")
-                
-                # 解析响应帧
-                self._parse_frame(response, "批量发送响应")
-            else:
-                self.main_control_result_text.appendPlainText( f"\n未收到响应\n")
-            
-            self._set_main_control_sequence_value(sequence)
-            self.main_control_result_text.appendPlainText(f"\n下次使用的{ch}序号: 0x{sequence:02X}\n",)
+            def worker():
+                """后台组帧并发送批量载荷。"""
+                try:
+                    parts: list[str] = [seq_note]
+                    frame_header = b"\xFE\xFE"
+                    frame_tail = b"\xFA"
+                    combined_frame = b""
+                    sequence = current_seq
+                    for i, payload in enumerate(payloads):
+                        if message_type == "队列消息":
+                            payload = _append_grbl_line_terminator_if_needed(payload)
+                        payload_bytes = payload.encode("utf-8")
+                        frame = (
+                            frame_header
+                            + message_id.to_bytes(1, "big")
+                            + sequence.to_bytes(1, "big")
+                            + len(payload_bytes).to_bytes(1, "big")
+                            + payload_bytes
+                        )
+                        crc = calculate_crc(frame)
+                        frame = frame + crc.to_bytes(2, "big") + frame_tail
+                        combined_frame += frame
+                        hex_frame = " ".join(f"{b:02X}" for b in frame)
+                        parts.append(
+                            f"帧 {i + 1} (十六进制):\n{hex_frame}\n"
+                            f"  消息序号: 0x{sequence:02X}\n"
+                            f"  载荷: {payload!r}\n\n"
+                        )
+                        sequence = (sequence + 1) % 256
+                    hex_combined = " ".join(f"{b:02X}" for b in combined_frame)
+                    parts.append(f"组合帧 (十六进制):\n{hex_combined}\n\n")
+                    success, response_info = self.serial_comm.send_command(combined_frame)
+                    response = response_info.get("raw", b"") if success else b""
+                    if response:
+                        self.log(f"从send_command读取到批量发送响应数据: {response.hex().upper()}")
+                        hex_response = " ".join(f"{b:02X}" for b in response)
+                        parts.append(f"\n接收数据 (十六进制):\n{hex_response}\n\n")
+                        self._parse_frame(response, "批量发送响应")
+                    else:
+                        self.log("未接收到批量发送响应数据")
+                        parts.append("\n未收到响应\n")
+                    parts.append(f"\n下次使用的{ch}序号: 0x{sequence:02X}\n")
+
+                    def apply_ui():
+                        self.main_control_result_text.clear()
+                        self.main_control_result_text.appendPlainText("".join(parts))
+                        self._set_main_control_sequence_value(sequence)
+
+                    self._mc_ui(apply_ui)
+                except Exception as e:
+                    self.log(f"批量发送失败: {str(e)}")
+
+                    def show_err():
+                        QMessageBox.critical(self, "错误", f"批量发送失败: {str(e)}")
+
+                    self._mc_ui(show_err)
+
+            if not self._start_mainctl_io_worker("MainCtrlBatchSend", worker):
+                return
         except Exception as e:
             self.log(f"批量发送失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"批量发送失败: {str(e)}")
@@ -2627,144 +2704,146 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "错误", f"解析输入指令失败: {str(e)}")
     
     def send_main_control_input_command(self):
-        """发送输入指令"""
+        """发送输入指令（后台线程发令，避免阻塞 UI）。"""
         try:
-            # 清空结果文本框
-            self.main_control_result_text.clear()
-
             raw_send = bool(self.main_control_send_raw_var.get())
-
-            # 自动模式：不再用界面「队列消息序号」覆盖输入帧第 4 字节；序号以输入十六进制为准，仅校验/修正 CRC。
-            if raw_send:
-                self.main_control_result_text.appendPlainText("原样发送：按输入框十六进制直接下发，不修改序号与CRC，发送后不自增界面序号。\n\n",)
-            else:
-                self.main_control_result_text.appendPlainText("自动模式：保留输入帧内序号字节，仅按载荷重算 CRC（错误则修正）；发送后按本帧序号自增界面序号。\n\n",)
-            last_next_seq = None  # 非原样发送时，最后一条帧的「下一序号」用于刷新界面
-            
-            # 获取输入的十六进制字符串
             input_hex = self.main_control_input_var.get().strip()
-            
-            # 拆分多条指令（每条指令以FE FE开头，FA结尾）
             import re
-            # 匹配完整的帧：FE FE 开头，FA 结尾
-            frame_pattern = re.compile(r'(FE\s+FE.*?\s+FA)', re.DOTALL)
+
+            frame_pattern = re.compile(r"(FE\s+FE.*?\s+FA)", re.DOTALL)
             frames = frame_pattern.findall(input_hex)
-            
             if not frames:
-                # 如果没有匹配到完整的帧，尝试作为单条指令处理
                 hex_bytes = input_hex.split()
                 try:
-                    frame_data = bytes([int(b, 16) for b in hex_bytes])
+                    bytes([int(b, 16) for b in hex_bytes])
                     frames = [input_hex]
                 except ValueError:
                     self.main_control_result_text.clear()
-                    self.main_control_result_text.appendPlainText( "发送失败: 输入的十六进制格式错误\n")
-                    return
-            
-            # 处理每条指令
-            processed_frames = []
-            responses = []
-            
-            # 清空串口缓冲区
-            if hasattr(self.serial_comm, 'serial_port') and self.serial_comm.serial_port:
-                while self.serial_comm.serial_port.in_waiting > 0:
-                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-            
-            for i, frame_str in enumerate(frames):
-                # 转换为字节数据
-                hex_bytes = frame_str.split()
-                try:
-                    frame_data = bytes([int(b, 16) for b in hex_bytes])
-                except ValueError:
-                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令格式错误，跳过\n")
-                    continue
-                
-                # 检查帧头和帧尾
-                if not (len(frame_data) >= 9 and frame_data[0] == 0xFE and frame_data[1] == 0xFE and frame_data[-1] == 0xFA):
-                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令格式错误，跳过\n")
-                    continue
-                
-                # 提取载荷长度
-                payload_length = frame_data[4]
-                
-                # 计算期望的帧长度
-                expected_length = 8 + payload_length
-                
-                # 检查帧长度
-                if len(frame_data) != expected_length:
-                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令长度错误，跳过\n")
-                    continue
-
-                if raw_send:
-                    self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令（原样发送）:\n")
-                    if len(frame_data) > 3:
-                        self.main_control_result_text.appendPlainText(f"帧内序号字节: 0x{frame_data[3]:02X}\n")
-                    hex_frame = " ".join(f"{b:02X}" for b in frame_data)
-                    self.main_control_result_text.appendPlainText( f"已发送指令: {hex_frame}\n")
-                    success, response_info = self.serial_comm.send_command(frame_data)
-                    response = response_info.get("raw", b"") if success else b""
-                    if response:
-                        hex_response = " ".join(f"{b:02X}" for b in response)
-                        self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
-                        self._parse_frame(response, f"第 {i+1} 条指令的响应")
-                        responses.append(response)
-                    else:
-                        self.main_control_result_text.appendPlainText( "未收到响应\n")
-                    processed_frames.append(frame_data)
-                    continue
-                
-                # 自动：不改写帧内序号字节，仅校验并必要时修正 CRC
-
-                seq_in_frame = frame_data[3]
-                frame_to_crc = frame_data[0:-3]
-                crc_calculated = calculate_crc(frame_to_crc)
-                crc_received = (frame_data[-3] << 8) | frame_data[-2]
-                self.main_control_result_text.appendPlainText( f"第 {i+1} 条指令:\n")
-                self.main_control_result_text.appendPlainText(f"帧内序号字节: 0x{seq_in_frame:02X} ({seq_in_frame})\n",)
-                if crc_received != crc_calculated:
-                    frame_data = (
-                        frame_data[0:-3]
-                        + crc_calculated.to_bytes(2, byteorder="big")
-                        + frame_data[-1:]
+                    self.main_control_result_text.appendPlainText(
+                        "发送失败: 输入的十六进制格式错误\n"
                     )
-                    self.main_control_result_text.appendPlainText( f"CRC已修正: 0x{crc_received:04X} → 0x{crc_calculated:04X}\n")
-                else:
-                    self.main_control_result_text.appendPlainText( f"CRC与载荷一致: 0x{crc_calculated:04X}\n")
+                    return
 
-                # 发送指令
-                hex_frame = " ".join(f"{b:02X}" for b in frame_data)
-                self.main_control_result_text.appendPlainText( f"已发送指令: {hex_frame}\n")
+            preamble = (
+                "原样发送：按输入框十六进制直接下发，不修改序号与CRC，发送后不自增界面序号。\n\n"
+                if raw_send
+                else "自动模式：保留输入帧内序号字节，仅按载荷重算 CRC（错误则修正）；发送后按本帧序号自增界面序号。\n\n"
+            )
 
-                if len(frame_data) >= 9:
-                    success, response_info = self.serial_comm.send_command(frame_data)
-                    response = response_info.get("raw", b"") if success else b""
+            def worker():
+                """后台解析并逐帧发送主控输入指令。"""
+                try:
+                    parts: list[str] = [preamble]
+                    processed_frames = []
+                    responses = []
+                    last_next_seq = None
+                    self._flush_serial_rx_buffer()
 
-                    if response:
-                        hex_response = " ".join(f"{b:02X}" for b in response)
-                        self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
-                        self._parse_frame(response, f"第 {i+1} 条指令的响应")
-                        responses.append(response)
+                    for i, frame_str in enumerate(frames):
+                        hex_bytes = frame_str.split()
+                        try:
+                            frame_data = bytes([int(b, 16) for b in hex_bytes])
+                        except ValueError:
+                            parts.append(f"第 {i + 1} 条指令格式错误，跳过\n")
+                            continue
+                        if not (
+                            len(frame_data) >= 9
+                            and frame_data[0] == 0xFE
+                            and frame_data[1] == 0xFE
+                            and frame_data[-1] == 0xFA
+                        ):
+                            parts.append(f"第 {i + 1} 条指令格式错误，跳过\n")
+                            continue
+                        payload_length = frame_data[4]
+                        expected_length = 8 + payload_length
+                        if len(frame_data) != expected_length:
+                            parts.append(f"第 {i + 1} 条指令长度错误，跳过\n")
+                            continue
+
+                        if raw_send:
+                            parts.append(f"第 {i + 1} 条指令（原样发送）:\n")
+                            if len(frame_data) > 3:
+                                parts.append(f"帧内序号字节: 0x{frame_data[3]:02X}\n")
+                            hex_frame = " ".join(f"{b:02X}" for b in frame_data)
+                            parts.append(f"已发送指令: {hex_frame}\n")
+                            success, response_info = self.serial_comm.send_command(frame_data)
+                            response = response_info.get("raw", b"") if success else b""
+                            if response:
+                                hex_response = " ".join(f"{b:02X}" for b in response)
+                                parts.append(f"收到响应: {hex_response}\n")
+                                self._parse_frame(response, f"第 {i + 1} 条指令的响应")
+                                responses.append(response)
+                            else:
+                                parts.append("未收到响应\n")
+                            processed_frames.append(frame_data)
+                            continue
+
+                        seq_in_frame = frame_data[3]
+                        frame_to_crc = frame_data[0:-3]
+                        crc_calculated = calculate_crc(frame_to_crc)
+                        crc_received = (frame_data[-3] << 8) | frame_data[-2]
+                        parts.append(f"第 {i + 1} 条指令:\n")
+                        parts.append(f"帧内序号字节: 0x{seq_in_frame:02X} ({seq_in_frame})\n")
+                        if crc_received != crc_calculated:
+                            frame_data = (
+                                frame_data[0:-3]
+                                + crc_calculated.to_bytes(2, byteorder="big")
+                                + frame_data[-1:]
+                            )
+                            parts.append(
+                                f"CRC已修正: 0x{crc_received:04X} → 0x{crc_calculated:04X}\n"
+                            )
+                        else:
+                            parts.append(f"CRC与载荷一致: 0x{crc_calculated:04X}\n")
+                        hex_frame = " ".join(f"{b:02X}" for b in frame_data)
+                        parts.append(f"已发送指令: {hex_frame}\n")
+                        if len(frame_data) >= 9:
+                            success, response_info = self.serial_comm.send_command(frame_data)
+                            response = response_info.get("raw", b"") if success else b""
+                            if response:
+                                hex_response = " ".join(f"{b:02X}" for b in response)
+                                parts.append(f"收到响应: {hex_response}\n")
+                                self._parse_frame(response, f"第 {i + 1} 条指令的响应")
+                                responses.append(response)
+                            else:
+                                parts.append("未收到响应\n")
+                        processed_frames.append(frame_data)
+                        last_next_seq = (frame_data[3] + 1) % 256
+
+                    if not processed_frames:
+                        parts.append("没有有效的指令可以发送\n")
                     else:
-                        self.main_control_result_text.appendPlainText( "未收到响应\n")
+                        parts.append(f"\n共发送 {len(processed_frames)} 条指令\n")
+                        if responses:
+                            parts.append(f"收到 {len(responses)} 条响应\n")
 
-                processed_frames.append(frame_data)
-                last_next_seq = (frame_data[3] + 1) % 256
+                    def apply_ui():
+                        self.main_control_result_text.clear()
+                        self.main_control_result_text.appendPlainText("".join(parts))
+                        if (
+                            not raw_send
+                            and processed_frames
+                            and last_next_seq is not None
+                        ):
+                            last_mid = processed_frames[-1][2]
+                            ch = self._update_main_control_sequence_after_send(
+                                last_next_seq, message_id=last_mid
+                            )
+                            self.main_control_result_text.appendPlainText(
+                                f"\n界面{ch}序号已更新为下一序号: 0x{last_next_seq:02X}\n"
+                            )
 
-            if not raw_send and processed_frames and last_next_seq is not None:
-                last_mid = processed_frames[-1][2]
-                ch = self._update_main_control_sequence_after_send(
-                    last_next_seq, message_id=last_mid
-                )
-                self.main_control_result_text.appendPlainText(f"\n界面{ch}序号已更新为下一序号: 0x{last_next_seq:02X}\n",)
-            # 如果没有有效的帧，返回
-            if not processed_frames:
-                self.main_control_result_text.appendPlainText( "没有有效的指令可以发送\n")
+                    self._mc_ui(apply_ui)
+                except Exception as e:
+                    self.log(f"发送输入指令失败: {str(e)}")
+
+                    def show_err():
+                        QMessageBox.critical(self, "错误", f"发送输入指令失败: {str(e)}")
+
+                    self._mc_ui(show_err)
+
+            if not self._start_mainctl_io_worker("MainCtrlInputSend", worker):
                 return
-            
-            # 显示发送总结
-            self.main_control_result_text.appendPlainText( f"\n共发送 {len(processed_frames)} 条指令\n")
-            if responses:
-                self.main_control_result_text.appendPlainText( f"收到 {len(responses)} 条响应\n")
         except Exception as e:
             self.log(f"发送输入指令失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"发送输入指令失败: {str(e)}")
@@ -2857,6 +2936,34 @@ class MainWindow(QMainWindow):
                 pass
         else:
             self.run_on_ui(fn)
+
+    def _flush_serial_rx_buffer(self) -> None:
+        """在 port_lock 下清空串口读缓冲（供后台主控发令前调用）。"""
+        try:
+            with self.serial_comm.port_lock:
+                sp = getattr(self.serial_comm, "serial_port", None)
+                if sp is None or not getattr(sp, "is_open", False):
+                    return
+                while getattr(sp, "in_waiting", 0) > 0:
+                    sp.read(sp.in_waiting)
+        except Exception:
+            pass
+
+    def _start_mainctl_io_worker(self, name: str, worker_fn) -> bool:
+        """启动主控 IO 后台线程；已有任务时拒绝并发。"""
+        if getattr(self, "_mainctl_io_busy", False):
+            self.log("主控测试忙，请等待当前发送完成", level="WARNING")
+            return False
+        self._mainctl_io_busy = True
+
+        def runner():
+            try:
+                worker_fn()
+            finally:
+                self._mainctl_io_busy = False
+
+        threading.Thread(target=runner, daemon=True, name=name).start()
+        return True
 
     def _mc_append(self, text: str) -> None:
         """线程安全地向主控测试结果框追加文本。"""
@@ -2992,111 +3099,115 @@ class MainWindow(QMainWindow):
             self._mc_ui(show_err)
 
     def get_machine_info(self):
-        """获取机器信息"""
+        """获取机器信息（后台线程发令，避免阻塞 UI）。"""
         try:
-            # 清空测试结果文本框
-            self.main_control_result_text.clear()
-            
-            # 获取当前实时消息序列号
             try:
                 sequence = int(self.real_time_sequence_var.get(), 16)
             except ValueError:
                 sequence = 0
-            
-            # 构建获取机器信息指令（与「机器信息」标签页、协议文档一致）
             from ui.modules.machine_info import build_get_machine_info_frame
 
-            frame = build_get_machine_info_frame(sequence)
-            
-            # 转换为十六进制字符串
-            command_hex = ' '.join(f'{b:02X}' for b in frame)
-            
-            # 显示发送的指令
-            self.main_control_result_text.appendPlainText( f"发送获取机器信息指令: {command_hex}\n")
-            
-            # 发送命令
-            success, response_info = self.serial_comm.send_command(frame)
-            response = response_info.get('raw', b'') if success else b''
-            
-            if response:
-                # 显示原始响应数据
-                hex_response = ' '.join(f'{b:02X}' for b in response)
-                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
-                # 与急停/解锁等一致：解析 FE/FE…FA 帧并写入本页「测试结果」
-                self._parse_frame(response, "获取机器信息响应")
-                
-                # 解析响应帧，寻找正确的序列号
-                index = 0
-                while index < len(response):
-                    # 寻找FE FE帧头
-                    if index + 1 < len(response) and response[index] == 0xFE and response[index + 1] == 0xFE:
-                        # 提取帧数据
-                        if index + 8 >= len(response):
-                            index += 2
-                            continue
-                        
-                        message_id = response[index + 2]
-                        response_sequence = response[index + 3]
-                        payload_length = response[index + 4]
-                        expected_length = 8 + payload_length
-                        
-                        if index + expected_length > len(response):
-                            index += 2
-                            continue
-                        
-                        payload = response[index + 5:index + 5 + payload_length]
-                        frame_tail = response[index + 7 + payload_length]
-                        
-                        # 检查帧尾是否正确
-                        if frame_tail != 0xFA:
-                            index += 2
-                            continue
-                        
-                        # 检查是否是消息序号错误
-                        if payload_length > 0 and payload[0] == 0x03:
-                            # 提取正确的序列号
-                            correct_sequence = response_sequence
-                            self.real_time_sequence_var.set(f"{correct_sequence:X}")
-                            self.main_control_result_text.appendPlainText( f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n")
-                            
-                            # 使用正确的序列号重新构建指令
-                            from ui.modules.machine_info import build_get_machine_info_frame
+            def worker():
+                """后台发送获取机器信息并处理序号纠错重发。"""
+                try:
+                    parts: list[str] = []
+                    frame = build_get_machine_info_frame(sequence)
+                    command_hex = " ".join(f"{b:02X}" for b in frame)
+                    parts.append(f"发送获取机器信息指令: {command_hex}\n")
+                    success, response_info = self.serial_comm.send_command(frame)
+                    response = response_info.get("raw", b"") if success else b""
+                    if not response:
+                        parts.append("未收到响应\n")
 
-                            frame = build_get_machine_info_frame(correct_sequence)
-                            
-                            # 转换为十六进制字符串
-                            corrected_command_hex = ' '.join(f'{b:02X}' for b in frame)
-                            
-                            # 重新发送指令
-                            self.main_control_result_text.appendPlainText( f"重新发送指令: {corrected_command_hex}\n")
-                            success, response_info = self.serial_comm.send_command(frame)
-                            response = response_info.get('raw', b'') if success else b''
-                            
-                            if response:
-                                hex_response = ' '.join(f'{b:02X}' for b in response)
-                                self.main_control_result_text.appendPlainText( f"收到响应: {hex_response}\n")
-                                self._parse_frame(response, "获取机器信息响应(重发后)")
-                        
-                        index += expected_length
-                    else:
-                        index += 1
-            else:
-                self.main_control_result_text.appendPlainText( "未收到响应\n")
-                
+                        def apply_empty():
+                            self.main_control_result_text.clear()
+                            self.main_control_result_text.appendPlainText("".join(parts))
+
+                        self._mc_ui(apply_empty)
+                        return
+
+                    hex_response = " ".join(f"{b:02X}" for b in response)
+                    parts.append(f"收到响应: {hex_response}\n")
+                    self._parse_frame(response, "获取机器信息响应")
+                    index = 0
+                    while index < len(response):
+                        if (
+                            index + 1 < len(response)
+                            and response[index] == 0xFE
+                            and response[index + 1] == 0xFE
+                        ):
+                            if index + 8 >= len(response):
+                                index += 2
+                                continue
+                            response_sequence = response[index + 3]
+                            payload_length = response[index + 4]
+                            expected_length = 8 + payload_length
+                            if index + expected_length > len(response):
+                                index += 2
+                                continue
+                            payload = response[index + 5 : index + 5 + payload_length]
+                            frame_tail = response[index + 7 + payload_length]
+                            if frame_tail != 0xFA:
+                                index += 2
+                                continue
+                            if payload_length > 0 and payload[0] == 0x03:
+                                correct_sequence = response_sequence
+                                self._mc_set_var(
+                                    self.real_time_sequence_var, f"{correct_sequence:X}"
+                                )
+                                parts.append(
+                                    f"序列号错误，已自动更正为: 0x{correct_sequence:02X}\n"
+                                )
+                                frame2 = build_get_machine_info_frame(correct_sequence)
+                                corrected_command_hex = " ".join(
+                                    f"{b:02X}" for b in frame2
+                                )
+                                parts.append(f"重新发送指令: {corrected_command_hex}\n")
+                                success2, response_info2 = self.serial_comm.send_command(
+                                    frame2
+                                )
+                                response2 = (
+                                    response_info2.get("raw", b"") if success2 else b""
+                                )
+                                if response2:
+                                    hex_response2 = " ".join(
+                                        f"{b:02X}" for b in response2
+                                    )
+                                    parts.append(f"收到响应: {hex_response2}\n")
+                                    self._parse_frame(
+                                        response2, "获取机器信息响应(重发后)"
+                                    )
+                            index += expected_length
+                        else:
+                            index += 1
+
+                    def apply_ui():
+                        self.main_control_result_text.clear()
+                        self.main_control_result_text.appendPlainText("".join(parts))
+
+                    self._mc_ui(apply_ui)
+                except Exception as e:
+                    self.log(f"获取机器信息失败: {str(e)}")
+
+                    def show_err():
+                        QMessageBox.critical(self, "错误", f"获取机器信息失败: {str(e)}")
+
+                    self._mc_ui(show_err)
+
+            if not self._start_mainctl_io_worker("MainCtrlGetMachineInfo", worker):
+                return
         except Exception as e:
             self.log(f"获取机器信息失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"获取机器信息失败: {str(e)}")
 
     def query_machine_parameters(self):
-        """发送 ``$$`` 查询机器参数；按 ``core.machine_param_settings`` 协议表解析各 ``$N=`` 行。"""
+        """发送 ``$$`` 查询机器参数（后台线程发令，避免阻塞 UI）。"""
         from core.machine_param_settings import (
             format_machine_param_lines,
             iter_fe_fe_payload_text_lines,
         )
 
         try:
-            self.main_control_result_text.clear()
-
             msg_name = (self.main_control_message_type_var.get() or "").strip()
             if msg_name == "实时消息":
                 mid = MESSAGE_TYPE_REALTIME
@@ -3104,77 +3215,110 @@ class MainWindow(QMainWindow):
             else:
                 mid = MESSAGE_TYPE_QUEUE
                 seq_var = self.main_control_sequence_var
+            try:
+                initial_seq = int(seq_var.get(), 16) & 0xFF
+            except ValueError:
+                initial_seq = 0
 
-            payload = b"$$"
-
-            if self.serial_comm.serial_port and self.serial_comm.serial_port.is_open:
-                while self.serial_comm.serial_port.in_waiting > 0:
-                    self.serial_comm.serial_port.read(self.serial_comm.serial_port.in_waiting)
-
-            max_attempts = 6
-            for attempt in range(1, max_attempts + 1):
+            def worker():
+                """后台发送 $$ 并解析机器参数表。"""
                 try:
-                    seq = int(seq_var.get(), 16) & 0xFF
-                except ValueError:
-                    seq = 0
-                    seq_var.set("0")
+                    parts: list[str] = []
+                    payload = b"$$"
+                    self._flush_serial_rx_buffer()
+                    max_attempts = 6
+                    seq = initial_seq
+                    for attempt in range(1, max_attempts + 1):
+                        if mid == MESSAGE_TYPE_QUEUE:
+                            self.serial_comm.queue_sequence = seq
+                        else:
+                            self.serial_comm.realtime_sequence = seq
+                        frame = bytearray([0xFE, 0xFE, mid & 0xFF, seq & 0xFF, len(payload)])
+                        frame.extend(payload)
+                        crc = calculate_crc(bytes(frame))
+                        frame.extend(crc.to_bytes(2, "big"))
+                        frame.append(0xFA)
+                        frame_b = bytes(frame)
+                        hx = " ".join(f"{b:02X}" for b in frame_b)
+                        parts.append(
+                            f"机器参数查询（消息类型：{msg_name}，载荷 $$）\n"
+                            f"第 {attempt} 次发送: {hx}\n\n"
+                        )
+                        success, response_info = self.serial_comm.send_command(frame_b)
+                        response = response_info.get("raw", b"") if success else b""
+                        if not response:
+                            parts.append("未收到响应\n")
 
-                if mid == MESSAGE_TYPE_QUEUE:
-                    self.serial_comm.queue_sequence = seq
-                else:
-                    self.serial_comm.realtime_sequence = seq
+                            def apply_no_resp():
+                                self.main_control_result_text.clear()
+                                self.main_control_result_text.appendPlainText("".join(parts))
 
-                frame = bytearray([0xFE, 0xFE, mid & 0xFF, seq & 0xFF, len(payload)])
-                frame.extend(payload)
-                crc = calculate_crc(bytes(frame))
-                frame.extend(crc.to_bytes(2, "big"))
-                frame.append(0xFA)
-                frame_b = bytes(frame)
+                            self._mc_ui(apply_no_resp)
+                            return
+                        exp = self._extract_sequence_error_expected_seq(response)
+                        if exp is not None:
+                            parts.append(
+                                f"消息序号错误，按设备期望将序号改为 0x{exp:02X} 后重试\n\n"
+                            )
+                            seq = exp
+                            self._mc_set_var(seq_var, f"{exp:X}")
+                            if mid == MESSAGE_TYPE_QUEUE:
+                                self.serial_comm.queue_sequence = exp
+                            else:
+                                self.serial_comm.realtime_sequence = exp
+                            continue
+                        hex_resp = " ".join(f"{b:02X}" for b in response)
+                        parts.append(f"收到响应: {hex_resp}\n\n")
+                        self._parse_frame(response, "机器参数($$)响应")
+                        parts.append("\n")
+                        text_lines = iter_fe_fe_payload_text_lines(response)
+                        parts.append(format_machine_param_lines(text_lines))
+                        if mid == MESSAGE_TYPE_QUEUE:
+                            if self.serial_comm.queue_sequence == seq:
+                                self.serial_comm.queue_sequence = (seq + 1) % 256
+                            next_s = self.serial_comm.queue_sequence
+                            self._mc_set_var(self.main_control_sequence_var, f"{next_s:X}")
+                        else:
+                            if self.serial_comm.realtime_sequence == seq:
+                                self.serial_comm.realtime_sequence = (seq + 1) % 256
+                            next_s = self.serial_comm.realtime_sequence
+                            self._mc_set_var(self.real_time_sequence_var, f"{next_s:X}")
 
-                hx = " ".join(f"{b:02X}" for b in frame_b)
-                self.main_control_result_text.appendPlainText(f"机器参数查询（消息类型：{msg_name}，载荷 $$）\n"
-                    f"第 {attempt} 次发送: {hx}\n\n",)
-                success, response_info = self.serial_comm.send_command(frame_b)
-                response = response_info.get("raw", b"") if success else b""
+                        def apply_ok():
+                            self.main_control_result_text.clear()
+                            self.main_control_result_text.appendPlainText("".join(parts))
+                            self._yview_text_top_safe(self.main_control_result_text)
+                            self.schedule_ui(
+                                1,
+                                lambda: self._yview_text_top_safe(
+                                    self.main_control_result_text
+                                ),
+                            )
 
-                if not response:
-                    self.main_control_result_text.appendPlainText( "未收到响应\n")
-                    return
+                        self._mc_ui(apply_ok)
+                        return
+                    parts.append(
+                        f"\n已达最大重试次数 ({max_attempts})，请检查「队列/实时消息序号」或串口。\n"
+                    )
 
-                exp = self._extract_sequence_error_expected_seq(response)
-                if exp is not None:
-                    self.main_control_result_text.appendPlainText(f"消息序号错误，按设备期望将序号改为 0x{exp:02X} 后重试\n\n",)
-                    seq_var.set(f"{exp:X}")
-                    if mid == MESSAGE_TYPE_QUEUE:
-                        self.serial_comm.queue_sequence = exp
-                    else:
-                        self.serial_comm.realtime_sequence = exp
-                    continue
+                    def apply_fail():
+                        self.main_control_result_text.clear()
+                        self.main_control_result_text.appendPlainText("".join(parts))
+                        self._yview_text_top_safe(self.main_control_result_text)
 
-                hex_resp = " ".join(f"{b:02X}" for b in response)
-                self.main_control_result_text.appendPlainText( f"收到响应: {hex_resp}\n\n")
-                self._parse_frame(response, "机器参数($$)响应")
-                self.main_control_result_text.appendPlainText( "\n")
+                    self._mc_ui(apply_fail)
+                except Exception as e:
+                    self.log(f"机器参数查询失败: {str(e)}")
 
-                text_lines = iter_fe_fe_payload_text_lines(response)
-                self.main_control_result_text.appendPlainText( format_machine_param_lines(text_lines))
+                    def show_err():
+                        QMessageBox.critical(
+                            self, "错误", f"机器参数查询失败: {str(e)}"
+                        )
 
-                # 队列/实时应答载荷常以可打印文本开头，send_command 内未必自增序号；与发送前序号对齐后 +1
-                if mid == MESSAGE_TYPE_QUEUE:
-                    if self.serial_comm.queue_sequence == seq:
-                        self.serial_comm.queue_sequence = (seq + 1) % 256
-                    self.main_control_sequence_var.set(f"{self.serial_comm.queue_sequence:X}")
-                else:
-                    if self.serial_comm.realtime_sequence == seq:
-                        self.serial_comm.realtime_sequence = (seq + 1) % 256
-                    self.real_time_sequence_var.set(f"{self.serial_comm.realtime_sequence:X}")
-                # 同步追加的说明在 _parse_frame 的 after(0) 之后可能再滚到底，延迟再顶一次
-                self._yview_text_top_safe(self.main_control_result_text)
-                self.schedule_ui(1, lambda: self._yview_text_top_safe(self.main_control_result_text))
+                    self._mc_ui(show_err)
+
+            if not self._start_mainctl_io_worker("MainCtrlQueryParams", worker):
                 return
-
-            self.main_control_result_text.appendPlainText(f"\n已达最大重试次数 ({max_attempts})，请检查「队列/实时消息序号」或串口。\n",)
-            self._yview_text_top_safe(self.main_control_result_text)
         except Exception as e:
             self.log(f"机器参数查询失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"机器参数查询失败: {str(e)}")
@@ -3361,8 +3505,14 @@ class MainWindow(QMainWindow):
             pass
 
     def insert_test_result_block(self, text_widget, body: str) -> None:
-        """向「测试结果」类 ``QPlainTextEdit`` 追加一块正文，块首自动加毫秒时间戳。"""
+        """向「测试结果」类 ``QPlainTextEdit`` 追加一块正文，块首自动加毫秒时间戳。
+
+        工作线程调用时经 ``run_on_ui`` 回主线程，避免跨线程直接写控件。
+        """
         if not body:
+            return
+        if threading.current_thread() is not threading.main_thread():
+            self.run_on_ui(self.insert_test_result_block, text_widget, body)
             return
         try:
             if not text_widget or not _widget_alive(text_widget):
@@ -3448,11 +3598,16 @@ class MainWindow(QMainWindow):
                 )
         return "".join(blocks) if blocks else None
 
-    def _scan_fe_fe_buffer(self, data: bytes, *, ota_mirror: bool = False):
-        """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, frame_count)。"""
+    def _scan_fe_fe_buffer(self, data: bytes, *, ota_mirror: bool = False, quiet: bool = False):
+        """从缓冲区解析所有 FE FE…FA 帧，返回 (frames_info, frame_count)。
+
+        quiet=True 时热路径少打 log：仅保留 CRC/帧结构错误与序号纠错。
+        """
 
         def _emit(msg, level="INFO"):
             """按普通日志或 OTA 镜像日志输出协议解析消息。"""
+            if quiet and level == "INFO":
+                return
             self.log(msg, level)
             if ota_mirror:
                 self._append_ota_monitor_log(msg, level)
@@ -3557,7 +3712,7 @@ class MainWindow(QMainWindow):
                         'error_code': error_code
                     })
                     
-                    # 记录详细的解析结果到日志
+                    # 记录详细的解析结果到日志（quiet 热路径跳过 INFO）
                     if payload_content:
                         _emit(f"协议解析: 帧 {frame_count} - 载荷内容: {payload_content}")
                     if (
@@ -3572,9 +3727,12 @@ class MainWindow(QMainWindow):
                                 f"协议解析: 帧 {frame_count} - 报警/状态: {_aex}"
                             )
                     if not crc_valid:
-                        _emit(f"协议解析: 帧 {frame_count} - CRC验证: 失败")
+                        _emit(f"协议解析: 帧 {frame_count} - CRC验证: 失败", "WARNING")
                     if error_code and "一切正常" not in error_code:
-                        _emit(f"协议解析: 帧 {frame_count} - 错误码: {error_code}")
+                        _emit(
+                            f"协议解析: 帧 {frame_count} - 错误码: {error_code}",
+                            "WARNING",
+                        )
                     
                     # 消息序号错误（载荷首字节 0x03）：响应帧序号字节为设备期望序号；同步对应输入框（队列 0x02/0x03，实时 0x05）
                     if (
@@ -5068,33 +5226,95 @@ class MainWindow(QMainWindow):
         self._update_stability_run_status()
         self._stability_countdown_after_id = self.schedule_ui(1000, self._schedule_stability_status_tick)
 
-    def stability_test_unlock(self):
-        """在稳定性测试页面发送解锁指令"""
-        if not self.serial_comm.is_connected():
-            QMessageBox.warning(self, "提示", "请先连接串口")
+    def _stability_append_result_throttled(self, result_str: str) -> None:
+        """稳定性结果区节流写入：每 N 步或约 300ms 合并一次 append。"""
+        import time
+
+        pending = getattr(self, "_stability_result_pending", None)
+        if pending is None:
+            self._stability_result_pending = []
+            pending = self._stability_result_pending
+        pending.append(result_str)
+        self._stability_result_pending_count = getattr(
+            self, "_stability_result_pending_count", 0
+        ) + 1
+        now = time.monotonic()
+        last = getattr(self, "_stability_result_last_flush", 0.0)
+        every_n = 8
+        interval = 0.3
+        if (
+            self._stability_result_pending_count >= every_n
+            or (now - last) >= interval
+        ):
+            self._flush_stability_result_text(force=False)
+
+    def _flush_stability_result_text(self, *, force: bool = False) -> None:
+        """将缓冲的稳定性结果文本一次性写入控件。"""
+        import time
+
+        pending = getattr(self, "_stability_result_pending", None)
+        if not pending:
             return
-        try:
-            frame = _unlock_frame_bytes()
-            fixed_command = " ".join(f"{b:02X}" for b in frame)
-            self.log(f"发送解锁指令: {fixed_command}")
-            self.stability_test_text.appendPlainText("正在发送解锁指令...\n")
+        chunk = "".join(pending)
+        pending.clear()
+        self._stability_result_pending_count = 0
+        self._stability_result_last_flush = time.monotonic()
+        if not chunk:
+            return
+        if _widget_alive(self.stability_test_text):
+            self.stability_test_text.appendPlainText(chunk.rstrip("\n") + "\n")
             from ui.qt_style import scroll_text_to_end
 
             scroll_text_to_end(self.stability_test_text)
-            success, response_info = self.serial_comm.send_command(frame)
-            response = response_info.get("raw", b"") if success else b""
-            frames = response_info.get("frames", []) if success else []
-            if response or frames:
-                hex_response = " ".join(f"{b:02X}" for b in response)
-                self.stability_test_text.appendPlainText( f"收到响应: {hex_response}\n")
-                self.log(f"解锁指令发送成功，收到响应: {hex_response}")
-            else:
-                self.stability_test_text.appendPlainText( "未收到响应\n")
-                self.log("发送解锁指令失败，未收到响应")
-            scroll_text_to_end(self.stability_test_text)
-        except Exception as e:
-            self.log(f"发送解锁指令失败: {str(e)}")
-            QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+
+    def stability_test_unlock(self):
+        """在稳定性测试页面发送解锁指令（后台线程，避免阻塞 UI）。"""
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接串口")
+            return
+        if getattr(self, "_stability_unlock_busy", False):
+            self.log("稳定性解锁忙，请等待当前发送完成", level="WARNING")
+            return
+        self._stability_unlock_busy = True
+        frame = _unlock_frame_bytes()
+        fixed_command = " ".join(f"{b:02X}" for b in frame)
+        self.log(f"发送解锁指令: {fixed_command}")
+        self.stability_test_text.appendPlainText("正在发送解锁指令...\n")
+        from ui.qt_style import scroll_text_to_end
+
+        scroll_text_to_end(self.stability_test_text)
+
+        def worker():
+            """后台发送解锁帧并将结果回写稳定性结果区。"""
+            try:
+                success, response_info = self.serial_comm.send_command(frame)
+                response = response_info.get("raw", b"") if success else b""
+                frames = response_info.get("frames", []) if success else []
+                if response or frames:
+                    hex_response = " ".join(f"{b:02X}" for b in response)
+                    line = f"收到响应: {hex_response}\n"
+                    self.log(f"解锁指令发送成功，收到响应: {hex_response}")
+                else:
+                    line = "未收到响应\n"
+                    self.log("发送解锁指令失败，未收到响应")
+
+                def apply_ui():
+                    if _widget_alive(self.stability_test_text):
+                        self.stability_test_text.appendPlainText(line)
+                        scroll_text_to_end(self.stability_test_text)
+
+                self.run_on_ui(apply_ui)
+            except Exception as e:
+                self.log(f"发送解锁指令失败: {str(e)}")
+
+                def show_err():
+                    QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+
+                self.run_on_ui(show_err)
+            finally:
+                self._stability_unlock_busy = False
+
+        threading.Thread(target=worker, daemon=True, name="StabilityUnlock").start()
 
     def start_stability_test(self):
         """开始稳定性测试"""
@@ -5117,6 +5337,9 @@ class MainWindow(QMainWindow):
         self.stability_test_max_time_cmd_var.set("无")
         self.stability_test_max_time_value_var.set("0ms")
         self.stability_test_text.clear()
+        self._stability_result_pending: list[str] = []
+        self._stability_result_pending_count = 0
+        self._stability_result_last_flush = 0.0
         self._stability_step_in_flight = False
         
         # 稳定性测试不再在 UI 线程预先获取机器信息，避免开始测试时等待串口超时导致界面卡顿。
@@ -5343,10 +5566,8 @@ class MainWindow(QMainWindow):
                         f"响应数据: {result['response_data']}\n"
                         f"失败原因: {result['error']}\n"
                     )
-                self.stability_test_text.appendPlainText(result_str)
-                from ui.qt_style import scroll_text_to_end
-
-                scroll_text_to_end(self.stability_test_text)
+                # 结果区节流：定时/每 N 步合并写入，明细仍在 stability_test_results 可导出
+                self._stability_append_result_throttled(result_str)
 
                 self.current_cmd_index = (self.current_cmd_index + 1) % len(self.test_cmds)
                 actual_interval = 0.5 if test_interval == 0 else test_interval
@@ -5372,6 +5593,7 @@ class MainWindow(QMainWindow):
 
         self._stability_step_in_flight = False
         self.stability_test_running = False
+        self._flush_stability_result_text(force=True)
         self._update_stability_run_status()
         halt_reason = safety_reason or getattr(self, "_stability_safety_halt_reason", None)
         self._stability_last_halt_reason = halt_reason
@@ -5404,80 +5626,130 @@ class MainWindow(QMainWindow):
             self.generate_stability_test_charts()
     
     def generate_stability_test_charts(self):
-        """生成稳定性测试结果图表"""
-        try:
-            import matplotlib.pyplot as plt
-            from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+        """生成稳定性测试结果图表（数据/Figure 在后台计算，主线程只挂载显示）。"""
+        results = list(self.stability_test_results or [])
+        if not results:
+            return
+        if getattr(self, "_stability_chart_busy", False):
+            self.log("图表生成中，请稍候", level="WARNING")
+            return
+        self._stability_chart_busy = True
+        self.log(f"正在生成稳定性图表（{len(results)} 条）…")
 
-            plt.rcParams["font.sans-serif"] = ["SimHei", "DejaVu Sans"]
-            plt.rcParams["axes.unicode_minus"] = False
+        def worker():
+            """后台降采样并构建 matplotlib Figure，再回主线程 show。"""
+            try:
+                from matplotlib.figure import Figure
 
-            chart_window = QDialog(self)
-            chart_window.setWindowTitle("稳定性测试结果图表")
-            chart_window.resize(1200, 800)
-            root_layout = QVBoxLayout(chart_window)
+                max_pts = 2000
+                if len(results) > max_pts:
+                    step = max(1, len(results) // max_pts)
+                    sampled = results[::step]
+                else:
+                    sampled = results
 
-            response_times = [r["response_time"] for r in self.stability_test_results]
-            success_status = [1 if r["success"] else 0 for r in self.stability_test_results]
-            commands = [r["command"] for r in self.stability_test_results]
+                response_times = [r["response_time"] for r in sampled]
+                success_status = [1 if r["success"] else 0 for r in sampled]
+                commands = [r["command"] for r in results]
 
-            response_time_frame = QGroupBox("响应时间趋势")
-            rt_layout = QVBoxLayout(response_time_frame)
-            fig1, ax1 = plt.subplots(figsize=(10, 4))
-            ax1.plot(range(len(response_times)), response_times, marker="o", markersize=2, linestyle="-", color="b")
-            ax1.set_xlabel("测试次数")
-            ax1.set_ylabel("响应时间 (ms)")
-            ax1.set_title("响应时间趋势")
-            ax1.grid(True, alpha=0.3)
-            canvas1 = FigureCanvasQTAgg(fig1)
-            canvas1.draw()
-            rt_layout.addWidget(canvas1)
-            root_layout.addWidget(response_time_frame)
+                fig1 = Figure(figsize=(10, 4))
+                ax1 = fig1.add_subplot(111)
+                ax1.plot(
+                    range(len(response_times)),
+                    response_times,
+                    marker="o",
+                    markersize=2,
+                    linestyle="-",
+                    color="b",
+                )
+                ax1.set_xlabel("测试次数")
+                ax1.set_ylabel("响应时间 (ms)")
+                ax1.set_title(
+                    f"响应时间趋势"
+                    + (f"（显示 {len(sampled)}/{len(results)} 点）" if len(sampled) < len(results) else "")
+                )
+                ax1.grid(True, alpha=0.3)
+                fig1.tight_layout()
 
-            success_rate_frame = QGroupBox("测试结果分布")
-            sr_layout = QVBoxLayout(success_rate_frame)
-            success_count = sum(success_status)
-            failure_count = len(success_status) - success_count
-            fig2, ax2 = plt.subplots(figsize=(6, 6))
-            ax2.pie(
-                [success_count, failure_count],
-                labels=["成功", "失败"],
-                autopct="%1.1f%%",
-                startangle=90,
-            )
-            ax2.axis("equal")
-            ax2.set_title("测试结果分布")
-            canvas2 = FigureCanvasQTAgg(fig2)
-            canvas2.draw()
-            sr_layout.addWidget(canvas2)
-            root_layout.addWidget(success_rate_frame)
+                success_count = sum(1 for r in results if r["success"])
+                failure_count = len(results) - success_count
+                fig2 = Figure(figsize=(6, 6))
+                ax2 = fig2.add_subplot(111)
+                ax2.pie(
+                    [success_count, failure_count],
+                    labels=["成功", "失败"],
+                    autopct="%1.1f%%",
+                    startangle=90,
+                )
+                ax2.axis("equal")
+                ax2.set_title("测试结果分布")
+                fig2.tight_layout()
 
-            command_frame = QGroupBox("命令执行频率")
-            cmd_layout = QVBoxLayout(command_frame)
-            command_counts: dict[str, int] = {}
-            for cmd in commands:
-                command_counts[cmd] = command_counts.get(cmd, 0) + 1
-            cmd_names = [str(cmd)[:20] for cmd in command_counts]
-            cmd_counts = list(command_counts.values())
-            fig3, ax3 = plt.subplots(figsize=(10, 4))
-            ax3.bar(range(len(cmd_names)), cmd_counts, color="g")
-            ax3.set_xlabel("命令")
-            ax3.set_ylabel("执行次数")
-            ax3.set_title("命令执行频率")
-            ax3.set_xticks(range(len(cmd_names)))
-            ax3.set_xticklabels(cmd_names, rotation=45, ha="right")
-            ax3.grid(True, alpha=0.3, axis="y")
-            canvas3 = FigureCanvasQTAgg(fig3)
-            canvas3.draw()
-            cmd_layout.addWidget(canvas3)
-            root_layout.addWidget(command_frame)
+                command_counts: dict[str, int] = {}
+                for cmd in commands:
+                    command_counts[cmd] = command_counts.get(cmd, 0) + 1
+                # 命令种类过多时只展示 Top N，避免主线程卡死
+                items = sorted(command_counts.items(), key=lambda x: -x[1])[:40]
+                cmd_names = [str(cmd)[:20] for cmd, _ in items]
+                cmd_counts = [c for _, c in items]
+                fig3 = Figure(figsize=(10, 4))
+                ax3 = fig3.add_subplot(111)
+                ax3.bar(range(len(cmd_names)), cmd_counts, color="g")
+                ax3.set_xlabel("命令")
+                ax3.set_ylabel("执行次数")
+                ax3.set_title("命令执行频率")
+                ax3.set_xticks(range(len(cmd_names)))
+                ax3.set_xticklabels(cmd_names, rotation=45, ha="right")
+                ax3.grid(True, alpha=0.3, axis="y")
+                fig3.tight_layout()
 
-            plt.tight_layout()
-            chart_window.show()
+                def show_ui():
+                    self._show_stability_chart_window(fig1, fig2, fig3)
 
-        except Exception as e:
-            self.log(f"生成图表失败: {str(e)}")
-            QMessageBox.critical(self, "错误", f"生成图表失败: {str(e)}")
+                self.run_on_ui(show_ui)
+            except Exception as e:
+                self.log(f"生成图表失败: {str(e)}")
+
+                def show_err():
+                    QMessageBox.critical(self, "错误", f"生成图表失败: {str(e)}")
+
+                self.run_on_ui(show_err)
+            finally:
+                self._stability_chart_busy = False
+
+        threading.Thread(target=worker, daemon=True, name="StabilityCharts").start()
+
+    def _show_stability_chart_window(self, fig1, fig2, fig3) -> None:
+        """主线程：将后台算好的 Figure 挂到对话框并显示。"""
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+
+        chart_window = QDialog(self)
+        chart_window.setWindowTitle("稳定性测试结果图表")
+        chart_window.resize(1200, 800)
+        root_layout = QVBoxLayout(chart_window)
+
+        response_time_frame = QGroupBox("响应时间趋势")
+        rt_layout = QVBoxLayout(response_time_frame)
+        canvas1 = FigureCanvasQTAgg(fig1)
+        canvas1.draw()
+        rt_layout.addWidget(canvas1)
+        root_layout.addWidget(response_time_frame)
+
+        success_rate_frame = QGroupBox("测试结果分布")
+        sr_layout = QVBoxLayout(success_rate_frame)
+        canvas2 = FigureCanvasQTAgg(fig2)
+        canvas2.draw()
+        sr_layout.addWidget(canvas2)
+        root_layout.addWidget(success_rate_frame)
+
+        command_frame = QGroupBox("命令执行频率")
+        cmd_layout = QVBoxLayout(command_frame)
+        canvas3 = FigureCanvasQTAgg(fig3)
+        canvas3.draw()
+        cmd_layout.addWidget(canvas3)
+        root_layout.addWidget(command_frame)
+
+        chart_window.show()
     
     def update_stability_test_stats(self):
         """更新稳定性测试统计数据"""
@@ -5957,9 +6229,10 @@ class MainWindow(QMainWindow):
     def _gcode_ui_update_line_progress(
         self, line_text: str, progress_int: int, rem_sec: float, estimated_total_sec: float
     ) -> None:
-        """主线程：更新单行 GCODE 进度与执行文本。"""
-        self.gcode_execution_text.appendPlainText(line_text)
-        scroll_text_to_end(self.gcode_execution_text)
+        """主线程：批量更新 GCODE 进度与执行文本（可含多行）。"""
+        if line_text:
+            self.gcode_execution_text.appendPlainText(line_text.rstrip("\n") + "\n")
+            scroll_text_to_end(self.gcode_execution_text)
         self.progress_bar.setValue(progress_int)
         self.progress_percent_var.set(f"{progress_int}%")
         self._gcode_ui_set_eta(rem_sec, estimated_total_sec)
@@ -6143,6 +6416,10 @@ class MainWindow(QMainWindow):
             
             # 逐行执行GCODE指令
             executed_count = 0
+            pending_lines: list[str] = []
+            last_ui_flush = 0.0
+            ui_interval_sec = 0.25
+            ui_every_n = 20
             for i, line in enumerate(valid_lines, 1):
                 if self._gcode_stop_event.is_set():
                     gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
@@ -6169,16 +6446,30 @@ class MainWindow(QMainWindow):
                     break
                 executed_count += 1
 
-                # 更新UI：日志、执行文本、进度条（经主线程合并调度，避免后台线程直接操作控件）
-                self.log(f"GCODE进度: [{i}/{total_lines}] 执行指令: {line}", level="GCODE")
+                # 进度/结果文本批量化：每 N 行或每 ~250ms 合并一次 UI，降低重绘与日志刷屏
                 progress = int((i / total_lines) * 100)
                 rem_sec = (total_lines - i) * GCODE_EXEC_LINE_DELAY_SEC
                 line_text = f"[{i}/{total_lines}] {line}\n"
-                self.run_on_ui(
-                    lambda lt=line_text, p=progress, r=rem_sec, e=estimated_total_sec: self._gcode_ui_update_line_progress(
-                        lt, p, r, e
-                    )
+                pending_lines.append(line_text)
+                now_ui = time.time()
+                flush_ui = (
+                    i == total_lines
+                    or len(pending_lines) >= ui_every_n
+                    or (now_ui - last_ui_flush) >= ui_interval_sec
                 )
+                if flush_ui:
+                    chunk = "".join(pending_lines)
+                    pending_lines.clear()
+                    last_ui_flush = now_ui
+                    self.log(
+                        f"GCODE进度: [{i}/{total_lines}] 执行指令: {line}",
+                        level="GCODE",
+                    )
+                    self.run_on_ui(
+                        lambda lt=chunk, p=progress, r=rem_sec, e=estimated_total_sec: self._gcode_ui_update_line_progress(
+                            lt, p, r, e
+                        )
+                    )
                 
                 # 行间间隔，给控制器/队列消化时间（可调 GCODE_EXEC_LINE_DELAY_SEC）
                 t_end = time.time() + GCODE_EXEC_LINE_DELAY_SEC
@@ -6189,7 +6480,18 @@ class MainWindow(QMainWindow):
                 if self._gcode_stop_event.is_set():
                     gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
                     break
-            
+
+            if pending_lines:
+                chunk = "".join(pending_lines)
+                pending_lines.clear()
+                progress = int((executed_count / total_lines) * 100) if total_lines else 0
+                rem_sec = (total_lines - executed_count) * GCODE_EXEC_LINE_DELAY_SEC
+                self.run_on_ui(
+                    lambda lt=chunk, p=progress, r=rem_sec, e=estimated_total_sec: self._gcode_ui_update_line_progress(
+                        lt, p, r, e
+                    )
+                )
+
             if self._gcode_stop_event.is_set():
                 done = executed_count
                 reason = gcode_stop_reason_detail or "用户请求停止"
@@ -6411,6 +6713,21 @@ class MainWindow(QMainWindow):
         self._gcode_content_cache = None
         self._schedule_gcode_explanation_update()
     
+    def _serial_cmd_is_slow_lane(self, command) -> bool:
+        """长阻塞命令走慢车道（$H/$A/超长行），其余走快车道。"""
+        if isinstance(command, str):
+            u = command.strip().upper()
+            if u == "$H" or u.startswith("$H"):
+                return True
+            if u == "$A" or u.startswith("$A"):
+                return True
+            if len(command) > 200:
+                return True
+            return False
+        if isinstance(command, (bytes, bytearray)):
+            return len(command) > 200
+        return False
+
     def _send_command_async(
         self,
         command,
@@ -6419,10 +6736,11 @@ class MainWindow(QMainWindow):
         ui_context=None,
         clear_result=True,
     ):
-        """提交到串口单工作队列，避免 UI 线程等待串口超时或频繁创建线程。
+        """提交到串口快/慢工作队列，避免 UI 线程等待串口超时或频繁创建线程。
 
         ``ui_context`` 为 ``(result_text, is_single_board)`` 时可在后台线程固定写入指定「测试结果」框；
         ``clear_result=False`` 时追加解析块而不先清空（如 RFID 自动写入多刀连续测试）。
+        ``?`` 状态轮询去重：队列中已有未执行的 ? 时合并为一次。
         """
         if ui_context is not None:
             quick_debug_ui = True
@@ -6435,26 +6753,55 @@ class MainWindow(QMainWindow):
             else:
                 # 非 UI 线程不能读取当前选中标签页；须由调用方传入 ui_context 才能写入测试结果。
                 quick_debug_ui = False
+
+        is_status_poll = self._is_status_poll_command(command)
+        if is_status_poll:
+            with self._status_poll_lock:
+                if self._status_poll_queued:
+                    return True
+                self._status_poll_queued = True
+
+        item = (command, log_level, quick_debug_ui, ui_context, clear_result, is_status_poll)
+        target = (
+            self._serial_cmd_queue
+            if self._serial_cmd_is_slow_lane(command)
+            else self._serial_cmd_queue_fast
+        )
         try:
-            self._serial_cmd_queue.put_nowait(
-                (command, log_level, quick_debug_ui, ui_context, clear_result)
-            )
+            target.put_nowait(item)
             return True
         except queue.Full:
+            if is_status_poll:
+                with self._status_poll_lock:
+                    self._status_poll_queued = False
             self.log("串口发送队列已满，本次指令已丢弃，请稍后再试", level="WARNING")
             return False
 
     def _serial_command_worker_loop(self):
-        """后台串口发送工作线程：所有按钮类异步指令在这里串行执行。"""
+        """后台串口发送工作线程：优先消费快车道，再处理慢车道。"""
         while not self._serial_cmd_stop.is_set():
+            item = None
             try:
-                item = self._serial_cmd_queue.get(timeout=0.1)
+                item = self._serial_cmd_queue_fast.get_nowait()
+                from_fast = True
             except queue.Empty:
-                continue
+                from_fast = False
+                try:
+                    item = self._serial_cmd_queue.get(timeout=0.05)
+                except queue.Empty:
+                    continue
             if item is None:
-                self._serial_cmd_queue.task_done()
+                if from_fast:
+                    self._serial_cmd_queue_fast.task_done()
+                else:
+                    self._serial_cmd_queue.task_done()
                 break
-            command, log_level, quick_debug_ui, ui_context, clear_result = item
+            # 兼容旧 5 元组与新 6 元组
+            if len(item) == 6:
+                command, log_level, quick_debug_ui, ui_context, clear_result, is_status_poll = item
+            else:
+                command, log_level, quick_debug_ui, ui_context, clear_result = item
+                is_status_poll = self._is_status_poll_command(command)
             try:
                 self.send_command(
                     command,
@@ -6468,7 +6815,13 @@ class MainWindow(QMainWindow):
                 if _exception_indicates_serial_write_access_denied(e):
                     self._notify_serial_access_denied()
             finally:
-                self._serial_cmd_queue.task_done()
+                if is_status_poll:
+                    with self._status_poll_lock:
+                        self._status_poll_queued = False
+                if from_fast:
+                    self._serial_cmd_queue_fast.task_done()
+                else:
+                    self._serial_cmd_queue.task_done()
 
     def _run_on_ui_thread(self, func, *args, **kwargs):
         """Tk 控件只能在主线程访问；后台串口线程统一经 after 回 UI。"""
@@ -7283,6 +7636,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "_serial_cmd_stop", None):
             self._serial_cmd_stop.set()
             try:
+                self._serial_cmd_queue_fast.put_nowait(None)
+            except Exception:
+                pass
+            try:
                 self._serial_cmd_queue.put_nowait(None)
             except Exception:
                 pass
@@ -7295,8 +7652,17 @@ class MainWindow(QMainWindow):
                 module.shutdown()
             except Exception:
                 pass
-        if hasattr(self, 'serial_comm'):
-            self.serial_comm.disconnect()
-        
+        # gRPC close 可能 join 约 2s：放到后台，避免关闭窗口时主线程卡死
+        if hasattr(self, "serial_comm") and self.serial_comm.is_connected():
+            def _disconnect_on_close():
+                try:
+                    self.serial_comm.disconnect()
+                except Exception:
+                    pass
+
+            threading.Thread(
+                target=_disconnect_on_close, daemon=True, name="SerialDisconnectClose"
+            ).start()
+
         # 关闭窗口
         self.destroy()
