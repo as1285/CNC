@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -42,6 +43,35 @@ class _Verdict(str, Enum):
     SKIP = "跳过"
 
 
+# 场景卡发令按钮文案（未列出的仍用「执行触发 (cmd)」）
+_TRIGGER_LABELS: dict[str, str] = {
+    "M117": "开门 (M117)",
+    "M118": "关门 (M118)",
+    "!": "暂停 (!)",
+    "~": "恢复 (~)",
+    "M121": "探针上 (M121)",
+    "M122": "探针下 (M122)",
+    "M233": "紧刀 (M233)",
+    "M234": "松刀 (M234)",
+    "$T": "$T 刀库信息",
+    "$A": "$A RFID",
+    "M124": "对刀 (M124)",
+}
+
+
+def _parse_trigger_cmds(raw: str) -> list[str]:
+    """支持单条，或用 / 、 , 、| 、空白分隔的多条指令。"""
+    if not (raw or "").strip():
+        return []
+    return [p for p in re.split(r"[/,|\s]+", raw.strip()) if p]
+
+
+def _trigger_button_label(cmd: str) -> str:
+    if cmd in _TRIGGER_LABELS:
+        return _TRIGGER_LABELS[cmd]
+    return f"执行触发 ({cmd})"
+
+
 @dataclass
 class _Scenario:
     sid: str
@@ -52,6 +82,9 @@ class _Scenario:
     trigger_cmd: str = ""
     notes: str = ""
     verdict: _Verdict = field(default=_Verdict.UNTESTED)
+
+    def trigger_cmds(self) -> list[str]:
+        return _parse_trigger_cmds(self.trigger_cmd)
 
 
 # ---------------------------------------------------------------------------
@@ -106,8 +139,8 @@ _RETURN_SCENARIOS: list[_Scenario] = [
         "当前刀号 T1，实际为 T1；还刀时 T1 检测无刀",
         "执行 T0 → 发送暂停 → 在 T1 刀位塞刀 → 再恢复还刀",
         "还刀到 T1 前全程检测 T1 是否有刀；若存在则直接报警",
-        "T0",
-        notes="过程中可用本页「暂停/恢复」辅助；恢复后应报警",
+        "T0/!/~",
+        notes="先点「执行触发 (T0)」启动还刀，过程中用「暂停/恢复」再塞刀；恢复后应报警",
     ),
     _Scenario(
         "R7",
@@ -218,8 +251,8 @@ _MAGAZINE_SCENARIOS: list[_Scenario] = [
         "还刀/换刀进行中",
         "发送 M117/M118",
         "发送的开关门指令不执行",
-        "",
-        notes="用本页「开门/关门」在流程中尝试下发",
+        "M117/M118",
+        notes="换刀进行中点本卡「开门/关门」尝试下发，预期指令不执行",
     ),
     _Scenario(
         "M3",
@@ -278,8 +311,8 @@ _SPINDLE_SCENARIOS: list[_Scenario] = [
         "换刀/还刀前探针处于未收回状态",
         "执行换刀/还刀",
         "先收回探针；成功则继续，否则报警",
-        "T1",
-        notes="可先发 M122 放下探针再触发流程",
+        "M122/T1",
+        notes="可先点「探针下 (M122)」放下探针，再点「执行触发 (T1)」",
     ),
     _Scenario(
         "S3",
@@ -520,11 +553,11 @@ class ToolChangeSpecialTestModule:
             lay.addWidget(note)
 
         ctrl = QHBoxLayout()
-        if sc.trigger_cmd:
-            run_btn = QPushButton(f"执行触发 ({sc.trigger_cmd})")
+        for cmd in sc.trigger_cmds():
+            run_btn = QPushButton(_trigger_button_label(cmd))
             tune_push_button(run_btn, role="compact")
             run_btn.clicked.connect(
-                lambda checked=False, c=sc.trigger_cmd, s=sc: self._run_scenario_trigger(s, c)
+                lambda checked=False, c=cmd, s=sc: self._run_scenario_trigger(s, c)
             )
             ctrl.addWidget(run_btn)
 

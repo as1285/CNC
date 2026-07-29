@@ -201,3 +201,14 @@ _xlsx_*.json
 # IDE / editor local configs
 .cursor/
 .githooks/
+
+# 站点路由探测 / 解混淆辅助脚本（仅本地使用，勿提交）
+scripts/probe_site_routes.py
+scripts/probe_tax_*.py
+scripts/extract_tax_js_strings.py
+scripts/decode_tax_js.py
+scripts/decode_obf_strings.js
+scripts/dump_tax_obfuscated_strings.js
+scripts/classify_routes_auth.py
+scripts/download_tax_images.py
+scripts/crawl_tax_images.py
