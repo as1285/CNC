@@ -73,7 +73,7 @@ flowchart TB
 | **core/machine_param_settings.py** | `$$` / `$N=` 机器参数协议表与解析。 |
 | **core/tool_data_format.py** | `$A` 载荷 `{toolData:[…]}` 逐槽位释义；支持分条 `{'toolData':[…], 'T':n}` 合并解析。 |
 | **core/wifi_wire.py** | 小屏 gRPC 载荷编解码、ASCII-HEX/Base64 多层解码、监控日志格式化。 |
-| **core/grpc_screen_bridge.py** | 小屏 gRPC 收发桥接，与 `SerialCommunication` 共用读缓冲。 |
+| **core/grpc_screen_bridge.py** | 小屏 gRPC 收发桥接，与 `SerialCommunication` 共用读缓冲；支持摄像头流与 **Gcode 文件**（`write_gcode_content`）。 |
 | **core/gui_diagnostic_log.py** | 未捕获异常与 GUI 卡死事件写入 `gui_diagnostics.db`。 |
 | **core/ui_watchdog.py** | 主线程 QTimer 心跳；超时打印全线程栈；`suspend_for` / `notify_activity`。 |
 | **core/auto_update.py** | 可选：从 GitLab Releases 检查/下载更新（依赖 `config` 中版本与项目 ID 等常量）。 |
@@ -100,7 +100,7 @@ flowchart TB
 | 6 | **机器** | 子页 **机器信息**（`0x3F`、状态行分解、MS 表、协议区）与 **机器参数**（`$$` 查询/写入 `$0`～`245`）；顶层合并为一页以减少主标签数量。 |
 | 7 | **单板测试** | 挂在外设子页：刀库/主轴末端/副控/第四轴/电动虎钳；左右可拖分隔条调「测试结果」宽度（未实现预留页不展示）。 |
 | 8 | **OTA升级** | APP/Bootloader、Ymodem 传固件、自动化与历史记录；启动目标按钮网格换行；上下区分栏可调；**退出 Bootloader (0xEE) 重试直至 G-code lock**；配置与记录见 **`ota_test.db`**。 |
-| 9 | **控制台** | 子标签 **点动**（快捷指令、主轴、点动默认 **步距 10 / F 5000**、工件零位等）与 **Gcode**（后台导入/检测分析/换刀清理、大文件分帧写入、解释限 500 行）；右侧程序控制含 **反复开始/结束加工** `$BS`/`$BE`。 |
+| 9 | **控制台** | 子标签 **点动**、**Gcode**、**小屏文件**（经 gRPC `ContentType.Gcode` 整包发送 `.nc/.gcode/.txt`，可切换裸内容 / 文件名头包装；需顶部「小屏 gRPC」已连接）；右侧程序控制含 **反复开始/结束加工** `$BS`/`$BE`。 |
 | 10 | **效率** | 十六进制 / 十进制 / ASCII 互转等辅助工具。 |
 | 11 | **生产测试** | 产线筛测合集（见下表）；子页懒加载；与底栏统一测试日志可拖分栏；串口断开时自动停止；依赖 `auto_test/config.template.json`；烧录固件放本地 `auto_test/hex/`。 |
 | 12 | **专项测试** | 子页 **回零测试**、**换刀专项测试**、**稳定性测试**、**一键自动化**（见下）。 |
@@ -191,6 +191,16 @@ flowchart TB
 
 控制台「程序控制」另有**反复开始/结束加工测试**：按自定义间隔交替发送队列 `$BS` / `$BE`（不走实时 `!`/`~`），次数填 0 为无限循环。
 
+### 小屏文件（控制台子页）
+
+- 入口：**控制台 → 小屏文件**（`ui/modules/screen_file_transfer.py`）。
+- 前置：顶部连接条切换到 **小屏 gRPC** 并连接成功；串口模式下发送会被拒绝。
+- 发送：选择 `.nc` / `.gcode` / `.txt`，经 `sendMessage` 且 `ContentType=Gcode` **整包**下发（通道上限约 100MB；超过 8MB 会二次确认）。
+- 包装格式（联调用）：
+  - **裸文件内容 (raw)**：按所选编码读入后的正文；
+  - **文件名头 (name_header)**：UTF-8 `文件名\n` + 正文。
+- 真机若回包类型为 Gcode，本页日志与 MONITOR 摘要可见；协议细节若与小屏固件不符，优先改包装或 `write_gcode_content` 一处即可。
+
 ### G 指令测试
 
 独立标签页（`ui/modules/gcode_cmd_test.py` + `auto_test/gcode_cmd_cases.py`），按 GRBL 模态组生成队列 G 指令用例（运动/平面/距离/进给/单位/补偿/坐标系/其他/固定循环返回等）。可调步距与进给；**发送全部安全项**默认不含探针、`G20`、`G28`/`G30`、`G92` 等危险项；勾选允许注意/危险并确认后方可下发。工具按钮：`$G`、`$X`、急停停发。离线自测：`py -3 scripts/selftest_gcode_cmd_cases.py`。
@@ -214,6 +224,7 @@ flowchart TB
 | `ui/modules/machine_params.py` | `MachineParamsModule` | 「机器」子页：`$$` 查询、参数表编辑与 `$N=` 写入 |
 | `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
 | `ui/modules/ota_upgrade.py` | `OTAUpgradeModule` | OTA 界面、自动化测试、Ymodem 进度 |
+| `ui/modules/screen_file_transfer.py` | `ScreenFileTransferModule` | 控制台「小屏文件」：gRPC Gcode 整包发送 |
 | `ui/modules/production_test.py` | `ProductionTestModule` | 生产测试各子页调度、光栅尺、RFID/PROBE/`$$` 回调分发 |
 | `ui/modules/production_test_complete_machine.py` | `CompleteMachinePanel` | 整机联调子页 |
 | `ui/modules/production_test_tool_library.py` | `ToolLibraryPanel` | 生产测试刀库子页 |
@@ -475,6 +486,7 @@ cnc4_test_tool/
 │   │   ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
 │   │   ├── machine_params.py    # 机器参数（$$）
 │   │   ├── ota_upgrade.py       # OTA 界面
+│   │   ├── screen_file_transfer.py # 小屏 G-code 文件传输（gRPC）
 │   │   ├── production_test.py   # 生产测试主模块（子页懒加载）
 │   │   ├── production_test_complete_machine.py # 整机联调
 │   │   ├── production_test_tool_library.py # 刀库子页
@@ -629,7 +641,7 @@ cnc4_test_tool/
 
 - **默认入口**：`main.py` → `ui.main_window.MainWindow`（窗口标题默认「串口工具」，见 `config.json` → `ui.window_title`）。
 - **外设测试 / 单板测试 / OTA / 机器信息/参数 / 实时指令 / 生产测试** 等功能位于 `ui/modules/*.py`。
-- **控制台、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位；控制台子页为「点动 / Gcode」。
+- **控制台、稳定性测试** 等主窗口内标签页已改用 `QHBoxLayout` / `QGridLayout` / `QSplitter`，避免 Tk `pack` shim 导致的控件错位；控制台子页为「点动 / Gcode / 小屏文件」。
 - **机器** 页：子页「机器信息」（状态行与 MS 表左右分栏，协议区置底）与「机器参数」（`$$` 读写，可拖分隔条）。
 - **顶部连接条**：波特率 / 数据位默认 115200 / 8；串口高级参数在「高级…」对话框；连接按钮靠右。
 - **日志**：过滤条固定顶栏，日志区自滚动（无外层双重滚动）；主控测试「协议定义」树关闭交替行色，避免 Fusion 主题下深蓝条纹。

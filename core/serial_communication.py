@@ -270,6 +270,76 @@ class SerialCommunication:
             return False, "小屏 gRPC 未连接或非 WiFi 模式"
         return port.close_camera(camera_type)
 
+    def set_gcode_message_callback(self, callback) -> None:
+        """WiFi 模式下注册小屏 Gcode 回包回调；串口模式忽略。"""
+        port = self.serial_port
+        if port is not None and hasattr(port, "set_gcode_message_callback"):
+            port.set_gcode_message_callback(callback)
+
+    def send_gcode_file_to_screen(
+        self,
+        path: str,
+        *,
+        encoding: str = "utf-8",
+        wrap_mode: str = "raw",
+    ) -> tuple[bool, str]:
+        """向小屏发送 G-code 文件（ContentType.Gcode）。仅 WiFi/gRPC 模式。
+
+        wrap_mode:
+          - ``raw``: 按 encoding 读入后的正文 bytes
+          - ``name_header``: UTF-8 ``文件名\\n`` + 正文 bytes
+        """
+        from pathlib import Path
+
+        if not self.is_wifi_mode:
+            return False, "向小屏传文件需要「小屏连接 (gRPC)」，当前为串口模式"
+        port = self.serial_port
+        if port is None or not getattr(port, "is_open", False):
+            return False, "小屏 gRPC 未连接"
+        if not hasattr(port, "write_gcode_content"):
+            return False, "当前连接不支持 Gcode 文件发送"
+
+        file_path = Path(path)
+        if not file_path.is_file():
+            return False, f"文件不存在: {path}"
+        suffix = file_path.suffix.lower()
+        if suffix not in (".nc", ".gcode", ".txt", ".cnc", ".ngc"):
+            return False, f"不支持的扩展名: {suffix or '(无)'}（请使用 .nc / .gcode / .txt）"
+
+        enc = (encoding or "utf-8").strip().lower() or "utf-8"
+        mode = (wrap_mode or "raw").strip().lower() or "raw"
+        if mode not in ("raw", "name_header"):
+            return False, f"未知包装格式: {wrap_mode}"
+
+        try:
+            raw = file_path.read_bytes()
+        except OSError as e:
+            return False, f"读取文件失败: {e}"
+
+        try:
+            text = raw.decode(enc, errors="replace")
+            body = text.encode(enc, errors="replace")
+        except LookupError:
+            return False, f"不支持的编码: {encoding}"
+
+        name = file_path.name
+        if mode == "name_header":
+            payload = name.encode("utf-8") + b"\n" + body
+        else:
+            payload = body
+
+        try:
+            n = port.write_gcode_content(payload)
+        except OSError as e:
+            return False, str(e)
+        except Exception as e:
+            return False, f"发送失败: {e}"
+
+        return (
+            True,
+            f"已发送 {name}（{n} 字节，encoding={enc}，wrap={mode}）",
+        )
+
     @staticmethod
     def _command_is_status_poll(command) -> bool:
         """``?`` / 0x3F 状态查询：响应本身就是尖括号状态行，不可剥离。"""

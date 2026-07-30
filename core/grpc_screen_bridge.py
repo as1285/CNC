@@ -1,6 +1,7 @@
 """小屏 gRPC 透传：与 Nest Studio 一致，经 sendMessage 双向流收发主控协议帧。
 
-另支持 sendImage 双向流接收摄像头 JPEG（TOPVIEW / OVERALL）。
+另支持 sendImage 双向流接收摄像头 JPEG（TOPVIEW / OVERALL），
+以及 ContentType.Gcode 整包发送加工程序文件。
 """
 from __future__ import annotations
 
@@ -54,12 +55,19 @@ class GrpcScreenBridge:
         self._image_running = False
         self._image_lock = threading.Lock()
         self._on_camera_frame: Callable[[str, bytes], None] | None = None
+        self._on_gcode_message: Callable[[bytes], None] | None = None
 
     def set_camera_frame_callback(
         self, callback: Callable[[str, bytes], None] | None
     ) -> None:
         """设置回调 ``(camera_kind, jpeg_bytes)``，camera_kind 为 TOPVIEW / OVERALL。"""
         self._on_camera_frame = callback
+
+    def set_gcode_message_callback(
+        self, callback: Callable[[bytes], None] | None
+    ) -> None:
+        """设置小屏 ``ContentType.Gcode`` 回包回调（联调可见）。"""
+        self._on_gcode_message = callback
 
     def connect(
         self,
@@ -247,6 +255,19 @@ class GrpcScreenBridge:
                 self._ingest_bytes(frame)
                 return
 
+        if resp.type == grpcdata_pb2.Gcode:
+            cb = self._on_gcode_message
+            if cb is not None:
+                try:
+                    cb(raw)
+                except Exception:
+                    pass
+            # 联调：注入可读摘要到 RX，便于日志 MONITOR 看到回包（非 CNC 帧）
+            preview = raw[:240].decode("utf-8", errors="replace").replace("\r", "\\r").replace("\n", "\\n")
+            note = f"[小屏Gcode回包 {len(raw)}B] {preview}\n".encode("utf-8")
+            self._ingest_bytes(note)
+            return
+
         if resp.type != grpcdata_pb2.Text:
             return
 
@@ -276,6 +297,14 @@ class GrpcScreenBridge:
         """经 sendMessage 发送摄像头控制文本（ContentType.Image）。"""
         payload = text.encode("utf-8") if isinstance(text, str) else bytes(text)
         self._enqueue_message(payload, grpcdata_pb2.Image)
+        return len(payload)
+
+    def write_gcode_content(self, content: bytes) -> int:
+        """经 sendMessage 发送 G-code 文件内容（ContentType.Gcode）。"""
+        payload = bytes(content or b"")
+        if not payload:
+            raise OSError("G-code 内容为空")
+        self._enqueue_message(payload, grpcdata_pb2.Gcode)
         return len(payload)
 
     def open_camera(self, camera_type: str = "TOPVIEW") -> tuple[bool, str]:

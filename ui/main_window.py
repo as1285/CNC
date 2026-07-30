@@ -589,6 +589,17 @@ class MainWindow(QMainWindow):
         self._halt_production_test_for_serial_disconnect()
         self._halt_auto_test_runner_for_serial_disconnect()
         self._stop_console_pause_resume_cycle()
+        self._refresh_screen_file_transfer_state()
+
+    def _refresh_screen_file_transfer_state(self) -> None:
+        """刷新控制台「小屏文件」页的连接态提示。"""
+        module = getattr(self, "screen_file_transfer_module", None)
+        if module is not None:
+            try:
+                module.refresh_connection_state()
+                module._bind_gcode_rx_callback()
+            except Exception:
+                pass
 
     def _halt_production_test_for_serial_disconnect(self) -> None:
         """串口断开时停止生产测试并恢复状态。"""
@@ -670,6 +681,7 @@ class MainWindow(QMainWindow):
                     self.log(f"自动连接串口: {message}")
                     self._try_start_log_realtime_monitor_if_enabled()
                     self._start_machine_status_popup_auto_refresh()
+                    self._refresh_screen_file_transfer_state()
                 else:
                     self.log(f"自动连接串口失败: {message}")
             else:
@@ -738,6 +750,7 @@ class MainWindow(QMainWindow):
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
                     self._start_machine_status_popup_auto_refresh()
+                    self._refresh_screen_file_transfer_state()
                 else:
                     if hasattr(self, "connect_button"):
                         self.connect_button.setText("连接")
@@ -1609,6 +1622,7 @@ class MainWindow(QMainWindow):
             self._save_connection_prefs()
             self._try_start_log_realtime_monitor_if_enabled()
             self._start_machine_status_popup_auto_refresh()
+            self._refresh_screen_file_transfer_state()
         else:
             QMessageBox.critical(self, "错误", message)
     
@@ -4718,6 +4732,13 @@ class MainWindow(QMainWindow):
         right_split.setStretchFactor(0, 3)
         right_split.setStretchFactor(1, 2)
         right_split.setSizes([360, 240])
+
+        from ui.modules.screen_file_transfer import ScreenFileTransferModule
+
+        self.screen_file_transfer_module = ScreenFileTransferModule(
+            self, self.serial_comm, self.log
+        )
+        self.screen_file_transfer_module.create_tab(sub_notebook)
 
     def create_stability_test_tab(self, notebook=None):
         """创建稳定性测试标签页；notebook 可挂到「专项测试」子页。"""
