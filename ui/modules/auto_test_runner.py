@@ -51,78 +51,6 @@ class _TestItem:
         self.results: list[str] = []
 
 
-class _CmdSequenceRunner(QObject):
-    finished = Signal(dict)
-
-    def __init__(self, send_cmd, commands: list[str], interval_ms: int = 1000, parent=None):
-        super().__init__(parent)
-        self._send_cmd = send_cmd
-        self._commands = commands
-        self._interval = interval_ms
-        self._index = 0
-        self.running = False
-
-    def start(self):
-        if self.running:
-            return
-        self.running = True
-        self._index = 0
-        self._next()
-
-    def stop(self):
-        self.running = False
-        self._index = 0
-
-    def _next(self):
-        if not self.running or self._index >= len(self._commands):
-            self.running = False
-            self.finished.emit({"result": "OK", "count": self._index})
-            return
-        self._send_cmd(self._commands[self._index])
-        self._index += 1
-        QTimer.singleShot(self._interval, self, self._next)
-
-
-class _CycleCmdRunner(QObject):
-    finished = Signal(dict)
-
-    def __init__(self, send_cmd, cmd_a: str, cmd_b: str, cycles: int = 5, interval_ms: int = 1500, parent=None):
-        super().__init__(parent)
-        self._send_cmd = send_cmd
-        self._cmd_a = cmd_a
-        self._cmd_b = cmd_b
-        self._cycles = cycles
-        self._interval = interval_ms
-        self._count = 0
-        self._phase = 0
-        self.running = False
-
-    def start(self):
-        if self.running:
-            return
-        self.running = True
-        self._count = 0
-        self._phase = 0
-        self._next()
-
-    def stop(self):
-        self.running = False
-
-    def _next(self):
-        if not self.running or self._count >= self._cycles:
-            self.running = False
-            self.finished.emit({"result": "OK", "cycles": self._count})
-            return
-        if self._phase == 0:
-            self._send_cmd(self._cmd_a)
-            self._phase = 1
-        else:
-            self._send_cmd(self._cmd_b)
-            self._phase = 0
-            self._count += 1
-        QTimer.singleShot(self._interval, self, self._next)
-
-
 class _MsBitCycleRunner(QObject):
     """对齐外设测试：按 MS 位反向发令并等待到位（线程内同步 ? 轮询）。"""
 
@@ -427,38 +355,31 @@ class _CollapsibleGroupBox(QWidget):
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
         self._btn.clicked.connect(self._toggle)
-        self._btn.setStyleSheet(
-            "QPushButton { text-align: left; padding: 4px 8px; "
-            "border: 1px solid #ccc; border-radius: 3px; "
-            "background: #f0f0f0; font-weight: bold; }"
-            "QPushButton:checked { border-bottom: none; border-radius: 3px 3px 0 0; }"
-        )
+        self._apply_button_style(expanded)
         self._layout.addWidget(self._btn)
 
         self._content = QWidget(self)
         self._content_layout = QVBoxLayout(self._content)
-        self._content_layout.setContentsMargins(8, 8, 8, 8)
+        self._content_layout.setContentsMargins(6, 6, 6, 6)
         self._content.setVisible(expanded)
         self._layout.addWidget(self._content)
 
     def content_layout(self) -> QVBoxLayout:
         return self._content_layout
 
+    def _apply_button_style(self, checked: bool) -> None:
+        radius = "3px 3px 0 0" if checked else "3px"
+        bottom = "border-bottom: none; " if checked else ""
+        self._btn.setStyleSheet(
+            f"QPushButton {{ text-align: left; padding: 4px 8px; "
+            f"border: 1px solid #ccc; border-radius: {radius}; "
+            f"background: #f0f0f0; font-weight: bold; }}"
+            f"QPushButton:checked {{ {bottom}border-radius: 3px 3px 0 0; }}"
+        )
+
     def _toggle(self, checked: bool):
         self._content.setVisible(checked)
-        self._btn.setText(self._btn.text())
-        if checked:
-            self._btn.setStyleSheet(
-                "QPushButton { text-align: left; padding: 4px 8px; "
-                "border: 1px solid #ccc; border-radius: 3px 3px 0 0; "
-                "background: #f0f0f0; font-weight: bold; }"
-            )
-        else:
-            self._btn.setStyleSheet(
-                "QPushButton { text-align: left; padding: 4px 8px; "
-                "border: 1px solid #ccc; border-radius: 3px; "
-                "background: #f0f0f0; font-weight: bold; }"
-            )
+        self._apply_button_style(checked)
 
 
 class AutoTestRunner(QObject):

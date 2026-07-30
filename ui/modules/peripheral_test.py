@@ -512,9 +512,10 @@ class PeripheralTestModule:
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(4, 4, 4, 4)
+        left_layout.setContentsMargins(2, 2, 2, 2)
         left_layout.setSpacing(4)
         self.peripheral_notebook = QTabWidget()
+        self.peripheral_notebook.setDocumentMode(True)
         left_layout.addWidget(self.peripheral_notebook)
         self._peripheral_splitter.addWidget(left)
 
@@ -525,7 +526,7 @@ class PeripheralTestModule:
         )
         right_layout.addWidget(rt_outer)
         self._peripheral_splitter.addWidget(right)
-        self._peripheral_splitter.setStretchFactor(0, 2)
+        self._peripheral_splitter.setStretchFactor(0, 3)
         self._peripheral_splitter.setStretchFactor(1, 5)
 
         self.notebook.currentChanged.connect(self._on_main_tab_changed)
@@ -597,18 +598,18 @@ class PeripheralTestModule:
         )
 
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(8)
         for title, items, cols, max_width in sections:
             group = QGroupBox(title)
             group_l = QVBoxLayout(group)
-            group_l.setContentsMargins(8, 14, 8, 8)
+            group_l.setContentsMargins(6, 10, 6, 6)
             group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
             row.addWidget(group)
         tab_layout.addLayout(row)
 
         auto_gb = QGroupBox("自动测试")
         auto_l = QVBoxLayout(auto_gb)
-        auto_l.setContentsMargins(8, 14, 8, 8)
+        auto_l.setContentsMargins(6, 10, 6, 6)
         auto_l.setSpacing(4)
         auto_hint = QLabel(
             "每轮依次：喷淋开→关、吹渣开→关、空气净化风扇开→关、真空吸盘开→关、照明灯开→关。"
@@ -637,10 +638,10 @@ class PeripheralTestModule:
         tip.setWordWrap(True)
         layout.addWidget(tip)
         row = QHBoxLayout()
-        row.setSpacing(12)
+        row.setSpacing(8)
         qf = QGroupBox("队列指令（消息 ID 0x01）")
         ql = QVBoxLayout(qf)
-        ql.setContentsMargins(8, 14, 8, 8)
+        ql.setContentsMargins(6, 10, 6, 6)
         ql.addLayout(
             self._btn_grid(
                 (
@@ -654,7 +655,7 @@ class PeripheralTestModule:
         )
         rf = QGroupBox("实时指令（消息 ID 0x04，载荷单字节）")
         rl = QVBoxLayout(rf)
-        rl.setContentsMargins(8, 14, 8, 8)
+        rl.setContentsMargins(6, 10, 6, 6)
         rl.addLayout(
             self._btn_grid(
                 (("虎钳松开", 0xE4), ("虎钳加紧", 0xE5), ("虎钳停止", 0xE6)),
@@ -669,7 +670,7 @@ class PeripheralTestModule:
 
         auto_gb = QGroupBox("队列自动测试")
         auto_l = QVBoxLayout(auto_gb)
-        auto_l.setContentsMargins(8, 14, 8, 8)
+        auto_l.setContentsMargins(6, 10, 6, 6)
         auto_l.setSpacing(4)
         auto_hint = QLabel(
             "按 MS.VCS 位状态发反向指令（松开M241 / 夹紧M242）并计时；"

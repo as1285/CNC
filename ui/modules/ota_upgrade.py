@@ -609,7 +609,12 @@ class OTAUpgradeModule:
     
     def send_dev_boot_command(self, command, dev_name):
         """发送开发板进入升级模式指令"""
-        threading.Thread(target=self._send_dev_boot_command, args=(command, dev_name)).start()
+        threading.Thread(
+            target=self._send_dev_boot_command,
+            args=(command, dev_name),
+            daemon=True,
+            name="OtaDevBootCommand",
+        ).start()
     
     def _send_dev_boot_command(self, command, dev_name):
         """发送开发板进入升级模式指令的线程函数"""
@@ -652,7 +657,12 @@ class OTAUpgradeModule:
         current_mode = self.ota_upgrade.get_current_mode()
         self.log_callback(f"当前模式: {current_mode}, 直接开始传输")
     
-        threading.Thread(target=self._ymodem_transfer, args=(bin_path,)).start()
+        threading.Thread(
+            target=self._ymodem_transfer,
+            args=(bin_path,),
+            daemon=True,
+            name="OtaYmodemTransfer",
+        ).start()
     
     def _ymodem_transfer_ui_begin(self) -> None:
         """在 UI 线程标记 Ymodem 传输开始并重置进度。"""
@@ -695,7 +705,11 @@ class OTAUpgradeModule:
     
     def detect_mode(self):
         """自动检测模式"""
-        threading.Thread(target=self._detect_mode).start()
+        threading.Thread(
+            target=self._detect_mode,
+            daemon=True,
+            name="OtaDetectMode",
+        ).start()
     
     def _detect_mode(self):
         """自动检测模式的线程函数"""
@@ -727,24 +741,55 @@ class OTAUpgradeModule:
         self._set_stats_text("平均时间: --秒 | 成功次数: 0")
         target_key = self._current_ab_upgrade_target()["key"]
         self._save_ota_target_pref()
-        threading.Thread(target=self._execute_test, args=(test_item, loop_count, target_key)).start()
+        # 所有 Qt 控件值在主线程先快照；工作线程只处理普通 Python 数据。
+        bin_path_a = self.bin_path_edit.text()
+        bin_path_b = self.bin_path_edit_b.text()
+        threading.Thread(
+            target=self._execute_test,
+            args=(
+                test_item,
+                loop_count,
+                target_key,
+                bin_path_a,
+                bin_path_b,
+            ),
+            daemon=True,
+            name="OtaRepeatedUpgrade",
+        ).start()
     
-    def _execute_test(self, test_item, loop_count, target_key=None):
+    def _execute_test(
+        self,
+        test_item,
+        loop_count,
+        target_key,
+        bin_path_a: str,
+        bin_path_b: str,
+    ):
         """执行测试的线程函数"""
         if test_item == "2. AB区反复升级":
-            self._test_ab_area_repeated_upgrade(loop_count, target_key=target_key)
+            self._test_ab_area_repeated_upgrade(
+                loop_count,
+                target_key=target_key,
+                bin_path_a=bin_path_a,
+                bin_path_b=bin_path_b,
+            )
         else:
             self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
         self._run_ui(self.stop_test_btn.setEnabled, False)
     
-    def _test_ab_area_repeated_upgrade(self, loop_count, target_key=None):
+    def _test_ab_area_repeated_upgrade(
+        self,
+        loop_count,
+        *,
+        target_key=None,
+        bin_path_a: str,
+        bin_path_b: str,
+    ):
         """测试AB区反复升级（loop_count：本次执行的 AB 切换次数）"""
         target = _target_by_key(target_key)
         target_label = target["label"]
         target_command = target["command"]
         version_field = target["version_field"]
-        bin_path_a = self.bin_path_edit.text()
-        bin_path_b = self.bin_path_edit_b.text()
         if not bin_path_a or not bin_path_b:
             self.log_callback("请选择固件文件A和B", "ERROR")
             return

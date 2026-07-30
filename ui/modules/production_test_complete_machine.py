@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
@@ -39,10 +40,14 @@ class CompleteMachinePanel:
         self._tabs: QTabWidget | None = None
         self._screw_timers: dict[str, QTimer] = {}
         self._camera_hub = _CameraFrameHub()
-        self._camera_hub.frame.connect(self._on_camera_frame)
+        self._camera_hub.frame.connect(
+            self._on_camera_frame,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._topview_label: QLabel | None = None
         self._overall_label: QLabel | None = None
         self._camera_status: dict[str, QLabel] = {}
+        self._camera_busy: set[str] = set()
         self._ensure_camera_callback()
 
     def build(self, parent: QWidget) -> QTabWidget:
@@ -366,29 +371,71 @@ class CompleteMachinePanel:
         if sc is None:
             QMessageBox.warning(self.host.parent, "提示", "串口模块不可用")
             return
-        ok, msg = sc.open_camera(kind)
-        self._set_camera_status(kind, f"状态：{msg}")
-        self.host._append_log(f"摄像头 {kind}: {msg}")
-        if not ok:
-            QMessageBox.warning(self.host.parent, "提示", msg)
+        if kind in self._camera_busy:
             return
-        label = self._topview_label if kind == "TOPVIEW" else self._overall_label
-        if label is not None:
-            label.setText("等待图像流…")
+        self._camera_busy.add(kind)
+        self._set_camera_status(kind, "状态：正在打开…")
+
+        def worker() -> None:
+            ok, msg = sc.open_camera(kind)
+
+            def finish() -> None:
+                self._camera_busy.discard(kind)
+                self._set_camera_status(kind, f"状态：{msg}")
+                self.host._append_log(f"摄像头 {kind}: {msg}")
+                if not ok:
+                    QMessageBox.warning(self.host.parent, "提示", msg)
+                    return
+                label = (
+                    self._topview_label
+                    if kind == "TOPVIEW"
+                    else self._overall_label
+                )
+                if label is not None:
+                    label.setText("等待图像流…")
+
+            self.host.parent.run_on_ui(finish)
+
+        threading.Thread(
+            target=worker,
+            daemon=True,
+            name=f"CameraOpen-{kind}",
+        ).start()
 
     def _close_camera(self, kind: str) -> None:
         sc = self._serial_comm()
         if sc is None:
             return
-        ok, msg = sc.close_camera(kind)
-        self._set_camera_status(kind, f"状态：{msg}")
-        self.host._append_log(f"摄像头 {kind}: {msg}")
-        label = self._topview_label if kind == "TOPVIEW" else self._overall_label
-        if label is not None:
-            label.clear()
-            label.setText("预览区（已关闭）")
-        if not ok:
-            QMessageBox.warning(self.host.parent, "提示", msg)
+        if kind in self._camera_busy:
+            return
+        self._camera_busy.add(kind)
+        self._set_camera_status(kind, "状态：正在关闭…")
+
+        def worker() -> None:
+            ok, msg = sc.close_camera(kind)
+
+            def finish() -> None:
+                self._camera_busy.discard(kind)
+                self._set_camera_status(kind, f"状态：{msg}")
+                self.host._append_log(f"摄像头 {kind}: {msg}")
+                label = (
+                    self._topview_label
+                    if kind == "TOPVIEW"
+                    else self._overall_label
+                )
+                if label is not None:
+                    label.clear()
+                    label.setText("预览区（已关闭）")
+                if not ok:
+                    QMessageBox.warning(self.host.parent, "提示", msg)
+
+            self.host.parent.run_on_ui(finish)
+
+        threading.Thread(
+            target=worker,
+            daemon=True,
+            name=f"CameraClose-{kind}",
+        ).start()
 
     def _on_camera_frame(self, kind: str, jpeg: bytes) -> None:
         label = self._topview_label if kind == "TOPVIEW" else self._overall_label

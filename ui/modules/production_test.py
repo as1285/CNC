@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -170,6 +171,9 @@ class ProductionTestModule:
         return (self.result_text, False)
 
     def _append_log(self, message: str) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            self.parent.run_on_ui(self._append_log, message)
+            return
         if self._shutdown:
             return
         if self.result_text is None:
@@ -356,8 +360,10 @@ class ProductionTestModule:
         worker = self._default_params_worker
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
-            worker.wait(2000)
-        self._default_params_worker = None
+            # 工作线程每 20ms 检查中断；只留很短的收尾窗口，避免关闭界面卡 2 秒。
+            worker.wait(300)
+        if worker is None or not worker.isRunning():
+            self._default_params_worker = None
 
     def _halt_all_tests(self) -> None:
         self._stop_poll()
@@ -1300,8 +1306,10 @@ class ProductionTestModule:
             QMessageBox.warning(self.parent, "提示", "正在恢复参数")
             return
         self._default_params_worker = DefaultMainControllerParamsWorker(self._client)
-        self._default_params_worker.progress.connect(self._append_log)
+        self._default_params_worker.progress.connect(
+            lambda msg: self.parent.run_on_ui(self._append_log, msg)
+        )
         self._default_params_worker.finished.connect(
-            lambda ok, msg: self._append_log(msg)
+            lambda _ok, msg: self.parent.run_on_ui(self._append_log, msg)
         )
         self._default_params_worker.start()

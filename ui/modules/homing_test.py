@@ -629,12 +629,11 @@ class HomingTestModule:
             return False
         t = self._thread
         if t is not None and t.is_alive():
-            # 已点过停止，后台尚未退出：等一会
-            t.join(timeout=2.0)
-            if t.is_alive():
-                self._run_gen += 1
-                self._append("上一轮后台尚未退出，已强制结束占用，可重新开始\n")
-            self._thread = None
+            # 后台可能仍在等待串口响应；UI 线程绝不能 join，否则按钮会表现为卡死。
+            self._append("上一轮正在停止，请稍候再开始\n")
+            self.log("回零测试: 上一轮后台仍在停止中", "WARNING")
+            return False
+        self._thread = None
         return True
 
     def _stop_auto(self) -> None:
@@ -644,13 +643,9 @@ class HomingTestModule:
         self.log("回零测试: 已请求停止", "INFO")
         t = self._thread
         if t is not None and t.is_alive():
-            t.join(timeout=1.5)
-        # 无论是否已退出，都释放占用，避免再点开始时误弹框
-        if t is None or not t.is_alive():
-            self._thread = None
+            self._append("回零测试: 停止已生效（后台通信若未返回会自行结束）\n")
         else:
             self._thread = None
-            self._append("回零测试: 停止已生效（后台通信若未返回会自行结束）\n")
 
     def _start_oneshot(self, key: str) -> None:
         if not self._prepare_start():
@@ -709,6 +704,8 @@ class HomingTestModule:
                         pass
                 if gen == self._run_gen:
                     self._stop.set()
+                if self._thread is threading.current_thread():
+                    self._thread = None
 
         self._thread = threading.Thread(target=worker, daemon=True, name="HomingOneShot")
         self._thread.start()
@@ -839,6 +836,8 @@ class HomingTestModule:
                         pass
                 if gen == self._run_gen:
                     self._stop.set()
+                if self._thread is threading.current_thread():
+                    self._thread = None
 
         self._thread = threading.Thread(target=worker, daemon=True, name="HomingAutoTest")
         self._thread.start()

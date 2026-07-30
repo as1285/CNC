@@ -2670,10 +2670,20 @@ class DefaultMainControllerParamsWorker(QThread):
         try:
             self.progress.emit(f"开始恢复主控默认参数，共 {total} 条")
             for index, command in enumerate(self.commands):
+                if self.isInterruptionRequested():
+                    self.finished.emit(False, "主控默认参数恢复已停止")
+                    return
                 self.client.send_text(command)
                 self.progress.emit(f"[{index + 1}/{total}] 已发送: {command}")
                 if index < total - 1:
-                    time.sleep(self.SEND_INTERVAL_SEC)
+                    deadline = time.monotonic() + self.SEND_INTERVAL_SEC
+                    while time.monotonic() < deadline:
+                        if self.isInterruptionRequested():
+                            self.finished.emit(False, "主控默认参数恢复已停止")
+                            return
+                        time.sleep(
+                            max(0.0, min(0.02, deadline - time.monotonic()))
+                        )
             self.finished.emit(True, f"主控默认参数恢复完成，共发送 {total} 条")
         except Exception as exc:
             self.finished.emit(False, f"主控默认参数恢复失败：{exc}")

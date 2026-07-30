@@ -277,6 +277,7 @@ def apply_app_style(
 ) -> None:
     """Fusion + 浅色主题 QSS（对齐 tkinter configure_global_style）。"""
     app.setStyle("Fusion")
+    app.setFont(QFont(UI_FAMILY, 10))
     qss = f"""
     QMainWindow, QWidget {{
         background-color: {bg};
@@ -284,13 +285,19 @@ def apply_app_style(
         font-family: "{UI_FAMILY}";
         font-size: 10pt;
     }}
+    QToolTip {{
+        background-color: #fffdf2;
+        color: #222222;
+        border: 1px solid #b8b08a;
+        padding: 4px 6px;
+    }}
     QGroupBox {{
         font-weight: bold;
         font-size: 9pt;
         border: 1px solid #c8c8c8;
-        border-radius: 3px;
-        margin-top: 4px;
-        padding-top: 4px;
+        border-radius: 4px;
+        margin-top: 6px;
+        padding-top: 6px;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin;
@@ -301,9 +308,9 @@ def apply_app_style(
         background-color: {button_bg};
         color: {button_fg};
         border: 1px solid #b8b8b8;
-        border-radius: 2px;
-        padding: 2px 6px;
-        min-height: 16px;
+        border-radius: 4px;
+        padding: 2px 8px;
+        min-height: 20px;
         font-size: 9pt;
     }}
     QPushButton:hover {{
@@ -324,9 +331,9 @@ def apply_app_style(
         background-color: {text_bg};
         color: {text_fg};
         border: 1px solid #c0c0c0;
-        border-radius: 2px;
-        padding: 1px 4px;
-        min-height: 16px;
+        border-radius: 4px;
+        padding: 2px 6px;
+        min-height: 20px;
         font-size: 9pt;
     }}
     QComboBox::drop-down {{
@@ -335,8 +342,8 @@ def apply_app_style(
         width: 22px;
         border-left: 1px solid #c0c0c0;
         background-color: #ececec;
-        border-top-right-radius: 2px;
-        border-bottom-right-radius: 2px;
+        border-top-right-radius: 4px;
+        border-bottom-right-radius: 4px;
     }}
     QComboBox::drop-down:hover {{
         background-color: #dcdcdc;
@@ -413,10 +420,23 @@ def apply_app_style(
     QTabWidget::pane {{
         border: 1px solid #c0c0c0;
         background: {bg};
+        top: -1px;
     }}
     QTabBar::tab {{
-        padding: 4px 10px;
-        margin-right: 1px;
+        padding: 6px 12px;
+        margin-right: 2px;
+        border: 1px solid #c0c0c0;
+        border-bottom: none;
+        border-top-left-radius: 4px;
+        border-top-right-radius: 4px;
+        background: #efefef;
+    }}
+    QTabBar::tab:selected {{
+        background: {bg};
+        margin-bottom: -1px;
+    }}
+    QTabBar::tab:!selected:hover {{
+        background: #e4e4e4;
     }}
     QTreeWidget {{
         font-family: "{FONT_MONO}";
@@ -448,6 +468,10 @@ def apply_app_style(
     }}
     QStatusBar {{
         font-size: 9pt;
+        padding-left: 4px;
+    }}
+    QStatusBar::item {{
+        border: none;
     }}
     """
     app.setStyleSheet(qss)

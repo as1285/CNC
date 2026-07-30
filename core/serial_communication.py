@@ -85,6 +85,11 @@ class SerialCommunication:
         self._io_failure_callback = None
         # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
         self._port_lock = threading.RLock()
+        # 断开连接时先置位，使持锁等待响应的长命令尽快退出，再由断开线程取得端口锁。
+        self._io_cancel = threading.Event()
+        self._io_cancel.set()
+        # 实时控制指令可仅中断当前响应等待，释放端口锁，但不关闭连接。
+        self._response_wait_cancel = threading.Event()
         self.connection_mode = "serial"  # serial | wifi
         self._rx_interest_acquire = None
         self._rx_interest_release = None
@@ -124,6 +129,10 @@ class SerialCommunication:
         """供单板/OTA 等与 send_command 共享同一互斥，避免并发访问串口。"""
         return self._port_lock
 
+    def interrupt_pending_response(self) -> None:
+        """中断当前命令的响应等待，使急停/暂停/状态查询可尽快取得端口锁。"""
+        self._response_wait_cancel.set()
+
     def write_frame_and_read_raw(
         self,
         frame: bytes,
@@ -139,8 +148,11 @@ class SerialCommunication:
         self._begin_rx_interest()
         try:
             with self._port_lock:
-                if not (self.serial_port and self.serial_port.is_open):
+                if self._io_cancel.is_set() or not (
+                    self.serial_port and self.serial_port.is_open
+                ):
                     return b""
+                self._response_wait_cancel.clear()
                 wire = command_to_wifi_wire(frame) if self.is_wifi_mode else frame
                 try:
                     self.serial_port.write(wire)
@@ -201,8 +213,11 @@ class SerialCommunication:
             )
             if not ok:
                 return False, msg
-            self.serial_port = bridge
-            self.connection_mode = "wifi"
+            with self._port_lock:
+                self.serial_port = bridge
+                self.connection_mode = "wifi"
+                self._io_cancel.clear()
+                self._response_wait_cancel.clear()
             return True, msg
         except Exception as e:
             return False, f"小屏 gRPC 连接失败: {str(e)}"
@@ -214,8 +229,8 @@ class SerialCommunication:
                 self.disconnect()
             # 使用传入的超时或默认超时
             serial_timeout = timeout if timeout is not None else SERIAL_TIMEOUT
-            
-            self.serial_port = serial.Serial(
+
+            opened = serial.Serial(
                 port=port,
                 baudrate=baudrate,
                 bytesize=data_bits,
@@ -226,23 +241,34 @@ class SerialCommunication:
                 rtscts=(flow_control == "RTS/CTS"),
                 dsrdtr=(flow_control == "DSR/DTR")
             )
-            self.connection_mode = "serial"
+            with self._port_lock:
+                self.serial_port = opened
+                self.connection_mode = "serial"
+                self._io_cancel.clear()
+                self._response_wait_cancel.clear()
             return True, "连接成功"
         except Exception as e:
             return False, f"连接失败: {str(e)}"
     
     def disconnect(self):
         """断开串口或小屏 gRPC"""
-        if self.serial_port and self.serial_port.is_open:
-            self.serial_port.close()
-            self.serial_port = None
+        self._io_cancel.set()
+        self._response_wait_cancel.set()
+        with self._port_lock:
+            port = self.serial_port
             mode = self.connection_mode
-            self.connection_mode = "serial"
+            if not (port and port.is_open):
+                self.serial_port = None
+                self.connection_mode = "serial"
+                return False, "未连接"
+            try:
+                port.close()
+            finally:
+                self.serial_port = None
+                self.connection_mode = "serial"
             if mode == "wifi":
                 return True, "小屏 gRPC 已断开"
             return True, "断开成功"
-        self.connection_mode = "serial"
-        return False, "未连接"
     
     def is_connected(self):
         """检查串口是否连接"""
@@ -383,9 +409,12 @@ class SerialCommunication:
         ``port_lock_held=True`` 时调用方已持有 ``port_lock``，避免实时监控线程抢读应答。
         若缓冲区末尾仍有未收齐的 FE FE 帧，即使短暂静默也会继续等，避免 ``$A`` 等长包截断。
         """
-        time.sleep(POST_SEND_SETTLE_SEC)
+        if self._io_cancel.wait(POST_SEND_SETTLE_SEC):
+            return b""
+        if self._response_wait_cancel.is_set():
+            return b""
         response = bytearray()
-        start = time.time()
+        start = time.monotonic()
         last_rx = start
         total = float(total_timeout) if total_timeout is not None else RESPONSE_TOTAL_TIMEOUT_SEC
         idle = float(idle_sec) if idle_sec is not None else RESPONSE_RX_IDLE_SEC
@@ -399,7 +428,11 @@ class SerialCommunication:
                 return self.serial_port.read(n)
             return b""
 
-        while time.time() - start < total:
+        while (
+            not self._io_cancel.is_set()
+            and not self._response_wait_cancel.is_set()
+            and time.monotonic() - start < total
+        ):
             try:
                 if port_lock_held:
                     chunk = _read_available()
@@ -408,8 +441,8 @@ class SerialCommunication:
                         chunk = _read_available()
                 if chunk:
                     response.extend(chunk)
-                    last_rx = time.time()
-                elif response and (time.time() - last_rx) >= idle:
+                    last_rx = time.monotonic()
+                elif response and (time.monotonic() - last_rx) >= idle:
                     if _response_buffer_has_incomplete_fe_fe(response):
                         # 帧没收齐：继续等到总超时，避免 toolData 半截返回
                         continue
@@ -417,7 +450,10 @@ class SerialCommunication:
             except Exception as e:
                 self._notify_io_failure(e, "read_response")
                 break
-            time.sleep(SERIAL_POLL_INTERVAL_SEC)
+            if self._io_cancel.wait(SERIAL_POLL_INTERVAL_SEC):
+                break
+            if self._response_wait_cancel.is_set():
+                break
         return bytes(response)
     
     def determine_message_type(self, command):
@@ -484,6 +520,8 @@ class SerialCommunication:
         """send_command 实际发送/重试逻辑（须已 begin RX interest）。"""
         retries = 0
         while retries < max_retries:
+            if self._io_cancel.is_set():
+                return False, self._not_connected_message()
             try:
                 if self.is_wifi_mode:
                     wire = command_to_wifi_wire(command)
@@ -491,6 +529,7 @@ class SerialCommunication:
                     with self._port_lock:
                         if not self.is_connected():
                             return False, self._not_connected_message()
+                        self._response_wait_cancel.clear()
                         self.serial_port.write(wire)
                         response = self._read_raw_response_after_send(port_lock_held=True)
                     self._log_rx_after_send(command, response)
@@ -520,6 +559,7 @@ class SerialCommunication:
                     with self._port_lock:
                         if not self.is_connected():
                             return False, self._not_connected_message()
+                        self._response_wait_cancel.clear()
                         self.serial_port.write(frame)
                         response = self._read_raw_response_after_send(port_lock_held=True)
 
@@ -590,6 +630,7 @@ class SerialCommunication:
                     with self._port_lock:
                         if not self.is_connected():
                             return False, self._not_connected_message()
+                        self._response_wait_cancel.clear()
                         self.serial_port.write(frame)
                         response = self._read_raw_response_after_send(port_lock_held=True)
 
@@ -625,24 +666,28 @@ class SerialCommunication:
                 if retries >= max_retries:
                     return False, f"发送失败: {str(e)}"
                 # 短暂延迟后重试
-                time.sleep(0.1)  # 减少重试延迟
+                if self._io_cancel.wait(0.1):
+                    return False, self._not_connected_message()
     
     def _receive_response(self):
         """接收响应"""
         try:
-            start_time = time.time()
+            start_time = time.monotonic()
             response_data = bytearray()
             last_receive_time = start_time
             
             # 循环检查缓冲区和串口，直到超时
-            while time.time() - start_time < RESPONSE_TOTAL_TIMEOUT_SEC:
+            while (
+                not self._io_cancel.is_set()
+                and time.monotonic() - start_time < RESPONSE_TOTAL_TIMEOUT_SEC
+            ):
                 # 检查缓冲区
                 with self._buffer_lock:
                     if self._response_buffer:
                         response_data.extend(self._response_buffer)
                         self._response_buffer.clear()
                         self._response_event.clear()
-                        last_receive_time = time.time()
+                        last_receive_time = time.monotonic()
                 
                 # 直接检查串口是否有数据可读
                 if self.serial_port and self.serial_port.is_open:
@@ -652,13 +697,14 @@ class SerialCommunication:
                             if data:
                                 self._log(f"直接读取数据: {data.hex().upper()}")
                                 response_data.extend(data)
-                                last_receive_time = time.time()
+                                last_receive_time = time.monotonic()
                         except Exception as e:
                             self._notify_io_failure(e, "read_buffer")
                             self._log(f"直接读取数据失败: {str(e)}", "WARNING")
                             break
                 
-                time.sleep(SERIAL_POLL_INTERVAL_SEC)
+                if self._io_cancel.wait(SERIAL_POLL_INTERVAL_SEC):
+                    break
             
             # 最后再检查一次缓冲区
             with self._buffer_lock:

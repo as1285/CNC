@@ -8,6 +8,7 @@ import queue
 import re
 import threading
 import time
+from collections import deque
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
@@ -87,7 +88,6 @@ from core.wifi_wire import (
     wifi_response_decode_candidates,
 )
 from ui.qt_style import (
-    BTN_CHAR_WIDTH,
     FONT_STATUS,
     PAD_PAGE,
     apply_app_style,
@@ -274,6 +274,19 @@ class MainWindow(QMainWindow):
 
     _ui_dispatch = Signal()
 
+    def _report_ui_callback_error(self, func, exc: BaseException) -> None:
+        """记录 UI 回调异常，避免异常穿透 Qt 事件循环造成后续更新不稳定。"""
+        if getattr(self, "_closing", False):
+            return
+        name = getattr(func, "__qualname__", getattr(func, "__name__", repr(func)))
+        try:
+            self.log(
+                f"UI 回调异常 ({name}): {type(exc).__name__}: {exc}",
+                level="ERROR",
+            )
+        except Exception:
+            pass
+
     def _execute_ui_call(self, func, args, kwargs) -> None:
         """主线程安全执行已派发的 UI 回调，忽略控件销毁导致的 RuntimeError。"""
         try:
@@ -283,22 +296,37 @@ class MainWindow(QMainWindow):
                 func(*args)
             else:
                 func()
-        except RuntimeError:
-            pass
+        except Exception as exc:
+            self._report_ui_callback_error(func, exc)
 
     def _drain_ui_dispatch_queue(self) -> None:
         """主线程：合并处理积压的 run_on_ui 回调，避免频繁点击时事件队列爆炸。"""
         max_per_tick = 48
         with self._ui_dispatch_lock:
-            batch = self._ui_dispatch_queue[:max_per_tick]
-            self._ui_dispatch_queue = self._ui_dispatch_queue[max_per_tick:]
-            self._ui_dispatch_armed = bool(self._ui_dispatch_queue)
+            batch = []
+            for _ in range(min(max_per_tick, len(self._ui_dispatch_queue))):
+                batch.append(self._ui_dispatch_queue.popleft())
         for func, args, kwargs in batch:
             self._execute_ui_call(func, args, kwargs)
+
+        reschedule = False
         with self._ui_dispatch_lock:
-            if self._ui_dispatch_queue and not self._ui_dispatch_armed:
-                self._ui_dispatch_armed = True
+            if self._closing:
+                self._ui_dispatch_queue.clear()
+                self._ui_dispatch_armed = False
+            elif self._ui_dispatch_queue:
+                # 当前批次只处理固定数量；显式再次唤醒，否则第 49 个及之后的
+                # 回调会一直留在队列里，表现为界面“突然不再更新”。
+                reschedule = True
+            else:
+                self._ui_dispatch_armed = False
+        if reschedule:
+            try:
                 self._ui_dispatch.emit()
+            except RuntimeError:
+                with self._ui_dispatch_lock:
+                    self._ui_dispatch_armed = False
+                    self._ui_dispatch_queue.clear()
 
     def run_on_ui(self, func, *args, **kwargs):
         """在主线程立即执行回调，或从后台线程排队回到 UI 线程执行。"""
@@ -309,7 +337,8 @@ class MainWindow(QMainWindow):
                 if kwargs:
                     return func(*args, **kwargs)
                 return func(*args) if args else func()
-            except RuntimeError:
+            except Exception as exc:
+                self._report_ui_callback_error(func, exc)
                 return None
         with self._ui_dispatch_lock:
             self._ui_dispatch_queue.append((func, args, kwargs))
@@ -343,8 +372,8 @@ class MainWindow(QMainWindow):
                         func(*args)
                     else:
                         func()
-                except RuntimeError:
-                    pass
+                except Exception as exc:
+                    self._report_ui_callback_error(func, exc)
 
             timer.timeout.connect(wrapped)
             timer.start(int(ms))
@@ -381,7 +410,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         """初始化主窗口、配置、串口通信、后台队列和各功能标签页。"""
         super().__init__()
-        self._ui_dispatch_queue: list[tuple] = []
+        self._ui_dispatch_queue: deque[tuple] = deque()
         self._ui_dispatch_lock = threading.Lock()
         self._ui_dispatch_armed = False
         self._closing = False
@@ -430,18 +459,33 @@ class MainWindow(QMainWindow):
         # 日志队列，用于异步处理日志更新
         self.log_queue = queue.Queue(maxsize=8000)
         self.log_max_length = 1000
+        self.original_log_content: list[tuple[str, str]] = []
+        self._log_content_lock = threading.Lock()
+        self._log_thread_stop = threading.Event()
+        self._log_ui_lock = threading.Lock()
+        self._log_ui_pending: list[tuple[str, str]] = []
+        self._log_ui_flush_scheduled = False
+        self._log_ui_max_pending = 500
+        # 后台线程只能读取这些普通 Python 缓存，不能直接读取 Qt 变量。
+        self._log_realtime_refresh_cached = False
+        self._log_realtime_save_enabled_cached = False
         # 日志批处理参数
         self.log_batch_size = 20  # 每批处理的日志数量
         self.log_batch_interval = 0.05  # 批处理间隔（秒）
         # 启动日志处理线程
-        self.log_thread = threading.Thread(target=self._process_log_queue)
-        self.log_thread.daemon = True
+        self.log_thread = threading.Thread(
+            target=self._process_log_queue,
+            daemon=True,
+            name="GuiLogWorker",
+        )
         self.log_thread.start()
 
         # 日志页「实时监控」后台读串口（与 send_command 共用 port_lock）
         self._serial_realtime_stop = threading.Event()
         self._serial_realtime_stop.set()
         self._serial_realtime_thread = None
+        self._serial_realtime_thread_lock = threading.Lock()
+        self._serial_realtime_restart_requested = False
         # gRPC/串口自发上报门控：无主动发令时只排空缓冲，不写 MONITOR / 重解析
         self._rx_interest_lock = threading.Lock()
         self._rx_interest = 0
@@ -476,6 +520,8 @@ class MainWindow(QMainWindow):
             name="SerialCommandWorker",
         )
         self._serial_cmd_thread.start()
+        self._serial_connect_in_progress = False
+        self._port_refresh_in_progress = False
         self._wifi_connect_in_progress = False
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
@@ -485,13 +531,14 @@ class MainWindow(QMainWindow):
         self._central = QWidget()
         self.setCentralWidget(self._central)
         self._central_layout = QVBoxLayout(self._central)
-        self._central_layout.setContentsMargins(PAD_PAGE[0], 2, PAD_PAGE[0], PAD_PAGE[1])
+        self._central_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
+        self._central_layout.setSpacing(4)
 
         top_frame = QWidget(self._central)
         self._top_toolbar_frame = top_frame
         top_row = QHBoxLayout(top_frame)
         # 左右边距由中央布局统一提供，避免与连接条双重缩进
-        top_row.setContentsMargins(0, 4, 0, 2)
+        top_row.setContentsMargins(0, 2, 0, 2)
         top_row.setSpacing(4)
 
         self._top_cmd_var = QtStringVar(value="")
@@ -533,6 +580,11 @@ class MainWindow(QMainWindow):
         self._central_layout.addWidget(top_frame)
 
         self.notebook = QTabWidget(self._central)
+        self.notebook.setDocumentMode(True)
+        self.notebook.setMovable(False)
+        self.notebook.setElideMode(Qt.TextElideMode.ElideRight)
+        self._active_main_tab_name = ""
+        self.notebook.currentChanged.connect(self._on_main_tab_changed)
         self._central_layout.addWidget(self.notebook, 1)
         
         # 创建日志标签页
@@ -558,6 +610,10 @@ class MainWindow(QMainWindow):
         self.status_var = QtStringVar("未连接")
         self.status_bar = self.statusBar()
         self.status_bar.showMessage("未连接")
+        try:
+            self.status_bar.setSizeGripEnabled(False)
+        except Exception:
+            pass
         
         # 主线程心跳：须在事件循环运行后启动；延后 + 加长 grace，避免首屏 layout 误报
         self.schedule_ui(3000, self._start_ui_watchdog)
@@ -655,39 +711,99 @@ class MainWindow(QMainWindow):
         if self._connection_mode_is_wifi():
             self.auto_connect_wifi()
             return
+        self._begin_serial_connect(auto=True)
+
+    def _begin_serial_connect(
+        self, *, auto: bool = False, preferred_port: str = ""
+    ) -> None:
+        """后台枚举并打开串口，避免启动和点击连接时阻塞 Qt 事件循环。"""
+        if self._serial_connect_in_progress or self._closing:
+            return
+        if self.serial_comm.is_connected():
+            return
+
         try:
-            # 刷新串口列表
-            ports = self._refresh_port_list_for_combo()
-            
-            # 检查是否有可用串口
-            if ports:
-                # 选择第一个串口
-                port = ports[0]
-                self.port_var.set(port)
-                
-                # 获取当前配置
-                baudrate = int(self.baudrate_var.get())
-                data_bits = int(self.data_bits_var.get())
-                stop_bits = float(self.stop_bits_var.get())
-                parity = self.parity_var.get()[0]
-                flow_control = self.flow_control_var.get()
-                timeout = float(self.timeout_var.get())
-                
-                # 尝试连接
-                success, message = self.serial_comm.connect(port, baudrate, data_bits, stop_bits, parity, flow_control, timeout)
+            baudrate = int(self.baudrate_var.get())
+            data_bits = int(self.data_bits_var.get())
+            stop_bits = float(self.stop_bits_var.get())
+            parity = self.parity_var.get()[0]
+            flow_control = self.flow_control_var.get()
+            timeout = float(self.timeout_var.get())
+        except (TypeError, ValueError) as exc:
+            if auto:
+                self.log(f"自动连接串口参数无效: {exc}", level="ERROR")
+            else:
+                QMessageBox.critical(self, "错误", f"串口参数无效: {exc}")
+            return
+
+        self._serial_connect_in_progress = True
+        button = getattr(self, "connect_button", None)
+        if button is not None:
+            button.setEnabled(False)
+            button.setText("连接中…")
+
+        def worker() -> None:
+            ports: list[str] = []
+            try:
+                if auto:
+                    ports = [
+                        str(p)
+                        for p in (self.serial_comm.get_available_ports() or [])
+                    ]
+                    port = (
+                        preferred_port
+                        if preferred_port and preferred_port in ports
+                        else (ports[0] if ports else "")
+                    )
+                else:
+                    port = preferred_port.strip()
+
+                if not port:
+                    success, message = False, "未找到可用串口"
+                else:
+                    success, message = self.serial_comm.connect(
+                        port,
+                        baudrate,
+                        data_bits,
+                        stop_bits,
+                        parity,
+                        flow_control,
+                        timeout,
+                    )
+            except Exception as exc:
+                port = preferred_port.strip()
+                success, message = False, str(exc)
+
+            def finish() -> None:
+                self._serial_connect_in_progress = False
+                if button is not None:
+                    button.setEnabled(True)
+                if auto:
+                    self._apply_port_list_to_combo(ports, preferred=port)
                 if success:
                     self.connect_button.setText("断开")
                     self.status_bar.showMessage(f"已连接到 {port}")
-                    self.log(f"自动连接串口: {message}")
+                    prefix = "自动连接串口" if auto else "串口连接"
+                    self.log(f"{prefix}: {message}")
+                    self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
                     self._start_machine_status_popup_auto_refresh()
                     self._refresh_screen_file_transfer_state()
                 else:
-                    self.log(f"自动连接串口失败: {message}")
-            else:
-                self.log("未找到可用串口")
-        except Exception as e:
-            self.log(f"自动连接串口异常: {str(e)}")
+                    if button is not None:
+                        button.setText("连接")
+                    if auto:
+                        self.log(f"自动连接串口失败: {message}", level="WARNING")
+                    else:
+                        QMessageBox.critical(self, "错误", message)
+
+            self.run_on_ui(finish)
+
+        threading.Thread(
+            target=worker,
+            daemon=True,
+            name="SerialConnect",
+        ).start()
 
     def auto_connect_wifi(self):
         """自动连接小屏 gRPC（后台线程，不阻塞 UI）。"""
@@ -790,7 +906,7 @@ class MainWindow(QMainWindow):
         msg_host = QWidget(config_frame)
         msg_row = QHBoxLayout(msg_host)
         msg_row.setContentsMargins(0, 0, 0, 0)
-        msg_row.setSpacing(12)
+        msg_row.setSpacing(8)
         msg_row.addWidget(
             QRadioButton(msg_host, text="队列消息", variable=self.main_control_message_type_var, value="队列消息")
         )
@@ -820,7 +936,7 @@ class MainWindow(QMainWindow):
         btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc, compact=True)
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(4)
+        btn_row.setSpacing(6)
         btn_row.addWidget(btn_send)
         btn_row.addWidget(btn_crc)
         btn_host = QWidget(config_frame)
@@ -853,7 +969,7 @@ class MainWindow(QMainWindow):
         ag = compact_group_grid(QGridLayout(actions_frame))
         ag.setHorizontalSpacing(6)
         ag.setVerticalSpacing(4)
-        ag.setContentsMargins(8, 14, 8, 8)
+        ag.setContentsMargins(6, 10, 6, 6)
         action_specs = [
             ("批量发送", self.batch_send_payloads, True),
             ("解析输入指令", self.parse_main_control_input, False),
@@ -871,7 +987,7 @@ class MainWindow(QMainWindow):
 
         result_frame = QGroupBox(left_pane, text="测试结果")
         result_l = QVBoxLayout(result_frame)
-        apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
+        apply_compact_layout(result_l, margins=(4, 8, 4, 4), spacing=2)
         _mr, self.main_control_result_text = make_scroll_text(
             result_frame, height_lines=10, mono_size=9, pin_scroll_top=True
         )
@@ -882,15 +998,16 @@ class MainWindow(QMainWindow):
         left_l.addWidget(result_frame, 1)
 
         right_pane = QGroupBox(paned, text="协议定义")
-        right_pane.setMinimumWidth(300)
-        right_pane.setMaximumWidth(480)
+        right_pane.setMinimumWidth(280)
+        right_pane.setMaximumWidth(440)
         right_l = QVBoxLayout(right_pane)
-        apply_compact_layout(right_l, margins=(6, 12, 6, 6), spacing=2)
+        apply_compact_layout(right_l, margins=(4, 8, 4, 4), spacing=2)
 
         tree = QTreeWidget()
         tree.setHeaderLabels(["发送指令", "功能"])
         tree.setAlternatingRowColors(False)
         tree.setRootIsDecorated(False)
+        tree.setUniformRowHeights(True)
         hdr = tree.header()
         hdr.setStretchLastSection(True)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
@@ -911,8 +1028,8 @@ class MainWindow(QMainWindow):
                     self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
                 return
             total = paned.width()
-            right_w = min(480, max(320, int(total * 0.38)))
-            paned.setSizes([max(280, total - right_w), right_w])
+            right_w = min(440, max(280, int(total * 0.34)))
+            paned.setSizes([max(320, total - right_w), right_w])
 
         self.schedule_ui(200, _init_main_control_sash)
         
@@ -1081,8 +1198,9 @@ class MainWindow(QMainWindow):
         serial_row.setSpacing(4)
         self.port_var = QtStringVar()
         self.port_combo = QComboBox(serial_host, textvariable=self.port_var)
-        self.port_combo._before_show_popup = self._refresh_port_list_for_combo
-        self.port_combo["values"] = self.serial_comm.get_available_ports()
+        # Windows 枚举串口偶尔会阻塞；下拉前只触发后台刷新，不在 UI 回调里扫描设备。
+        self.port_combo._before_show_popup = self.refresh_ports
+        self.port_combo["values"] = []
         tune_form_control(self.port_combo, chars=8, max_chars=14)
         self.baudrate_var = QtStringVar(value=str(DEFAULT_BAUDRATE))
         self.baudrate_combo = QComboBox(serial_host, textvariable=self.baudrate_var)
@@ -1256,7 +1374,8 @@ class MainWindow(QMainWindow):
         _lg, self.log_text = make_scroll_text(log_frame, mono_size=9, height_lines=18)
         log_frame_l.addWidget(_lg, 1)
         self.log_text.setReadOnly(True)
-        self.original_log_content = []
+        # 由控件自身限制文本块数量，避免每批日志都从文档头逐行删除。
+        self.log_text.setMaximumBlockCount(self.log_max_length)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
@@ -1278,6 +1397,13 @@ class MainWindow(QMainWindow):
     def _transport_label(self) -> str:
         """返回当前连接通道的显示名称。"""
         return "gRPC" if self.serial_comm.is_wifi_mode else "串口"
+
+    def _on_main_tab_changed(self, index: int) -> None:
+        """在主线程缓存当前页名称，供后台线程安全判断，避免跨线程读取 QTabWidget。"""
+        try:
+            self._active_main_tab_name = self.notebook.tabText(index)
+        except RuntimeError:
+            self._active_main_tab_name = ""
 
     def acquire_rx_interest(self) -> None:
         """标记需要处理自发上报（发令/读应答期间）。"""
@@ -1316,20 +1442,27 @@ class MainWindow(QMainWindow):
             return True
         if self.serial_comm.is_wifi_mode:
             return False
-        try:
-            return self.notebook.tabText(self.notebook.currentIndex()) == "OTA升级"
-        except RuntimeError:
-            return False
+        return self._active_main_tab_name == "OTA升级"
 
     def _start_serial_realtime_log(self) -> None:
         """启动实时监控后台线程，串口读取不直接阻塞 UI。"""
-        if getattr(self, "_serial_realtime_thread", None) and self._serial_realtime_thread.is_alive():
-            return
-        self._serial_realtime_stop.clear()
-        self._serial_realtime_thread = threading.Thread(
-            target=self._serial_realtime_log_loop, daemon=True, name="SerialRealtimeLog"
-        )
-        self._serial_realtime_thread.start()
+        with self._serial_realtime_thread_lock:
+            current = self._serial_realtime_thread
+            if current is not None and current.is_alive():
+                if self._serial_realtime_stop.is_set():
+                    self._serial_realtime_restart_requested = True
+                return
+            stop_event = threading.Event()
+            self._serial_realtime_stop = stop_event
+            self._serial_realtime_restart_requested = False
+            thread = threading.Thread(
+                target=self._serial_realtime_log_loop,
+                args=(stop_event,),
+                daemon=True,
+                name="SerialRealtimeLog",
+            )
+            self._serial_realtime_thread = thread
+        thread.start()
         label = self._transport_label()
         lock_hint = "gRPC 通道锁" if self.serial_comm.is_wifi_mode else "串口锁"
         self.log(
@@ -1339,120 +1472,137 @@ class MainWindow(QMainWindow):
         )
 
     def _stop_serial_realtime_log(self) -> None:
-        """停止实时监控后台线程并在需要时记录关闭日志。"""
-        t = getattr(self, "_serial_realtime_thread", None)
-        was_running = t is not None and t.is_alive()
-        self._serial_realtime_stop.set()
-        if t is not None:
-            t.join(timeout=2.0)
-        self._serial_realtime_thread = None
+        """请求停止实时监控；不在 UI 线程 join，避免等待端口锁时卡住窗口。"""
+        with self._serial_realtime_thread_lock:
+            t = self._serial_realtime_thread
+            was_running = t is not None and t.is_alive()
+            self._serial_realtime_stop.set()
+            self._serial_realtime_restart_requested = False
+            if t is not None and not t.is_alive():
+                self._serial_realtime_thread = None
         if was_running:
             self.log("实时监控: 已关闭", "INFO")
 
-    def _serial_realtime_log_loop(self) -> None:
+    def _serial_realtime_log_loop(self, stop_event: threading.Event) -> None:
         """后台线程：短周期读连接缓冲区；空闲只排空并丢弃，发令窗口才写 MONITOR。"""
-        while not self._serial_realtime_stop.is_set():
-            busy = self._rx_interest_active() or self._is_log_realtime_refresh_enabled()
-            wait_sec = (
-                self._RX_MONITOR_POLL_BUSY_SEC
-                if busy
-                else self._RX_MONITOR_POLL_IDLE_SEC
-            )
-            if self._serial_realtime_stop.wait(wait_sec):
-                break
-            if not self.serial_comm.is_connected():
-                continue
-            data = b""
-            transport = self._transport_label()
-            try:
-                with self.serial_comm.port_lock:
-                    sp = self.serial_comm.serial_port
-                    if not (sp and sp.is_open):
-                        continue
-                    n = sp.in_waiting
-                    if n > 0:
-                        n = min(n, 4096)
-                        data = sp.read(n)
-            except Exception as e:
-                if self._serial_realtime_stop.is_set():
-                    break
-                if _exception_indicates_serial_io_failure(e):
-                    self._request_serial_disconnect_on_io_error(str(e), "实时监控")
-                    break
-                self.log(f"[实时监控] 读取{transport}失败: {e}", "WARNING")
-                continue
-            if not data:
-                continue
-            # 安全急停始终检测，即使空闲丢弃上报
-            safety_reason = detect_device_safety_halt_in_bytes(data)
-            if safety_reason:
-                self._request_stability_halt_for_safety(safety_reason)
-            idle = not self._rx_interest_active()
-            # 「实时刷新」开启时：空闲也写 MONITOR（不过滤 gRPC/串口上报）；仍跳过重解析
-            log_idle_monitor = idle and self._is_log_realtime_refresh_enabled()
-            if idle and not log_idle_monitor:
-                # 空闲且未开实时刷新：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
-                continue
-            ota_data = strip_cnc_status_reports_from_rx(data)
-            ota_mirror = self._should_mirror_serial_to_ota(ota_data) if not idle else False
-            report_label = f"{transport}上报"
-            if self.serial_comm.is_wifi_mode:
-                monitor_text = format_wifi_monitor_log(data)
-                ota_monitor_text = (
-                    format_wifi_monitor_log(ota_data) if ota_data and ota_mirror else ""
+        try:
+            while not stop_event.is_set():
+                busy = self._rx_interest_active() or self._is_log_realtime_refresh_enabled()
+                wait_sec = (
+                    self._RX_MONITOR_POLL_BUSY_SEC
+                    if busy
+                    else self._RX_MONITOR_POLL_IDLE_SEC
                 )
-            else:
-                max_chars = 4000
-                monitor_text = " ".join(f"{b:02X}" for b in data)
-                if len(monitor_text) > max_chars:
-                    monitor_text = (
-                        monitor_text[:max_chars]
-                        + f" …(共 {len(data)} 字节，已截断显示)"
-                    )
-                ota_monitor_text = (
-                    " ".join(f"{b:02X}" for b in ota_data)
-                    if ota_data and ota_mirror
-                    else ""
-                )
-                if len(ota_monitor_text) > max_chars:
+                if stop_event.wait(wait_sec):
+                    break
+                if not self.serial_comm.is_connected():
+                    continue
+                data = b""
+                transport = self._transport_label()
+                try:
+                    with self.serial_comm.port_lock:
+                        sp = self.serial_comm.serial_port
+                        if not (sp and sp.is_open):
+                            continue
+                        n = sp.in_waiting
+                        if n > 0:
+                            n = min(n, 4096)
+                            data = sp.read(n)
+                except Exception as e:
+                    if stop_event.is_set():
+                        break
+                    if _exception_indicates_serial_io_failure(e):
+                        self._request_serial_disconnect_on_io_error(str(e), "实时监控")
+                        break
+                    self.log(f"[实时监控] 读取{transport}失败: {e}", "WARNING")
+                    continue
+                if not data:
+                    continue
+                # 安全急停始终检测，即使空闲丢弃上报
+                safety_reason = detect_device_safety_halt_in_bytes(data)
+                if safety_reason:
+                    self._request_stability_halt_for_safety(safety_reason)
+                idle = not self._rx_interest_active()
+                # 「实时刷新」开启时：空闲也写 MONITOR（不过滤 gRPC/串口上报）；仍跳过重解析
+                log_idle_monitor = idle and self._is_log_realtime_refresh_enabled()
+                if idle and not log_idle_monitor:
+                    # 空闲且未开实时刷新：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
+                    continue
+                ota_data = strip_cnc_status_reports_from_rx(data)
+                ota_mirror = self._should_mirror_serial_to_ota(ota_data) if not idle else False
+                report_label = f"{transport}上报"
+                if self.serial_comm.is_wifi_mode:
+                    monitor_text = format_wifi_monitor_log(data)
                     ota_monitor_text = (
-                        ota_monitor_text[:max_chars]
-                        + f" …(共 {len(ota_data)} 字节，已截断显示)"
+                        format_wifi_monitor_log(ota_data) if ota_data and ota_mirror else ""
                     )
-            # 始终节流 MONITOR；「实时刷新」开启时用更短间隔（~150ms），并合并省略计数
-            emit_monitor, monitor_out = self._should_emit_monitor_log(
-                monitor_text, byte_len=len(data)
-            )
-            if emit_monitor:
-                suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
-                self.log(f"{report_label}{suffix}: {monitor_out}", "MONITOR")
-            if ota_mirror and ota_monitor_text:
-                self._append_ota_monitor_log(
-                    f"{report_label}: {ota_monitor_text}", "MONITOR"
+                else:
+                    max_chars = 4000
+                    monitor_text = " ".join(f"{b:02X}" for b in data)
+                    if len(monitor_text) > max_chars:
+                        monitor_text = (
+                            monitor_text[:max_chars]
+                            + f" …(共 {len(data)} 字节，已截断显示)"
+                        )
+                    ota_monitor_text = (
+                        " ".join(f"{b:02X}" for b in ota_data)
+                        if ota_data and ota_mirror
+                        else ""
+                    )
+                    if len(ota_monitor_text) > max_chars:
+                        ota_monitor_text = (
+                            ota_monitor_text[:max_chars]
+                            + f" …(共 {len(ota_data)} 字节，已截断显示)"
+                        )
+                # 始终节流 MONITOR；「实时刷新」开启时用更短间隔（~150ms），并合并省略计数
+                emit_monitor, monitor_out = self._should_emit_monitor_log(
+                    monitor_text, byte_len=len(data)
                 )
-            if idle:
-                # 空闲仅写日志，不做弹窗/协议重解析
-                continue
-            self._maybe_refresh_machine_status_popup(data)
-            # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
-            if b"\xfe\xfe" in data and (
-                ota_mirror or self._is_log_tab_active()
-            ):
-                # 热路径不逐帧刷 INFO，仅汇总帧数；细节错误仍由 scan 内 quiet 模式上报
-                _, monitor_fc = self._scan_fe_fe_buffer(
-                    data, ota_mirror=ota_mirror, quiet=True
-                )
-                if monitor_fc > 0 and self._should_emit_protocol_scan_summary():
-                    done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
-                    self.log(done_msg, "INFO")
-                    if ota_mirror:
-                        self._append_ota_monitor_log(done_msg, "INFO")
+                if emit_monitor:
+                    suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
+                    self.log(f"{report_label}{suffix}: {monitor_out}", "MONITOR")
+                if ota_mirror and ota_monitor_text:
+                    self._append_ota_monitor_log(
+                        f"{report_label}: {ota_monitor_text}", "MONITOR"
+                    )
+                if idle:
+                    # 空闲仅写日志，不做弹窗/协议重解析
+                    continue
+                self._maybe_refresh_machine_status_popup(data)
+                # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
+                if b"\xfe\xfe" in data and (
+                    ota_mirror or self._is_log_tab_active()
+                ):
+                    # 热路径不逐帧刷 INFO，仅汇总帧数；细节错误仍由 scan 内 quiet 模式上报
+                    _, monitor_fc = self._scan_fe_fe_buffer(
+                        data, ota_mirror=ota_mirror, quiet=True
+                    )
+                    if monitor_fc > 0 and self._should_emit_protocol_scan_summary():
+                        done_msg = f"协议解析: 完成解析，共找到{monitor_fc}个帧"
+                        self.log(done_msg, "INFO")
+                        if ota_mirror:
+                            self._append_ota_monitor_log(done_msg, "INFO")
+        finally:
+            restart = False
+            with self._serial_realtime_thread_lock:
+                if self._serial_realtime_thread is threading.current_thread():
+                    self._serial_realtime_thread = None
+                    restart = self._serial_realtime_restart_requested
+                    self._serial_realtime_restart_requested = False
+            if restart and not self._closing:
+                self.run_on_ui(self._try_start_log_realtime_monitor_if_enabled)
 
-    def _refresh_port_list_for_combo(self) -> list[str]:
-        """扫描并刷新顶部串口下拉；当前口仍在则保留，否则自动选第一项。"""
-        ports = [str(p) for p in (self.serial_comm.get_available_ports() or [])]
+    def _apply_port_list_to_combo(
+        self, ports: list[str], *, preferred: str | None = None
+    ) -> str:
+        """主线程刷新顶部串口下拉，返回最终选中的端口。"""
         combo = self.port_combo
-        current = (self.port_var.get() or combo.currentText() or "").strip()
+        current = (
+            preferred
+            or self.port_var.get()
+            or combo.currentText()
+            or ""
+        ).strip()
 
         combo.blockSignals(True)
         try:
@@ -1471,18 +1621,49 @@ class MainWindow(QMainWindow):
 
         # 经变量同步显示文本；勿把已消失的旧端口写回列表
         self.port_var.set(selected)
-        return ports
+        return selected
 
     def refresh_ports(self):
-        """刷新串口列表（按钮 / Ctrl+8）。"""
-        ports = self._refresh_port_list_for_combo()
-        if ports:
-            selected = (self.port_var.get() or "").strip()
-            self.log(
-                f"已刷新串口列表：共 {len(ports)} 个 [{', '.join(ports)}]，当前 {selected or '（无）'}"
-            )
-        else:
-            self.log("已刷新串口列表：未检测到可用端口", level="WARNING")
+        """后台刷新串口列表（按钮 / Ctrl+8 / 下拉展开），避免设备枚举阻塞 UI。"""
+        if self._port_refresh_in_progress or self._closing:
+            return
+        self._port_refresh_in_progress = True
+        button = getattr(self, "refresh_button", None)
+        if button is not None:
+            button.setEnabled(False)
+
+        def worker() -> None:
+            try:
+                ports = [
+                    str(p) for p in (self.serial_comm.get_available_ports() or [])
+                ]
+                error = ""
+            except Exception as exc:
+                ports = []
+                error = str(exc)
+
+            def finish() -> None:
+                self._port_refresh_in_progress = False
+                if button is not None:
+                    button.setEnabled(True)
+                selected = self._apply_port_list_to_combo(ports)
+                if error:
+                    self.log(f"刷新串口列表失败: {error}", level="ERROR")
+                elif ports:
+                    self.log(
+                        f"已刷新串口列表：共 {len(ports)} 个 "
+                        f"[{', '.join(ports)}]，当前 {selected or '（无）'}"
+                    )
+                else:
+                    self.log("已刷新串口列表：未检测到可用端口", level="WARNING")
+
+            self.run_on_ui(finish)
+
+        threading.Thread(
+            target=worker,
+            daemon=True,
+            name="SerialPortRefresh",
+        ).start()
     
     def _connection_mode_is_wifi(self) -> bool:
         """判断当前连接方式是否为小屏 gRPC。"""
@@ -1595,7 +1776,6 @@ class MainWindow(QMainWindow):
             self._disconnect_serial_async(on_done, source="toggle")
             return
 
-        timeout = float(self.timeout_var.get())
         if self._connection_mode_is_wifi():
             self._begin_wifi_connect(auto=False)
             return
@@ -1606,25 +1786,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "错误", "请选择串口")
             return
 
-        baudrate = int(self.baudrate_var.get())
-        data_bits = int(self.data_bits_var.get())
-        stop_bits = float(self.stop_bits_var.get())
-        parity = self.parity_var.get()[0]
-        flow_control = self.flow_control_var.get()
-
-        success, message = self.serial_comm.connect(
-            port, baudrate, data_bits, stop_bits, parity, flow_control, timeout
-        )
-        if success:
-            self.connect_button.setText("断开")
-            self.status_bar.showMessage(f"已连接到 {port}")
-            self.log(f"串口连接: {message}")
-            self._save_connection_prefs()
-            self._try_start_log_realtime_monitor_if_enabled()
-            self._start_machine_status_popup_auto_refresh()
-            self._refresh_screen_file_transfer_state()
-        else:
-            QMessageBox.critical(self, "错误", message)
+        self._begin_serial_connect(auto=False, preferred_port=port)
     
 
     
@@ -1711,6 +1873,8 @@ class MainWindow(QMainWindow):
     def log(self, message, level="INFO"):
         """记录日志"""
         from datetime import datetime
+        if self._closing:
+            return
         safety_reason = detect_device_safety_halt_from_log_message(message)
         if safety_reason:
             self._request_stability_halt_for_safety(safety_reason)
@@ -1724,94 +1888,120 @@ class MainWindow(QMainWindow):
             pass
     
     def _process_log_queue(self):
-        """处理日志队列"""
-        import queue
-        import time
-        
-        while True:
+        """后台聚合日志与批量落盘；不读取或修改任何 Qt 控件。"""
+        while not self._log_thread_stop.is_set():
+            batch_logs: list[tuple[str, str]] = []
             try:
-                # 批量处理日志
-                batch_logs = []
-                batch_start = time.time()
-                
-                # 收集一批日志
-                while len(batch_logs) < self.log_batch_size and time.time() - batch_start < self.log_batch_interval:
+                first = self.log_queue.get(timeout=self.log_batch_interval)
+                if first is None:
+                    self.log_queue.task_done()
+                    break
+                batch_logs.append(first)
+                deadline = time.monotonic() + self.log_batch_interval
+                while (
+                    len(batch_logs) < self.log_batch_size
+                    and time.monotonic() < deadline
+                ):
                     try:
-                        # 尝试从队列中获取日志消息，使用更短的超时时间
-                        log_message, level = self.log_queue.get(timeout=0.001)
-                        batch_logs.append((log_message, level))
+                        item = self.log_queue.get_nowait()
                     except queue.Empty:
                         break
-                
-                # 如果有日志需要处理
-                if batch_logs:
-                    # 保存到原始日志内容，包含级别信息
-                    self.original_log_content.extend(batch_logs)
-                    self._accumulate_log_realtime_save(batch_logs)
-                    
-                    # 限制日志长度
-                    if len(self.original_log_content) > self.log_max_length:
-                        self.original_log_content = self.original_log_content[-self.log_max_length:]
-                    
-                    # 「实时刷新」开启：按当前过滤条件写入界面；关闭则不刷屏
-                    if (
-                        hasattr(self, "log_text")
-                        and not getattr(self, "_log_refresh_paused", False)
-                        and self._is_log_realtime_refresh_enabled()
-                    ):
-                        visible = [
-                            (msg, lvl)
-                            for msg, lvl in batch_logs
-                            if self._log_entry_matches_filters(msg, lvl)
-                        ]
-                        if visible:
-
-                            def update_ui(logs):
-                                """主线程批量刷新日志控件，避免后台线程直接操作 UI。"""
-                                if hasattr(self, "log_text") and _widget_alive(self.log_text):
-                                    try:
-                                        # 一次拼接写入，减少多次 append 触发的重绘
-                                        chunk = "\n".join(
-                                            m.rstrip("\n") for m, _lvl in logs
-                                        )
-                                        self.log_text.appendPlainText(chunk)
-                                        if _plain_text_line_count(self.log_text) > self.log_max_length:
-                                            doc = self.log_text.document()
-                                            overflow = doc.blockCount() - self.log_max_length
-                                            if overflow > 0:
-                                                cursor = self.log_text.textCursor()
-                                                cursor.movePosition(cursor.MoveOperation.Start)
-                                                for _ in range(overflow):
-                                                    cursor.select(cursor.SelectionType.BlockUnderCursor)
-                                                    cursor.removeSelectedText()
-                                                    cursor.deleteChar()
-                                        scroll_text_to_end(self.log_text)
-                                    except Exception:
-                                        pass
-
-                            self.run_on_ui(update_ui, visible)
-                    
-                    # 标记所有任务完成
-                    for _ in batch_logs:
+                    if item is None:
                         self.log_queue.task_done()
-                else:
-                    # 没有日志，短暂休眠
-                    time.sleep(0.001)
-            except Exception as e:
-                # 避免日志处理线程崩溃
-                pass
+                        self._log_thread_stop.set()
+                        break
+                    batch_logs.append(item)
+
+                if batch_logs:
+                    with self._log_content_lock:
+                        # 保存到原始日志内容，包含级别信息
+                        self.original_log_content.extend(batch_logs)
+                        if len(self.original_log_content) > self.log_max_length:
+                            del self.original_log_content[
+                                : len(self.original_log_content) - self.log_max_length
+                            ]
+
+                    # 磁盘写入仍在日志线程，避免 UI 卡顿。
+                    self._accumulate_log_realtime_save(batch_logs)
+                    self._queue_log_ui_batch(batch_logs)
+
+                for _ in batch_logs:
+                    self.log_queue.task_done()
+            except queue.Empty:
+                continue
+            except Exception:
+                # 日志线程不能因单条异常退出；已取出的任务仍需完成计数。
+                for _ in batch_logs:
+                    try:
+                        self.log_queue.task_done()
+                    except ValueError:
+                        break
+
+    def _queue_log_ui_batch(self, batch_logs: list[tuple[str, str]]) -> None:
+        """合并日志 UI 刷新请求，避免高流量时向主线程排入大量小回调。"""
+        if (
+            not batch_logs
+            or not self._log_realtime_refresh_cached
+            or getattr(self, "_log_refresh_paused", False)
+            or self._closing
+        ):
+            return
+        should_schedule = False
+        with self._log_ui_lock:
+            self._log_ui_pending.extend(batch_logs)
+            overflow = len(self._log_ui_pending) - self._log_ui_max_pending
+            if overflow > 0:
+                del self._log_ui_pending[:overflow]
+            if not self._log_ui_flush_scheduled:
+                self._log_ui_flush_scheduled = True
+                should_schedule = True
+        if should_schedule:
+            self.run_on_ui(self._flush_log_ui_pending)
+
+    def _flush_log_ui_pending(self) -> None:
+        """主线程一次性筛选并追加已合并的日志。"""
+        with self._log_ui_lock:
+            batch_logs = self._log_ui_pending
+            self._log_ui_pending = []
+            self._log_ui_flush_scheduled = False
+        if (
+            not batch_logs
+            or self._closing
+            or self._log_refresh_paused
+            or not self._is_log_realtime_refresh_enabled()
+            or not hasattr(self, "log_text")
+            or not _widget_alive(self.log_text)
+        ):
+            return
+        visible = [
+            (msg, level)
+            for msg, level in batch_logs
+            if self._log_entry_matches_filters(msg, level)
+        ]
+        if not visible:
+            return
+        try:
+            chunk = "\n".join(message.rstrip("\n") for message, _level in visible)
+            self.log_text.appendPlainText(chunk)
+            scroll_text_to_end(self.log_text)
+        except RuntimeError:
+            pass
     
     def _is_log_realtime_refresh_enabled(self) -> bool:
         """日志页「实时刷新」开关；默认关，开启后才刷新下方日志区并记录空闲上报。"""
+        if threading.current_thread() is not threading.main_thread():
+            return self._log_realtime_refresh_cached
         var = getattr(self, "log_realtime_refresh_var", None)
         if var is None:
             var = getattr(self, "log_display_enabled_var", None)
         if var is None:
             return False
         try:
-            return bool(var.get())
+            enabled = bool(var.get())
+            self._log_realtime_refresh_cached = enabled
+            return enabled
         except Exception:
-            return False
+            return self._log_realtime_refresh_cached
 
     def _is_log_display_enabled(self) -> bool:
         """兼容旧名：等同于「实时刷新」是否开启。"""
@@ -1821,7 +2011,9 @@ class MainWindow(QMainWindow):
         """开启：按当前过滤条件刷缓存到界面；关闭：清空可见区。"""
         if not (hasattr(self, "log_text") and _widget_alive(self.log_text)):
             return
-        if self._is_log_realtime_refresh_enabled():
+        enabled = self._is_log_realtime_refresh_enabled()
+        self._log_realtime_refresh_cached = enabled
+        if enabled:
             self._log_refresh_paused = False
             btn = getattr(self, "toggle_log_refresh_button", None)
             if btn is not None:
@@ -1830,6 +2022,8 @@ class MainWindow(QMainWindow):
             count = self._update_log_display(filtered)
             self.log(f"实时刷新已开启，按当前过滤显示 {count} 条（后台仍缓存全部）")
         else:
+            with self._log_ui_lock:
+                self._log_ui_pending.clear()
             try:
                 self.log_text.clear()
             except Exception:
@@ -1841,7 +2035,9 @@ class MainWindow(QMainWindow):
 
     def _on_log_realtime_save_toggle(self) -> None:
         """开启/关闭实时日志保存（每 50 行写入项目 log/ 目录）。"""
-        if self.log_realtime_save_var.get():
+        enabled = bool(self.log_realtime_save_var.get())
+        self._log_realtime_save_enabled_cached = enabled
+        if enabled:
             try:
                 os.makedirs(self._log_realtime_save_dir, exist_ok=True)
                 fname = f"cnc4_realtime_{self.get_current_time()}.txt"
@@ -1857,10 +2053,12 @@ class MainWindow(QMainWindow):
                     )
                 self.log(f"实时日志保存已开启，文件: log/{fname}")
             except OSError as e:
+                self._log_realtime_save_enabled_cached = False
                 self.log_realtime_save_var.set(False)
                 self._log_realtime_save_path = None
                 QMessageBox.critical(self, "错误", f"无法创建日志目录或文件: {e}")
         else:
+            self._log_realtime_save_enabled_cached = False
             saved = self._flush_log_realtime_save(force=True)
             path = self._log_realtime_save_path
             self._log_realtime_save_path = None
@@ -1881,9 +2079,10 @@ class MainWindow(QMainWindow):
 
     def _accumulate_log_realtime_save(self, batch_logs: list) -> None:
         """累积实时日志并按批次写盘，避免每条日志都同步写文件。"""
-        if not getattr(self, "log_realtime_save_var", None):
-            return
-        if not self.log_realtime_save_var.get() or not self._log_realtime_save_path:
+        if (
+            not self._log_realtime_save_enabled_cached
+            or not self._log_realtime_save_path
+        ):
             return
         try:
             with self._log_realtime_save_lock:
@@ -1894,14 +2093,21 @@ class MainWindow(QMainWindow):
                     del self._log_realtime_save_pending[: self._log_realtime_save_batch]
                     self._write_log_realtime_save_chunk(chunk)
         except OSError as e:
-            self.log_realtime_save_var.set(False)
+            self._log_realtime_save_enabled_cached = False
             self._log_realtime_save_path = None
             with self._log_realtime_save_lock:
                 self._log_realtime_save_pending.clear()
-            self.after(
-                0,
-                lambda: QMessageBox.critical(self, "错误", f"实时日志写入失败，已关闭保存: {e}"),
-            )
+            error_text = str(e)
+
+            def show_error(message: str = error_text) -> None:
+                var = getattr(self, "log_realtime_save_var", None)
+                if var is not None:
+                    var.set(False)
+                QMessageBox.critical(
+                    self, "错误", f"实时日志写入失败，已关闭保存: {message}"
+                )
+
+            self.run_on_ui(show_error)
 
     def _flush_log_realtime_save(self, *, force: bool = False) -> bool:
         """将未满 50 行的剩余日志写入文件；force 为 True 时关闭保存也会刷盘。"""
@@ -1925,7 +2131,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'log_text') and _widget_alive(self.log_text):
             try:
                 self.log_text.clear()
-                self.original_log_content = []
+                with self._log_content_lock:
+                    self.original_log_content.clear()
+                with self._log_ui_lock:
+                    self._log_ui_pending.clear()
             except Exception:
                 pass
 
@@ -1986,9 +2195,11 @@ class MainWindow(QMainWindow):
         ):
             return []
 
+        with self._log_content_lock:
+            snapshot = list(self.original_log_content)
         return [
             (log_message, level)
-            for log_message, level in self.original_log_content
+            for log_message, level in snapshot
             if self._log_entry_matches_filters(log_message, level)
         ]
 
@@ -2001,9 +2212,13 @@ class MainWindow(QMainWindow):
             return 0
 
         try:
-            self.log_text.clear()
-            for log_message, _level in filtered_logs or []:
-                self.log_text.appendPlainText(log_message.rstrip("\n"))
+            text = "\n".join(
+                log_message.rstrip("\n")
+                for log_message, _level in (filtered_logs or [])
+            )
+            self.log_text.setPlainText(text)
+            if text:
+                scroll_text_to_end(self.log_text)
             return len(filtered_logs or [])
         except Exception:
             return 0
@@ -2058,7 +2273,9 @@ class MainWindow(QMainWindow):
         self.log_level_var.set("全部")
 
         if self._is_log_realtime_refresh_enabled():
-            filtered_count = self._update_log_display(list(self.original_log_content))
+            with self._log_content_lock:
+                snapshot = list(self.original_log_content)
+            filtered_count = self._update_log_display(snapshot)
             self.log(f"日志过滤已重置，显示全部 {filtered_count} 条")
         else:
             self.log("日志过滤已重置（实时刷新未开启，界面不刷新）")
@@ -2396,14 +2613,8 @@ class MainWindow(QMainWindow):
         self._send_command_async(hex_cmd, quick_debug_ui=not silent)
 
     def _is_log_tab_active(self) -> bool:
-        """当前主标签是否为日志页（后台线程只读 notebook，失败则视为否）。"""
-        try:
-            nb = getattr(self, "notebook", None)
-            if nb is None:
-                return False
-            return nb.tabText(nb.currentIndex()) == "日志"
-        except RuntimeError:
-            return False
+        """当前主标签是否为日志页；后台线程只读主线程维护的名称缓存。"""
+        return self._active_main_tab_name == "日志"
 
     def _should_emit_monitor_log(
         self, monitor_text: str, *, byte_len: int = 0
@@ -2460,20 +2671,29 @@ class MainWindow(QMainWindow):
         """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
         if not response:
             return
-        # 生产测试需独立转发：PROBE / toolData / $$ 等常不带状态括号行
-        module = getattr(self, "production_test_module", None)
-        if module is not None and module.needs_serial_rx(response):
-            try:
-                module.handle_serial_rx(response)
-            except Exception:
-                pass
-        # 一键自动化：PROBE / toolData / $$（软限位）需独立转发
-        runner = getattr(self, "auto_test_runner_module", None)
-        if runner is not None and runner.needs_serial_rx(response):
-            try:
-                runner.handle_serial_rx(response)
-            except Exception:
-                pass
+
+        def deliver_to_test_modules() -> None:
+            """主线程分发测试数据，控制器回调可能更新 Qt 控件或启动 QTimer。"""
+            # 生产测试需独立转发：PROBE / toolData / $$ 等常不带状态括号行
+            module = getattr(self, "production_test_module", None)
+            if module is not None and module.needs_serial_rx(response):
+                try:
+                    module.handle_serial_rx(response)
+                except Exception:
+                    pass
+            # 一键自动化：PROBE / toolData / $$（软限位）需独立转发
+            runner = getattr(self, "auto_test_runner_module", None)
+            if runner is not None and runner.needs_serial_rx(response):
+                try:
+                    runner.handle_serial_rx(response)
+                except Exception:
+                    pass
+
+        if threading.current_thread() is threading.main_thread():
+            deliver_to_test_modules()
+        else:
+            self.run_on_ui(deliver_to_test_modules)
+
         from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
         from core.machine_status_parse import (
             build_machine_status_table_rows,
@@ -2498,13 +2718,8 @@ class MainWindow(QMainWindow):
             return
         self._last_machine_status_rows = rows
         self._last_machine_status_rows_key = rows_key
-        popup = getattr(self, "_machine_status_popup", None)
-        if popup is not None and popup.isVisible():
-            self._pending_machine_status_rows = rows
-            self._schedule_machine_status_popup_ui_refresh()
-        console = getattr(self, "_console_popup", None)
-        if console is not None and console.isVisible() and hasattr(console, "set_status_rows"):
-            self.run_on_ui(console.set_status_rows, rows)
+        self._pending_machine_status_rows = rows
+        self._schedule_machine_status_popup_ui_refresh()
 
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
         """合并机器状态弹窗刷新请求，延迟回到 UI 线程更新。"""
@@ -2522,6 +2737,14 @@ class MainWindow(QMainWindow):
                 wd = getattr(self, "_ui_watchdog", None)
                 if wd is not None:
                     wd.notify_activity()
+            console = getattr(self, "_console_popup", None)
+            if (
+                console is not None
+                and console.isVisible()
+                and rows
+                and hasattr(console, "set_status_rows")
+            ):
+                console.set_status_rows(rows)
 
         self.schedule_ui(250, _flush)
 
@@ -3050,6 +3273,8 @@ class MainWindow(QMainWindow):
     def _send_main_control_emergency_stop_worker(self):
         """急停工作线程：序号与「实时消息序号」一致，CRC 按帧重算。"""
         try:
+            # 急停不能排在 $H/$A 等长响应等待之后。
+            self.serial_comm.interrupt_pending_response()
             self._mc_set_var(self.estop_status_var, "")
             self._mc_set_var(self.unlock_status_var, "")
 
@@ -6791,6 +7016,9 @@ class MainWindow(QMainWindow):
                 quick_debug_ui = False
 
         is_status_poll = self._is_status_poll_command(command)
+        if _is_realtime_control_command(command):
+            # 先打断长响应等待，让快车道真正可以抢占慢命令。
+            self.serial_comm.interrupt_pending_response()
         if is_status_poll:
             with self._status_poll_lock:
                 if self._status_poll_queued:
@@ -7661,12 +7889,23 @@ class MainWindow(QMainWindow):
 
     def on_close(self):
         """窗口关闭处理"""
+        if self._closing:
+            return
         self._closing = True
+        watchdog = getattr(self, "_ui_watchdog", None)
+        if watchdog is not None:
+            watchdog.stop()
+        self._log_thread_stop.set()
+        try:
+            self.log_queue.put_nowait(None)
+        except queue.Full:
+            pass
         if getattr(self, "log_realtime_save_var", None) and self.log_realtime_save_var.get():
             try:
                 self._flush_log_realtime_save(force=True)
             except OSError:
                 pass
+            self._log_realtime_save_enabled_cached = False
             self.log_realtime_save_var.set(False)
         self._stop_serial_realtime_log()
         if getattr(self, "_serial_cmd_stop", None):
@@ -7699,6 +7938,13 @@ class MainWindow(QMainWindow):
             threading.Thread(
                 target=_disconnect_on_close, daemon=True, name="SerialDisconnectClose"
             ).start()
+
+        with self._ui_dispatch_lock:
+            self._ui_dispatch_queue.clear()
+            self._ui_dispatch_armed = False
+        with self._log_ui_lock:
+            self._log_ui_pending.clear()
+            self._log_ui_flush_scheduled = False
 
         # 关闭窗口
         self.destroy()

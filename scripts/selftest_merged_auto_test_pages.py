@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
+import time
+from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
 
 class FakeClient:
@@ -103,6 +106,102 @@ def test_ui_wiring_merged_tabs() -> None:
     assert "生产测试需独立转发" in mw
     assert "module.handle_serial_rx(response)" in mw
     print("[PASS] UI wiring for merged tabs")
+
+
+def test_main_window_dispatch_drains_multiple_batches(app: QApplication) -> None:
+    """回归：超过单批 48 个后台 UI 回调时，后续批次仍会被继续唤醒。"""
+    from ui.main_window import MainWindow
+
+    window = MainWindow.__new__(MainWindow)
+    QMainWindow.__init__(window)
+    window._ui_dispatch_queue = deque()
+    window._ui_dispatch_lock = threading.Lock()
+    window._ui_dispatch_armed = False
+    window._closing = False
+    window._ui_dispatch.connect(
+        window._drain_ui_dispatch_queue,
+    )
+    seen: list[int] = []
+
+    producer = threading.Thread(
+        target=lambda: [window.run_on_ui(seen.append, i) for i in range(130)],
+        daemon=True,
+    )
+    producer.start()
+    producer.join(timeout=1.0)
+
+    deadline = time.monotonic() + 2.0
+    while len(seen) < 130 and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+
+    window._closing = True
+    assert seen == list(range(130)), (len(seen), seen[-5:])
+    window.deleteLater()
+    print("[PASS] MainWindow UI dispatch drains >48 callbacks")
+
+
+def test_serial_response_wait_is_cancellable() -> None:
+    """回归：断开或实时抢占请求可立即打断长命令的响应等待。"""
+    from core.serial_communication import SerialCommunication
+
+    class EmptyPort:
+        is_open = True
+        in_waiting = 0
+
+        def read(self, _size: int) -> bytes:
+            return b""
+
+    comm = SerialCommunication()
+    comm.serial_port = EmptyPort()
+    comm._io_cancel.clear()
+    result: list[bytes] = []
+    worker = threading.Thread(
+        target=lambda: result.append(
+            comm._read_raw_response_after_send(total_timeout=5.0)
+        ),
+        daemon=True,
+    )
+    worker.start()
+    time.sleep(0.05)
+    comm._io_cancel.set()
+    worker.join(timeout=0.5)
+    assert not worker.is_alive()
+    assert result == [b""], result
+
+    comm._io_cancel.clear()
+    comm._response_wait_cancel.clear()
+    result.clear()
+    worker = threading.Thread(
+        target=lambda: result.append(
+            comm._read_raw_response_after_send(total_timeout=5.0)
+        ),
+        daemon=True,
+    )
+    worker.start()
+    time.sleep(0.05)
+    comm.interrupt_pending_response()
+    worker.join(timeout=0.5)
+    assert not worker.is_alive()
+    assert result == [b""], result
+    assert not comm._io_cancel.is_set()
+    print("[PASS] serial response wait cancellation/preemption")
+
+
+def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
+    """完整创建主窗口、执行延迟模块初始化并关闭，验证线程/定时器收尾。"""
+    from ui.main_window import MainWindow
+
+    window = MainWindow()
+    for _ in range(30):
+        app.processEvents()
+    assert window.notebook.count() >= 2
+    window.on_close()
+    app.processEvents()
+    assert window._closing is True
+    assert window._log_thread_stop.is_set()
+    assert window._serial_cmd_stop.is_set()
+    print("[PASS] MainWindow startup/shutdown smoke")
 
 
 def test_soft_limit_xy_start_and_params() -> None:
@@ -398,6 +497,7 @@ def main() -> int:
     sync_tests = [
         test_imports,
         test_ui_wiring_merged_tabs,
+        test_serial_response_wait_is_cancellable,
         test_soft_limit_xy_start_and_params,
         test_soft_limit_xy_inject_from_rx_helper,
         test_spindle_cooling_gcode,
@@ -411,6 +511,8 @@ def main() -> int:
             print(f"[FAIL] {fn.__name__}: {exc}")
 
     gui_tests = [
+        test_main_window_dispatch_drains_multiple_batches,
+        test_main_window_startup_shutdown_smoke,
         test_soft_limit_xy_default_on_timeout,
         test_spindle_cooling_idle_and_zero,
         test_auto_burn_ui_build,
