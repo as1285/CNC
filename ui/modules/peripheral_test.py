@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -27,6 +29,47 @@ from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, ma
 _TOOL_SETTING_DOLLAR_LINE_RE = re.compile(
     rb"\$([0-9]{1,4})\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
 )
+# 对刀页「一键设置」粘贴块：解析文本中的 $210=… ~ $245=…
+_TOOL_SETTING_BATCH_LINE_RE = re.compile(
+    r"(?m)^\s*\$([0-9]{1,4})\s*=\s*([^\r\n#]+?)\s*$"
+)
+_DEFAULT_MAGAZINE_COORDS_BATCH = """$210=-1.736
+$211=-31.561
+$212=-106.000
+$213=-1.336
+$214=-65.161
+$215=-106.000
+$216=-1.436
+$217=-97.561
+$218=-106.000
+$219=-1.336
+$220=-130.900
+$221=-106.000
+$222=-1.536
+$223=-163.500
+$224=-106.000
+$225=-11.836
+$226=-3.000
+$227=-42.813
+$228=-155.180
+$229=-12.550
+$230=-100.570
+$231=-122.180
+$232=-12.550
+$233=-100.570
+$234=-89.180
+$235=-12.550
+$236=-100.570
+$237=-56.180
+$238=-12.550
+$239=-100.570
+$240=-23.180
+$241=-12.550
+$242=-100.570
+$243=-185.000
+$244=-21.990
+$245=-40.000
+"""
 _RFID_TOOL_DATA_FIELD_KEYS = ("T", "C", "A", "BD", "HD", "SD", "P", "BL", "SL", "O", "F", "U")
 _RFID_TOOL_DATA_FIELD_LABELS = {
     "T": "刀类",
@@ -1151,6 +1194,45 @@ class PeripheralTestModule:
         top.addWidget(hint, 1)
         lay.addLayout(top)
 
+        batch_gb = QGroupBox("一键设置刀库坐标 ($210–$245)")
+        batch_l = QVBoxLayout(batch_gb)
+        batch_l.setContentsMargins(8, 14, 8, 8)
+        batch_l.setSpacing(4)
+        batch_hint = QLabel(
+            "粘贴或编辑多行 $N=值（仅发送 $210–$245）。"
+            "「设置默认刀库坐标」会恢复内置默认值并依次写回设备；"
+            "「一键发送全部」发送当前粘贴框内容。"
+        )
+        batch_hint.setFont(QFont(FONT_UI_SMALL, 9))
+        batch_hint.setWordWrap(True)
+        batch_l.addWidget(batch_hint)
+        self._tool_setting_batch_edit = QPlainTextEdit()
+        self._tool_setting_batch_edit.setPlainText(_DEFAULT_MAGAZINE_COORDS_BATCH)
+        self._tool_setting_batch_edit.setFont(QFont(FONT_MONO, 9))
+        self._tool_setting_batch_edit.setPlaceholderText(
+            "$210=-1.736\n$211=-31.561\n…\n$245=-40.000"
+        )
+        self._tool_setting_batch_edit.setMinimumHeight(140)
+        self._tool_setting_batch_edit.setMaximumHeight(240)
+        batch_l.addWidget(self._tool_setting_batch_edit)
+        batch_btns = QHBoxLayout()
+        batch_btns.setSpacing(6)
+        batch_btns.addWidget(
+            self._pbtn("设置默认刀库坐标", self._set_default_magazine_coords)
+        )
+        batch_btns.addWidget(
+            self._pbtn("一键发送全部", self._send_tool_setting_batch_coords)
+        )
+        batch_btns.addWidget(
+            self._pbtn("仅填入下方输入框", self._apply_tool_setting_batch_to_entries)
+        )
+        batch_btns.addWidget(
+            self._pbtn("从下方输入框生成", self._fill_tool_setting_batch_from_entries)
+        )
+        batch_btns.addStretch(1)
+        batch_l.addLayout(batch_btns)
+        lay.addWidget(batch_gb)
+
         def add_section(title: str, rows: list[tuple[int, str, str]]) -> None:
             """创建一组对刀参数输入行和批量发送按钮。"""
             gf = QGroupBox(title)
@@ -1207,12 +1289,114 @@ class PeripheralTestModule:
 
         tip = QLabel(
             "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245 等行（与「刀库测试」获取刀库信息相同指令）。"
-            "单条修改后点「发送」写回；整组可点「发送本组全部」。"
+            "单条修改后点「发送」写回；整组可点「发送本组全部」；也可在上方粘贴块一键发送 $210–$245。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
         lay.addWidget(tip)
         lay.addStretch()
+
+    def _parse_tool_setting_batch_coords(self, text: str) -> list[tuple[int, str]]:
+        """解析粘贴文本中的 ``$210=…``～``$245=…``，同参号后者覆盖前者，按参号排序。"""
+        found: dict[int, str] = {}
+        for m in _TOOL_SETTING_BATCH_LINE_RE.finditer(text or ""):
+            try:
+                param = int(m.group(1))
+            except ValueError:
+                continue
+            if param < 210 or param > 245:
+                continue
+            val = (m.group(2) or "").strip()
+            if not val:
+                continue
+            found[param] = val
+        return sorted(found.items(), key=lambda kv: kv[0])
+
+    def _apply_tool_setting_batch_to_entries(self) -> None:
+        """把粘贴块中的 $210–$245 填入下方对应输入框（不发送）。"""
+        edit = getattr(self, "_tool_setting_batch_edit", None)
+        if edit is None:
+            return
+        items = self._parse_tool_setting_batch_coords(edit.toPlainText())
+        if not items:
+            QMessageBox.warning(
+                self.parent,
+                "提示",
+                "未解析到有效的 $210–$245 行，请检查格式（如 $210=-1.736）。",
+            )
+            return
+        n = 0
+        for param, val in items:
+            entry = self._tool_setting_entries.get(param)
+            if entry is None:
+                continue
+            entry.setText(val)
+            n += 1
+        self.log(f"对刀测试: 已从粘贴块填入 {n} 个刀库坐标输入框", "INFO")
+
+    def _fill_tool_setting_batch_from_entries(self) -> None:
+        """用下方 $210–$245 输入框当前值生成粘贴块文本。"""
+        edit = getattr(self, "_tool_setting_batch_edit", None)
+        if edit is None:
+            return
+        lines: list[str] = []
+        for param in range(210, 246):
+            entry = self._tool_setting_entries.get(param)
+            if entry is None:
+                continue
+            val = (entry.text() or "").strip()
+            if not val:
+                continue
+            lines.append(f"${param}={val}")
+        if not lines:
+            QMessageBox.warning(self.parent, "提示", "下方尚无 $210–$245 数值可生成。")
+            return
+        edit.setPlainText("\n".join(lines) + "\n")
+        self.log(f"对刀测试: 已从输入框生成 {len(lines)} 行刀库坐标", "INFO")
+
+    def _set_default_magazine_coords(self) -> None:
+        """恢复内置默认刀库坐标（$210–$245），填入粘贴框/输入框并依次发送到设备。"""
+        edit = getattr(self, "_tool_setting_batch_edit", None)
+        if edit is not None:
+            edit.setPlainText(_DEFAULT_MAGAZINE_COORDS_BATCH)
+        items = self._parse_tool_setting_batch_coords(_DEFAULT_MAGAZINE_COORDS_BATCH)
+        if not items:
+            QMessageBox.warning(self.parent, "提示", "内置默认刀库坐标为空，无法发送。")
+            return
+        for param, val in items:
+            entry = self._tool_setting_entries.get(param)
+            if entry is not None:
+                entry.setText(val)
+            self.send_command(f"${param}={val}")
+        self.log(
+            f"对刀测试: 已设置默认刀库坐标并发送 {len(items)} 条 "
+            f"(${items[0][0]}–${items[-1][0]})",
+            "INFO",
+        )
+
+    def _send_tool_setting_batch_coords(self) -> None:
+        """解析粘贴块并依次发送 $210–$245，同时同步下方输入框。"""
+        edit = getattr(self, "_tool_setting_batch_edit", None)
+        if edit is None:
+            return
+        items = self._parse_tool_setting_batch_coords(edit.toPlainText())
+        if not items:
+            QMessageBox.warning(
+                self.parent,
+                "提示",
+                "未解析到有效的 $210–$245 行，请检查格式（如 $210=-1.736）。",
+            )
+            return
+        for param, val in items:
+            entry = self._tool_setting_entries.get(param)
+            if entry is not None:
+                entry.setText(val)
+            self.send_command(f"${param}={val}")
+        self.log(
+            f"对刀测试: 已一键发送 {len(items)} 条刀库坐标 "
+            f"(${items[0][0]}–${items[-1][0]})",
+            "INFO",
+        )
 
     def _request_tool_setting_from_device(self) -> None:
         """发送 ``$T``；回包经主窗口转发后在本页填入 ``$N=value``。"""

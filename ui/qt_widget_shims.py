@@ -307,17 +307,23 @@ class _ShimComboBox(_QComboBox):
         """写入兼容 Tk 的下拉框配置项。"""
         if key == "values":
             desired = self.currentText()
-            self.clear()
-            items = [str(v) for v in val]
-            if desired and desired not in items:
-                items.insert(0, desired)
-            self.addItems(items)
-            if desired:
-                idx = self.findText(desired)
-                if idx >= 0:
-                    self.setCurrentIndex(idx)
-            elif items:
-                self.setCurrentIndex(0)
+            self.blockSignals(True)
+            try:
+                self.clear()
+                items = [str(v) for v in val]
+                self.addItems(items)
+                if desired:
+                    idx = self.findText(desired)
+                    if idx >= 0:
+                        self.setCurrentIndex(idx)
+                    elif items:
+                        self.setCurrentIndex(0)
+                elif items:
+                    self.setCurrentIndex(0)
+            finally:
+                self.blockSignals(False)
+            # 解除屏蔽后补发一次，同步已绑定的 QtStringVar
+            self.currentTextChanged.emit(self.currentText())
             return
         raise KeyError(key)
 

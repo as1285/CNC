@@ -646,8 +646,7 @@ class MainWindow(QMainWindow):
             return
         try:
             # 刷新串口列表
-            ports = self.serial_comm.get_available_ports()
-            self.port_combo['values'] = ports
+            ports = self._refresh_port_list_for_combo()
             
             # 检查是否有可用串口
             if ports:
@@ -1436,25 +1435,41 @@ class MainWindow(QMainWindow):
                     if ota_mirror:
                         self._append_ota_monitor_log(done_msg, "INFO")
 
-    def _refresh_port_list_for_combo(self) -> None:
-        """展开串口下拉前刷新可用端口，保留当前选中项。"""
-        ports = self.serial_comm.get_available_ports()
-        current = (self.port_var.get() or self.port_combo.currentText() or "").strip()
-        self.port_combo["values"] = ports
-        if current:
-            idx = self.port_combo.findText(current)
-            if idx >= 0:
-                self.port_combo.setCurrentIndex(idx)
-                self.port_var.set(current)
-            elif ports:
-                self.port_var.set(ports[0])
-        elif ports:
-            self.port_var.set(ports[0])
+    def _refresh_port_list_for_combo(self) -> list[str]:
+        """扫描并刷新顶部串口下拉；当前口仍在则保留，否则自动选第一项。"""
+        ports = [str(p) for p in (self.serial_comm.get_available_ports() or [])]
+        combo = self.port_combo
+        current = (self.port_var.get() or combo.currentText() or "").strip()
+
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            if ports:
+                combo.addItems(ports)
+                if current and current in ports:
+                    combo.setCurrentIndex(combo.findText(current))
+                else:
+                    combo.setCurrentIndex(0)
+                selected = combo.currentText()
+            else:
+                selected = ""
+        finally:
+            combo.blockSignals(False)
+
+        # 经变量同步显示文本；勿把已消失的旧端口写回列表
+        self.port_var.set(selected)
+        return ports
 
     def refresh_ports(self):
-        """刷新串口列表"""
-        self._refresh_port_list_for_combo()
-        self.log("已刷新串口列表")
+        """刷新串口列表（按钮 / Ctrl+8）。"""
+        ports = self._refresh_port_list_for_combo()
+        if ports:
+            selected = (self.port_var.get() or "").strip()
+            self.log(
+                f"已刷新串口列表：共 {len(ports)} 个 [{', '.join(ports)}]，当前 {selected or '（无）'}"
+            )
+        else:
+            self.log("已刷新串口列表：未检测到可用端口", level="WARNING")
     
     def _connection_mode_is_wifi(self) -> bool:
         """判断当前连接方式是否为小屏 gRPC。"""
