@@ -1178,7 +1178,7 @@ class MainWindow(QMainWindow):
         self.wifi_ip_edit = QLineEdit(wifi_host, textvariable=self.wifi_ip_var, width=14)
         tune_form_control(self.wifi_ip_edit, chars=14, max_chars=15)
         self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
-        self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Password)
+        self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Normal)
         tune_form_control(self.wifi_password_edit, chars=8, max_chars=16)
         self.wifi_port_edit = QLineEdit(wifi_host, textvariable=self.wifi_port_var, width=6)
         tune_form_control(self.wifi_port_edit, chars=5, fixed=True)
