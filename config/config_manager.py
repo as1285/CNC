@@ -62,7 +62,11 @@ class ConfigManager:
             "log": {
                 "level": LOG_LEVEL,
                 "format": LOG_FORMAT,
-                "datefmt": LOG_DATEFMT
+                "datefmt": LOG_DATEFMT,
+                # 周期性上报降噪：与日志页「周期报文设置」保持一致。
+                "periodic_report_filter_enabled": True,
+                "periodic_report_interval_seconds": 1.0,
+                "periodic_status_filter_enabled": True,
             },
             "common_commands": COMMON_COMMANDS,
             "ui": {

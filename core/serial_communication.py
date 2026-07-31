@@ -83,6 +83,8 @@ class SerialCommunication:
         self._response_buffer = bytearray()
         self._response_event = threading.Event()
         self._io_failure_callback = None
+        # 周期状态过滤由 UI 日志策略提供；未设置时保持原有默认行为。
+        self._periodic_status_filter_callback = None
         # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
         self._port_lock = threading.RLock()
         # 断开连接时先置位，使持锁等待响应的长命令尽快退出，再由断开线程取得端口锁。
@@ -175,6 +177,20 @@ class SerialCommunication:
         """串口读写不可恢复异常时回调 (exc, source)，由 UI 层决定是否主动断开。"""
         self._io_failure_callback = callback
 
+    def set_periodic_status_filter_callback(self, callback) -> None:
+        """设置周期状态报文过滤策略回调，返回 True 时剥离状态行。"""
+        self._periodic_status_filter_callback = callback
+
+    def _should_filter_periodic_status_reports(self) -> bool:
+        """读取 UI 提供的周期状态过滤开关；异常时保留默认过滤行为。"""
+        callback = self._periodic_status_filter_callback
+        if callback is None:
+            return True
+        try:
+            return bool(callback())
+        except Exception:
+            return True
+
     def _notify_io_failure(self, exc: BaseException, source: str) -> None:
         """?? UI ??????????????"""
         cb = self._io_failure_callback
@@ -199,7 +215,10 @@ class SerialCommunication:
         port: int | None = None,
         timeout: float | None = None,
     ):
-        """经小屏 gRPC（sendMessage 双向流 + Access Code）连接主控透传通道。"""
+        """经小屏 gRPC（sendMessage 双向流）连接主控透传通道。
+
+        密码走 metadata Access Code 校验，不调用 Register（避免改写小屏注册密码）。
+        """
         try:
             if self.is_connected():
                 self.disconnect()
@@ -387,7 +406,10 @@ class SerialCommunication:
             self._log("未接收到响应数据")
             return
         show = response
-        if not self._command_is_status_poll(command):
+        if (
+            not self._command_is_status_poll(command)
+            and self._should_filter_periodic_status_reports()
+        ):
             show = strip_cnc_status_reports_from_rx(response)
             if not show:
                 self._log("直接读取到响应数据: (仅含周期性状态上报，已省略)")

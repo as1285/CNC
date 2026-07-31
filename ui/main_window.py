@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -453,6 +455,9 @@ class MainWindow(QMainWindow):
         self.serial_comm = SerialCommunication()
         # 设置日志回调函数
         self.serial_comm.set_log_callback(self.log)
+        self.serial_comm.set_periodic_status_filter_callback(
+            lambda: self._periodic_status_filter_enabled_cached
+        )
         self.serial_comm.set_io_failure_callback(self._on_serial_comm_io_failure)
         self._serial_io_disconnect_pending = False
         
@@ -469,6 +474,10 @@ class MainWindow(QMainWindow):
         # 后台线程只能读取这些普通 Python 缓存，不能直接读取 Qt 变量。
         self._log_realtime_refresh_cached = False
         self._log_realtime_save_enabled_cached = False
+        # 周期性上报日志策略：后台线程仅读取这些普通 Python 缓存，避免跨线程访问 Qt 控件。
+        self._periodic_report_filter_enabled_cached = True
+        self._periodic_report_interval_cached = 1.0
+        self._periodic_status_filter_enabled_cached = True
         # 日志批处理参数
         self.log_batch_size = 20  # 每批处理的日志数量
         self.log_batch_interval = 0.05  # 批处理间隔（秒）
@@ -1179,6 +1188,7 @@ class MainWindow(QMainWindow):
         tune_form_control(self.wifi_ip_edit, chars=14, max_chars=15)
         self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
         self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Normal)
+        self.wifi_password_edit.setPlaceholderText("Access Code")
         tune_form_control(self.wifi_password_edit, chars=8, max_chars=16)
         self.wifi_port_edit = QLineEdit(wifi_host, textvariable=self.wifi_port_var, width=6)
         tune_form_control(self.wifi_port_edit, chars=5, fixed=True)
@@ -1337,6 +1347,13 @@ class MainWindow(QMainWindow):
             "并持续记录 gRPC/串口上报（空闲也不丢弃）"
         )
         search_row.addWidget(self.log_realtime_refresh_checkbox)
+        self.log_periodic_filter_button = QPushButton(
+            search_frame, text="周期报文设置", command=self._show_periodic_log_filter_settings, compact=True
+        )
+        self.log_periodic_filter_button.setToolTip(
+            "自定义重复上报的最短保留间隔，以及是否过滤 CNC 状态/心跳报文"
+        )
+        search_row.addWidget(self.log_periodic_filter_button)
         # 兼容旧属性名（若外部仍引用）
         self.log_display_enabled_var = self.log_realtime_refresh_var
         self.log_display_checkbox = self.log_realtime_refresh_checkbox
@@ -1528,21 +1545,23 @@ class MainWindow(QMainWindow):
                 if idle and not log_idle_monitor:
                     # 空闲且未开实时刷新：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
                     continue
-                ota_data = strip_cnc_status_reports_from_rx(data)
+                # 日志/OTA 使用过滤后的副本；机器状态弹窗与协议解析仍使用原始 data，避免影响业务处理。
+                filtered_report_data = self._filter_periodic_status_reports_from_rx(data)
+                ota_data = filtered_report_data
                 ota_mirror = self._should_mirror_serial_to_ota(ota_data) if not idle else False
                 report_label = f"{transport}上报"
                 if self.serial_comm.is_wifi_mode:
-                    monitor_text = format_wifi_monitor_log(data)
+                    monitor_text = format_wifi_monitor_log(filtered_report_data)
                     ota_monitor_text = (
                         format_wifi_monitor_log(ota_data) if ota_data and ota_mirror else ""
                     )
                 else:
                     max_chars = 4000
-                    monitor_text = " ".join(f"{b:02X}" for b in data)
+                    monitor_text = " ".join(f"{b:02X}" for b in filtered_report_data)
                     if len(monitor_text) > max_chars:
                         monitor_text = (
                             monitor_text[:max_chars]
-                            + f" …(共 {len(data)} 字节，已截断显示)"
+                            + f" …(共 {len(filtered_report_data)} 字节，已截断显示)"
                         )
                     ota_monitor_text = (
                         " ".join(f"{b:02X}" for b in ota_data)
@@ -1556,9 +1575,9 @@ class MainWindow(QMainWindow):
                         )
                 # 始终节流 MONITOR；「实时刷新」开启时用更短间隔（~150ms），并合并省略计数
                 emit_monitor, monitor_out = self._should_emit_monitor_log(
-                    monitor_text, byte_len=len(data)
+                    monitor_text, byte_len=len(filtered_report_data)
                 )
-                if emit_monitor:
+                if emit_monitor and monitor_text:
                     suffix = "(解析)" if self.serial_comm.is_wifi_mode else ""
                     self.log(f"{report_label}{suffix}: {monitor_out}", "MONITOR")
                 if ota_mirror and ota_monitor_text:
@@ -1865,6 +1884,14 @@ class MainWindow(QMainWindow):
                 self.baudrate_var.set(str(serial["baudrate"]))
             if hasattr(self, "timeout_var") and serial.get("timeout") is not None:
                 self.timeout_var.set(str(serial["timeout"]))
+            log_config = self.config_manager.get("log", {}) or {}
+            self._apply_periodic_log_filter_settings(
+                enabled=log_config.get("periodic_report_filter_enabled", True),
+                interval_seconds=log_config.get("periodic_report_interval_seconds", 1.0),
+                filter_status_reports=log_config.get("periodic_status_filter_enabled", True),
+                persist=False,
+                announce=False,
+            )
             if hasattr(self, "_on_connection_mode_changed"):
                 self._on_connection_mode_changed()
         except Exception as e:
@@ -2631,9 +2658,22 @@ class MainWindow(QMainWindow):
         last_emit = getattr(self, "_monitor_log_last_emit", 0.0)
         suppressed_bytes = getattr(self, "_monitor_log_suppressed_bytes", 0)
         suppressed_count = getattr(self, "_monitor_log_suppressed_count", 0)
-        min_interval = (
-            0.15 if self._is_log_realtime_refresh_enabled() else 0.4
-        )
+        if not self._periodic_report_filter_enabled_cached:
+            out = monitor_text
+            max_chars = 800 if self._is_log_realtime_refresh_enabled() else 4000
+            if len(out) > max_chars:
+                out = out[:max_chars] + f" …(共 {byte_len or '?'} 字节，已截断显示)"
+            self._monitor_log_last_text = monitor_text
+            self._monitor_log_last_emit = now
+            self._monitor_log_suppressed_bytes = 0
+            self._monitor_log_suppressed_count = 0
+            return True, out
+
+        # 实时刷新时沿用较短的默认间隔；用户设置作为上限配置覆盖默认值。
+        default_interval = 0.15 if self._is_log_realtime_refresh_enabled() else 0.4
+        min_interval = max(0.0, float(self._periodic_report_interval_cached))
+        if min_interval <= 0:
+            min_interval = default_interval
 
         if monitor_text == last_text or (now - last_emit) < min_interval:
             self._monitor_log_suppressed_bytes = suppressed_bytes + max(0, byte_len)
@@ -2655,6 +2695,96 @@ class MainWindow(QMainWindow):
         self._monitor_log_suppressed_bytes = 0
         self._monitor_log_suppressed_count = 0
         return True, out
+
+    def _apply_periodic_log_filter_settings(
+        self,
+        *,
+        enabled: bool,
+        interval_seconds: float,
+        filter_status_reports: bool,
+        persist: bool,
+        announce: bool = True,
+    ) -> None:
+        """应用周期性上报策略，并同步缓存；后台线程不直接读取 Qt 控件。"""
+        try:
+            interval = min(3600.0, max(0.1, float(interval_seconds)))
+        except (TypeError, ValueError):
+            interval = 1.0
+        self._periodic_report_filter_enabled_cached = bool(enabled)
+        self._periodic_report_interval_cached = interval
+        self._periodic_status_filter_enabled_cached = bool(filter_status_reports)
+        # 变更策略后清掉旧的节流状态，避免新设置继承旧的省略计数。
+        self._monitor_log_last_text = ""
+        self._monitor_log_last_emit = 0.0
+        self._monitor_log_suppressed_bytes = 0
+        self._monitor_log_suppressed_count = 0
+
+        if persist:
+            cm = self.config_manager
+            cm.set("log.periodic_report_filter_enabled", bool(enabled))
+            cm.set("log.periodic_report_interval_seconds", interval)
+            cm.set("log.periodic_status_filter_enabled", bool(filter_status_reports))
+            cm.save_if_modified()
+        if announce:
+            status = "开启" if enabled else "关闭"
+            status_filter = "开启" if filter_status_reports else "关闭"
+            self.log(
+                f"周期报文策略已更新：重复上报过滤={status}，最短间隔={interval:g}秒，"
+                f"CNC状态/心跳过滤={status_filter}"
+            )
+
+    def _show_periodic_log_filter_settings(self) -> None:
+        """打开周期性上报报文过滤设置对话框。"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("周期报文过滤设置")
+        dlg.setMinimumWidth(430)
+        layout = QVBoxLayout(dlg)
+        form = QFormLayout()
+
+        enable_cb = QCheckBox(dlg, text="启用重复周期报文过滤")
+        enable_cb.setChecked(self._periodic_report_filter_enabled_cached)
+        enable_cb.setToolTip("相同/高频上报在间隔内合并，减少 MONITOR 刷屏")
+        form.addRow(enable_cb)
+
+        interval = QDoubleSpinBox(dlg)
+        interval.setRange(0.1, 3600.0)
+        interval.setDecimals(1)
+        interval.setSingleStep(0.1)
+        interval.setSuffix(" 秒")
+        interval.setValue(self._periodic_report_interval_cached)
+        interval.setFixedWidth(120)
+        interval.setToolTip("两次 MONITOR 上报之间允许保留的最短间隔")
+        form.addRow("最短上报间隔:", interval)
+
+        status_cb = QCheckBox(dlg, text="过滤 CNC 状态/心跳报文")
+        status_cb.setChecked(self._periodic_status_filter_enabled_cached)
+        status_cb.setToolTip("过滤 <Ready|MPos...> 等周期状态行；关闭后业务结果和 OTA 日志保留原文")
+        form.addRow(status_cb)
+        layout.addLayout(form)
+
+        hint = QLabel(
+            "说明：关闭重复过滤会保留每次实时上报；关闭状态过滤后，状态行仍会参与日志显示。",
+            dlg,
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        self._apply_periodic_log_filter_settings(
+            enabled=enable_cb.isChecked(),
+            interval_seconds=interval.value(),
+            filter_status_reports=status_cb.isChecked(),
+            persist=True,
+        )
+        self._refresh_log_display_if_enabled()
 
     def _should_emit_protocol_scan_summary(self) -> bool:
         """协议扫描完成摘要限流（热路径避免每包 INFO）。"""
@@ -3771,8 +3901,11 @@ class MainWindow(QMainWindow):
         try:
             if not text_widget or not _widget_alive(text_widget):
                 return
-            # 非机器信息页：剥离周期性 <Ready|MPos:...>，避免各业务模块刷屏
-            if not self._is_machine_info_result_widget(text_widget):
+            # 非机器信息页：按统一策略剥离周期性 <Ready|MPos:...>，避免各业务模块刷屏
+            if (
+                not self._is_machine_info_result_widget(text_widget)
+                and self._periodic_status_filter_enabled_cached
+            ):
                 body = self._strip_cnc_status_report_lines(body)
                 if not body:
                     return
@@ -4271,7 +4404,10 @@ class MainWindow(QMainWindow):
 
             r_seq = self._compose_sequence_error_notice(r_frames, p_frames)
 
-            omit_status = not self._is_machine_info_result_widget(out)
+            omit_status = (
+                self._periodic_status_filter_enabled_cached
+                and not self._is_machine_info_result_widget(out)
+            )
             payload_summary = self._build_payload_summary_ui_block(
                 ("已发送", p_frames),
                 ("接收", r_frames),
@@ -7179,6 +7315,12 @@ class MainWindow(QMainWindow):
             return text in ("?", "0x3F", "0x3f", "3F", "3f")
         return False
 
+    def _filter_periodic_status_reports_from_rx(self, data: bytes) -> bytes:
+        """按当前日志策略处理接收缓冲中的 CNC 周期状态行。"""
+        if not self._periodic_status_filter_enabled_cached:
+            return data
+        return strip_cnc_status_reports_from_rx(data)
+
     @staticmethod
     def _is_cnc_status_report_line(line: str) -> bool:
         """是否为 Grbl/主控周期性状态行（如 <Ready|MPos:...>）。"""
@@ -7186,8 +7328,7 @@ class MainWindow(QMainWindow):
 
         return is_cnc_status_report_text(line)
 
-    @classmethod
-    def _strip_cnc_status_report_lines(cls, text: str) -> str:
+    def _strip_cnc_status_report_lines(self, text: str) -> str:
         """去掉周期性状态行，保留业务响应。"""
         from core.cnc4_protocol import strip_cnc_status_report_lines
 
@@ -7203,7 +7344,10 @@ class MainWindow(QMainWindow):
 
     def _filter_test_result_response_text(self, text: str, result_widget) -> str:
         """写入测试结果前过滤周期性状态报文；机器信息页保留。"""
-        if self._is_machine_info_result_widget(result_widget):
+        if (
+            self._is_machine_info_result_widget(result_widget)
+            or not self._periodic_status_filter_enabled_cached
+        ):
             return text or ""
         return self._strip_cnc_status_report_lines(text)
 
@@ -7314,7 +7458,10 @@ class MainWindow(QMainWindow):
         """WiFi/gRPC 外设响应：在结果框追加可读解析，覆盖刀库 $A/$T/$SA 和 FE FE 帧。"""
         if result_widget is None or not response:
             return
-        keep_status = self._is_machine_info_result_widget(result_widget)
+        keep_status = (
+            self._is_machine_info_result_widget(result_widget)
+            or not self._periodic_status_filter_enabled_cached
+        )
         candidates = wifi_response_decode_candidates(response)
         parsed_text_blocks: list[str] = []
         seen_text: set[str] = set()
