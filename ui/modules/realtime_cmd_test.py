@@ -134,6 +134,7 @@ class RealtimeCmdTestModule:
         scroll, inner, inner_layout = make_scroll_page(tab)
         hint = QLabel(
             "载荷为单字节 hex，走实时消息 0x04（与队列 M 字不同通道）；序号使用「实时消息序号」。"
+            "换刀进行中固件会忽略喷淋(0xB8/B9/BA)、主轴喷气(0xE1/E2) 等；专项验证见「换刀专项 → 外设互锁」。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)

@@ -60,7 +60,14 @@ _TRIGGER_LABELS: dict[str, str] = {
     "$T": "$T 刀库信息",
     "$A": "$A RFID",
     "M124": "对刀 (M124)",
+    "0xB8": "左喷淋开 (0xB8)",
+    "0xB9": "右喷淋开 (0xB9)",
+    "0xBA": "喷淋关 (0xBA)",
+    "0xE1": "主轴喷气开 (0xE1)",
+    "0xE2": "主轴喷气关 (0xE2)",
 }
+
+_HEX_BYTE_RE = re.compile(r"^0x([0-9A-Fa-f]{1,2})$")
 
 
 def _parse_trigger_cmds(raw: str) -> list[str]:
@@ -71,9 +78,24 @@ def _parse_trigger_cmds(raw: str) -> list[str]:
 
 
 def _trigger_button_label(cmd: str) -> str:
-    if cmd in _TRIGGER_LABELS:
-        return _TRIGGER_LABELS[cmd]
+    key = cmd.strip()
+    if key in _TRIGGER_LABELS:
+        return _TRIGGER_LABELS[key]
+    # 统一 0xB8 / 0xb8
+    m = _HEX_BYTE_RE.match(key)
+    if m:
+        norm = f"0x{int(m.group(1), 16):02X}"
+        if norm in _TRIGGER_LABELS:
+            return _TRIGGER_LABELS[norm]
     return f"执行触发 ({cmd})"
+
+
+def _coerce_send_payload(cmd: str) -> str | bytes:
+    """``0xHH`` → 实时单字节；其余按队列字符串下发。"""
+    m = _HEX_BYTE_RE.match((cmd or "").strip())
+    if m:
+        return bytes([int(m.group(1), 16)])
+    return cmd
 
 
 @dataclass
@@ -328,8 +350,49 @@ _SPINDLE_SCENARIOS: list[_Scenario] = [
     ),
 ]
 
+# 对齐固件：tool_change_active 时忽略喷淋/冷却/主轴喷气等实时指令
+_INTERLOCK_SCENARIOS: list[_Scenario] = [
+    _Scenario(
+        "I1",
+        "换刀中实时左/右喷淋开无效",
+        "换刀或还刀进行中（tool_change_active）",
+        "先 T1 启动换刀，过程中点左喷淋开 / 右喷淋开实时指令",
+        "喷淋不动作；换刀流程不被打断",
+        "T1/0xB8/0xB9",
+        notes="固件：CMD_OPEN_L/R_COOLANT 在 tool_change_active 时直接忽略",
+    ),
+    _Scenario(
+        "I2",
+        "换刀中实时喷淋关无效",
+        "换刀前先开喷淋；再进入换刀过程",
+        "换刀进行中点喷淋关实时指令",
+        "喷淋状态不变（关指令被忽略）；换刀继续",
+        "T1/0xBA",
+        notes="固件：CMD_CLOSE_COOLANT 在 tool_change_active 时忽略",
+    ),
+    _Scenario(
+        "I3",
+        "换刀中主轴喷气开/关无效",
+        "换刀或还刀进行中",
+        "过程中点主轴喷气开、再点关（实时 0xE1/0xE2）",
+        "喷气阀不动作；换刀流程不被打断",
+        "T1/0xE1/0xE2",
+        notes="固件：CMD_M113/M114 在 tool_change_active 时忽略",
+    ),
+    _Scenario(
+        "I4",
+        "换刀结束后喷淋/喷气恢复可控",
+        "刚完成一次换刀，机器空闲",
+        "依次发左喷淋开→关、主轴喷气开→关",
+        "均可正常执行，界面/实际与指令一致",
+        "0xB8/0xBA/0xE1/0xE2",
+        notes="对照 I1～I3：非换刀态应生效",
+    ),
+]
+
 _OPTIMIZE_NOTES = (
-    "（待补充）换刀逻辑优化项：请产品/固件补充后在此登记验证项。"
+    "已纳入「五、换刀过程外设互锁」：tool_change_active 时屏蔽喷淋/冷却/主轴喷气实时指令"
+    "（见 stm32Grbl 新换刀方案）。其它优化项仍可由产品补充。"
 )
 
 _CATEGORIES: list[tuple[str, list[_Scenario]]] = [
@@ -337,6 +400,7 @@ _CATEGORIES: list[tuple[str, list[_Scenario]]] = [
     ("二、拿刀流程场景", _PICK_SCENARIOS),
     ("三、刀库 / 对刀仪相关", _MAGAZINE_SCENARIOS),
     ("四、主轴末端板相关", _SPINDLE_SCENARIOS),
+    ("五、换刀过程外设互锁", _INTERLOCK_SCENARIOS),
 ]
 
 
@@ -439,8 +503,10 @@ class ToolChangeSpecialTestModule:
             self._category_sections.append(sec)
             left_l.addWidget(sec)
 
-        self._opt_section = _CollapsibleSection("五、换刀逻辑优化项", expanded=False)
-        self._opt_section.body_layout.addWidget(QLabel(_OPTIMIZE_NOTES))
+        self._opt_section = _CollapsibleSection("六、换刀逻辑优化项", expanded=False)
+        opt_lbl = QLabel(_OPTIMIZE_NOTES)
+        opt_lbl.setWordWrap(True)
+        self._opt_section.body_layout.addWidget(opt_lbl)
         left_l.addWidget(self._opt_section)
         left_l.addStretch(1)
         left_scroll.setWidget(left_host)
@@ -647,9 +713,14 @@ class ToolChangeSpecialTestModule:
             return
         if not self._ensure_connected():
             return
-        self._append(f"发送: {cmd}")
-        self.log(f"[换刀专项] 发送: {cmd}", "INFO")
-        self.send_command_async(cmd, ui_context=(self.result_text, False))
+        payload = _coerce_send_payload(cmd)
+        if isinstance(payload, (bytes, bytearray)):
+            log_txt = " ".join(f"0x{b:02X}" for b in payload) + " (实时)"
+        else:
+            log_txt = str(payload)
+        self._append(f"发送: {log_txt}")
+        self.log(f"[换刀专项] 发送: {log_txt}", "INFO")
+        self.send_command_async(payload, ui_context=(self.result_text, False))
 
     def _send_target_tool(self) -> None:
         raw = (self._tool_edit.text() if self._tool_edit else "1").strip()
