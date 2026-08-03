@@ -1431,9 +1431,9 @@ class PeripheralTestModule:
         batch_l.setContentsMargins(8, 14, 8, 8)
         batch_l.setSpacing(4)
         batch_hint = QLabel(
-            "粘贴或编辑多行 $N=值（仅发送 $210–$245）。"
-            "刀库结构相同：只需校准竖/横 1 号刀，点「按1号刀换算其余」即可用相对偏置生成 2–5 号与对刀仪。"
-            "「设置默认刀库坐标」恢复内置默认并写回设备；「一键发送全部」发送当前粘贴框。"
+            "校准流程：先写好竖/横 1 号刀（或 $T 读回）→ 点「按1号刀换算并发送」。"
+            "读取 $T 后会自动按 1 号刀换算 2–5 号与对刀仪并填入（不自动写设备，需点发送确认）。"
+            "勿点「恢复出厂默认坐标」除非要整表恢复参考机默认值。"
         )
         batch_hint.setFont(QFont(FONT_UI_SMALL, 9))
         batch_hint.setWordWrap(True)
@@ -1450,22 +1450,22 @@ class PeripheralTestModule:
         batch_btns = QHBoxLayout()
         batch_btns.setSpacing(6)
         batch_btns.addWidget(
-            self._pbtn("设置默认刀库坐标", self._set_default_magazine_coords)
-        )
-        batch_btns.addWidget(
             self._pbtn("按1号刀换算其余", self._calc_magazine_from_tool1)
         )
         batch_btns.addWidget(
             self._pbtn("按1号刀换算并发送", self._calc_magazine_from_tool1_and_send)
         )
         batch_btns.addWidget(
-            self._pbtn("一键发送全部", self._send_tool_setting_batch_coords)
+            self._pbtn("一键发送粘贴框", self._send_tool_setting_batch_coords)
         )
         batch_btns.addWidget(
             self._pbtn("仅填入下方输入框", self._apply_tool_setting_batch_to_entries)
         )
         batch_btns.addWidget(
             self._pbtn("从下方输入框生成", self._fill_tool_setting_batch_from_entries)
+        )
+        batch_btns.addWidget(
+            self._pbtn("恢复出厂默认坐标", self._set_default_magazine_coords)
         )
         batch_btns.addStretch(1)
         batch_l.addLayout(batch_btns)
@@ -1526,8 +1526,8 @@ class PeripheralTestModule:
         add_section("刀库横着 ($228–$245)", _tool_setting_magazine_rows(228, "横着"))
 
         tip = QLabel(
-            "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245 等行（与「刀库测试」获取刀库信息相同指令）。"
-            "校准流程：写好竖/横 1 号刀 →「按1号刀换算其余」→ 确认后「一键发送」或「按1号刀换算并发送」。"
+            "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245。"
+            "读回后会按 1 号刀自动换算其余并填入；确认无误后点「按1号刀换算并发送」写回设备。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -1594,6 +1594,15 @@ class PeripheralTestModule:
 
     def _set_default_magazine_coords(self) -> None:
         """恢复内置默认刀库坐标（$210–$245），填入粘贴框/输入框并依次发送到设备。"""
+        reply = QMessageBox.question(
+            self.parent,
+            "确认恢复出厂默认坐标",
+            "将把参考机默认 $210–$245 整表写回设备，会覆盖当前已校准的 1 号刀坐标。\n确定继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         edit = getattr(self, "_tool_setting_batch_edit", None)
         if edit is not None:
             edit.setPlainText(_DEFAULT_MAGAZINE_COORDS_BATCH)
@@ -1605,9 +1614,9 @@ class PeripheralTestModule:
             entry = self._tool_setting_entries.get(param)
             if entry is not None:
                 entry.setText(val)
-            self.send_command(f"${param}={val}")
+            self.parent.send_command(f"${param}={val}", quick_debug_ui=False, log_level="DEBUG")
         self.log(
-            f"对刀测试: 已设置默认刀库坐标并发送 {len(items)} 条 "
+            f"对刀测试: 已恢复出厂默认刀库坐标并发送 {len(items)} 条 "
             f"(${items[0][0]}–${items[-1][0]})",
             "INFO",
         )
@@ -1627,7 +1636,7 @@ class PeripheralTestModule:
         return (vals[0], vals[1], vals[2])
 
     def _apply_magazine_coords_dict(self, coords: dict[int, float], *, send: bool) -> int:
-        """把换算结果写入粘贴框/输入框，可选发送；返回写入条数。"""
+        """把换算结果写入粘贴框/输入框，可选同步发送；返回写入条数。"""
         text = format_magazine_coord_batch(coords)
         edit = getattr(self, "_tool_setting_batch_edit", None)
         if edit is not None:
@@ -1641,52 +1650,87 @@ class PeripheralTestModule:
             if entry is not None:
                 entry.setText(val)
             if send:
-                self.send_command(f"${param}={val}")
+                self.parent.send_command(
+                    f"${param}={val}", quick_debug_ui=False, log_level="DEBUG"
+                )
             n += 1
         return n
 
-    def _calc_magazine_from_tool1(self) -> None:
-        """用当前 1 号刀（竖 $210–212、横 $228–230）按结构偏置换算其余刀位。"""
+    def _build_magazine_coords_from_tool1_entries(self) -> dict[int, float] | None:
+        """根据输入框中的 1 号刀生成整表；竖/横可缺一（缺的一侧沿用默认表 1 号刀）。"""
         t1_v = self._read_tool1_xyz(210)
         t1_h = self._read_tool1_xyz(228)
-        if t1_v is None or t1_h is None:
+        if t1_v is None and t1_h is None:
+            return None
+        if t1_v is None:
+            t1_v = (
+                _DEFAULT_MAGAZINE_COORDS[210],
+                _DEFAULT_MAGAZINE_COORDS[211],
+                _DEFAULT_MAGAZINE_COORDS[212],
+            )
+        if t1_h is None:
+            t1_h = (
+                _DEFAULT_MAGAZINE_COORDS[228],
+                _DEFAULT_MAGAZINE_COORDS[229],
+                _DEFAULT_MAGAZINE_COORDS[230],
+            )
+        return compute_magazine_coords_from_tool1(t1_v, t1_h)
+
+    def _calc_magazine_from_tool1(self) -> None:
+        """用当前 1 号刀（竖 $210–212、横 $228–230）按结构偏置换算其余刀位。"""
+        coords = self._build_magazine_coords_from_tool1_entries()
+        if coords is None:
             QMessageBox.warning(
                 self.parent,
                 "提示",
-                "请先填写竖着 1 号刀 $210–$212 与横着 1 号刀 $228–$230（可先 $T 读或手工校准后填入）。",
+                "请先填写竖着 1 号刀 $210–$212 和/或横着 1 号刀 $228–$230（可先 $T 读取）。",
             )
             return
-        coords = compute_magazine_coords_from_tool1(t1_v, t1_h)
         n = self._apply_magazine_coords_dict(coords, send=False)
         self.log(
-            f"对刀测试: 已按1号刀换算 {n} 条刀库坐标 "
-            f"(竖T1={t1_v[0]:.3f},{t1_v[1]:.3f},{t1_v[2]:.3f}; "
-            f"横T1={t1_h[0]:.3f},{t1_h[1]:.3f},{t1_h[2]:.3f})",
+            f"对刀测试: 已按1号刀换算 {n} 条刀库坐标（仅填入） "
+            f"(竖T1={coords[210]:.3f},{coords[211]:.3f},{coords[212]:.3f}; "
+            f"横T1={coords[228]:.3f},{coords[229]:.3f},{coords[230]:.3f})",
             "INFO",
         )
 
     def _calc_magazine_from_tool1_and_send(self) -> None:
-        """按1号刀换算其余刀位并依次发送到设备。"""
-        t1_v = self._read_tool1_xyz(210)
-        t1_h = self._read_tool1_xyz(228)
-        if t1_v is None or t1_h is None:
+        """按1号刀换算其余刀位并同步发送到设备。"""
+        coords = self._build_magazine_coords_from_tool1_entries()
+        if coords is None:
             QMessageBox.warning(
                 self.parent,
                 "提示",
-                "请先填写竖着 1 号刀 $210–$212 与横着 1 号刀 $228–$230。",
+                "请先填写竖着 1 号刀 $210–$212 和/或横着 1 号刀 $228–$230。",
             )
             return
-        coords = compute_magazine_coords_from_tool1(t1_v, t1_h)
+        preview = (
+            f"将按 1 号刀换算并写回 $210–$245（共 {len(coords)} 条）。\n"
+            f"竖 T1: {coords[210]:.3f}, {coords[211]:.3f}, {coords[212]:.3f}\n"
+            f"竖 T2: {coords[213]:.3f}, {coords[214]:.3f}, {coords[215]:.3f}\n"
+            f"横 T1: {coords[228]:.3f}, {coords[229]:.3f}, {coords[230]:.3f}\n"
+            f"横 T2: {coords[231]:.3f}, {coords[232]:.3f}, {coords[233]:.3f}\n"
+            "确定发送？"
+        )
+        reply = QMessageBox.question(
+            self.parent,
+            "确认换算并发送",
+            preview,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         n = self._apply_magazine_coords_dict(coords, send=True)
         self.log(
             f"对刀测试: 已按1号刀换算并发送 {n} 条刀库坐标 "
-            f"(竖T1={t1_v[0]:.3f},{t1_v[1]:.3f},{t1_v[2]:.3f}; "
-            f"横T1={t1_h[0]:.3f},{t1_h[1]:.3f},{t1_h[2]:.3f})",
+            f"(竖T1={coords[210]:.3f},{coords[211]:.3f},{coords[212]:.3f}; "
+            f"横T1={coords[228]:.3f},{coords[229]:.3f},{coords[230]:.3f})",
             "INFO",
         )
 
     def _send_tool_setting_batch_coords(self) -> None:
-        """解析粘贴块并依次发送 $210–$245，同时同步下方输入框。"""
+        """解析粘贴块并依次同步发送 $210–$245，同时同步下方输入框。"""
         edit = getattr(self, "_tool_setting_batch_edit", None)
         if edit is None:
             return
@@ -1702,7 +1746,9 @@ class PeripheralTestModule:
             entry = self._tool_setting_entries.get(param)
             if entry is not None:
                 entry.setText(val)
-            self.send_command(f"${param}={val}")
+            self.parent.send_command(
+                f"${param}={val}", quick_debug_ui=False, log_level="DEBUG"
+            )
         self.log(
             f"对刀测试: 已一键发送 {len(items)} 条刀库坐标 "
             f"(${items[0][0]}–${items[-1][0]})",
@@ -1723,7 +1769,7 @@ class PeripheralTestModule:
             return
 
         def apply():
-            """在 UI 线程把 $T 回显参数填入对刀输入框。"""
+            """在 UI 线程把 $T 回显参数填入对刀输入框，并按 1 号刀自动换算其余（仅填入）。"""
             n = 0
             for param, val in mapping.items():
                 entry = self._tool_setting_entries.get(param)
@@ -1733,6 +1779,40 @@ class PeripheralTestModule:
                 n += 1
             if n:
                 self.log(f"对刀测试: 已从 $T 回显更新 {n} 个参数字段", "INFO")
+            # 设备上常出现「只改了1号刀、其余仍是旧绝对值」；读回后自动换算填入，避免结构不一致
+            coords = self._build_magazine_coords_from_tool1_entries()
+            if coords is None:
+                return
+            changed = False
+            for param, num in coords.items():
+                entry = self._tool_setting_entries.get(param)
+                if entry is None:
+                    continue
+                new_s = f"{num:.3f}"
+                old_s = (entry.text() or "").strip()
+                try:
+                    if old_s and abs(float(old_s) - num) < 5e-4:
+                        continue
+                except ValueError:
+                    pass
+                if param in (210, 211, 212, 228, 229, 230):
+                    # 1 号刀以设备回显为准，不覆盖
+                    continue
+                if old_s != new_s:
+                    changed = True
+            if changed:
+                self._apply_magazine_coords_dict(coords, send=False)
+                # 恢复 1 号刀为设备原值（防止换算路径改写格式）
+                for param in (210, 211, 212, 228, 229, 230):
+                    if param in mapping:
+                        entry = self._tool_setting_entries.get(param)
+                        if entry is not None:
+                            entry.setText(mapping[param])
+                self.log(
+                    "对刀测试: 已按1号刀自动换算其余刀位并填入（未发送；"
+                    "确认后点「按1号刀换算并发送」）",
+                    "INFO",
+                )
 
         try:
             self.parent.run_on_ui(apply)
