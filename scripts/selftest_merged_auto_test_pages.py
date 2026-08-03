@@ -193,15 +193,39 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     from ui.main_window import MainWindow
 
     window = MainWindow()
-    for _ in range(30):
+    # 分帧惰性初始化：等到生产测试/专项测试等模块挂载完成
+    ready = False
+    for _ in range(200):
         app.processEvents()
-    assert window.notebook.count() >= 2
+        if (
+            getattr(window, "production_test_module", None) is not None
+            and getattr(window, "auto_test_runner_module", None) is not None
+            and window.notebook.count() >= 8
+        ):
+            ready = True
+            break
+        time.sleep(0.01)
+    assert ready, (
+        f"deferred modules not ready: tabs={window.notebook.count()} "
+        f"prod={getattr(window, 'production_test_module', None)} "
+        f"runner={getattr(window, 'auto_test_runner_module', None)}"
+    )
+    titles = [window.notebook.tabText(i) for i in range(window.notebook.count())]
+    for need in ("生产测试", "专项测试", "控制台", "OTA升级", "机器"):
+        assert need in titles, titles
+
+    prod = window.production_test_module
+    for i in range(prod._sub_tabs.count()):
+        prod._ensure_sub_tab_built(i)
+        app.processEvents()
+        assert prod._sub_tabs.widget(i).layout() is not None
+
     window.on_close()
     app.processEvents()
     assert window._closing is True
     assert window._log_thread_stop.is_set()
     assert window._serial_cmd_stop.is_set()
-    print("[PASS] MainWindow startup/shutdown smoke")
+    print(f"[PASS] MainWindow startup/shutdown smoke tabs={titles}")
 
 
 def test_soft_limit_xy_start_and_params() -> None:

@@ -201,10 +201,6 @@ flowchart TB
   - **文件名头 (name_header)**：UTF-8 `文件名\n` + 正文。
 - 真机若回包类型为 Gcode，本页日志与 MONITOR 摘要可见；协议细节若与小屏固件不符，优先改包装或 `write_gcode_content` 一处即可。
 
-### G 指令测试
-
-独立标签页（`ui/modules/gcode_cmd_test.py` + `auto_test/gcode_cmd_cases.py`），按 GRBL 模态组生成队列 G 指令用例（运动/平面/距离/进给/单位/补偿/坐标系/其他/固定循环返回等）。可调步距与进给；**发送全部安全项**默认不含探针、`G20`、`G28`/`G30`、`G92` 等危险项；勾选允许注意/危险并确认后方可下发。工具按钮：`$G`、`$X`、急停停发。离线自测：`py -3 scripts/selftest_gcode_cmd_cases.py`。
-
 ---
 
 ## 主要模块接口
@@ -219,7 +215,6 @@ flowchart TB
 | `ui/modules/tool_change_special_test.py` | `ToolChangeSpecialTestModule` | 换刀专项：还刀/拿刀/刀库/末端板场景登记 |
 | `ui/modules/peripheral_test.py` | `PeripheralTestModule` | 外设各子页、`send_command` 封装、RFID/刀库/主轴/虎钳等 |
 | `ui/modules/realtime_cmd_test.py` | `RealtimeCmdTestModule` | 实时单字节指令分组按钮 |
-| `ui/modules/gcode_cmd_test.py` | `GCodeCmdTestModule` | G 指令模态组用例生成与下发 |
 | `ui/modules/machine_info.py` | `MachineInfoModule` | 「机器」子页：`0x3F`、状态行与 MS 位 |
 | `ui/modules/machine_params.py` | `MachineParamsModule` | 「机器」子页：`$$` 查询、参数表编辑与 `$N=` 写入 |
 | `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
@@ -482,7 +477,6 @@ cnc4_test_tool/
 │   │   ├── peripheral_test.py   # 外设测试各子页（含虎钳、对刀测试）
 │   │   ├── tool_change_special_test.py # 换刀专项场景联调
 │   │   ├── realtime_cmd_test.py # 实时指令测试（0x04 单字节分组按钮）
-│   │   ├── gcode_cmd_test.py    # G 指令测试（模态组用例）
 │   │   ├── machine_info.py      # 机器信息（0x3F、状态行、MS）
 │   │   ├── machine_params.py    # 机器参数（$$）
 │   │   ├── ota_upgrade.py       # OTA 界面
@@ -499,7 +493,6 @@ cnc4_test_tool/
 │   ├── common/                  # 机器状态、命令队列、串口发送适配
 │   ├── controllers.py           # 分中、行程摸底、精度、RFID、Z 探针等
 │   ├── soft_limit_xy.py         # XY 软限位持续撞击
-│   ├── gcode_cmd_cases.py       # G 指令测试用例生成
 │   ├── win_software.py          # Windows 已装软件/J-Link 路径查找
 │   ├── config_loader.py         # 读取 config.json / config.template.json
 │   ├── config.template.json     # 限位老化 G-code、默认 $ 参数（无密钥）
@@ -528,8 +521,8 @@ cnc4_test_tool/
 │   ├── install-git-hooks.ps1    # 安装 Git 钩子
 │   ├── count_lines.py           # Git/工作区 Python 代码行统计
 │   ├── selftest_new_features.py # 限位触发 / RFID 擦除 / 开合盖离线自测
-│   ├── selftest_merged_auto_test_pages.py # 整机/烧录/散热/软限位离线自测
-│   └── selftest_gcode_cmd_cases.py # G 指令用例覆盖自测
+│   ├── selftest_merged_auto_test_pages.py # 整机/烧录/散热/软限位/行程摸底离线自测
+│   └── selftest_auto_test_runner.py # 一键自动化注册表与调度离线自测
 │
 └── samples/                     # 示例文件
     └── gcode/                   # G 代码样例
@@ -633,7 +626,7 @@ cnc4_test_tool/
 12. 进给/主轴倍率同样分队列（`M200`～`M215`、`M225`～`M232`）与实时（`0xC0`～`0xCF`、`0xD0`～`0xD7`）；倍率联调优先用实时单字节，避免长队列延迟。
 13. **生产测试** 精度类子页需先在「光栅尺」子页打开光栅尺串口；PROBE / `toolData` / `$$` 回调依赖主控应答，且不要求同包带状态括号行。自动烧录需本机安装 J-Link（手轮需 esptool），固件放 `auto_test/hex/<分区>/`。
 14. `config.json` 与 `auto_test/config.json` 可能含 WiFi 密码、小屏 access_code 等，**勿提交到 Git**；克隆后复制 `config.template.json` 或自行填写本地配置。
-15. 离线自测：`py -3 scripts/selftest_new_features.py`、`py -3 scripts/selftest_merged_auto_test_pages.py`、`py -3 scripts/selftest_gcode_cmd_cases.py`（无需真机）。
+15. 离线自测：`py -3 scripts/selftest_new_features.py`、`py -3 scripts/selftest_merged_auto_test_pages.py`、`py -3 scripts/selftest_auto_test_runner.py`（无需真机）。
 
 ---
 
