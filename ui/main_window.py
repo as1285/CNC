@@ -2502,8 +2502,8 @@ class MainWindow(QMainWindow):
         """弹出 SN 写入对话框并逐行发送输入指令。"""
         default_sn_commands = "\n".join(
             [
-                "HWTD:1|8|1|2|10|0|H01260601A0003A|0|20260709",
-                "HWTD:1|16|1|2|10|0|H01260601A0003A|0|20260709",
+                "HWTD:1|8|0|5|4|0|H01260601A0051A|0|20260709",
+                "HWTD:1|16|0|5|3|0|H01260601A0051A|0|20260709",
             ]
         )
         text, ok = QInputDialog.getMultiLineText(
