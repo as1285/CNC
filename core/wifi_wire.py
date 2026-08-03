@@ -75,14 +75,30 @@ def _try_parse_hex_frame_string(command: str) -> bytes | None:
     return raw
 
 
+def _normalize_wifi_payload(payload: bytes) -> bytes:
+    """FE FE 帧剥离后的载荷规范化：ASCII 队列指令补 ``\\n``，单字节实时指令原样。"""
+    if not payload:
+        return payload
+    if len(payload) == 1:
+        return payload
+    try:
+        text = payload.decode("ascii")
+    except UnicodeDecodeError:
+        return payload
+    if not text or not all(32 <= ord(c) <= 126 for c in text):
+        return payload
+    # 如解锁帧载荷 ``$X``、回零 ``$H``：小屏透传需行结束符，否则主控常无响应
+    return _append_grbl_line_terminator_if_needed(text).encode("utf-8")
+
+
 def command_to_wifi_wire(command: str | bytes) -> bytes:
-    """M138 → ``M138\\n``；``0x18`` → ``\\x18``；完整 FE FE 帧 → 仅载荷。"""
+    """M138 → ``M138\\n``；``0x18`` → ``\\x18``；完整 FE FE 帧 → 仅载荷（ASCII 补换行）。"""
     if isinstance(command, bytes):
-        return extract_frame_payload(command)
+        return _normalize_wifi_payload(extract_frame_payload(command))
 
     parsed = _try_parse_hex_frame_string(command)
     if parsed is not None:
-        return extract_frame_payload(parsed)
+        return _normalize_wifi_payload(extract_frame_payload(parsed))
 
     realtime = _is_realtime_wire_command(command)
     return _encode_text_payload(command, realtime=realtime)

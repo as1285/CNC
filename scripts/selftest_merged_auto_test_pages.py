@@ -223,7 +223,9 @@ def test_soft_limit_xy_start_and_params() -> None:
     ctrl.on_machine_params({130: "200.5", 131: "180.0", 20: "0"})
     assert ctrl.phase == "homing", ctrl.phase
     assert ctrl._neg_target == (-200.5, -180.0), ctrl._neg_target
+    assert "$X" in client.sent, client.sent
     assert "$H" in client.sent, client.sent
+    assert client.sent.index("$X") < client.sent.index("$H"), client.sent
     assert any("$130=200.5" in m or "200.5" in m for m in logs), logs
 
     ctrl.stop()
@@ -447,6 +449,66 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     print(f"[PASS] CompleteMachinePanel UI build ({tabs.count()} sub-tabs)")
 
 
+def test_wifi_wire_unlock_payload_gets_newline() -> None:
+    """小屏透传：解锁 FE FE 帧载荷 $X 必须补换行，否则主控常无响应。"""
+    from core.wifi_wire import command_to_wifi_wire
+
+    unlock = bytes.fromhex("FE FE 01 00 02 24 58 28 2F FA")
+    wire = command_to_wifi_wire(unlock)
+    assert wire == b"$X\n", wire
+    assert command_to_wifi_wire("$H") == b"$H\n"
+    assert command_to_wifi_wire(bytes([0x18])) == bytes([0x18])
+    print("[PASS] wifi_wire unlock/homing newline normalization")
+
+
+def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
+    """行程摸底：发 $H 后不卡在 send_home；见过忙状态再回 Ready 才进入测行程。"""
+    from auto_test.controllers import TravelSurveyController
+    from auto_test.common.state import machstate
+    import auto_test.controllers as ctrl_mod
+
+    ctrl_mod.executor_is_connected = lambda _e: True  # type: ignore[assignment]
+
+    logs: list[str] = []
+    results: list[dict] = []
+    client = FakeClient()
+    exe = FakeConnectedExecutor(client)
+    survey = TravelSurveyController(exe)  # type: ignore[arg-type]
+    survey.HOMING_TIMEOUT_MS = 5_000
+    survey.POLL_MS = 20
+    survey.READY_STABLE_MS = 50
+    survey.progress.connect(logs.append)
+    survey.finished.connect(results.append)
+
+    machstate.idle_status = "Ready"
+    machstate.alarm_code = 0
+    survey.start(axes=["X"], repeat_count=1)
+    assert survey.running
+    assert "$X" in client.sent and "$H" in client.sent, client.sent
+
+    # 立刻进入 wait_home_done，不要求先看到非 Ready
+    survey._tick_homing()
+    assert survey._stage == "wait_home_done", survey._stage
+    assert survey._homing_busy_seen is False
+
+    machstate.idle_status = "Homing"
+    survey._tick_homing()
+    assert survey._homing_busy_seen is True
+    assert survey.phase == "homing"
+
+    machstate.idle_status = "Ready"
+    survey._tick_homing()
+    # 稳定等待
+    t0 = time.time()
+    while survey.phase == "homing" and time.time() - t0 < 2.0:
+        survey._tick_homing()
+        app.processEvents()
+        time.sleep(0.02)
+    assert survey.phase == "axis", (survey.phase, survey._stage, logs[-5:])
+    survey.stop()
+    print("[PASS] TravelSurveyController homing state machine")
+
+
 def test_production_test_tab_list(app: QApplication) -> None:
     from ui.modules.production_test import ProductionTestModule
     from PySide6.QtWidgets import QTabWidget
@@ -456,6 +518,15 @@ def test_production_test_tab_list(app: QApplication) -> None:
             # 同步执行，避免自测依赖事件循环
             return func(*args, **kwargs) if not kwargs else func(*args, **kwargs)
 
+        def acquire_rx_interest(self) -> None:
+            pass
+
+        def release_rx_interest(self) -> None:
+            pass
+
+        def run_on_ui(self, func, *args, **kwargs):
+            return func(*args, **kwargs)
+
     parent = Parent()
     notebook = QTabWidget()
     logs: list[str] = []
@@ -464,29 +535,56 @@ def test_production_test_tab_list(app: QApplication) -> None:
         parent,
         notebook,
         send_command_async=lambda *_a, **_k: None,
-        is_connected=lambda: False,
+        is_connected=lambda: True,
         log=logs.append,
     )
     mod.create_tab()
     # 强制完成初始化与子页构建索引
     titles = [mod._sub_tabs.tabText(i) for i in range(mod._sub_tabs.count())]
-    for need in ("整机", "三模组", "主轴散热", "自动烧录", "刀库", "维护"):
+    expected = (
+        "整机",
+        "三模组",
+        "行程摸底",
+        "限位触发",
+        "光栅尺",
+        "XYZ精度",
+        "刀库",
+        "Z轴探针",
+        "第四轴",
+        "分中",
+        "主轴散热",
+        "自动烧录",
+        "维护",
+    )
+    for need in expected:
         assert need in titles, titles
 
-    # 构建关键子页，确认不抛异常
-    for title in ("整机", "三模组", "主轴散热", "自动烧录"):
+    # 构建全部子页，确认不抛异常
+    for title in expected:
         idx = titles.index(title)
         mod._ensure_sub_tab_built(idx)
         page = mod._sub_tabs.widget(idx)
         assert page.layout() is not None, title
 
-    # 三模组应有软限位按钮
+    # 控制器与关键按钮
     assert mod.soft_limit_xy_start_btn is not None
     assert mod.soft_limit_xy_stop_btn is not None
-    assert "soft_limit_xy" in mod._controllers
+    for key in (
+        "travel",
+        "limit_trigger",
+        "soft_limit_xy",
+        "xabs",
+        "homing",
+        "probe",
+        "centering",
+        "z_probe",
+    ):
+        assert key in mod._controllers, key
+    assert mod.travel_start_btn is not None
+    assert mod.travel_stop_btn is not None
 
     mod.shutdown()
-    print(f"[PASS] ProductionTestModule tabs={titles}")
+    print(f"[PASS] ProductionTestModule all tabs={titles}")
 
 
 def main() -> int:
@@ -498,6 +596,7 @@ def main() -> int:
         test_imports,
         test_ui_wiring_merged_tabs,
         test_serial_response_wait_is_cancellable,
+        test_wifi_wire_unlock_payload_gets_newline,
         test_soft_limit_xy_start_and_params,
         test_soft_limit_xy_inject_from_rx_helper,
         test_spindle_cooling_gcode,
@@ -514,6 +613,7 @@ def main() -> int:
         test_main_window_dispatch_drains_multiple_batches,
         test_main_window_startup_shutdown_smoke,
         test_soft_limit_xy_default_on_timeout,
+        test_travel_survey_homing_state_machine,
         test_spindle_cooling_idle_and_zero,
         test_auto_burn_ui_build,
         test_complete_machine_ui_build,

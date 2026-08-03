@@ -67,6 +67,7 @@ class SoftLimitXYHitController(QObject):
         self._toward_neg = True
         self._was_alarm = False
         self._wait_ready_since = 0.0
+        self._homing_busy_seen = False
         self._hit_count = 0
         self.last_result = "OK"
         # None = 持续撞击直到手动停止；一键自动化传入有限次数
@@ -119,6 +120,8 @@ class SoftLimitXYHitController(QObject):
         self.phase = "homing"
         self._stage = "send_home"
         self._wait_ready_since = 0.0
+        self._homing_busy_seen = False
+        self._send("$X")
         self._send("$H")
         self._arm_deadline(self.HOMING_TIMEOUT_MS)
         return True
@@ -223,12 +226,20 @@ class SoftLimitXYHitController(QObject):
             QTimer.singleShot(self.POLL_MS, self._tick)
 
     def _tick_homing(self):
+        # $H 已发出即进入等待，避免 gRPC 下状态一直 Ready 时卡在 send_home
         if self._stage == "send_home":
             if not self._is_ready():
-                self._stage = "wait_home_done"
+                self._homing_busy_seen = True
+            self._stage = "wait_home_done"
             return
 
         if self._stage == "wait_home_done":
+            if not self._is_ready():
+                self._homing_busy_seen = True
+                self._wait_ready_since = 0.0
+                return
+            if not self._homing_busy_seen:
+                return
             if self._is_ready():
                 if self._wait_ready_since <= 0:
                     self._wait_ready_since = time.time()

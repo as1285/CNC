@@ -1584,10 +1584,12 @@ class MainWindow(QMainWindow):
                     self._append_ota_monitor_log(
                         f"{report_label}: {ota_monitor_text}", "MONITOR"
                     )
-                if idle:
-                    # 空闲仅写日志，不做弹窗/协议重解析
-                    continue
+                # 空闲也必须更新 machstate：小屏 gRPC 会持续推送状态行，
+                # 若此处跳过，生产测试行程摸底等状态机将一直停在 Ready。
                 self._maybe_refresh_machine_status_popup(data)
+                if idle:
+                    # 空闲跳过重协议扫描；MONITOR 已在上方按需写出
+                    continue
                 # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
                 if b"\xfe\xfe" in data and (
                     ota_mirror or self._is_log_tab_active()
@@ -7716,11 +7718,19 @@ class MainWindow(QMainWindow):
                     "idle_sec": RESPONSE_LONG_RX_IDLE_SEC,
                 }
             elif cmd_u == "$H" or cmd_u.startswith("$H"):
-                # 回零可能阻塞至完成：总超时拉长，静默判定完成
-                read_kw = {
-                    "total_timeout": 180.0,
-                    "idle_sec": 1.5,
-                }
+                if self.serial_comm.is_wifi_mode:
+                    # 小屏 gRPC：回零完成靠 ? 状态轮询判定；长阻塞会饿死快车道，
+                    # 导致行程摸底等状态机一直看不到 Homing/Ready 变化。
+                    read_kw = {
+                        "total_timeout": 2.0,
+                        "idle_sec": 0.3,
+                    }
+                else:
+                    # 串口：回零可能阻塞至完成，总超时拉长，静默判定完成
+                    read_kw = {
+                        "total_timeout": 180.0,
+                        "idle_sec": 1.5,
+                    }
 
         if self.serial_comm.is_wifi_mode:
             wire = command_to_wifi_wire(command)

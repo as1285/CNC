@@ -320,6 +320,12 @@ class ProductionTestModule:
         # 不再把 result_text 绑到 client.ui_context，避免 ? 轮询与 WiFi 状态报文刷屏
         if self._client is not None:
             self._client.ui_context = None
+        # 测试运行期间保持 RX 兴趣，避免空闲监控丢弃小屏状态推送
+        if not getattr(self, "_poll_rx_held", False):
+            acquire = getattr(self.parent, "acquire_rx_interest", None)
+            if callable(acquire):
+                acquire()
+                self._poll_rx_held = True
         self._poll_timer.start()
         self._poll_status()
 
@@ -328,6 +334,11 @@ class ProductionTestModule:
             self._poll_timer.stop()
         if self._client is not None:
             self._client.ui_context = None
+        if getattr(self, "_poll_rx_held", False):
+            release = getattr(self.parent, "release_rx_interest", None)
+            if callable(release):
+                release()
+            self._poll_rx_held = False
 
     def _poll_status(self) -> None:
         if self._shutdown or not self._any_test_running():

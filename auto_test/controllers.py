@@ -2731,6 +2731,7 @@ class TravelSurveyController(QObject):
         self._was_alarm1 = False
         self._wait_ready_since = 0.0
         self._stage_deadline = 0.0
+        self._homing_busy_seen = False
         self._limits: dict[str, dict[str, float | None]] = {}
         self._travels: dict[str, float | None] = {}
         self._saved_auto_unlock = False
@@ -2802,9 +2803,13 @@ class TravelSurveyController(QObject):
         self._travels = {axis: None for axis in self._axes}
         self.phase = "homing"
         self._stage = "send_home"
+        self._homing_busy_seen = False
+        self._wait_ready_since = 0.0
         self.progress.emit(
             f"===== 第 {self._repeat_index}/{self._repeat_total} 次测试：回零 ====="
         )
+        # 先解锁再回零（文本 $X，小屏 gRPC 比 FE FE 解锁帧可靠）
+        self._send("$X")
         self._send("$H")
         self._arm_deadline(self.HOMING_TIMEOUT_MS)
         QTimer.singleShot(self.POLL_MS, self._tick)
@@ -2853,6 +2858,10 @@ class TravelSurveyController(QObject):
     def _is_ready(self) -> bool:
         return machstate.idle_status.strip().lower() == "ready"
 
+    def _is_homing_busy(self) -> bool:
+        """回零过程中是否已离开 Ready（Homing/Moving/Alarm 等）。"""
+        return machstate.idle_status.strip().lower() != "ready"
+
     def _abort(self, reason: str):
         self.progress.emit(f"行程摸底失败：{reason}")
         self.running = False
@@ -2872,7 +2881,15 @@ class TravelSurveyController(QObject):
                 "idle",
                 "done",
             ):
-                self._abort(f"超时（phase={self.phase}, stage={self._stage}）")
+                hint = ""
+                if self.phase == "homing" and not self._homing_busy_seen:
+                    hint = (
+                        "；状态一直为 Ready，可能主控未响应 $H/"
+                        "状态轮询，请确认小屏已转发主控数据"
+                    )
+                self._abort(
+                    f"超时（phase={self.phase}, stage={self._stage}{hint}）"
+                )
                 return
 
             if self.phase == "homing":
@@ -2892,12 +2909,22 @@ class TravelSurveyController(QObject):
             QTimer.singleShot(self.POLL_MS, self._tick)
 
     def _tick_homing(self):
+        # $H 已发出即进入等待；不再要求先看到非 Ready（gRPC 下状态刷新可能滞后，
+        # 旧逻辑会永远卡在 send_home）。
         if self._stage == "send_home":
-            if not self._is_ready():
-                self._stage = "wait_home_done"
+            if self._is_homing_busy():
+                self._homing_busy_seen = True
+            self._stage = "wait_home_done"
             return
 
         if self._stage == "wait_home_done":
+            if self._is_homing_busy():
+                self._homing_busy_seen = True
+                self._wait_ready_since = 0.0
+                return
+            if not self._homing_busy_seen:
+                # 尚未观察到离开 Ready：继续等回零真正开始或状态刷新
+                return
             if self._is_ready():
                 if self._wait_ready_since <= 0:
                     self._wait_ready_since = time.time()
