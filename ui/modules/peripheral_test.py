@@ -93,6 +93,76 @@ $243=-185.000
 $244=-21.990
 $245=-40.000
 """
+
+
+def _parse_magazine_coord_batch(text: str) -> dict[int, float]:
+    """解析 ``$210=…``～``$245=…`` 为参号→浮点值。"""
+    out: dict[int, float] = {}
+    for m in _TOOL_SETTING_BATCH_LINE_RE.finditer(text or ""):
+        try:
+            param = int(m.group(1))
+            val = float((m.group(2) or "").strip())
+        except (ValueError, TypeError):
+            continue
+        if 210 <= param <= 245:
+            out[param] = val
+    return out
+
+
+def _magazine_slot_xyz(coords: dict[int, float], start: int, slot: int) -> tuple[float, float, float]:
+    """取某朝向第 slot 槽（0=1号刀 … 5=对刀仪）的 XYZ。"""
+    p = start + slot * 3
+    return (coords[p], coords[p + 1], coords[p + 2])
+
+
+def _magazine_offsets_from_tool1(
+    coords: dict[int, float], start: int
+) -> list[tuple[float, float, float]]:
+    """相对 1 号刀的 6 槽 XYZ 偏移（槽0恒为 0,0,0）。"""
+    base = _magazine_slot_xyz(coords, start, 0)
+    offsets: list[tuple[float, float, float]] = []
+    for slot in range(6):
+        x, y, z = _magazine_slot_xyz(coords, start, slot)
+        offsets.append((x - base[0], y - base[1], z - base[2]))
+    return offsets
+
+
+_DEFAULT_MAGAZINE_COORDS = _parse_magazine_coord_batch(_DEFAULT_MAGAZINE_COORDS_BATCH)
+# 刀库结构相对 1 号刀的固定偏置（竖 $210 起 / 横 $228 起；含对刀仪）
+_MAGAZINE_OFFSETS_VERT = _magazine_offsets_from_tool1(_DEFAULT_MAGAZINE_COORDS, 210)
+_MAGAZINE_OFFSETS_HORIZ = _magazine_offsets_from_tool1(_DEFAULT_MAGAZINE_COORDS, 228)
+
+
+def compute_magazine_coords_from_tool1(
+    t1_vert: tuple[float, float, float],
+    t1_horiz: tuple[float, float, float],
+    *,
+    offsets_vert: list[tuple[float, float, float]] | None = None,
+    offsets_horiz: list[tuple[float, float, float]] | None = None,
+) -> dict[int, float]:
+    """以校准后的 1 号刀 XYZ 换算整组刀库坐标（竖 $210–$227、横 $228–$245）。"""
+    ov = offsets_vert if offsets_vert is not None else _MAGAZINE_OFFSETS_VERT
+    oh = offsets_horiz if offsets_horiz is not None else _MAGAZINE_OFFSETS_HORIZ
+    out: dict[int, float] = {}
+    for slot, (dx, dy, dz) in enumerate(ov):
+        p = 210 + slot * 3
+        out[p] = t1_vert[0] + dx
+        out[p + 1] = t1_vert[1] + dy
+        out[p + 2] = t1_vert[2] + dz
+    for slot, (dx, dy, dz) in enumerate(oh):
+        p = 228 + slot * 3
+        out[p] = t1_horiz[0] + dx
+        out[p + 1] = t1_horiz[1] + dy
+        out[p + 2] = t1_horiz[2] + dz
+    return out
+
+
+def format_magazine_coord_batch(coords: dict[int, float]) -> str:
+    """格式化为 ``$N=x.xxx`` 多行文本（三位小数）。"""
+    lines = [f"${p}={coords[p]:.3f}" for p in range(210, 246) if p in coords]
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 _RFID_TOOL_DATA_FIELD_KEYS = ("T", "C", "A", "BD", "HD", "SD", "P", "BL", "SL", "O", "F", "U")
 _RFID_TOOL_DATA_FIELD_LABELS = {
     "T": "刀类",
@@ -383,18 +453,12 @@ def _compare_rfid_tool_data(cmd: str, tool_data: list[Any] | None) -> tuple[bool
 
 
 def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
-    """对刀仪参数：$210–$227（竖）、$228–$245（横），默认值与协议说明一致。"""
-    blocks = [
-        ("1号刀", (2.0, 0.0, 0.0)),
-        ("2号刀", (-1.0, 10.0, 10.0)),
-        ("3号刀", (-1.0, 20.0, 20.0)),
-        ("4号刀", (-1.0, 30.0, 30.0)),
-        ("5号刀", (-1.0, 40.0, 40.0)),
-        ("对刀仪", (-1.0, 50.0, 50.0)),
-    ]
+    """对刀仪参数：$210–$227（竖）、$228–$245（横），默认值取自内置刀库坐标表。"""
+    names = ("1号刀", "2号刀", "3号刀", "4号刀", "5号刀", "对刀仪")
     rows: list[tuple[int, str, str]] = []
-    p = start_param
-    for name, xyz in blocks:
+    for slot, name in enumerate(names):
+        xyz = _magazine_slot_xyz(_DEFAULT_MAGAZINE_COORDS, start_param, slot)
+        p = start_param + slot * 3
         for axis, v in zip("XYZ", xyz):
             rows.append((p, f"刀库{orientation}·{name}{axis}坐标", f"{v:.3f}"))
             p += 1
@@ -1368,8 +1432,8 @@ class PeripheralTestModule:
         batch_l.setSpacing(4)
         batch_hint = QLabel(
             "粘贴或编辑多行 $N=值（仅发送 $210–$245）。"
-            "「设置默认刀库坐标」会恢复内置默认值并依次写回设备；"
-            "「一键发送全部」发送当前粘贴框内容。"
+            "刀库结构相同：只需校准竖/横 1 号刀，点「按1号刀换算其余」即可用相对偏置生成 2–5 号与对刀仪。"
+            "「设置默认刀库坐标」恢复内置默认并写回设备；「一键发送全部」发送当前粘贴框。"
         )
         batch_hint.setFont(QFont(FONT_UI_SMALL, 9))
         batch_hint.setWordWrap(True)
@@ -1387,6 +1451,12 @@ class PeripheralTestModule:
         batch_btns.setSpacing(6)
         batch_btns.addWidget(
             self._pbtn("设置默认刀库坐标", self._set_default_magazine_coords)
+        )
+        batch_btns.addWidget(
+            self._pbtn("按1号刀换算其余", self._calc_magazine_from_tool1)
+        )
+        batch_btns.addWidget(
+            self._pbtn("按1号刀换算并发送", self._calc_magazine_from_tool1_and_send)
         )
         batch_btns.addWidget(
             self._pbtn("一键发送全部", self._send_tool_setting_batch_coords)
@@ -1457,7 +1527,7 @@ class PeripheralTestModule:
 
         tip = QLabel(
             "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245 等行（与「刀库测试」获取刀库信息相同指令）。"
-            "单条修改后点「发送」写回；整组可点「发送本组全部」；也可在上方粘贴块一键发送 $210–$245。"
+            "校准流程：写好竖/横 1 号刀 →「按1号刀换算其余」→ 确认后「一键发送」或「按1号刀换算并发送」。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -1539,6 +1609,79 @@ class PeripheralTestModule:
         self.log(
             f"对刀测试: 已设置默认刀库坐标并发送 {len(items)} 条 "
             f"(${items[0][0]}–${items[-1][0]})",
+            "INFO",
+        )
+
+    def _read_tool1_xyz(self, start: int) -> tuple[float, float, float] | None:
+        """从下方输入框读取某朝向 1 号刀 XYZ（start=210 竖 / 228 横）。"""
+        vals: list[float] = []
+        for p in (start, start + 1, start + 2):
+            entry = self._tool_setting_entries.get(p)
+            text = (entry.text() if entry is not None else "").strip()
+            if not text:
+                return None
+            try:
+                vals.append(float(text))
+            except ValueError:
+                return None
+        return (vals[0], vals[1], vals[2])
+
+    def _apply_magazine_coords_dict(self, coords: dict[int, float], *, send: bool) -> int:
+        """把换算结果写入粘贴框/输入框，可选发送；返回写入条数。"""
+        text = format_magazine_coord_batch(coords)
+        edit = getattr(self, "_tool_setting_batch_edit", None)
+        if edit is not None:
+            edit.setPlainText(text)
+        n = 0
+        for param in range(210, 246):
+            if param not in coords:
+                continue
+            val = f"{coords[param]:.3f}"
+            entry = self._tool_setting_entries.get(param)
+            if entry is not None:
+                entry.setText(val)
+            if send:
+                self.send_command(f"${param}={val}")
+            n += 1
+        return n
+
+    def _calc_magazine_from_tool1(self) -> None:
+        """用当前 1 号刀（竖 $210–212、横 $228–230）按结构偏置换算其余刀位。"""
+        t1_v = self._read_tool1_xyz(210)
+        t1_h = self._read_tool1_xyz(228)
+        if t1_v is None or t1_h is None:
+            QMessageBox.warning(
+                self.parent,
+                "提示",
+                "请先填写竖着 1 号刀 $210–$212 与横着 1 号刀 $228–$230（可先 $T 读或手工校准后填入）。",
+            )
+            return
+        coords = compute_magazine_coords_from_tool1(t1_v, t1_h)
+        n = self._apply_magazine_coords_dict(coords, send=False)
+        self.log(
+            f"对刀测试: 已按1号刀换算 {n} 条刀库坐标 "
+            f"(竖T1={t1_v[0]:.3f},{t1_v[1]:.3f},{t1_v[2]:.3f}; "
+            f"横T1={t1_h[0]:.3f},{t1_h[1]:.3f},{t1_h[2]:.3f})",
+            "INFO",
+        )
+
+    def _calc_magazine_from_tool1_and_send(self) -> None:
+        """按1号刀换算其余刀位并依次发送到设备。"""
+        t1_v = self._read_tool1_xyz(210)
+        t1_h = self._read_tool1_xyz(228)
+        if t1_v is None or t1_h is None:
+            QMessageBox.warning(
+                self.parent,
+                "提示",
+                "请先填写竖着 1 号刀 $210–$212 与横着 1 号刀 $228–$230。",
+            )
+            return
+        coords = compute_magazine_coords_from_tool1(t1_v, t1_h)
+        n = self._apply_magazine_coords_dict(coords, send=True)
+        self.log(
+            f"对刀测试: 已按1号刀换算并发送 {n} 条刀库坐标 "
+            f"(竖T1={t1_v[0]:.3f},{t1_v[1]:.3f},{t1_v[2]:.3f}; "
+            f"横T1={t1_h[0]:.3f},{t1_h[1]:.3f},{t1_h[2]:.3f})",
             "INFO",
         )
 
