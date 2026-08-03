@@ -455,12 +455,15 @@ class PeripheralTestModule:
         self._spindle_speed_auto_stop = threading.Event()
         self._spindle_speed_auto_stop.set()
         self._spindle_speed_auto_thread = None
-        self._spindle_speed_scenario = QComboBox()
+        # 主轴页统一自动测试：刀柄 / 探针 / 转速场景
+        self._spindle_page_auto_kind = QComboBox()
+        self._spindle_page_auto_kind.addItem("刀柄紧松刀", "holder")
+        self._spindle_page_auto_kind.addItem("探针升降", "probe")
         for sid, title, _h in SPINDLE_SPEED_META:
-            self._spindle_speed_scenario.addItem(title, sid)
-        idx = self._spindle_speed_scenario.findData("full_suite")
+            self._spindle_page_auto_kind.addItem(f"转速·{title}", f"speed:{sid}")
+        idx = self._spindle_page_auto_kind.findData("speed:full_suite")
         if idx >= 0:
-            self._spindle_speed_scenario.setCurrentIndex(idx)
+            self._spindle_page_auto_kind.setCurrentIndex(idx)
         self._spindle_speed_list_edit = QLineEdit("1000,3000,6000,10000")
         self._spindle_speed_hold_ms = QLineEdit("2000")
         self._spindle_speed_gap_ms = QLineEdit("500")
@@ -974,66 +977,6 @@ class PeripheralTestModule:
         )
         holder_g.setColumnStretch(3, 1)
         sc_l.addWidget(holder_gb, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        spindle_auto_row = QHBoxLayout()
-        spindle_auto_row.setSpacing(6)
-        spindle_auto_row.addWidget(QLabel("刀柄紧松刀自动"))
-        spindle_auto_row.addWidget(QLabel("次数(0=无限):"))
-        self._spindle_auto_repeat_count.setMaximumWidth(72)
-        spindle_auto_row.addWidget(self._spindle_auto_repeat_count)
-        spindle_auto_row.addWidget(self._pbtn("开始", self._start_spindle_auto_test, max_width=52))
-        spindle_auto_row.addWidget(self._pbtn("停止", self._stop_spindle_auto_test, max_width=52))
-        spindle_auto_row.addStretch(1)
-        sc_l.addLayout(spindle_auto_row)
-
-        speed_auto_gb = QGroupBox("主轴转速自动测试")
-        speed_auto_l = QVBoxLayout(speed_auto_gb)
-        speed_auto_l.setContentsMargins(8, 14, 8, 8)
-        speed_auto_l.setSpacing(4)
-        self._spindle_speed_hint = QLabel(SPINDLE_SPEED_HINT.get("full_suite", ""))
-        self._spindle_speed_hint.setFont(QFont(FONT_UI_SMALL, 9))
-        self._spindle_speed_hint.setWordWrap(True)
-        speed_auto_l.addWidget(self._spindle_speed_hint)
-        self._spindle_speed_scenario.currentIndexChanged.connect(
-            self._on_spindle_speed_scenario_changed
-        )
-
-        ss_row1 = QHBoxLayout()
-        ss_row1.setSpacing(6)
-        ss_row1.addWidget(QLabel("场景:"))
-        self._spindle_speed_scenario.setMinimumWidth(140)
-        ss_row1.addWidget(self._spindle_speed_scenario)
-        ss_row1.addWidget(QLabel("转速列表:"))
-        self._spindle_speed_list_edit.setMinimumWidth(180)
-        self._spindle_speed_list_edit.setToolTip("转速阶梯用，逗号分隔，如 1000,3000,6000")
-        ss_row1.addWidget(self._spindle_speed_list_edit)
-        ss_row1.addStretch(1)
-        speed_auto_l.addLayout(ss_row1)
-
-        ss_row2 = QHBoxLayout()
-        ss_row2.setSpacing(6)
-        ss_row2.addWidget(QLabel("保持(ms):"))
-        self._spindle_speed_hold_ms.setMaximumWidth(64)
-        ss_row2.addWidget(self._spindle_speed_hold_ms)
-        ss_row2.addWidget(QLabel("间隔(ms):"))
-        self._spindle_speed_gap_ms.setMaximumWidth(64)
-        ss_row2.addWidget(self._spindle_speed_gap_ms)
-        ss_row2.addWidget(QLabel("轮次:"))
-        self._spindle_speed_rounds.setMaximumWidth(48)
-        ss_row2.addWidget(self._spindle_speed_rounds)
-        ss_row2.addWidget(self._pbtn("开始", self._start_spindle_speed_auto_test, max_width=52))
-        ss_row2.addWidget(self._pbtn("停止", self._stop_spindle_speed_auto_test, max_width=52))
-        ss_row2.addStretch(1)
-        speed_auto_l.addLayout(ss_row2)
-        tip_ss = QLabel(
-            "基准转速取上方「转速」；启停/倍率场景用该值发 M03。"
-            "结束后会发 M05。请确认机床安全、无刀碰撞风险。"
-        )
-        tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
-        tip_ss.setWordWrap(True)
-        speed_auto_l.addWidget(tip_ss)
-        sc_l.addWidget(speed_auto_gb)
-
         sc_l.addStretch(1)
         lay.addWidget(sc)
 
@@ -1048,18 +991,72 @@ class PeripheralTestModule:
         pc_row.addWidget(self._pbtn("对刀", lambda: self.send_command("M124"), max_width=52))
         pc_row.addStretch(1)
         probe_ctrl_l.addLayout(pc_row)
-
-        probe_auto_row = QHBoxLayout()
-        probe_auto_row.setSpacing(6)
-        probe_auto_row.addWidget(QLabel("自动测试"))
-        probe_auto_row.addWidget(QLabel("次数(0=无限):"))
-        self._probe_auto_repeat_count.setMaximumWidth(72)
-        probe_auto_row.addWidget(self._probe_auto_repeat_count)
-        probe_auto_row.addWidget(self._pbtn("开始", self._start_probe_auto_test, max_width=52))
-        probe_auto_row.addWidget(self._pbtn("停止", self._stop_probe_auto_test, max_width=52))
-        probe_auto_row.addStretch(1)
-        probe_ctrl_l.addLayout(probe_auto_row)
         lay.addWidget(probe_ctrl)
+
+        auto_gb = QGroupBox("自动测试（刀柄 / 探针 / 主轴转速）")
+        auto_l = QVBoxLayout(auto_gb)
+        auto_l.setContentsMargins(8, 14, 8, 8)
+        auto_l.setSpacing(4)
+        self._spindle_page_auto_hint = QLabel("")
+        self._spindle_page_auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
+        self._spindle_page_auto_hint.setWordWrap(True)
+        auto_l.addWidget(self._spindle_page_auto_hint)
+
+        kind_row = QHBoxLayout()
+        kind_row.setSpacing(6)
+        kind_row.addWidget(QLabel("类型:"))
+        self._spindle_page_auto_kind.setMinimumWidth(160)
+        kind_row.addWidget(self._spindle_page_auto_kind)
+        kind_row.addWidget(QLabel("次数/轮次(刀柄探针0=无限):"))
+        self._spindle_auto_repeat_count.setMaximumWidth(56)
+        self._probe_auto_repeat_count.setMaximumWidth(56)
+        self._spindle_speed_rounds.setMaximumWidth(56)
+        # 三个编辑框叠在同一位置语义：按类型切换可见；共用布局用容器
+        self._spindle_page_count_stack_host = QWidget()
+        count_h = QHBoxLayout(self._spindle_page_count_stack_host)
+        count_h.setContentsMargins(0, 0, 0, 0)
+        count_h.setSpacing(0)
+        count_h.addWidget(self._spindle_auto_repeat_count)
+        count_h.addWidget(self._probe_auto_repeat_count)
+        count_h.addWidget(self._spindle_speed_rounds)
+        kind_row.addWidget(self._spindle_page_count_stack_host)
+        kind_row.addWidget(self._pbtn("开始", self._start_spindle_page_auto_test, max_width=52))
+        kind_row.addWidget(self._pbtn("停止", self._stop_spindle_page_auto_test, max_width=52))
+        kind_row.addStretch(1)
+        auto_l.addLayout(kind_row)
+
+        self._spindle_speed_params_host = QWidget()
+        ss_l = QVBoxLayout(self._spindle_speed_params_host)
+        ss_l.setContentsMargins(0, 0, 0, 0)
+        ss_l.setSpacing(4)
+        ss_row1 = QHBoxLayout()
+        ss_row1.setSpacing(6)
+        ss_row1.addWidget(QLabel("转速列表:"))
+        self._spindle_speed_list_edit.setMinimumWidth(180)
+        self._spindle_speed_list_edit.setToolTip("转速阶梯用，逗号分隔")
+        ss_row1.addWidget(self._spindle_speed_list_edit)
+        ss_row1.addWidget(QLabel("保持(ms):"))
+        self._spindle_speed_hold_ms.setMaximumWidth(64)
+        ss_row1.addWidget(self._spindle_speed_hold_ms)
+        ss_row1.addWidget(QLabel("间隔(ms):"))
+        self._spindle_speed_gap_ms.setMaximumWidth(64)
+        ss_row1.addWidget(self._spindle_speed_gap_ms)
+        ss_row1.addStretch(1)
+        ss_l.addLayout(ss_row1)
+        tip_ss = QLabel(
+            "转速类：基准取上方「转速」发 M03；结束后 M05。"
+            "刀柄/探针：按 MS 位反向发令并计时。"
+        )
+        tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
+        tip_ss.setWordWrap(True)
+        ss_l.addWidget(tip_ss)
+        auto_l.addWidget(self._spindle_speed_params_host)
+
+        self._spindle_page_auto_kind.currentIndexChanged.connect(
+            self._on_spindle_page_auto_kind_changed
+        )
+        self._on_spindle_page_auto_kind_changed()
+        lay.addWidget(auto_gb)
 
         probe = QGroupBox("探针使用")
         probe_row = QHBoxLayout(probe)
@@ -2663,11 +2660,63 @@ class PeripheralTestModule:
             "INFO",
         )
 
-    def _on_spindle_speed_scenario_changed(self, *_args) -> None:
-        """切换主轴转速自动测试场景时更新说明。"""
-        sid = str(self._spindle_speed_scenario.currentData() or "")
-        if hasattr(self, "_spindle_speed_hint"):
-            self._spindle_speed_hint.setText(SPINDLE_SPEED_HINT.get(sid, ""))
+    def _spindle_page_auto_busy(self) -> bool:
+        """刀柄 / 探针 / 转速任一自动测试在跑则为 True。"""
+        for th in (
+            self._spindle_auto_thread,
+            self._probe_auto_thread,
+            self._spindle_speed_auto_thread,
+        ):
+            if th is not None and th.is_alive():
+                return True
+        return False
+
+    def _on_spindle_page_auto_kind_changed(self, *_args) -> None:
+        """统一自动测试：按类型切换说明与参数可见性。"""
+        kind = str(self._spindle_page_auto_kind.currentData() or "holder")
+        is_speed = kind.startswith("speed:")
+        is_probe = kind == "probe"
+        is_holder = kind == "holder"
+        if hasattr(self, "_spindle_speed_params_host"):
+            self._spindle_speed_params_host.setVisible(is_speed)
+        self._spindle_auto_repeat_count.setVisible(is_holder)
+        self._probe_auto_repeat_count.setVisible(is_probe)
+        self._spindle_speed_rounds.setVisible(is_speed)
+        if is_holder:
+            hint = "按 MS.CM 位反向发紧刀/松刀并计时；次数 0=无限。"
+        elif is_probe:
+            hint = "按 MS.PM 位反向发探针上/下并计时；次数 0=无限。"
+        else:
+            sid = kind.split(":", 1)[-1]
+            hint = SPINDLE_SPEED_HINT.get(sid, SPINDLE_SPEED_TITLE.get(sid, ""))
+        if hasattr(self, "_spindle_page_auto_hint"):
+            self._spindle_page_auto_hint.setText(hint)
+
+    def _stop_spindle_page_auto_test(self) -> None:
+        """停止主轴页任一自动测试（刀柄/探针/转速）。"""
+        self._spindle_auto_stop.set()
+        self._probe_auto_stop.set()
+        self._spindle_speed_auto_stop.set()
+        self.log("自动测试: 已请求停止", "INFO")
+        try:
+            self.parent.send_command("M05", quick_debug_ui=False, log_level="DEBUG")
+        except Exception:
+            pass
+
+    def _start_spindle_page_auto_test(self) -> None:
+        """按所选类型启动刀柄 / 探针 / 主轴转速自动测试。"""
+        if self._spindle_page_auto_busy():
+            self.log("自动测试已在运行中", "WARNING")
+            return
+        kind = str(self._spindle_page_auto_kind.currentData() or "holder")
+        if kind == "holder":
+            self._start_spindle_auto_test()
+        elif kind == "probe":
+            self._start_probe_auto_test()
+        elif kind.startswith("speed:"):
+            self._start_spindle_speed_auto_test(kind.split(":", 1)[-1])
+        else:
+            self.log(f"未知自动测试类型: {kind}", "WARNING")
 
     def _stop_spindle_speed_auto_test(self) -> None:
         """停止主轴转速自动测试，并请求停轴。"""
@@ -2678,7 +2727,7 @@ class PeripheralTestModule:
         except Exception:
             pass
 
-    def _start_spindle_speed_auto_test(self) -> None:
+    def _start_spindle_speed_auto_test(self, scenario: str | None = None) -> None:
         """启动主轴转速多场景自动测试。"""
         if (
             self._spindle_speed_auto_thread is not None
@@ -2686,11 +2735,14 @@ class PeripheralTestModule:
         ):
             self.log("主轴转速自动测试已在运行中", "WARNING")
             return
-        if self._spindle_auto_thread is not None and self._spindle_auto_thread.is_alive():
-            self.log("请先停止「刀柄紧松刀自动」再跑转速测试", "WARNING")
+        if self._spindle_page_auto_busy():
+            self.log("请先停止当前自动测试再切换类型", "WARNING")
             return
 
-        scenario = str(self._spindle_speed_scenario.currentData() or "full_suite")
+        if not scenario:
+            kind = str(self._spindle_page_auto_kind.currentData() or "speed:full_suite")
+            scenario = kind.split(":", 1)[-1] if kind.startswith("speed:") else "full_suite"
+        scenario = str(scenario or "full_suite")
         title = SPINDLE_SPEED_TITLE.get(scenario, scenario)
         try:
             base = int(float((self.spindle_speed_entry.text() or "1000").strip()))
@@ -2820,8 +2872,8 @@ class PeripheralTestModule:
 
     def _start_spindle_auto_test(self) -> None:
         """按 MS.CM 位状态发反向指令并计时（M233 紧刀/M234 松刀）；次数=0 为无限循环。"""
-        if self._spindle_auto_thread is not None and self._spindle_auto_thread.is_alive():
-            self.log("主轴自动测试已在运行中", "WARNING")
+        if self._spindle_page_auto_busy():
+            self.log("自动测试已在运行中", "WARNING")
             return
         try:
             n = int(float((self._spindle_auto_repeat_count.text() or "0").strip()))
@@ -2889,8 +2941,8 @@ class PeripheralTestModule:
 
     def _start_probe_auto_test(self) -> None:
         """按 MS.PM 位状态发反向指令并计时（M121 上移/M122 下移）；次数=0 为无限循环。"""
-        if self._probe_auto_thread is not None and self._probe_auto_thread.is_alive():
-            self.log("探针自动测试已在运行中", "WARNING")
+        if self._spindle_page_auto_busy():
+            self.log("自动测试已在运行中", "WARNING")
             return
         try:
             n = int(float((self._probe_auto_repeat_count.text() or "0").strip()))
