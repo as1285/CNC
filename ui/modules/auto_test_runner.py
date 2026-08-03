@@ -68,6 +68,7 @@ class _MsBitCycleRunner(QObject):
         cycles: int = 3,
         interval_ms: int = 0,
         timeout_sec: float = 30.0,
+        settle_values: tuple[int, ...] | None = None,
         parent=None,
         on_log=None,
     ):
@@ -81,6 +82,8 @@ class _MsBitCycleRunner(QObject):
         self._cycles = max(1, int(cycles))
         self._interval_sec = max(0.0, interval_ms / 1000.0)
         self._timeout_sec = timeout_sec
+        # 多值位（如 TD=2中间/3运动中）决策前需先等到稳定态
+        self._settle_values = settle_values
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.running = False
@@ -122,23 +125,30 @@ class _MsBitCycleRunner(QObject):
         except Exception:
             return None
         text = self._rx_text(resp)
-        m = re.search(r"<[^>]*MS:([01]+)", text)
+        m = re.search(r"<[^>]*MS:([0-9]+)", text)
+        if not m:
+            m = re.search(r"MS:([0-9]+)", text)
         if m and len(m.group(1)) > self._bit_index:
             return int(m.group(1)[self._bit_index])
         return None
 
-    def _wait_bit(self, target: int) -> float:
+    def _wait_bit_in(self, targets: tuple[int, ...], timeout_sec: float | None = None) -> float:
+        want = set(targets)
+        limit = self._timeout_sec if timeout_sec is None else timeout_sec
         t0 = time.time()
         fail = 0
-        while time.time() - t0 < self._timeout_sec:
+        while time.time() - t0 < limit:
             if self._stop.is_set():
                 return -1.0
             val = self._query_ms_bit()
-            if val is not None and val == target:
+            if val is not None and val in want:
                 return time.time() - t0
             fail = fail + 1 if val is None else 0
             time.sleep(min(0.2 + fail * 0.1, 0.5))
         return -1.0
+
+    def _wait_bit(self, target: int) -> float:
+        return self._wait_bit_in((target,))
 
     def _worker(self) -> None:
         ok_rounds = 0
@@ -146,6 +156,12 @@ class _MsBitCycleRunner(QObject):
             for i in range(self._cycles):
                 if self._stop.is_set():
                     break
+                if self._settle_values is not None:
+                    if self._wait_bit_in(self._settle_values, timeout_sec=15.0) < 0:
+                        self._log(f"第 {i + 1} 轮: 等待位稳定超时/停止")
+                        if self._stop.is_set():
+                            break
+                        continue
                 cur = self._query_ms_bit()
                 if cur is None:
                     cur = 0
@@ -155,6 +171,7 @@ class _MsBitCycleRunner(QObject):
                 else:
                     cmd1, lbl1, tgt1 = self._cmd_set_0, self._label_0, 0
                     cmd2, lbl2, tgt2 = self._cmd_set_1, self._label_1, 1
+                self._log(f"第 {i + 1} 轮: 位={cur} → {lbl1}({cmd1})")
                 self._send_sync(cmd1)
                 t1 = self._wait_bit(tgt1)
                 if t1 < 0:
@@ -810,6 +827,8 @@ class AutoTestRunner(QObject):
             label_1="开门",
             label_0="关门",
             cycles=3,
+            timeout_sec=45.0,
+            settle_values=(0, 1),
             parent=parent_w,
             on_log=lambda m: log_fn(m, "刀库门"),
         )

@@ -2020,43 +2020,112 @@ class PeripheralTestModule:
             try:
                 counter = 0
                 while True:
-                    if self._door_auto_stop.is_set(): break
-                    if n > 0 and counter >= n: break
+                    if self._door_auto_stop.is_set():
+                        break
+                    if n > 0 and counter >= n:
+                        break
+                    # TD: 0关 1开 2中间 3运动中 — 先等到非运动态再决策
+                    if self._wait_for_ms_bit_in(
+                        27, (0, 1), self._door_auto_stop, timeout_sec=15.0
+                    ) < 0:
+                        self.log(
+                            f"刀库门自动测试: 第 {counter + 1} 轮等待 TD 稳定超时 "
+                            f"(TD={self._query_ms_bit(27)})",
+                            "WARNING",
+                        )
+                        if self._door_auto_stop.is_set():
+                            break
+                        continue
                     cur = self._query_ms_bit(27)
+                    if cur is None:
+                        self.log(
+                            f"刀库门自动测试: 第 {counter + 1} 轮读 MS.TD 失败，重试",
+                            "WARNING",
+                        )
+                        if self._door_auto_stop.wait(0.5):
+                            break
+                        continue
                     if cur == 0:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M117", "开门", 1, "M118", "关门", 0
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
+                            "M117",
+                            "开门",
+                            1,
+                            "M118",
+                            "关门",
+                            0,
+                        )
                     else:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M118", "关门", 0, "M117", "开门", 1
-                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
-                    t1 = self._wait_for_ms_bit(27, tgt1, self._door_auto_stop)
+                        # 开/中间：先关门再开门
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
+                            "M118",
+                            "关门",
+                            0,
+                            "M117",
+                            "开门",
+                            1,
+                        )
+                    self.log(
+                        f"刀库门自动测试: 第 {counter + 1} 轮 TD={cur} → {lbl1}({cmd1})",
+                        "INFO",
+                    )
+                    self._send_sync_quiet(cmd1)
+                    t1 = self._wait_for_ms_bit(27, tgt1, self._door_auto_stop, timeout_sec=45.0)
                     if t1 < 0:
-                        append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
-                        if self._door_auto_stop.is_set(): break
+                        line = f"第 {counter + 1} 轮: {lbl1}超时/停止（TD={self._query_ms_bit(27)}）\n"
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"刀库门自动测试: {line.strip()}", "WARNING")
+                        if self._door_auto_stop.is_set():
+                            break
                         continue
-                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
-                    t2 = self._wait_for_ms_bit(27, tgt2, self._door_auto_stop)
+                    self._send_sync_quiet(cmd2)
+                    t2 = self._wait_for_ms_bit(27, tgt2, self._door_auto_stop, timeout_sec=45.0)
                     if t2 < 0:
-                        append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
-                        if self._door_auto_stop.is_set(): break
+                        line = (
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, "
+                            f"{lbl2}超时/停止（TD={self._query_ms_bit(27)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"刀库门自动测试: {line.strip()}", "WARNING")
+                        if self._door_auto_stop.is_set():
+                            break
                         continue
-                    total_a += t1; total_b += t2; ok_rounds += 1
-                    append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    total_a += t1
+                    total_b += t2
+                    ok_rounds += 1
+                    line = f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n"
+                    append_line(line)
+                    flush_lines()
+                    self.log(f"刀库门自动测试: {line.strip()}", "INFO")
                     counter += 1
                 flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
-                n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(tw, f"\n=== 刀库门自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n")
-                self.log(f"刀库门自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
+                n_str = f"{'∞ 无限' if n == 0 else str(n)}"
+                self.parent.insert_test_result_block(
+                    tw,
+                    f"\n=== 刀库门自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n"
+                    f"平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n",
+                )
+                self.log(
+                    f"刀库门自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s",
+                    "INFO",
+                )
             except Exception as e:
                 self.log(f"刀库门自动测试异常: {e}", "ERROR")
             finally:
                 flush_lines()
                 self._door_auto_stop.set()
 
-        self._door_auto_thread = threading.Thread(target=worker, daemon=True, name="DoorOpenCloseAutoTest")
+        self._door_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="DoorOpenCloseAutoTest"
+        )
         self._door_auto_thread.start()
-        self.log(f"刀库门自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.TD 位反向）", "INFO")
+        self.log(
+            f"刀库门自动测试: 已启动（{'无限' if n == 0 else str(n) + ' 轮'}，MS.TD 位反向）",
+            "INFO",
+        )
 
     def _selected_tool_change_auto_tools(self) -> tuple[str, ...]:
         """返回勾选的刀号列表（1–5），按刀号升序。"""
@@ -2265,7 +2334,7 @@ class PeripheralTestModule:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M242", "夹紧", 1, "M241", "松开", 0
                     else:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M241", "松开", 0, "M242", "夹紧", 1
-                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    self._send_sync_quiet(cmd1)
                     t1 = self._wait_for_ms_bit(37, tgt1, self._vise_auto_stop)
                     if t1 < 0:
                         self.parent.insert_test_result_block(
@@ -2276,7 +2345,7 @@ class PeripheralTestModule:
                         continue
                     if self._vise_auto_stop.wait(interval_sec):
                         break
-                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(37, tgt2, self._vise_auto_stop)
                     if t2 < 0:
                         self.parent.insert_test_result_block(
@@ -2841,26 +2910,44 @@ class PeripheralTestModule:
         self.log("刀柄紧松刀自动测试: 已请求停止", "INFO")
 
     def _query_ms_bit(self, bit_index: int) -> int | None:
-        """发送 ? 并读取 MS 位串指定索引位；失败返回 None。"""
+        """同步发送 ? 并读取 MS 指定位（支持 0～9 多值位，如 TD/CM/PM）。"""
         try:
-            resp = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+            # self.send_command 为异步队列，无回包；必须用 parent 同步发送
+            resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
         except Exception:
             return None
-        text = resp.decode("utf-8", errors="replace") if isinstance(resp, (bytes, bytearray)) else (str(resp) if resp is not None else "")
-        m = re.search(r"<[^>]*MS:([01]+)", text)
+        text = (
+            resp.decode("utf-8", errors="replace")
+            if isinstance(resp, (bytes, bytearray))
+            else (str(resp) if resp is not None else "")
+        )
+        m = re.search(r"<[^>]*MS:([0-9]+)", text)
+        if not m:
+            m = re.search(r"MS:([0-9]+)", text)
         if m and len(m.group(1)) > bit_index:
             return int(m.group(1)[bit_index])
         return None
 
     def _wait_for_ms_bit(self, bit_index: int, target: int, stop: threading.Event, timeout_sec: float = 30.0) -> float:
         """轮询 ? 直至 MS 指定位达到目标值；返回耗时秒数，超时/停止返回 -1。"""
+        return self._wait_for_ms_bit_in(bit_index, (target,), stop, timeout_sec=timeout_sec)
+
+    def _wait_for_ms_bit_in(
+        self,
+        bit_index: int,
+        targets: tuple[int, ...],
+        stop: threading.Event,
+        timeout_sec: float = 30.0,
+    ) -> float:
+        """轮询 ? 直至 MS 指定位落入 targets；返回耗时秒数，超时/停止返回 -1。"""
+        want = set(targets)
         t0 = time.time()
         fail_count = 0
         while time.time() - t0 < timeout_sec:
             if stop.is_set():
                 return -1.0
             val = self._query_ms_bit(bit_index)
-            if val is not None and val == target:
+            if val is not None and val in want:
                 return time.time() - t0
             if val is None:
                 fail_count += 1
@@ -2869,6 +2956,10 @@ class PeripheralTestModule:
             sleep_s = 0.2 + fail_count * 0.1
             time.sleep(min(sleep_s, 0.5))
         return -1.0
+
+    def _send_sync_quiet(self, cmd: str | bytes) -> object:
+        """工作线程同步静默发令（不刷测试结果框）。"""
+        return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
     def _start_spindle_auto_test(self) -> None:
         """按 MS.CM 位状态发反向指令并计时（M233 紧刀/M234 松刀）；次数=0 为无限循环。"""
@@ -2904,13 +2995,13 @@ class PeripheralTestModule:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M234", "松刀", 1, "M233", "紧刀", 0
                     else:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M233", "紧刀", 0, "M234", "松刀", 1
-                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    self._send_sync_quiet(cmd1)
                     t1 = self._wait_for_ms_bit(28, tgt1, self._spindle_auto_stop)
                     if t1 < 0:
                         append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
                         if self._spindle_auto_stop.is_set(): break
                         continue
-                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(28, tgt2, self._spindle_auto_stop)
                     if t2 < 0:
                         append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
@@ -2973,13 +3064,13 @@ class PeripheralTestModule:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M122", "下移", 1, "M121", "上移", 0
                     else:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M121", "上移", 0, "M122", "下移", 1
-                    self.send_command(cmd1, ui_context=ui_ctx, clear_result=False)
+                    self._send_sync_quiet(cmd1)
                     t1 = self._wait_for_ms_bit(29, tgt1, self._probe_auto_stop)
                     if t1 < 0:
                         append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
                         if self._probe_auto_stop.is_set(): break
                         continue
-                    self.send_command(cmd2, ui_context=ui_ctx, clear_result=False)
+                    self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(29, tgt2, self._probe_auto_stop)
                     if t2 < 0:
                         append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
