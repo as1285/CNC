@@ -7141,9 +7141,7 @@ class MainWindow(QMainWindow):
         ``clear_result=False`` 时追加解析块而不先清空（如 RFID 自动写入多刀连续测试）。
         ``?`` 状态轮询去重：队列中已有未执行的 ? 时合并为一次。
         """
-        if ui_context is not None:
-            quick_debug_ui = True
-        elif quick_debug_ui:
+        if ui_context is None and quick_debug_ui:
             if threading.current_thread() is threading.main_thread():
                 ui_context = (
                     self._resolve_test_result_widget_for_send_command(),
@@ -7152,6 +7150,8 @@ class MainWindow(QMainWindow):
             else:
                 # 非 UI 线程不能读取当前选中标签页；须由调用方传入 ui_context 才能写入测试结果。
                 quick_debug_ui = False
+        # 注意：有 ui_context 时不再强制 quick_debug_ui=True，
+        # 以便批量自动测试可传 quick_debug_ui=False 避免每步刷结果框卡死 UI。
 
         is_status_poll = self._is_status_poll_command(command)
         if _is_realtime_control_command(command):

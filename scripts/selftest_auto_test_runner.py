@@ -82,6 +82,7 @@ def test_registry_and_tool_change_checkbox() -> None:
         "虎钳自动测试",
         "辅助设备自动测试",
         "排渣螺杆自动测试",
+        "排渣螺杆堵转保护",
     ]
     for n in names:
         assert f'_TestItem("{n}"' in src, n
@@ -91,14 +92,15 @@ def test_registry_and_tool_change_checkbox() -> None:
     assert "_inject_machine_params_from_rx" in src
     assert "_MsBitCycleRunner" in src
     assert "_StepListRunner" in src
+    assert "_ChipStallRunner" in src
     assert "_HomeAllRunner" in src
     assert "_round_history" in src
     assert "次/侧" in src
     assert 'item.name == "装取刀RFID测试"' in src
     assert "h.addWidget(cb)" in src
     assert "M233" in src and "M234" in src
-    assert "M128.100" in src and "M235" in src
-    _ok("22-item registry + peripherals/homing/multi-round")
+    assert 'build_chip_auger_steps("full_suite")' in src
+    _ok("23-item registry + peripherals/homing/multi-round")
 
 
 def test_grating_gate_in_runner() -> None:
@@ -109,12 +111,18 @@ def test_grating_gate_in_runner() -> None:
 
 
 def test_ms_bit_runner_api() -> None:
-    from ui.modules.auto_test_runner import _HomeAllRunner, _MsBitCycleRunner, _StepListRunner
+    from ui.modules.auto_test_runner import (
+        _ChipStallRunner,
+        _HomeAllRunner,
+        _MsBitCycleRunner,
+        _StepListRunner,
+    )
 
     assert "bit_index" in inspect.signature(_MsBitCycleRunner.__init__).parameters
     assert "steps" in inspect.signature(_StepListRunner.__init__).parameters
     assert hasattr(_HomeAllRunner, "start")
-    _ok("_MsBitCycleRunner / _StepListRunner / _HomeAllRunner API")
+    assert hasattr(_ChipStallRunner, "start")
+    _ok("_MsBitCycleRunner / _StepListRunner / _ChipStallRunner / _HomeAllRunner API")
 
 
 def main() -> int:

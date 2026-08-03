@@ -23,23 +23,33 @@ from core.gui_diagnostic_log import record_gui_incident
 
 
 def _dump_thread_stacks() -> str:
-    """优先 faulthandler 全线程栈（主线程在 Qt/C++ 中时有帮助），否则回退 sys._current_frames。"""
+    """合并 faulthandler 与 sys._current_frames，并附带主线程/派发队列摘要。"""
+    parts: list[str] = []
+
     try:
         import faulthandler
 
         buf = io.StringIO()
         faulthandler.dump_traceback(file=buf, all_threads=True)
-        text = buf.getvalue()
-        if text.strip():
-            return text
-    except Exception:
-        pass
+        fh = buf.getvalue().strip()
+        if fh:
+            parts.append("--- faulthandler ---\n")
+            parts.append(fh)
+            parts.append("\n")
+    except Exception as exc:
+        parts.append(f"--- faulthandler unavailable: {exc} ---\n")
 
-    chunks: list[str] = []
-    for tid, frame in sys._current_frames().items():
-        chunks.append(f"\n===== thread id={tid} =====\n")
-        chunks.extend(traceback.format_stack(frame))
-    return "".join(chunks)
+    parts.append("--- sys._current_frames ---\n")
+    try:
+        main_ident = threading.main_thread().ident
+        for tid, frame in sys._current_frames().items():
+            mark = " (MAIN)" if tid == main_ident else ""
+            parts.append(f"\n===== thread id={tid}{mark} =====\n")
+            parts.extend(traceback.format_stack(frame))
+    except Exception as exc:
+        parts.append(f"(current_frames failed: {exc})\n")
+
+    return "".join(parts)
 
 
 class UIWatchdog:
@@ -210,9 +220,27 @@ class UIWatchdog:
             self._latched = True
             try:
                 stacks = _dump_thread_stacks()
+                extra = ""
+                try:
+                    w = self._widget
+                    q = getattr(w, "_ui_dispatch_queue", None)
+                    lock = getattr(w, "_ui_dispatch_lock", None)
+                    if q is not None and lock is not None:
+                        with lock:
+                            extra = f"；UI派发队列积压={len(q)}"
+                    sq = getattr(w, "_serial_cmd_queue", None)
+                    fq = getattr(w, "_serial_cmd_queue_fast", None)
+                    if sq is not None or fq is not None:
+                        extra += (
+                            f"；串口队列慢={sq.qsize() if sq else '-'} "
+                            f"快={fq.qsize() if fq else '-'}"
+                        )
+                except Exception:
+                    pass
                 summary = (
                     f"主线程逾 {self._stall_seconds:.1f}s 未执行 UI 心跳"
                     "（可能卡死在耗时 UI 回调、同步 IO 或死锁）"
+                    f"{extra}"
                 )
                 record_gui_incident("ui_stall_suspected", summary, stacks)
                 print(f"\n{'='*60}", file=sys.stderr)

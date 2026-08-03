@@ -186,14 +186,17 @@ class _MsBitCycleRunner(QObject):
 
 
 class _StepListRunner(QObject):
-    """多步指令序列 × cycles（辅助设备 / 排渣螺杆）。"""
+    """多步指令序列 × cycles（辅助设备 / 排渣螺杆）。
+
+    步骤指令可为 str（队列）或 bytes（实时单字节）；空指令仅作段落标记不发送。
+    """
 
     finished = Signal(dict)
 
     def __init__(
         self,
         send_async,
-        steps: list[tuple[str, str]],
+        steps: list[tuple[str, str | bytes]],
         *,
         cycles: int = 2,
         interval_ms: int = 1200,
@@ -233,6 +236,12 @@ class _StepListRunner(QObject):
             except Exception:
                 pass
 
+    @staticmethod
+    def _fmt_cmd(cmd: str | bytes) -> str:
+        if isinstance(cmd, (bytes, bytearray)):
+            return " ".join(f"0x{b:02X}" for b in cmd)
+        return str(cmd) if cmd else "(标记)"
+
     def _worker(self) -> None:
         done = 0
         try:
@@ -245,7 +254,10 @@ class _StepListRunner(QObject):
                     if self._stop.is_set():
                         stopped = True
                         break
-                    self._log(f"  {label}: {cmd}")
+                    if cmd == "" or cmd is None:
+                        self._log(f"  {label}")
+                        continue
+                    self._log(f"  {label}: {self._fmt_cmd(cmd)}")
                     self._send_async(cmd)
                     is_last = i == self._cycles - 1 and si == len(self._steps) - 1
                     if not is_last and self._stop.wait(self._interval / 1000.0):
@@ -256,6 +268,89 @@ class _StepListRunner(QObject):
                 done += 1
             result = "OK" if done >= self._cycles else ("STOPPED" if self._stop.is_set() else "NG")
             self.finished.emit({"result": result, "ok_rounds": done, "cycles": self._cycles})
+        except Exception as e:
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
+class _ChipStallRunner(QObject):
+    """排渣螺杆堵转保护：模拟「停→反转3s→正转」×3 后停机。"""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_sync, *, parent=None, on_log=None, screw_keys=None):
+        super().__init__(parent)
+        self._send_sync = send_sync
+        self._screw_keys = list(screw_keys or ("front", "left", "right"))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+
+    def start(self, **_kw):
+        if self.running:
+            return
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, daemon=True, name="ChipStall")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _query_ms(self) -> dict[str, int] | None:
+        from utils.chip_auger_stall_test import parse_ms_fields_from_status
+
+        try:
+            resp = self._send_sync("?")
+        except Exception:
+            return None
+        text = (
+            resp.decode("utf-8", errors="replace")
+            if isinstance(resp, (bytes, bytearray))
+            else (str(resp) if resp is not None else "")
+        )
+        return parse_ms_fields_from_status(text)
+
+    def _worker(self) -> None:
+        from utils.chip_auger_stall_test import run_simulate_recover, stall_spec_summary
+
+        try:
+            self._log(stall_spec_summary())
+            report = run_simulate_recover(
+                self._screw_keys,
+                send=lambda cmd: self._send_sync(cmd),
+                log=self._log,
+                stop_wait=lambda sec: self._stop.wait(sec),
+                query_ms=self._query_ms,
+            )
+            result = "OK" if report.ok else (
+                "STOPPED" if any(r.verdict == "STOPPED" for r in report.results) else "NG"
+            )
+            self.finished.emit(
+                {
+                    "result": result,
+                    "summary": report.summary(),
+                    "details": [
+                        {
+                            "name": r.name,
+                            "verdict": r.verdict,
+                            "recover_count": r.recover_count,
+                            "detail": r.detail,
+                        }
+                        for r in report.results
+                    ],
+                }
+            )
         except Exception as e:
             self.finished.emit({"result": f"FAIL: {e}"})
         finally:
@@ -410,8 +505,8 @@ class AutoTestRunner(QObject):
         self._round_history: list[dict] = []
         self._limit_repeat_spin: QSpinBox | None = None
 
-    def _send_sync(self, cmd: str):
-        """同步发令（外设 MS 位轮询 / 回零等待用）。"""
+    def _send_sync(self, cmd: str | bytes):
+        """同步发令（外设 MS 位轮询 / 回零 / 排渣步骤用）。"""
         send = getattr(self.parent, "send_command", None)
         if callable(send):
             return send(cmd, quick_debug_ui=False, log_level="DEBUG")
@@ -523,7 +618,8 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("刀库门自动测试", "外设测试", None, {"cycles": 3}))
         self._test_items.append(_TestItem("虎钳自动测试", "外设测试", None, {"cycles": 3}))
         self._test_items.append(_TestItem("辅助设备自动测试", "外设测试", None, {"cycles": 2}))
-        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设测试", None, {"cycles": 2}))
+        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设测试", None, {"cycles": 1}))
+        self._test_items.append(_TestItem("排渣螺杆堵转保护", "外设测试", None, {}))
 
         self._init_default_controllers()
 
@@ -667,30 +763,28 @@ class AutoTestRunner(QObject):
         aux.finished.connect(self._on_ctrl_finished)
         self._controllers["辅助设备自动测试"] = aux
 
-        chip_steps = [
-            ("前螺杆开", "M128.100"),
-            ("前螺杆关", "M129"),
-            ("左螺杆开", "M130.100"),
-            ("左螺杆关", "M131"),
-            ("右螺杆开", "M132.100"),
-            ("右螺杆关", "M133"),
-            ("前螺杆正转", "M235"),
-            ("前螺杆反转", "M236"),
-            ("左螺杆正转", "M237"),
-            ("左螺杆反转", "M238"),
-            ("右螺杆正转", "M239"),
-            ("右螺杆反转", "M240"),
-        ]
+        from utils.chip_auger_auto_scenarios import build_chip_auger_steps
+
+        # 综合套件：基础启停/规范换向/速度阶梯/三路并发/实时/队列+实时
+        chip_steps = build_chip_auger_steps("full_suite")
         chip = _StepListRunner(
             lambda cmd: self._send_sync(cmd),
             chip_steps,
-            cycles=2,
+            cycles=1,
             interval_ms=500,
             parent=parent_w,
             on_log=lambda m: log_fn(m, "排渣"),
         )
         chip.finished.connect(self._on_ctrl_finished)
         self._controllers["排渣螺杆自动测试"] = chip
+
+        stall = _ChipStallRunner(
+            self._send_sync,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "堵转"),
+        )
+        stall.finished.connect(self._on_ctrl_finished)
+        self._controllers["排渣螺杆堵转保护"] = stall
 
         home = _HomeAllRunner(
             self._send_sync,
