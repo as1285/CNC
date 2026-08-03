@@ -77,6 +77,7 @@ def test_registry_and_tool_change_checkbox() -> None:
         "XY软限位撞击",
         "全轴回零($H)",
         "主轴刀柄自动测试",
+        "主轴转速自动测试",
         "探针自动测试",
         "刀库门自动测试",
         "虎钳自动测试",
@@ -93,6 +94,7 @@ def test_registry_and_tool_change_checkbox() -> None:
     assert "_MsBitCycleRunner" in src
     assert "_StepListRunner" in src
     assert "_ChipStallRunner" in src
+    assert "_SpindleSpeedRunner" in src
     assert "_HomeAllRunner" in src
     assert "_round_history" in src
     assert "次/侧" in src
@@ -100,7 +102,7 @@ def test_registry_and_tool_change_checkbox() -> None:
     assert "h.addWidget(cb)" in src
     assert "M233" in src and "M234" in src
     assert 'build_chip_auger_steps("full_suite")' in src
-    _ok("23-item registry + peripherals/homing/multi-round")
+    _ok("24-item registry + peripherals/homing/multi-round")
 
 
 def test_grating_gate_in_runner() -> None:
@@ -115,6 +117,7 @@ def test_ms_bit_runner_api() -> None:
         _ChipStallRunner,
         _HomeAllRunner,
         _MsBitCycleRunner,
+        _SpindleSpeedRunner,
         _StepListRunner,
     )
 
@@ -122,7 +125,8 @@ def test_ms_bit_runner_api() -> None:
     assert "steps" in inspect.signature(_StepListRunner.__init__).parameters
     assert hasattr(_HomeAllRunner, "start")
     assert hasattr(_ChipStallRunner, "start")
-    _ok("_MsBitCycleRunner / _StepListRunner / _ChipStallRunner / _HomeAllRunner API")
+    assert hasattr(_SpindleSpeedRunner, "start")
+    _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall runners API")
 
 
 def main() -> int:

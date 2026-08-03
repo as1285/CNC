@@ -127,7 +127,7 @@ flowchart TB
 | 刀库 / 探针 / 分中 | 对刀、RFID、装取刀、Z 探针、分中 | 本页独立 PROBE/`toolData` 分发 |
 | 软限位 | XY 软限位撞击 | 注入 `$$`，默认 3 个来回后结束 |
 | 回零 | 全轴回零($H) | 轮询至 Ready 且 MPos≈0 |
-| 外设 | 主轴刀柄/探针/刀库门/虎钳/辅助/排渣 | MS 位等待反向；排渣为综合套件；另有「排渣螺杆堵转保护」（模拟停→反转3s→正转×3） |
+| 外设 | 主轴刀柄/转速/探针/刀库门/虎钳/辅助/排渣 | 刀柄 MS 位循环；转速为启停+阶梯+倍率扫描；排渣综合套件与堵转保护 |
 
 离线自测：`py -3 scripts/selftest_auto_test_runner.py`、`py -3 scripts/selftest_chip_auger_auto.py`。
 
@@ -632,7 +632,7 @@ cnc4_test_tool/
 12. 进给/主轴倍率同样分队列（`M200`～`M215`、`M225`～`M232`）与实时（`0xC0`～`0xCF`、`0xD0`～`0xD7`）；倍率联调优先用实时单字节，避免长队列延迟。
 13. **生产测试** 精度类子页需先在「光栅尺」子页打开光栅尺串口；PROBE / `toolData` / `$$` 回调依赖主控应答，且不要求同包带状态括号行。自动烧录需本机安装 J-Link（手轮需 esptool），固件放 `auto_test/hex/<分区>/`。
 14. `config.json` 与 `auto_test/config.json` 可能含 WiFi 密码、小屏 access_code 等，**勿提交到 Git**；克隆后复制 `config.template.json` 或自行填写本地配置。
-15. 离线自测（无需真机）：`py -3 scripts/selftest_new_features.py`、`selftest_merged_auto_test_pages.py`、`selftest_auto_test_runner.py`、`selftest_chip_auger_auto.py`。
+15. 离线自测（无需真机）：`py -3 scripts/selftest_new_features.py`、`selftest_merged_auto_test_pages.py`、`selftest_auto_test_runner.py`、`selftest_chip_auger_auto.py`、`selftest_spindle_speed_auto.py`。
 
 ---
 

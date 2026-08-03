@@ -1,0 +1,87 @@
+"""离线自测：主轴转速自动测试场景构建。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _ok(msg: str) -> None:
+    print(f"[PASS] {msg}")
+
+
+def test_parse_and_run_simulate() -> None:
+    from utils.spindle_speed_auto import (
+        OVERRIDE_PCTS,
+        parse_s_from_status,
+        parse_speed_list,
+        run_spindle_speed_auto,
+    )
+
+    assert parse_speed_list("1000, 3000;6000") == [1000, 3000, 6000]
+    assert parse_s_from_status("<Ready|MPos:0,0,0|S:311.0|FS:0,0>") == "311.0"
+    assert len(OVERRIDE_PCTS) == 8
+
+    sent: list[str] = []
+
+    def send(cmd):
+        if isinstance(cmd, (bytes, bytearray)):
+            sent.append(" ".join(f"0x{b:02X}" for b in cmd))
+        else:
+            sent.append(str(cmd))
+
+    report = run_spindle_speed_auto(
+        "start_stop",
+        base_rpm=311,
+        speed_steps=[1000],
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        rounds=2,
+        hold_sec=0.01,
+        gap_sec=0.01,
+    )
+    assert report.ok and report.rounds_done == 2
+    assert "M03 S311" in sent and "M05" in sent
+
+    sent.clear()
+    report2 = run_spindle_speed_auto(
+        "override_realtime",
+        base_rpm=1000,
+        speed_steps=[],
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        rounds=1,
+        hold_sec=0.01,
+        gap_sec=0.01,
+    )
+    assert report2.ok
+    assert "0xD0" in sent and "0xD7" in sent
+    _ok("parse + start_stop + override_realtime")
+
+
+def test_ui_wire() -> None:
+    peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
+    assert "主轴转速自动测试" in peri
+    assert "_start_spindle_speed_auto_test" in peri
+    assert "刀柄紧松刀自动" in peri
+    runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
+    assert "主轴转速自动测试" in runner
+    assert "_SpindleSpeedRunner" in runner
+    _ok("ui + runner wire")
+
+
+def main() -> int:
+    test_parse_and_run_simulate()
+    test_ui_wire()
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

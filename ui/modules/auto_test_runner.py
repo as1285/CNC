@@ -275,6 +275,90 @@ class _StepListRunner(QObject):
             self._stop.set()
 
 
+class _SpindleSpeedRunner(QObject):
+    """主轴转速：启停 / 阶梯 / 倍率扫描综合套件。"""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_sync, *, parent=None, on_log=None, base_rpm: int = 3000):
+        super().__init__(parent)
+        self._send_sync = send_sync
+        self._base_rpm = max(0, int(base_rpm))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+
+    def start(self, **_kw):
+        if self.running:
+            return
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._worker, daemon=True, name="SpindleSpeed"
+        )
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        try:
+            self._send_sync("M05")
+        except Exception:
+            pass
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _worker(self) -> None:
+        from utils.spindle_speed_auto import DEFAULT_SPEED_STEPS, run_spindle_speed_auto
+
+        try:
+            def query_status():
+                try:
+                    resp = self._send_sync("?")
+                except Exception:
+                    return None
+                if isinstance(resp, (bytes, bytearray)):
+                    return resp.decode("utf-8", errors="replace")
+                return str(resp) if resp is not None else None
+
+            report = run_spindle_speed_auto(
+                "full_suite",
+                base_rpm=self._base_rpm,
+                speed_steps=DEFAULT_SPEED_STEPS,
+                send=lambda cmd: self._send_sync(cmd),
+                log=self._log,
+                stop_wait=lambda sec: self._stop.wait(sec),
+                query_status=query_status,
+                rounds=1,
+                hold_sec=1.5,
+                gap_sec=0.4,
+            )
+            result = "OK" if report.ok else (
+                "STOPPED" if "STOPPED" in report.detail else "NG"
+            )
+            self.finished.emit(
+                {
+                    "result": result,
+                    "summary": report.summary(),
+                    "detail": report.detail,
+                }
+            )
+        except Exception as e:
+            try:
+                self._send_sync("M05")
+            except Exception:
+                pass
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
 class _ChipStallRunner(QObject):
     """排渣螺杆堵转保护：模拟「停→反转3s→正转」×3 后停机。"""
 
@@ -614,6 +698,7 @@ class AutoTestRunner(QObject):
         self._test_items.append(_TestItem("全轴回零($H)", "回零", None, {}))
 
         self._test_items.append(_TestItem("主轴刀柄自动测试", "外设测试", None, {"cycles": 3}))
+        self._test_items.append(_TestItem("主轴转速自动测试", "外设测试", None, {}))
         self._test_items.append(_TestItem("探针自动测试", "外设测试", None, {"cycles": 3}))
         self._test_items.append(_TestItem("刀库门自动测试", "外设测试", None, {"cycles": 3}))
         self._test_items.append(_TestItem("虎钳自动测试", "外设测试", None, {"cycles": 3}))
@@ -693,6 +778,15 @@ class AutoTestRunner(QObject):
         )
         spindle.finished.connect(self._on_ctrl_finished)
         self._controllers["主轴刀柄自动测试"] = spindle
+
+        spindle_spd = _SpindleSpeedRunner(
+            self._send_sync,
+            parent=parent_w,
+            on_log=lambda m: log_fn(m, "主轴转速"),
+            base_rpm=3000,
+        )
+        spindle_spd.finished.connect(self._on_ctrl_finished)
+        self._controllers["主轴转速自动测试"] = spindle_spd
 
         probe = _MsBitCycleRunner(
             self._send_sync,
