@@ -701,7 +701,6 @@ class PeripheralTestModule:
         pc_row.setSpacing(6)
         pc_row.addWidget(self._pbtn("探针上移", lambda: self.send_command("M121"), max_width=64))
         pc_row.addWidget(self._pbtn("探针下移", lambda: self.send_command("M122"), max_width=64))
-        pc_row.addWidget(self._pbtn("对刀", lambda: self.send_command("M124"), max_width=52))
         pc_row.addStretch(1)
         probe_ctrl_l.addLayout(pc_row)
         lay.addWidget(probe_ctrl)
