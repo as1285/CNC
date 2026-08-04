@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
-from utils.chip_auger_auto_scenarios import SCREW_DEFS, SpeedFn, default_speed_fn, open_cmd
+from utils.chip_auger_auto_scenarios import SCREW_DEFS, SpeedFn, default_speed_fn
 
 # MS 开关：0 关 / 1 正转 / 2 反转；电机状态：0 正常 / 1 异常
 SW_OFF, SW_FWD, SW_REV = 0, 1, 2
@@ -392,39 +392,6 @@ def run_observe_protect(
     return report
 
 
-def build_stall_simulate_steps(
-    screw_keys: Sequence[str] | None = None,
-    *,
-    speed_fn: SpeedFn | None = None,
-) -> list[tuple[str, str | bytes]]:
-    """生成可给 StepListRunner 使用的模拟序列（反转保持靠外部 interval，不精确）。
-
-    一键自动化请优先用 run_simulate_recover（内置 3s 等待）。
-    """
-    fn = speed_fn or default_speed_fn(100.0)
-    keys = list(screw_keys) if screw_keys else ["front", "left", "right"]
-    steps: list[tuple[str, str | bytes]] = []
-    for key in keys:
-        if key not in STALL_SPECS:
-            continue
-        screw = _screw_by_key(key)
-        name = STALL_SPECS[key]["name"]
-        steps.append((f"── 堵转模拟 {name} ──", ""))
-        steps.append((f"{name}正转", screw["fwd"]))
-        steps.append((f"{name}开", fn(screw["open"])))
-        for i in range(1, MAX_RECOVER_TRIES + 1):
-            steps.append((f"{name}恢复{i}-关", f"M{screw['close']}"))
-            steps.append((f"{name}恢复{i}-反转", screw["rev"]))
-            steps.append((f"{name}恢复{i}-开(反)", fn(screw["open"])))
-            # 标记：执行端应对此步额外等待 REVERSE_HOLD_SEC
-            steps.append((f"{name}恢复{i}-反转保持{REVERSE_HOLD_SEC:g}s", f"WAIT:{REVERSE_HOLD_SEC}"))
-            steps.append((f"{name}恢复{i}-关", f"M{screw['close']}"))
-            steps.append((f"{name}恢复{i}-正转", screw["fwd"]))
-            steps.append((f"{name}恢复{i}-开(正)", fn(screw["open"])))
-        steps.append((f"{name}堵转停机-关", f"M{screw['close']}"))
-    return steps
-
-
 __all__ = [
     "STALL_SPECS",
     "STALL_MODE_META",
@@ -436,6 +403,4 @@ __all__ = [
     "parse_ms_fields_from_status",
     "run_simulate_recover",
     "run_observe_protect",
-    "build_stall_simulate_steps",
-    "open_cmd",
 ]
