@@ -2885,7 +2885,10 @@ class PeripheralTestModule:
         if is_holder:
             hint = "按 MS.CM 位反向发紧刀/松刀并计时；次数 0=无限。"
         elif is_probe:
-            hint = "按 MS.PM 位反向发探针上/下并计时；次数 0=无限。"
+            hint = (
+                "按周期上报 MS.PM（0升/1降/2中间/3运动）稳定后再反向发上/下并计时；"
+                "次数 0=无限。"
+            )
         else:
             sid = kind.split(":", 1)[-1]
             hint = SPINDLE_SPEED_HINT.get(sid, SPINDLE_SPEED_TITLE.get(sid, ""))
@@ -3040,27 +3043,33 @@ class PeripheralTestModule:
         self._spindle_auto_stop.set()
         self.log("刀柄紧松刀自动测试: 已请求停止", "INFO")
 
-    def _query_ms_bit(self, bit_index: int) -> int | None:
-        """同步发送 ? 并读取 MS 指定位（支持 0～9 多值位，如 TD/CM/PM）。"""
+    def _seed_ms_bits_if_empty(self) -> None:
+        """周期 MS 缓存为空时补一次 ?，把结果写入 machstate（仅唤醒用）。"""
+        from auto_test.common.state import machstate
+
+        if machstate.ms_bits:
+            return
         try:
-            # self.send_command 为异步队列，无回包；必须用 parent 同步发送
             resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
         except Exception:
-            return None
+            return
         text = (
             resp.decode("utf-8", errors="replace")
             if isinstance(resp, (bytes, bytearray))
             else (str(resp) if resp is not None else "")
         )
-        m = re.search(r"<[^>]*MS:([0-9]+)", text)
-        if not m:
-            m = re.search(r"MS:([0-9]+)", text)
-        if m and len(m.group(1)) > bit_index:
-            return int(m.group(1)[bit_index])
-        return None
+        m = re.search(r"<[^>]*MS:([0-9]+)", text) or re.search(r"MS:([0-9]+)", text)
+        if m:
+            machstate.ms_bits = m.group(1)
+
+    def _query_ms_bit(self, bit_index: int) -> int | None:
+        """读取周期上报缓存的 MS 指定位（支持 0～9 多值位，如 TD/CM/PM）。"""
+        from auto_test.common.state import get_ms_bit
+
+        return get_ms_bit(bit_index)
 
     def _wait_for_ms_bit(self, bit_index: int, target: int, stop: threading.Event, timeout_sec: float = 30.0) -> float:
-        """轮询 ? 直至 MS 指定位达到目标值；返回耗时秒数，超时/停止返回 -1。"""
+        """等待周期上报 MS 指定位达到目标值；返回耗时秒数，超时/停止返回 -1。"""
         return self._wait_for_ms_bit_in(bit_index, (target,), stop, timeout_sec=timeout_sec)
 
     def _wait_for_ms_bit_in(
@@ -3070,22 +3079,25 @@ class PeripheralTestModule:
         stop: threading.Event,
         timeout_sec: float = 30.0,
     ) -> float:
-        """轮询 ? 直至 MS 指定位落入 targets；返回耗时秒数，超时/停止返回 -1。"""
+        """根据自动上报的周期报文等待 MS 位落入 targets；超时/停止返回 -1。"""
+        from auto_test.common.state import get_ms_bit
+
         want = set(targets)
         t0 = time.time()
-        fail_count = 0
+        last_seed = 0.0
         while time.time() - t0 < timeout_sec:
             if stop.is_set():
                 return -1.0
-            val = self._query_ms_bit(bit_index)
+            val = get_ms_bit(bit_index)
             if val is not None and val in want:
                 return time.time() - t0
-            if val is None:
-                fail_count += 1
-            else:
-                fail_count = 0
-            sleep_s = 0.2 + fail_count * 0.1
-            time.sleep(min(sleep_s, 0.5))
+            # 尚无周期 MS（如串口未推送）时偶尔补一次 ?，避免干等
+            now = time.time()
+            if val is None and now - last_seed >= 1.0:
+                self._seed_ms_bits_if_empty()
+                last_seed = now
+            if stop.wait(0.05):
+                return -1.0
         return -1.0
 
     def _send_sync_quiet(self, cmd: str | bytes) -> object:
@@ -3162,7 +3174,7 @@ class PeripheralTestModule:
         self.log("探针自动测试: 已请求停止", "INFO")
 
     def _start_probe_auto_test(self) -> None:
-        """按 MS.PM 位状态发反向指令并计时（M121 上移/M122 下移）；次数=0 为无限循环。"""
+        """按周期上报 MS.PM 稳定后再反向发令并计时（M121 上移/M122 下移）；次数=0 无限。"""
         if self._spindle_page_auto_busy():
             self.log("自动测试已在运行中", "WARNING")
             return
@@ -3170,61 +3182,151 @@ class PeripheralTestModule:
             n = int(float((self._probe_auto_repeat_count.text() or "0").strip()))
         except ValueError:
             n = 0
-        if n < 0: n = 0
+        if n < 0:
+            n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            label = f"=== 探针自动测试（按 MS.PM 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            label = (
+                f"=== 探针自动测试（周期 MS.PM 到位后再反向"
+                f"{'无限' if n == 0 else str(n) + ' 轮'}）===\n\n"
+            )
             self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._probe_auto_stop.clear()
-        total_a = total_b = 0.0; ok_rounds = 0
+        total_a = total_b = 0.0
+        ok_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
+        # PM: 0升 1降 2中间 3运动中
+        pm_bit = 29
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
             try:
+                self._seed_ms_bits_if_empty()
                 counter = 0
                 while True:
-                    if self._probe_auto_stop.is_set(): break
-                    if n > 0 and counter >= n: break
-                    cur = self._query_ms_bit(29)
+                    if self._probe_auto_stop.is_set():
+                        break
+                    if n > 0 and counter >= n:
+                        break
+                    # 先等到升/降稳态，再决定下一步；中间/运动中不发令
+                    if (
+                        self._wait_for_ms_bit_in(
+                            pm_bit, (0, 1), self._probe_auto_stop, timeout_sec=30.0
+                        )
+                        < 0
+                    ):
+                        line = (
+                            f"第 {counter + 1} 轮: 等待 PM 稳定超时"
+                            f"（PM={self._query_ms_bit(pm_bit)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"探针自动测试: {line.strip()}", "WARNING")
+                        if self._probe_auto_stop.is_set():
+                            break
+                        continue
+                    cur = self._query_ms_bit(pm_bit)
+                    if cur is None:
+                        self.log(
+                            f"探针自动测试: 第 {counter + 1} 轮读 MS.PM 失败，重试",
+                            "WARNING",
+                        )
+                        if self._probe_auto_stop.wait(0.5):
+                            break
+                        continue
                     if cur == 0:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M122", "下移", 1, "M121", "上移", 0
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
+                            "M122",
+                            "下移",
+                            1,
+                            "M121",
+                            "上移",
+                            0,
+                        )
                     else:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M121", "上移", 0, "M122", "下移", 1
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
+                            "M121",
+                            "上移",
+                            0,
+                            "M122",
+                            "下移",
+                            1,
+                        )
+                    self.log(
+                        f"探针自动测试: 第 {counter + 1} 轮 PM={cur} → {lbl1}({cmd1})",
+                        "INFO",
+                    )
                     self._send_sync_quiet(cmd1)
-                    t1 = self._wait_for_ms_bit(29, tgt1, self._probe_auto_stop)
+                    t1 = self._wait_for_ms_bit(
+                        pm_bit, tgt1, self._probe_auto_stop, timeout_sec=45.0
+                    )
                     if t1 < 0:
-                        append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
-                        if self._probe_auto_stop.is_set(): break
+                        line = (
+                            f"第 {counter + 1} 轮: {lbl1}超时/停止"
+                            f"（PM={self._query_ms_bit(pm_bit)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"探针自动测试: {line.strip()}", "WARNING")
+                        if self._probe_auto_stop.is_set():
+                            break
                         continue
                     self._send_sync_quiet(cmd2)
-                    t2 = self._wait_for_ms_bit(29, tgt2, self._probe_auto_stop)
+                    t2 = self._wait_for_ms_bit(
+                        pm_bit, tgt2, self._probe_auto_stop, timeout_sec=45.0
+                    )
                     if t2 < 0:
-                        append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
-                        if self._probe_auto_stop.is_set(): break
+                        line = (
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止"
+                            f"（PM={self._query_ms_bit(pm_bit)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"探针自动测试: {line.strip()}", "WARNING")
+                        if self._probe_auto_stop.is_set():
+                            break
                         continue
-                    total_a += t1; total_b += t2; ok_rounds += 1
-                    append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    total_a += t1
+                    total_b += t2
+                    ok_rounds += 1
+                    line = f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n"
+                    append_line(line)
+                    flush_lines()
+                    self.log(f"探针自动测试: {line.strip()}", "INFO")
                     counter += 1
                 flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
-                n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(tw, f"\n=== 探针自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
-                self.log(f"探针自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
+                n_str = f"{'∞ 无限' if n == 0 else str(n)}"
+                self.parent.insert_test_result_block(
+                    tw,
+                    f"\n=== 探针自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n"
+                    f"平均: {avg_a:.2f}s / {avg_b:.2f}s\n",
+                )
+                self.log(
+                    f"探针自动测试结束: {ok_rounds}/{n_str} 轮, "
+                    f"均值 {avg_a:.2f}s / {avg_b:.2f}s",
+                    "INFO",
+                )
             except Exception as e:
                 self.log(f"探针自动测试异常: {e}", "ERROR")
             finally:
                 flush_lines()
                 self._probe_auto_stop.set()
 
-        self._probe_auto_thread = threading.Thread(target=worker, daemon=True, name="ProbeAutoTest")
+        self._probe_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="ProbeAutoTest"
+        )
         self._probe_auto_thread.start()
-        self.log(f"探针自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.PM 位反向）", "INFO")
+        self.log(
+            f"探针自动测试: 已启动（{'无限' if n == 0 else str(n) + ' 轮'}，"
+            f"周期 MS.PM 到位后反向）",
+            "INFO",
+        )
     
     def spindle_forward(self):
         """主轴正转"""

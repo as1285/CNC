@@ -18,6 +18,8 @@ class MachineState:
     knife_magazine_orientation: int = 1
     # 当前刀号（来自状态行 T 字段）
     tool_number: int = 0
+    # 周期状态行 MS 位串（如探针 PM、刀柄 CM）；由自动上报持续刷新
+    ms_bits: str = ""
 
 
 machstate = MachineState()
@@ -32,6 +34,17 @@ def _parse_coord_axis(raw: Any, index: int) -> float:
         return float(parts[index])
     except ValueError:
         return 0.0
+
+
+def get_ms_bit(bit_index: int) -> int | None:
+    """读取周期上报缓存的 MS 指定位；无数据或越界返回 None。"""
+    bits = machstate.ms_bits or ""
+    if bit_index < 0 or bit_index >= len(bits):
+        return None
+    ch = bits[bit_index]
+    if not ch.isdigit():
+        return None
+    return int(ch)
 
 
 def update_machstate_from_parsed(data: dict[str, Any]) -> None:
@@ -60,3 +73,7 @@ def update_machstate_from_parsed(data: dict[str, Any]) -> None:
             machstate.tool_number = int(data["T"])
         except (TypeError, ValueError):
             pass
+    if "MS" in data:
+        compact = str(data.get("MS") or "").strip()
+        if compact:
+            machstate.ms_bits = compact
