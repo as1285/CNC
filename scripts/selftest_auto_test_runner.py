@@ -98,7 +98,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "from auto_test.suite_registry import" in src
     assert "SUITE_ITEMS" in src
     assert "MAGAZINE_SUBGROUPS" in src
-    assert "_build_magazine_group" in src
+    assert "_ordered_magazine_items" in src
     assert "ToolProbeTestController" not in src
     assert "_MagazineCoordsFromT1Runner" in src
     assert "刀库坐标按1号刀换算" in src

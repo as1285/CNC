@@ -667,14 +667,25 @@ class _CollapsibleGroupBox(QWidget):
         self._btn = QPushButton(self, text=title)
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
+        self._btn.setMinimumHeight(26)
         self._btn.clicked.connect(self._toggle)
         self._apply_button_style(expanded)
         self._layout.addWidget(self._btn)
 
         self._content = QWidget(self)
         self._content_layout = QVBoxLayout(self._content)
-        self._content_layout.setContentsMargins(6, 6, 6, 6)
+        self._content_layout.setContentsMargins(8, 6, 8, 6)
+        self._content_layout.setSpacing(4)
         self._content.setVisible(expanded)
+        self._content.setStyleSheet(
+            "QWidget#_suiteCatBody {"
+            "  border: 1px solid #ccc;"
+            "  border-top: none;"
+            "  border-radius: 0 0 3px 3px;"
+            "  background: #fafafa;"
+            "}"
+        )
+        self._content.setObjectName("suiteCatBody")
         self._layout.addWidget(self._content)
 
     def content_layout(self) -> QVBoxLayout:
@@ -684,10 +695,11 @@ class _CollapsibleGroupBox(QWidget):
         radius = "3px 3px 0 0" if checked else "3px"
         bottom = "border-bottom: none; " if checked else ""
         self._btn.setStyleSheet(
-            f"QPushButton {{ text-align: left; padding: 4px 8px; "
+            f"QPushButton {{ text-align: left; padding: 3px 8px; "
             f"border: 1px solid #ccc; border-radius: {radius}; "
-            f"background: #f0f0f0; font-weight: bold; }}"
-            f"QPushButton:checked {{ {bottom}border-radius: 3px 3px 0 0; }}"
+            f"background: #ebebeb; font-weight: bold; }}"
+            f"QPushButton:checked {{ {bottom}border-radius: 3px 3px 0 0; "
+            f"background: #e2e2e2; }}"
         )
 
     def _toggle(self, checked: bool):
@@ -815,7 +827,9 @@ class AutoTestRunner(QObject):
         scroll.setWidgetResizable(True)
         self._scroll_content = QWidget()
         self._check_layout = QVBoxLayout(self._scroll_content)
-        self._check_layout.setContentsMargins(0, 0, 0, 0)
+        self._check_layout.setContentsMargins(4, 4, 4, 4)
+        self._check_layout.setSpacing(6)
+        self._check_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(self._scroll_content)
         split.addWidget(scroll)
 
@@ -1179,81 +1193,85 @@ class AutoTestRunner(QObject):
         item.enabled = False
         item.checkbox = cb
         if item.name == "装取刀RFID测试":
-            h = QHBoxLayout()
+            wrap = QWidget(parent)
+            h = QHBoxLayout(wrap)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(cb)
-            h.addWidget(QLabel(parent, text="T"))
-            sp = QSpinBox(parent)
+            h.setSpacing(4)
+            h.addWidget(cb, 0)
+            h.addWidget(QLabel(wrap, text="T"), 0)
+            sp = QSpinBox(wrap)
             sp.setRange(1, 5)
             sp.setValue(item.start_kw.get("tool_no", 1))
+            tune_spin_box(sp, chars=2)
             sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
-            h.addWidget(sp)
+            h.addWidget(sp, 0)
             h.addStretch(1)
-            return h
+            return wrap
         if item.name == "限位触发-XYZ":
-            h = QHBoxLayout()
+            wrap = QWidget(parent)
+            h = QHBoxLayout(wrap)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(cb)
-            h.addWidget(QLabel(parent, text="次/侧"))
-            sp = QSpinBox(parent)
+            h.setSpacing(4)
+            h.addWidget(cb, 0)
+            h.addWidget(QLabel(wrap, text="次/侧"), 0)
+            sp = QSpinBox(wrap)
             sp.setRange(1, 500)
             sp.setValue(int(item.start_kw.get("repeat_count", 10)))
             sp.setToolTip("每侧限位触发重复次数（默认 10）")
+            tune_spin_box(sp, chars=3)
             sp.valueChanged.connect(
                 lambda v, kw=item: kw.start_kw.update({"repeat_count": int(v)})
             )
             self._limit_repeat_spin = sp
-            h.addWidget(sp)
+            h.addWidget(sp, 0)
             h.addStretch(1)
-            return h
+            return wrap
         return cb
 
-    def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 3) -> None:
-        """把测试项铺成网格。"""
+    def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 2) -> None:
+        """统一双列网格：列宽均分、顶对齐，避免附属输入把列撑乱。"""
         gl = QGridLayout()
-        gl.setContentsMargins(0, 2, 0, 2)
-        gl.setHorizontalSpacing(12)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setHorizontalSpacing(16)
         gl.setVerticalSpacing(4)
+        for c in range(cols):
+            gl.setColumnStretch(c, 1)
         for i, item in enumerate(items):
             cell = self._make_suite_item_widget(parent, item)
-            if isinstance(cell, QHBoxLayout):
-                gl.addLayout(cell, i // cols, i % cols)
-            else:
-                gl.addWidget(cell, i // cols, i % cols)
+            gl.addWidget(
+                cell,
+                i // cols,
+                i % cols,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
         host_layout.addLayout(gl)
 
-    def _build_magazine_group(self, parent, items: list[_TestItem]) -> _CollapsibleGroupBox:
-        """刀库：RFID / 门控 / 坐标分子区，避免混排。"""
-        gb = _CollapsibleGroupBox("刀库", expanded=True, parent=parent)
+    def _ordered_magazine_items(self, items: list[_TestItem]) -> list[_TestItem]:
+        """刀库项按 RFID → 门控 → 坐标顺序排列。"""
         by_name = {it.name: it for it in items}
-        used: set[str] = set()
-        for sub_title, names in MAGAZINE_SUBGROUPS:
-            sub_items = [by_name[n] for n in names if n in by_name]
-            if not sub_items:
-                continue
-            used.update(it.name for it in sub_items)
-            sub_lbl = QLabel(gb, text=sub_title)
-            sub_lbl.setStyleSheet("color: #555; font-weight: 600;")
-            gb.content_layout().addWidget(sub_lbl)
-            self._add_items_grid(gb.content_layout(), gb, sub_items, cols=2)
-        leftovers = [it for it in items if it.name not in used]
-        if leftovers:
-            self._add_items_grid(gb.content_layout(), gb, leftovers, cols=2)
-        return gb
+        ordered: list[_TestItem] = []
+        seen: set[str] = set()
+        for _title, names in MAGAZINE_SUBGROUPS:
+            for name in names:
+                it = by_name.get(name)
+                if it is not None:
+                    ordered.append(it)
+                    seen.add(name)
+        ordered.extend(it for it in items if it.name not in seen)
+        return ordered
 
     def _build_test_list(self, parent):
-        categories = {}
+        categories: dict[str, list[_TestItem]] = {}
         for item in self._test_items:
             categories.setdefault(item.category, []).append(item)
 
         for cat, items in categories.items():
-            if cat == "刀库":
-                self._check_layout.addWidget(self._build_magazine_group(parent, items))
-                continue
             gb = _CollapsibleGroupBox(cat, expanded=True, parent=parent)
-            self._add_items_grid(gb.content_layout(), gb, items, cols=3)
+            if cat == "刀库":
+                items = self._ordered_magazine_items(items)
+            self._add_items_grid(gb.content_layout(), gb, items, cols=2)
             self._check_layout.addWidget(gb)
-        self._check_layout.addStretch(1)
+        # 顶对齐，不在底部塞 stretch 造成大片空白
         self._update_count()
 
     def _on_check_toggle(self, item: _TestItem):
