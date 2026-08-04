@@ -17,6 +17,8 @@ def _ok(msg: str) -> None:
 def test_parse_and_run_simulate() -> None:
     from utils.spindle_speed_auto import (
         OVERRIDE_PCTS,
+        START_STOP_RPM_MAX,
+        START_STOP_RPM_MIN,
         parse_s_from_status,
         parse_speed_list,
         run_spindle_speed_auto,
@@ -25,6 +27,7 @@ def test_parse_and_run_simulate() -> None:
     assert parse_speed_list("1000, 3000;6000") == [1000, 3000, 6000]
     assert parse_s_from_status("<Ready|MPos:0,0,0|S:311.0|FS:0,0>") == "311.0"
     assert len(OVERRIDE_PCTS) == 8
+    assert START_STOP_RPM_MIN == 100 and START_STOP_RPM_MAX == 18000
 
     sent: list[str] = []
 
@@ -41,12 +44,17 @@ def test_parse_and_run_simulate() -> None:
         send=send,
         log=lambda _m: None,
         stop_wait=lambda _s: False,
-        rounds=2,
+        rounds=5,
         hold_sec=0.01,
         gap_sec=0.01,
     )
-    assert report.ok and report.rounds_done == 2
-    assert "M03 S311" in sent and "M05" in sent
+    assert report.ok and report.rounds_done == 5
+    assert "M05" in sent
+    m03 = [c for c in sent if c.startswith("M03 S")]
+    assert len(m03) == 5
+    for c in m03:
+        rpm = int(c.split("S", 1)[1])
+        assert START_STOP_RPM_MIN <= rpm <= START_STOP_RPM_MAX
 
     sent.clear()
     report2 = run_spindle_speed_auto(

@@ -756,7 +756,8 @@ class PeripheralTestModule:
         ss_row1.addStretch(1)
         ss_l.addLayout(ss_row1)
         tip_ss = QLabel(
-            "转速类：基准取上方「转速」发 M03；结束后 M05。"
+            "启停循环：每轮在 100～18000 随机转速发 M03→M05；"
+            "阶梯/倍率：基准取上方「转速」；结束后 M05。"
             "刀柄/探针：按 MS 位反向发令并计时。"
         )
         tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
@@ -2380,11 +2381,17 @@ class PeripheralTestModule:
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 主轴转速自动测试 · {title}（基准S={base}，"
-                f"保持{hold_ms}ms，间隔{gap_ms}ms，{rounds}轮）===\n\n",
-            )
+            if scenario == "start_stop":
+                head = (
+                    f"=== 主轴转速自动测试 · {title}（S=100～18000 随机，"
+                    f"保持{hold_ms}ms，间隔{gap_ms}ms，{rounds}轮）===\n\n"
+                )
+            else:
+                head = (
+                    f"=== 主轴转速自动测试 · {title}（基准S={base}，"
+                    f"保持{hold_ms}ms，间隔{gap_ms}ms，{rounds}轮）===\n\n"
+                )
+            self.parent.insert_test_result_block(ui_ctx[0], head)
 
         self._spindle_speed_auto_stop.clear()
         tw = ui_ctx[0] if ui_ctx else None
@@ -2453,10 +2460,16 @@ class PeripheralTestModule:
             target=worker, daemon=True, name="SpindleSpeedAutoTest"
         )
         self._spindle_speed_auto_thread.start()
-        self.log(
-            f"主轴转速自动测试: 已启动 [{title}] 基准S={base} {rounds}轮",
-            "INFO",
-        )
+        if scenario == "start_stop":
+            self.log(
+                f"主轴转速自动测试: 已启动 [{title}] S=100～18000 {rounds}轮",
+                "INFO",
+            )
+        else:
+            self.log(
+                f"主轴转速自动测试: 已启动 [{title}] 基准S={base} {rounds}轮",
+                "INFO",
+            )
 
     def _stop_spindle_auto_test(self) -> None:
         """停止主轴刀柄紧刀/松刀自动测试。"""

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
@@ -17,12 +18,16 @@ QueryStatusFn = Callable[[], str | None]
 
 DEFAULT_SPEED_STEPS = (1000, 3000, 6000, 10000)
 OVERRIDE_PCTS = tuple(range(50, 121, 10))  # 50..120
+# 启停循环每轮随机转速范围
+START_STOP_RPM_MIN = 100
+START_STOP_RPM_MAX = 18000
 
 SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     (
         "start_stop",
         "启停循环",
-        "按页面转速反复 M03→保持→M05；核对主轴能启停。",
+        f"每轮在 {START_STOP_RPM_MIN}～{START_STOP_RPM_MAX} 随机取转速，"
+        "发 M03→保持→M05；核对主轴能启停。",
     ),
     (
         "speed_steps",
@@ -143,16 +148,23 @@ def run_spindle_speed_auto(
     steps = list(speed_steps) or list(DEFAULT_SPEED_STEPS)
 
     report = SpindleSpeedReport(scenario=sid)
-    log(
-        f"开始 [{SCENARIO_TITLE[sid]}] 基准S={base_rpm} 保持={hold_sec:g}s "
-        f"间隔={gap_sec:g}s 轮次={rounds}"
-    )
+    if sid == "start_stop":
+        log(
+            f"开始 [{SCENARIO_TITLE[sid]}] S={START_STOP_RPM_MIN}～{START_STOP_RPM_MAX} "
+            f"保持={hold_sec:g}s 间隔={gap_sec:g}s 轮次={rounds}"
+        )
+    else:
+        log(
+            f"开始 [{SCENARIO_TITLE[sid]}] 基准S={base_rpm} 保持={hold_sec:g}s "
+            f"间隔={gap_sec:g}s 轮次={rounds}"
+        )
 
     def one_start_stop() -> bool:
-        _send_log(send, log, "正转", f"M03 S{base_rpm}")
+        rpm = random.randint(START_STOP_RPM_MIN, START_STOP_RPM_MAX)
+        _send_log(send, log, f"正转 S{rpm}", f"M03 S{rpm}")
         if _wait(stop_wait, hold_sec):
             return False
-        _maybe_log_s(query_status, log, "正转后")
+        _maybe_log_s(query_status, log, f"S{rpm}")
         report.steps_ok += 1
         _send_log(send, log, "停止", "M05")
         if _wait(stop_wait, gap_sec):
