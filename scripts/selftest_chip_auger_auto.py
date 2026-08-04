@@ -61,9 +61,12 @@ def test_peripheral_and_runner_wire() -> None:
     assert "_start_chip_stall_auto_test" in peri
 
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
+    registry = (ROOT / "auto_test" / "suite_registry.py").read_text(encoding="utf-8")
     assert 'build_chip_auger_steps("full_suite")' in runner
-    assert '"cycles": 1' in runner
-    assert "排渣螺杆堵转保护" in runner
+    assert '排渣螺杆自动测试", "外设测试", {"cycles": 1}' in registry or (
+        '"cycles": 1' in registry and "排渣螺杆自动测试" in registry
+    )
+    assert "排渣螺杆堵转保护" in runner and "排渣螺杆堵转保护" in registry
     assert "_ChipStallRunner" in runner
     _ok("peripheral + runner wiring")
 

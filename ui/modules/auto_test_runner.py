@@ -3,9 +3,13 @@ from __future__ import annotations
 import re
 import threading
 import time
+from datetime import datetime
+from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QMessageBox,
@@ -35,8 +39,33 @@ from auto_test.controllers import (
 from auto_test.dispatch import ProductionTestDispatch
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
+from auto_test.suite_registry import (
+    HOME_ITEM_NAME,
+    PRESETS,
+    SUITE_BY_NAME,
+    SUITE_ITEMS,
+    default_run_order,
+)
+from utils.magazine_coords import (
+    NON_T1_PARAMS,
+    compute_magazine_coords_from_tool1,
+    parse_magazine_coords_from_rx,
+)
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button, tune_spin_box
 from ui.qt_widget_shims import QCheckBox, QLabel, QPushButton, QProgressBar
+
+_SETTINGS_ORG = "CNC4TestTool"
+_SETTINGS_APP = "AutoTestRunner"
+_QUIET_EXCHANGE_CMDS = frozenset({"?", "$X", "$x"})
+
+
+def _suite_result_is_pass(res: str | None) -> bool:
+    if not res:
+        return False
+    u = str(res).upper()
+    if u.startswith("SKIP") or u.startswith("FAIL") or "NG" in u or "TIMEOUT" in u or "STOPPED" in u:
+        return False
+    return "OK" in u or "DONE" in u or "PASS" in u
 
 
 class _TestItem:
@@ -459,6 +488,93 @@ class _ChipStallRunner(QObject):
             self._stop.set()
 
 
+class _MagazineCoordsFromT1Runner(QObject):
+    """读取 $T，按 1 号刀偏置换算并写回其余刀位坐标。"""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_sync, *, parent=None, on_log=None):
+        super().__init__(parent)
+        self._send_sync = send_sync
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+
+    def start(self, **_kw):
+        if self.running:
+            return
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._worker, daemon=True, name="MagazineCoordsFromT1"
+        )
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _rx_text(self, response) -> str:
+        if response is None:
+            return ""
+        if isinstance(response, (bytes, bytearray)):
+            return bytes(response).decode("utf-8", errors="replace")
+        return str(response)
+
+    def _read_coords(self) -> dict[int, float]:
+        resp = self._send_sync("$T")
+        return parse_magazine_coords_from_rx(self._rx_text(resp))
+
+    def _worker(self) -> None:
+        try:
+            if self._stop.is_set():
+                self.finished.emit({"result": "STOPPED"})
+                return
+            self._log("读取 $T …")
+            coords = self._read_coords()
+            need = (210, 211, 212, 228, 229, 230)
+            if any(p not in coords for p in need):
+                self.finished.emit({"result": "NG: $T 缺少 1 号刀坐标"})
+                return
+            t1_v = (coords[210], coords[211], coords[212])
+            t1_h = (coords[228], coords[229], coords[230])
+            self._log(
+                f"T1 竖={t1_v[0]:.3f},{t1_v[1]:.3f},{t1_v[2]:.3f} "
+                f"横={t1_h[0]:.3f},{t1_h[1]:.3f},{t1_h[2]:.3f}"
+            )
+            computed = compute_magazine_coords_from_tool1(t1_v, t1_h)
+            wrote = 0
+            for p in NON_T1_PARAMS:
+                if self._stop.is_set():
+                    self.finished.emit({"result": "STOPPED"})
+                    return
+                val = f"{computed[p]:.3f}"
+                self._send_sync(f"${p}={val}")
+                wrote += 1
+            self._log(f"已写回 {wrote} 条非 1 号刀坐标，复核 $T …")
+            after = self._read_coords()
+            bad: list[str] = []
+            for p in (213, 214, 215, 231, 232, 233):
+                if p not in after or abs(after[p] - computed[p]) > 0.02:
+                    bad.append(f"${p}")
+            if bad:
+                self.finished.emit({"result": f"NG: 复核不符 {','.join(bad)}"})
+                return
+            self.finished.emit({"result": "OK", "wrote": wrote})
+        except Exception as e:
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
 class _HomeAllRunner(QObject):
     """一键自动化内嵌全轴回零：$H 后轮询直至 Idle/Ready。"""
 
@@ -605,6 +721,10 @@ class AutoTestRunner(QObject):
         self._timeout_timer: QTimer | None = None
         self._round_history: list[dict] = []
         self._limit_repeat_spin: QSpinBox | None = None
+        self._fail_fast = True
+        self._suite_started_at: float | None = None
+        self._last_summary_lines: list[str] = []
+        self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
 
     def _send_sync(self, cmd: str | bytes):
         """同步发令（外设 MS 位轮询 / 回零 / 排渣步骤用）。"""
@@ -614,6 +734,15 @@ class AutoTestRunner(QObject):
         self.send_command_async(cmd, log_level="INFO", quick_debug_ui=False, clear_result=False)
         time.sleep(0.15)
         return None
+
+    def _on_client_exchange(self, cmd: str) -> None:
+        """过滤状态查询/解锁刷屏，仅记录有意义的发送。"""
+        text = str(cmd or "").strip()
+        if not text or text in _QUIET_EXCHANGE_CMDS:
+            return
+        if text.startswith("?") or text.upper() == "$X":
+            return
+        self._append_log(f"发送: {text}")
 
     def create_tab(self, notebook=None):
         """创建一键自动化页；notebook 可挂到「专项测试」子页。"""
@@ -633,21 +762,39 @@ class AutoTestRunner(QObject):
         tune_push_button(self.deselect_all_btn, role="compact")
         self._count_label = QLabel(tab, text="已选 0/0 项")
         self._count_label.setStyleSheet("color: #666;")
+        self._preset_combo = QComboBox(tab)
+        self._preset_combo.addItem("（场景预设）", "")
+        for name in PRESETS:
+            self._preset_combo.addItem(name, name)
+        self._preset_combo.setMinimumWidth(110)
+        self._apply_preset_btn = QPushButton(
+            tab, text="应用预设", command=self._apply_selected_preset, compact=True
+        )
+        tune_push_button(self._apply_preset_btn, role="compact")
+        self._fail_fast_cb = QCheckBox(tab, text="失败即停", command=self._on_fail_fast_toggle)
+        self._fail_fast_cb.setChecked(True)
+        self._fail_fast_cb.setToolTip("任一项 FAIL/NG/TIMEOUT 后停止后续项")
         self._rounds_label = QLabel(tab, text="次数:")
         self._rounds_spin = QSpinBox(tab)
         self._rounds_spin.setRange(1, 9999)
         self._rounds_spin.setValue(1)
         self._rounds_spin.setToolTip("整轮勾选项目重复执行次数")
         tune_spin_box(self._rounds_spin, chars=4)
+        self._export_btn = QPushButton(tab, text="导出结果", command=self._export_results, compact=True)
+        tune_push_button(self._export_btn, role="compact")
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
         self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all, compact=True)
         self.stop_btn.setEnabled(False)
         top_row.addWidget(self.select_all_btn)
         top_row.addWidget(self.deselect_all_btn)
         top_row.addWidget(self._count_label)
+        top_row.addWidget(self._preset_combo)
+        top_row.addWidget(self._apply_preset_btn)
+        top_row.addWidget(self._fail_fast_cb)
         top_row.addWidget(self._rounds_label)
         top_row.addWidget(self._rounds_spin)
         top_row.addStretch(1)
+        top_row.addWidget(self._export_btn)
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.stop_btn)
         root.addLayout(top_row)
@@ -681,11 +828,12 @@ class AutoTestRunner(QObject):
             return
         self._setup_executor()
         self._build_test_list(self._scroll_content)
+        self._restore_settings()
 
     def _setup_executor(self):
         self._client = SerialCommandClient(
             self.send_command_async,
-            on_exchange=lambda cmd: self._append_log(f"发送: {cmd}"),
+            on_exchange=self._on_client_exchange,
         )
         self._executor = CommandExecutor(self._client)
         self._executor.auto_unlock_enabled = True
@@ -694,35 +842,10 @@ class AutoTestRunner(QObject):
     def _init_controllers(self):
         self._controllers = {}
         self._test_items = []
-
-        self._test_items.append(_TestItem("行程摸底-X", "行程摸底", None, {"axes": ["X"]}))
-        self._test_items.append(_TestItem("行程摸底-Y", "行程摸底", None, {"axes": ["Y"]}))
-        self._test_items.append(_TestItem("行程摸底-Z", "行程摸底", None, {"axes": ["Z"]}))
-        self._test_items.append(
-            _TestItem("限位触发-XYZ", "限位触发", None, {"repeat_count": 10})
-        )
-        self._test_items.append(_TestItem("G53重复精度-X", "精度测试", None))
-        self._test_items.append(_TestItem("回程间隙-X", "精度测试", None))
-        self._test_items.append(_TestItem("对刀重复测试", "刀库", None, {"times": 5}))
-        self._test_items.append(_TestItem("RFID读取测试", "刀库", None, {"tool_numbers": [1, 2, 3, 4, 5]}))
-        self._test_items.append(_TestItem("RFID读写测试", "刀库", None, {}))
-        self._test_items.append(_TestItem("RFID擦除测试", "刀库", None, {"tool_numbers": [1, 2]}))
-        self._test_items.append(_TestItem("刀库门循环", "刀库", None, {"pair_count": 3}))
-        self._test_items.append(_TestItem("装取刀RFID测试", "刀库", None, {"tool_no": 1, "total_count": 5}))
-        self._test_items.append(_TestItem("Z轴探针往复", "探针", None, {"times": 10}))
-        self._test_items.append(_TestItem("分中测试-50x50", "分中", None, {"width": 50, "height": 50, "repeat_count": 3}))
-        self._test_items.append(_TestItem("XY软限位撞击", "软限位", None, {"max_cycles": 3}))
-        self._test_items.append(_TestItem("全轴回零($H)", "回零", None, {}))
-
-        self._test_items.append(_TestItem("主轴刀柄自动测试", "外设测试", None, {"cycles": 3}))
-        self._test_items.append(_TestItem("主轴转速自动测试", "外设测试", None, {}))
-        self._test_items.append(_TestItem("探针自动测试", "外设测试", None, {"cycles": 3}))
-        self._test_items.append(_TestItem("刀库门自动测试", "外设测试", None, {"cycles": 3}))
-        self._test_items.append(_TestItem("虎钳自动测试", "外设测试", None, {"cycles": 3}))
-        self._test_items.append(_TestItem("辅助设备自动测试", "外设测试", None, {"cycles": 2}))
-        self._test_items.append(_TestItem("排渣螺杆自动测试", "外设测试", None, {"cycles": 1}))
-        self._test_items.append(_TestItem("排渣螺杆堵转保护", "外设测试", None, {}))
-
+        for spec in SUITE_ITEMS:
+            self._test_items.append(
+                _TestItem(spec.name, spec.category, None, dict(spec.start_kw))
+            )
         self._init_default_controllers()
 
     def _init_default_controllers(self):
@@ -905,7 +1028,15 @@ class AutoTestRunner(QObject):
             on_log=lambda m: self._append_log(f"[回零] {m}"),
         )
         home.finished.connect(self._on_ctrl_finished)
-        self._controllers["全轴回零($H)"] = home
+        self._controllers[HOME_ITEM_NAME] = home
+
+        mag = _MagazineCoordsFromT1Runner(
+            self._send_sync,
+            parent=parent_w,
+            on_log=lambda m: self._append_log(f"[刀库坐标] {m}"),
+        )
+        mag.finished.connect(self._on_ctrl_finished)
+        self._controllers["刀库坐标按1号刀换算"] = mag
 
     def _wire_dispatch_handlers(self) -> None:
         """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""
@@ -974,6 +1105,12 @@ class AutoTestRunner(QObject):
             }
         )
         self.progress_bar.setValue(self._running_index + 1)
+        if self._fail_fast and not _suite_result_is_pass(res):
+            self._append_log(f"!!! 失败即停：中止后续项（{name} -> {res}）")
+            self._halt_all_controllers()
+            self._queued_tests = []
+            self._finish_all()
+            return
         QTimer.singleShot(200, self._root_tab or self.parent, self._run_next_test)
 
     def _build_test_list(self, parent):
@@ -990,6 +1127,9 @@ class AutoTestRunner(QObject):
             for i, item in enumerate(items):
                 cb = QCheckBox(gb, text=item.name, command=lambda i=item: self._on_check_toggle(i))
                 cb.setChecked(False)
+                tip = SUITE_BY_NAME.get(item.name)
+                if tip is not None and tip.tooltip:
+                    cb.setToolTip(tip.tooltip)
                 item.enabled = False
                 item.checkbox = cb
                 if item.name == "装取刀RFID测试":
@@ -1030,6 +1170,11 @@ class AutoTestRunner(QObject):
     def _on_check_toggle(self, item: _TestItem):
         item.enabled = item.checkbox is not None and item.checkbox.isChecked()
         self._update_count()
+        self._persist_settings()
+
+    def _on_fail_fast_toggle(self):
+        self._fail_fast = bool(self._fail_fast_cb.isChecked())
+        self._persist_settings()
 
     def _update_count(self):
         if self._count_label is None:
@@ -1044,6 +1189,7 @@ class AutoTestRunner(QObject):
                 item.checkbox.setChecked(True)
             item.enabled = True
         self._update_count()
+        self._persist_settings()
 
     def _deselect_all(self):
         for item in self._test_items:
@@ -1051,6 +1197,84 @@ class AutoTestRunner(QObject):
                 item.checkbox.setChecked(False)
             item.enabled = False
         self._update_count()
+        self._persist_settings()
+
+    def _apply_selected_preset(self) -> None:
+        key = self._preset_combo.currentData()
+        if not key or key not in PRESETS:
+            QMessageBox.information(self.parent, "提示", "请先选择场景预设")
+            return
+        wanted = set(PRESETS[key])
+        for item in self._test_items:
+            on = item.name in wanted
+            item.enabled = on
+            if item.checkbox is not None:
+                item.checkbox.setChecked(on)
+        self._update_count()
+        self._persist_settings()
+        self._append_log(f"已应用预设「{key}」：勾选 {len(wanted)} 项")
+
+    def _persist_settings(self) -> None:
+        try:
+            selected = [i.name for i in self._test_items if i.enabled]
+            self._settings.setValue("selected_items", selected)
+            self._settings.setValue("rounds", int(self._rounds_spin.value()))
+            self._settings.setValue("fail_fast", bool(self._fail_fast_cb.isChecked()))
+        except Exception:
+            pass
+
+    def _restore_settings(self) -> None:
+        try:
+            fail_fast = self._settings.value("fail_fast", True)
+            if isinstance(fail_fast, str):
+                fail_fast = fail_fast.lower() in ("1", "true", "yes")
+            self._fail_fast = bool(fail_fast)
+            self._fail_fast_cb.setChecked(self._fail_fast)
+            rounds = self._settings.value("rounds", 1)
+            try:
+                self._rounds_spin.setValue(max(1, min(9999, int(rounds))))
+            except (TypeError, ValueError):
+                pass
+            selected = self._settings.value("selected_items", [])
+            if isinstance(selected, str):
+                selected = [selected] if selected else []
+            if not isinstance(selected, (list, tuple)):
+                selected = []
+            wanted = set(str(x) for x in selected)
+            if wanted:
+                for item in self._test_items:
+                    on = item.name in wanted
+                    item.enabled = on
+                    if item.checkbox is not None:
+                        item.checkbox.setChecked(on)
+                self._update_count()
+        except Exception:
+            pass
+
+    def _export_results(self) -> None:
+        lines = list(self._last_summary_lines)
+        if not lines and self.result_text is not None:
+            lines = [self.result_text.toPlainText()]
+        if not lines or not any(str(x).strip() for x in lines):
+            QMessageBox.information(self.parent, "提示", "暂无结果可导出，请先运行测试")
+            return
+        default_dir = Path(__file__).resolve().parents[2] / "output"
+        try:
+            default_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            default_dir = Path.home()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_path = str(default_dir / f"auto_test_suite_{stamp}.txt")
+        path, _ = QFileDialog.getSaveFileName(
+            self.parent, "导出一键自动化结果", default_path, "Text (*.txt)"
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+            self._append_log(f"结果已导出: {path}")
+        except Exception as e:
+            QMessageBox.warning(self.parent, "导出失败", str(e))
 
     def _append_log(self, message: str):
         if self._shutdown:
@@ -1101,26 +1325,38 @@ class AutoTestRunner(QObject):
         except Exception:
             rounds = 1
         rounds = max(1, min(rounds, 9999))
+        self._fail_fast = bool(self._fail_fast_cb.isChecked())
+        self._persist_settings()
+        order_names = default_run_order([i.name for i in selected])
+        by_name = {i.name: i for i in selected}
+        ordered = [by_name[n] for n in order_names if n in by_name]
         for item in self._test_items:
             item.result = None
             item.results = []
         self._suite_rounds = rounds
         self._round_history = []
+        self._last_summary_lines = []
         self._queued_tests = []
         for r in range(rounds):
-            for item in selected:
+            for item in ordered:
                 self._queued_tests.append((r + 1, item))
         self._running_index = -1
+        self._suite_started_at = time.monotonic()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self._append_log("=" * 60)
         if rounds > 1:
             self._append_log(
-                f"开始一键自动化测试，共 {len(selected)} 项 × {rounds} 次"
-                f"（合计 {len(self._queued_tests)} 步）"
+                f"开始一键自动化测试，共 {len(ordered)} 项 × {rounds} 次"
+                f"（合计 {len(self._queued_tests)} 步；失败即停={'开' if self._fail_fast else '关'}）"
             )
         else:
-            self._append_log(f"开始一键自动化测试，共 {len(selected)} 项")
+            self._append_log(
+                f"开始一键自动化测试，共 {len(ordered)} 项"
+                f"（失败即停={'开' if self._fail_fast else '关'}）"
+            )
+        if ordered and ordered[0].name == HOME_ITEM_NAME:
+            self._append_log("执行顺序：全轴回零优先")
         self._append_log("=" * 60)
         self.progress_bar.setValue(0)
         self.progress_bar.setMaximum(len(self._queued_tests))
@@ -1255,64 +1491,66 @@ class AutoTestRunner(QObject):
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.progress_bar.setValue(self.progress_bar.maximum())
-        self._append_log("=" * 60)
+        summary: list[str] = []
 
-        def _is_pass(res: str | None) -> bool:
-            if not res:
-                return False
-            u = str(res).upper()
-            if u.startswith("SKIP") or u.startswith("FAIL") or "NG" in u or "TIMEOUT" in u or "STOPPED" in u:
-                return False
-            return "OK" in u or "DONE" in u or "PASS" in u
+        def _out(msg: str) -> None:
+            summary.append(msg)
+            self._append_log(msg)
 
+        _out("=" * 60)
         rounds = getattr(self, "_suite_rounds", 1) or 1
         history = getattr(self, "_round_history", []) or []
+        started = getattr(self, "_suite_started_at", None)
+        total_elapsed = (time.monotonic() - started) if started else 0.0
 
         if rounds > 1 and history:
             for r in range(1, rounds + 1):
                 steps = [h for h in history if h.get("round") == r]
                 if not steps:
                     continue
-                ok_n = sum(1 for h in steps if _is_pass(h.get("result")))
+                ok_n = sum(1 for h in steps if _suite_result_is_pass(h.get("result")))
                 fail_n = len(steps) - ok_n
-                self._append_log(f"—— 第 {r}/{rounds} 轮汇总：通过 {ok_n}，失败 {fail_n} ——")
+                _out(f"—— 第 {r}/{rounds} 轮汇总：通过 {ok_n}，失败 {fail_n} ——")
                 for h in steps:
-                    st = "PASS" if _is_pass(h.get("result")) else "FAIL"
-                    self._append_log(
+                    st = "PASS" if _suite_result_is_pass(h.get("result")) else "FAIL"
+                    _out(
                         f"  [{st}] {h.get('name')}: {h.get('result')} ({h.get('elapsed', 0):.1f}s)"
                     )
 
         enabled_items = [i for i in self._test_items if i.enabled]
         total = len(enabled_items)
-        # 末轮结果口径（兼容单项勾选摘要）
-        passed = sum(1 for i in enabled_items if _is_pass(i.result))
+        passed = sum(1 for i in enabled_items if _suite_result_is_pass(i.result))
         failed = total - passed
         if rounds > 1:
-            step_ok = sum(1 for h in history if _is_pass(h.get("result")))
+            step_ok = sum(1 for h in history if _suite_result_is_pass(h.get("result")))
             step_fail = len(history) - step_ok
-            self._append_log(
+            _out(
                 f"一键自动化测试完成: {total} 项 × {rounds} 次，"
                 f"步骤通过 {step_ok}，步骤失败 {step_fail}；"
-                f"末轮项通过 {passed}/{total}"
+                f"末轮项通过 {passed}/{total}；总耗时 {total_elapsed:.1f}s"
             )
         else:
-            self._append_log(f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, 失败 {failed}")
+            _out(
+                f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, 失败 {failed}；"
+                f"总耗时 {total_elapsed:.1f}s"
+            )
             for item in enabled_items:
                 if item.result:
-                    status = "PASS" if _is_pass(item.result) else "FAIL"
-                    self._append_log(f"  [{status}] {item.name}: {item.result}")
+                    status = "PASS" if _suite_result_is_pass(item.result) else "FAIL"
+                    _out(f"  [{status}] {item.name}: {item.result}")
                 else:
-                    self._append_log(f"  [SKIP] {item.name}: 未执行")
-        # 多轮时再输出各项目历次结果
+                    _out(f"  [SKIP] {item.name}: 未执行")
         if rounds > 1:
             for item in enabled_items:
                 if item.results:
                     joined = " | ".join(item.results)
-                    self._append_log(f"  [历次] {item.name}: {joined}")
+                    _out(f"  [历次] {item.name}: {joined}")
                 else:
-                    self._append_log(f"  [SKIP] {item.name}: 未执行")
-        self._append_log("=" * 60)
+                    _out(f"  [SKIP] {item.name}: 未执行")
+        _out("=" * 60)
+        self._last_summary_lines = summary
         self._current_ctrl = None
+        self._persist_settings()
 
     def _any_dispatch_test_running(self) -> bool:
         names = (

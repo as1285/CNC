@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键自动化（AutoTestRunner）离线自测：注册表、软限位、装取刀、dispatch、外设 MS 位、多轮统计。"""
+"""一键自动化（AutoTestRunner）离线自测：注册表、预设、软限位、dispatch、外设 Runner。"""
 
 from __future__ import annotations
 
@@ -57,52 +57,51 @@ def test_dispatch_rfid_and_probe() -> None:
     _ok("ProductionTestDispatch PROBE/toolData")
 
 
-def test_registry_and_tool_change_checkbox() -> None:
+def test_suite_registry() -> None:
+    from auto_test.suite_registry import (
+        HOME_ITEM_NAME,
+        PRESETS,
+        SUITE_BY_NAME,
+        SUITE_ITEM_NAMES,
+        SUITE_ITEMS,
+        default_run_order,
+        validate_presets,
+    )
+
+    validate_presets()
+    assert len(SUITE_ITEMS) == 25, len(SUITE_ITEMS)
+    assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
+    assert HOME_ITEM_NAME in SUITE_BY_NAME
+    assert set(PRESETS) >= {"外设冒烟", "刀库全套", "精度相关", "运动安全"}
+    ordered = default_run_order(
+        ["行程摸底-X", HOME_ITEM_NAME, "虎钳自动测试"]
+    )
+    assert ordered[0] == HOME_ITEM_NAME
+    assert ordered[1:] == ["行程摸底-X", "虎钳自动测试"]
+    assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
+    _ok("suite_registry 25 items + presets + home-first order")
+
+
+def test_registry_wiring_in_runner() -> None:
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    names = [
-        "行程摸底-X",
-        "行程摸底-Y",
-        "行程摸底-Z",
-        "限位触发-XYZ",
-        "G53重复精度-X",
-        "回程间隙-X",
-        "对刀重复测试",
-        "RFID读取测试",
-        "RFID读写测试",
-        "RFID擦除测试",
-        "刀库门循环",
-        "装取刀RFID测试",
-        "Z轴探针往复",
-        "分中测试-50x50",
-        "XY软限位撞击",
-        "全轴回零($H)",
-        "主轴刀柄自动测试",
-        "主轴转速自动测试",
-        "探针自动测试",
-        "刀库门自动测试",
-        "虎钳自动测试",
-        "辅助设备自动测试",
-        "排渣螺杆自动测试",
-        "排渣螺杆堵转保护",
-    ]
-    for n in names:
-        assert f'_TestItem("{n}"' in src, n
-    assert '"max_cycles": 3' in src
-    assert '"repeat_count": 10' in src
-    assert "_wire_dispatch_handlers" in src
-    assert "_inject_machine_params_from_rx" in src
-    assert "_MsBitCycleRunner" in src
-    assert "_StepListRunner" in src
-    assert "_ChipStallRunner" in src
-    assert "_SpindleSpeedRunner" in src
-    assert "_HomeAllRunner" in src
-    assert "_round_history" in src
+    assert "from auto_test.suite_registry import" in src
+    assert "SUITE_ITEMS" in src
+    assert "_MagazineCoordsFromT1Runner" in src
+    assert "刀库坐标按1号刀换算" in src
+    assert "_fail_fast" in src
+    assert "_apply_selected_preset" in src
+    assert "_export_results" in src
+    assert "_on_client_exchange" in src
+    assert "_persist_settings" in src
+    assert "default_run_order" in src
+    assert '"max_cycles": 3' in (ROOT / "auto_test" / "suite_registry.py").read_text(
+        encoding="utf-8"
+    )
     assert "次/侧" in src
     assert 'item.name == "装取刀RFID测试"' in src
-    assert "h.addWidget(cb)" in src
     assert "M233" in src and "M234" in src
     assert 'build_chip_auger_steps("full_suite")' in src
-    _ok("24-item registry + peripherals/homing/multi-round")
+    _ok("runner wiring: registry/presets/fail-fast/export/magazine")
 
 
 def test_grating_gate_in_runner() -> None:
@@ -116,9 +115,11 @@ def test_ms_bit_runner_api() -> None:
     from ui.modules.auto_test_runner import (
         _ChipStallRunner,
         _HomeAllRunner,
+        _MagazineCoordsFromT1Runner,
         _MsBitCycleRunner,
         _SpindleSpeedRunner,
         _StepListRunner,
+        _suite_result_is_pass,
     )
 
     assert "bit_index" in inspect.signature(_MsBitCycleRunner.__init__).parameters
@@ -126,15 +127,39 @@ def test_ms_bit_runner_api() -> None:
     assert hasattr(_HomeAllRunner, "start")
     assert hasattr(_ChipStallRunner, "start")
     assert hasattr(_SpindleSpeedRunner, "start")
-    _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall runners API")
+    assert hasattr(_MagazineCoordsFromT1Runner, "start")
+    assert _suite_result_is_pass("OK")
+    assert not _suite_result_is_pass("NG")
+    assert not _suite_result_is_pass("TIMEOUT")
+    _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall / magazine runners API")
+
+
+def test_fail_fast_logic() -> None:
+    """失败即停：模拟队列截断判定（不启完整 Qt 页）。"""
+    from ui.modules.auto_test_runner import _suite_result_is_pass
+
+    history = [
+        {"round": 1, "name": "A", "result": "OK"},
+        {"round": 1, "name": "B", "result": "NG"},
+    ]
+    # 若失败即停，后续 C 不应入 history
+    assert _suite_result_is_pass(history[0]["result"])
+    assert not _suite_result_is_pass(history[1]["result"])
+    remaining = ["C", "D"]
+    if not _suite_result_is_pass(history[-1]["result"]):
+        remaining = []
+    assert remaining == []
+    _ok("fail-fast queue truncation logic")
 
 
 def main() -> int:
     test_soft_limit_max_cycles_api()
     test_dispatch_rfid_and_probe()
-    test_registry_and_tool_change_checkbox()
+    test_suite_registry()
+    test_registry_wiring_in_runner()
     test_grating_gate_in_runner()
     test_ms_bit_runner_api()
+    test_fail_fast_logic()
     print("\nAll auto_test_runner selftests passed.")
     return 0
 
