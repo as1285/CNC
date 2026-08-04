@@ -744,12 +744,20 @@ class AutoTestRunner(QObject):
             return
         self._append_log(f"发送: {text}")
 
-    def create_tab(self, notebook=None):
-        """创建一键自动化页；notebook 可挂到「专项测试」子页。"""
+    def is_suite_running(self) -> bool:
+        """场景套件是否正在执行（用于与指令浸泡互斥）。"""
+        stop = getattr(self, "stop_btn", None)
+        start = getattr(self, "start_btn", None)
+        if stop is None or start is None:
+            return False
+        return bool(stop.isEnabled() and not start.isEnabled())
+
+    def create_tab(self, notebook=None, *, tab_title: str = "场景套件"):
+        """创建场景套件页；可挂到「专项测试」或自动化测试 hub。"""
         target = notebook if notebook is not None else self.notebook
         tab = QWidget(target)
         self._root_tab = tab
-        target.addTab(tab, "一键自动化")
+        target.addTab(tab, tab_title)
         root = QVBoxLayout(tab)
         apply_compact_layout(
             root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
@@ -1315,6 +1323,9 @@ class AutoTestRunner(QObject):
     def _start_all(self):
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        exclusive = getattr(self.parent, "_ensure_automation_modes_exclusive", None)
+        if callable(exclusive) and not exclusive(starting="suite"):
             return
         selected = [item for item in self._test_items if item.enabled]
         if not selected:

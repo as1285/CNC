@@ -2376,7 +2376,7 @@ class MainWindow(QMainWindow):
         menu.addAction("控制台", self._ctx_open_console)
         menu.addAction("sn录入小屏", self._ctx_sn_entry_placeholder)
         menu.addSeparator()
-        menu.addAction("填写测试结果", lambda: self._switch_main_tab("稳定性测试"))
+        menu.addAction("填写测试结果", lambda: self._switch_main_tab("指令浸泡"))
         menu.addAction("查看测试结果", self._ctx_view_test_results)
         menu.addSeparator()
         menu.addAction("查看机器状态", self._ctx_view_machine_status)
@@ -2411,7 +2411,30 @@ class MainWindow(QMainWindow):
             if self.notebook.tabText(i) == tab_name:
                 self.notebook.setCurrentIndex(i)
                 return True
-        # 「专项测试」内子页：回零 / 换刀专项 / 稳定性 / 一键自动化
+        # 旧入口别名 → 合并后的「自动化测试」内页
+        hub_alias = {
+            "稳定性测试": "指令浸泡",
+            "一键自动化": "场景套件",
+            "指令浸泡": "指令浸泡",
+            "场景套件": "场景套件",
+        }
+        hub_inner = hub_alias.get(tab_name)
+        if hub_inner is not None:
+            if self._switch_main_tab("专项测试"):
+                sub = getattr(self, "_special_test_sub_notebook", None)
+                hub_nb = getattr(self, "_automation_hub_notebook", None)
+                if sub is not None:
+                    for i in range(sub.count()):
+                        if sub.tabText(i) == "自动化测试":
+                            sub.setCurrentIndex(i)
+                            break
+                if hub_nb is not None:
+                    for i in range(hub_nb.count()):
+                        if hub_nb.tabText(i) == hub_inner:
+                            hub_nb.setCurrentIndex(i)
+                            return True
+            return False
+        # 「专项测试」内子页：回零 / 换刀专项 / 自动化测试
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is not None:
             for i in range(sub.count()):
@@ -2421,6 +2444,32 @@ class MainWindow(QMainWindow):
                         return True
                     break
         return False
+
+    def _auto_suite_is_running(self) -> bool:
+        """一键场景套件是否正在跑。"""
+        mod = getattr(self, "auto_test_runner_module", None)
+        if mod is None:
+            return False
+        checker = getattr(mod, "is_suite_running", None)
+        return bool(checker()) if callable(checker) else False
+
+    def _ensure_automation_modes_exclusive(self, *, starting: str) -> bool:
+        """场景套件与指令浸泡互斥；冲突时提示并返回 False。"""
+        if starting == "soak" and self._auto_suite_is_running():
+            QMessageBox.warning(
+                self,
+                "提示",
+                "场景套件正在运行，请先停止后再开始指令浸泡。",
+            )
+            return False
+        if starting == "suite" and getattr(self, "stability_test_running", False):
+            QMessageBox.warning(
+                self,
+                "提示",
+                "指令浸泡（稳定性）正在运行，请先停止后再开始场景套件。",
+            )
+            return False
+        return True
 
     def _ctx_open_machine_params(self) -> None:
         """右键菜单：打开「机器」页并切到机器参数子页。"""
@@ -4513,12 +4562,14 @@ class MainWindow(QMainWindow):
             self.schedule_ui(0, self._run_next_deferred_module_step)
 
     def _init_special_test_modules(self) -> None:
-        """回零 / 换刀专项 / 稳定性 / 一键自动化 → 顶层「专项测试」子页。"""
-        from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
+        """回零 / 换刀专项 / 自动化测试（场景套件+指令浸泡）→ 顶层「专项测试」子页。"""
+        from PySide6.QtGui import QFont
+        from PySide6.QtWidgets import QLabel, QTabWidget, QVBoxLayout, QWidget
 
         from ui.modules.auto_test_runner import AutoTestRunner
         from ui.modules.homing_test import HomingTestModule
         from ui.modules.tool_change_special_test import ToolChangeSpecialTestModule
+        from ui.qt_style import FONT_UI_SMALL
 
         shell = QWidget()
         self.notebook.addTab(shell, "专项测试")
@@ -4547,7 +4598,23 @@ class MainWindow(QMainWindow):
         )
         self.tool_change_special_module.create_tab(sub)
 
-        self.create_stability_test_tab(sub)
+        # 稳定性（指令浸泡）与一键自动化（场景套件）合并为一个子页，取长补短
+        hub = QWidget()
+        hub_l = QVBoxLayout(hub)
+        hub_l.setContentsMargins(4, 4, 4, 4)
+        hub_l.setSpacing(4)
+        hint = QLabel(
+            "场景套件：勾选产品场景顺序执行（失败即停/预设/回零优先）。"
+            "指令浸泡：自定义命令长时间循环发令（固件预设/XYZ/统计与报告）。"
+            "两侧互斥，不可同时运行。"
+        )
+        hint.setFont(QFont(FONT_UI_SMALL, 9))
+        hint.setWordWrap(True)
+        hub_l.addWidget(hint)
+        hub_nb = QTabWidget()
+        self._automation_hub_notebook = hub_nb
+        hub_l.addWidget(hub_nb, 1)
+        sub.addTab(hub, "自动化测试")
 
         self.auto_test_runner_module = AutoTestRunner(
             self,
@@ -4557,7 +4624,8 @@ class MainWindow(QMainWindow):
             self.log,
             serial_comm=self.serial_comm,
         )
-        self.auto_test_runner_module.create_tab(sub)
+        self.auto_test_runner_module.create_tab(hub_nb, tab_title="场景套件")
+        self.create_stability_test_tab(hub_nb, tab_title="指令浸泡")
 
     def _init_peripheral_module(self) -> None:
         from ui.modules.peripheral_test import PeripheralTestModule
@@ -5101,11 +5169,11 @@ class MainWindow(QMainWindow):
         )
         self.screen_file_transfer_module.create_tab(sub_notebook)
 
-    def create_stability_test_tab(self, notebook=None):
-        """创建稳定性测试标签页；notebook 可挂到「专项测试」子页。"""
+    def create_stability_test_tab(self, notebook=None, *, tab_title: str = "指令浸泡"):
+        """创建指令浸泡（原稳定性测试）页；可挂到自动化测试 hub。"""
         target = notebook if notebook is not None else self.notebook
         stability_tab = QWidget()
-        target.addTab(stability_tab, "稳定性测试")
+        target.addTab(stability_tab, tab_title)
         root = QVBoxLayout(stability_tab)
         apply_compact_layout(root, spacing=4)
 
@@ -5714,12 +5782,14 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="StabilityUnlock").start()
 
     def start_stability_test(self):
-        """开始稳定性测试"""
+        """开始指令浸泡（稳定性）测试。"""
         if self.stability_test_running:
             QMessageBox.information(self, "提示", "测试已经在运行中")
             return
+        if not self._ensure_automation_modes_exclusive(starting="soak"):
+            return
         if not self.serial_comm.is_connected():
-            QMessageBox.warning(self, "提示", "请先连接串口后再开始稳定性测试")
+            QMessageBox.warning(self, "提示", "请先连接串口后再开始指令浸泡测试")
             return
 
         self._save_stability_ui_prefs()

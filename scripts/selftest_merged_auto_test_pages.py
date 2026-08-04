@@ -214,6 +214,21 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     for need in ("生产测试", "专项测试", "控制台", "OTA升级", "机器"):
         assert need in titles, titles
 
+    special = getattr(window, "_special_test_sub_notebook", None)
+    assert special is not None
+    special_titles = [special.tabText(i) for i in range(special.count())]
+    assert "自动化测试" in special_titles, special_titles
+    assert "稳定性测试" not in special_titles, special_titles
+    assert "一键自动化" not in special_titles, special_titles
+    hub = getattr(window, "_automation_hub_notebook", None)
+    assert hub is not None
+    hub_titles = [hub.tabText(i) for i in range(hub.count())]
+    assert "场景套件" in hub_titles and "指令浸泡" in hub_titles, hub_titles
+    assert window._switch_main_tab("一键自动化") is True
+    assert hub.tabText(hub.currentIndex()) == "场景套件"
+    assert window._switch_main_tab("稳定性测试") is True
+    assert hub.tabText(hub.currentIndex()) == "指令浸泡"
+
     prod = window.production_test_module
     for i in range(prod._sub_tabs.count()):
         prod._ensure_sub_tab_built(i)
@@ -225,7 +240,10 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert window._closing is True
     assert window._log_thread_stop.is_set()
     assert window._serial_cmd_stop.is_set()
-    print(f"[PASS] MainWindow startup/shutdown smoke tabs={titles}")
+    print(
+        f"[PASS] MainWindow startup/shutdown smoke tabs={titles} "
+        f"special={special_titles} hub={hub_titles}"
+    )
 
 
 def test_soft_limit_xy_start_and_params() -> None:
