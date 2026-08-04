@@ -427,7 +427,7 @@ class ConsolePopup(QWidget):
         layout.addLayout(row)
 
     def set_status_rows(self, rows: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...]) -> None:
-        """从机器状态行中提取坐标并刷新弹窗显示。"""
+        """从周期上报解析出的状态行提取 MPos/WPos 并刷新显示。"""
         coords: dict[tuple[str, str], str] = {}
         for name, value, _meaning in rows or ():
             text = str(name or "").strip()

@@ -1539,11 +1539,14 @@ class MainWindow(QMainWindow):
                 safety_reason = detect_device_safety_halt_in_bytes(data)
                 if safety_reason:
                     self._request_stability_halt_for_safety(safety_reason)
+                # 空闲也必须更新坐标/machstate：小屏 gRPC 会持续推送 <Ready|MPos...>，
+                # 控制台与生产测试状态机都依赖周期上报，不能因 MONITOR 丢弃而跳过。
+                self._maybe_refresh_machine_status_popup(data)
                 idle = not self._rx_interest_active()
                 # 「实时刷新」开启时：空闲也写 MONITOR（不过滤 gRPC/串口上报）；仍跳过重解析
                 log_idle_monitor = idle and self._is_log_realtime_refresh_enabled()
                 if idle and not log_idle_monitor:
-                    # 空闲且未开实时刷新：已排空缓冲，跳过解码 / MONITOR / 弹窗 / 协议扫描
+                    # 空闲且未开实时刷新：已排空缓冲并更新坐标，跳过 MONITOR / 重协议扫描
                     continue
                 # 日志/OTA 使用过滤后的副本；机器状态弹窗与协议解析仍使用原始 data，避免影响业务处理。
                 filtered_report_data = self._filter_periodic_status_reports_from_rx(data)
@@ -1584,11 +1587,8 @@ class MainWindow(QMainWindow):
                     self._append_ota_monitor_log(
                         f"{report_label}: {ota_monitor_text}", "MONITOR"
                     )
-                # 空闲也必须更新 machstate：小屏 gRPC 会持续推送状态行，
-                # 若此处跳过，生产测试行程摸底等状态机将一直停在 Ready。
-                self._maybe_refresh_machine_status_popup(data)
                 if idle:
-                    # 空闲跳过重协议扫描；MONITOR 已在上方按需写出
+                    # 空闲跳过重协议扫描；坐标已更新，MONITOR 已在上方按需写出
                     continue
                 # 协议帧解析较重：仅 OTA 镜像或日志页需要时才跑，避免空闲刷屏卡 UI
                 if b"\xfe\xfe" in data and (
@@ -2439,14 +2439,13 @@ class MainWindow(QMainWindow):
         self._show_console_popup()
 
     def _show_console_popup(self) -> None:
-        """显示控制台悬浮窗并触发机器状态刷新。"""
+        """显示控制台悬浮窗；坐标直接取周期上报的 MPos/WPos，不主动轮询 ?。"""
         popup = getattr(self, "_console_popup", None)
         if popup is not None and popup.isVisible():
             cached = getattr(self, "_last_machine_status_rows", None)
             if cached and hasattr(popup, "set_status_rows"):
                 popup.set_status_rows(cached)
             popup.show_at_cursor()
-            self._request_machine_status_refresh(silent=True)
             return
         from ui.console_popup import ConsolePopup
 
@@ -2466,7 +2465,6 @@ class MainWindow(QMainWindow):
         if cached and hasattr(popup, "set_status_rows"):
             popup.set_status_rows(cached)
         popup.show_at_cursor()
-        self._request_machine_status_refresh(silent=True)
 
     def _console_work_home(self) -> None:
         """控制台「工件回零」：抬刀后回到 G54 工件零点附近。"""
@@ -2485,7 +2483,6 @@ class MainWindow(QMainWindow):
         cmd = f"G10 L20 P1 {ax}0"
         self.log(f"控制台: 设置{ax}轴工件零点 → {cmd}", "INFO")
         self._send_command_async(cmd)
-        self._request_machine_status_refresh(silent=True)
 
     def _ctx_open_gcode(self) -> None:
         """切换到控制台页中的 Gcode 子页。"""
@@ -2854,13 +2851,13 @@ class MainWindow(QMainWindow):
         self._schedule_machine_status_popup_ui_refresh()
 
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
-        """合并机器状态弹窗刷新请求，延迟回到 UI 线程更新。"""
+        """合并机器状态/控制台坐标刷新请求，延迟回到 UI 线程更新。"""
         if getattr(self, "_machine_status_popup_ui_scheduled", False):
             return
         self._machine_status_popup_ui_scheduled = True
 
         def _flush() -> None:
-            """主线程刷新已合并的机器状态弹窗数据。"""
+            """主线程刷新已合并的机器状态弹窗与控制台坐标。"""
             self._machine_status_popup_ui_scheduled = False
             popup = getattr(self, "_machine_status_popup", None)
             rows = getattr(self, "_pending_machine_status_rows", None)
@@ -2878,7 +2875,8 @@ class MainWindow(QMainWindow):
             ):
                 console.set_status_rows(rows)
 
-        self.schedule_ui(250, _flush)
+        # 控制台坐标跟周期上报走：值变化时合并刷新，约 100ms 刷到 UI
+        self.schedule_ui(100, _flush)
 
     def _ctx_clear_error_alarm_popups(self) -> None:
         """清空工具栏报警状态并关闭当前可见的错误/报警弹窗。"""
