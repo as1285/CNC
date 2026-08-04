@@ -106,6 +106,8 @@ def test_ui_wire() -> None:
     )[0]
     assert "_make_result_line_batcher" in speed_fn
     assert "append_line" in speed_fn
+    assert "xy_sync" in speed_fn
+    assert "_spindle_speed_xy_enable" in peri
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "主轴转速自动测试" in runner
     assert "_SpindleSpeedRunner" in runner
