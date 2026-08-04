@@ -234,6 +234,13 @@ class PeripheralTestModule:
         self._spindle_speed_hold_ms = QLineEdit("2000")
         self._spindle_speed_gap_ms = QLineEdit("500")
         self._spindle_speed_rounds = QLineEdit("1")
+        self._spindle_speed_xy_enable = QCheckBox("同步XY往返")
+        self._spindle_speed_xy_enable.setChecked(True)
+        self._spindle_speed_xy_enable.setToolTip(
+            "倍率扫描(队列/实时)：每档倍率后走 XY 相对正方形往返"
+        )
+        self._spindle_speed_xy_step = QLineEdit("5")
+        self._spindle_speed_xy_feed = QLineEdit("2000")
         self._chip_screw_auto_stop = threading.Event()
         self._chip_screw_auto_stop.set()
         self._chip_screw_auto_thread = None
@@ -755,10 +762,25 @@ class PeripheralTestModule:
         ss_row1.addWidget(self._spindle_speed_gap_ms)
         ss_row1.addStretch(1)
         ss_l.addLayout(ss_row1)
+        self._spindle_speed_xy_row_host = QWidget()
+        ss_row_xy = QHBoxLayout(self._spindle_speed_xy_row_host)
+        ss_row_xy.setContentsMargins(0, 0, 0, 0)
+        ss_row_xy.setSpacing(6)
+        ss_row_xy.addWidget(self._spindle_speed_xy_enable)
+        ss_row_xy.addWidget(QLabel("ΔXY(mm):"))
+        self._spindle_speed_xy_step.setMaximumWidth(48)
+        self._spindle_speed_xy_step.setToolTip("每档倍率后 XY 相对正方形边长")
+        ss_row_xy.addWidget(self._spindle_speed_xy_step)
+        ss_row_xy.addWidget(QLabel("F:"))
+        self._spindle_speed_xy_feed.setMaximumWidth(64)
+        self._spindle_speed_xy_feed.setToolTip("XY 往返进给 mm/min")
+        ss_row_xy.addWidget(self._spindle_speed_xy_feed)
+        ss_row_xy.addStretch(1)
+        ss_l.addWidget(self._spindle_speed_xy_row_host)
         tip_ss = QLabel(
             "启停循环：每轮在 100～18000 随机转速发 M03→M05；"
-            "阶梯/倍率：基准取上方「转速」；结束后 M05。"
-            "刀柄/探针：按 MS 位反向发令并计时。"
+            "阶梯：基准取上方「转速」；"
+            "倍率扫描：每档后同步 XY 往返（可关）；结束后 M05。"
         )
         tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
         tip_ss.setWordWrap(True)
@@ -2288,6 +2310,10 @@ class PeripheralTestModule:
         self._spindle_auto_repeat_count.setVisible(is_holder)
         self._probe_auto_repeat_count.setVisible(is_probe)
         self._spindle_speed_rounds.setVisible(is_speed)
+        sid = kind.split(":", 1)[-1] if is_speed else ""
+        show_xy = sid in ("override_queue", "override_realtime", "full_suite")
+        if hasattr(self, "_spindle_speed_xy_row_host"):
+            self._spindle_speed_xy_row_host.setVisible(is_speed and show_xy)
         if is_holder:
             hint = (
                 "按周期上报 MS.CM（0松/1紧/2中间/3运动）稳定后再反向发紧/松并计时；"
@@ -2299,7 +2325,6 @@ class PeripheralTestModule:
                 "次数 0=无限。"
             )
         else:
-            sid = kind.split(":", 1)[-1]
             hint = SPINDLE_SPEED_HINT.get(sid, SPINDLE_SPEED_TITLE.get(sid, ""))
         if hasattr(self, "_spindle_page_auto_hint"):
             self._spindle_page_auto_hint.setText(hint)
@@ -2377,6 +2402,21 @@ class PeripheralTestModule:
         hold_ms = max(200, min(hold_ms, 600_000))
         gap_ms = max(50, min(gap_ms, 60_000))
         rounds = max(1, min(rounds, 100_000))
+        try:
+            xy_step = float((self._spindle_speed_xy_step.text() or "5").strip())
+        except ValueError:
+            xy_step = 5.0
+        try:
+            xy_feed = float((self._spindle_speed_xy_feed.text() or "2000").strip())
+        except ValueError:
+            xy_feed = 2000.0
+        xy_step = max(0.1, min(xy_step, 50.0))
+        xy_feed = max(50.0, min(xy_feed, 10000.0))
+        # 倍率扫描默认开 XY；其它转速场景跟随勾选（通常隐藏）
+        if scenario in ("override_queue", "override_realtime", "full_suite"):
+            xy_sync = bool(self._spindle_speed_xy_enable.isChecked())
+        else:
+            xy_sync = False
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
@@ -2385,6 +2425,12 @@ class PeripheralTestModule:
                 head = (
                     f"=== 主轴转速自动测试 · {title}（S=100～18000 随机，"
                     f"保持{hold_ms}ms，间隔{gap_ms}ms，{rounds}轮）===\n\n"
+                )
+            elif xy_sync:
+                head = (
+                    f"=== 主轴转速自动测试 · {title}（基准S={base}，"
+                    f"保持{hold_ms}ms，间隔{gap_ms}ms，{rounds}轮，"
+                    f"XY同步 Δ={xy_step:g}mm F={xy_feed:g}）===\n\n"
                 )
             else:
                 head = (
@@ -2436,6 +2482,9 @@ class PeripheralTestModule:
                     rounds=rounds,
                     hold_sec=hold_ms / 1000.0,
                     gap_sec=gap_ms / 1000.0,
+                    xy_sync=xy_sync,
+                    xy_step_mm=xy_step,
+                    xy_feed=xy_feed,
                 )
                 flush_lines()
                 level = "INFO" if report.ok else "WARNING"

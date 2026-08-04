@@ -67,10 +67,31 @@ def test_parse_and_run_simulate() -> None:
         rounds=1,
         hold_sec=0.01,
         gap_sec=0.01,
+        xy_sync=False,
     )
     assert report2.ok
     assert "0xD0" in sent and "0xD7" in sent
-    _ok("parse + start_stop + override_realtime")
+
+    sent.clear()
+    report3 = run_spindle_speed_auto(
+        "override_queue",
+        base_rpm=1000,
+        speed_steps=[],
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        rounds=1,
+        hold_sec=0.01,
+        gap_sec=0.01,
+        xy_sync=True,
+        xy_step_mm=5,
+        xy_feed=2000,
+    )
+    assert report3.ok
+    assert "M225" in sent and "M232" in sent
+    assert any(c.startswith("G91 G1 X") for c in sent)
+    assert any(c.startswith("G91 G1 Y") for c in sent)
+    _ok("parse + start_stop + override + XY sync")
 
 
 def test_ui_wire() -> None:

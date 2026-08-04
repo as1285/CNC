@@ -2,6 +2,7 @@
 
 指令：``M03 S{rpm}`` 正转、``M05`` 停止；
 倍率队列 ``M225``～``M232``（50%～120%），实时 ``0xD0``～``0xD7``。
+倍率扫描可同步穿插 XY 相对往返，验证倍率变化下进给联动。
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ OVERRIDE_PCTS = tuple(range(50, 121, 10))  # 50..120
 # 启停循环每轮随机转速范围
 START_STOP_RPM_MIN = 100
 START_STOP_RPM_MAX = 18000
+DEFAULT_XY_STEP_MM = 5.0
+DEFAULT_XY_FEED = 2000.0
 
 SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     (
@@ -37,12 +40,14 @@ SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     (
         "override_queue",
         "倍率扫描(队列)",
-        "先 M03 基准转速，再依次 M225～M232（50%～120%），最后 M05。",
+        "先 M03 基准转速，再依次 M225～M232（50%～120%）；"
+        "每档倍率后同步做 XY 相对往返，最后 M05。",
     ),
     (
         "override_realtime",
         "倍率扫描(实时)",
-        "先 M03 基准转速，再依次实时 0xD0～0xD7，最后 M05。",
+        "先 M03 基准转速，再依次实时 0xD0～0xD7；"
+        "每档倍率后同步做 XY 相对往返，最后 M05。",
     ),
     (
         "full_suite",
@@ -124,6 +129,11 @@ def _maybe_log_s(query_status: QueryStatusFn | None, log: LogFn, tag: str) -> No
         log(f"  [{tag}] 状态行 S={s_val}")
 
 
+def _xy_move_wait_sec(step_mm: float, feed: float) -> float:
+    """按距离/进给估算单段移动等待（秒），feed 为 mm/min。"""
+    return max(0.25, abs(step_mm) / max(feed, 1.0) * 60.0 + 0.2)
+
+
 def run_spindle_speed_auto(
     scenario_id: str,
     *,
@@ -136,8 +146,15 @@ def run_spindle_speed_auto(
     rounds: int = 1,
     hold_sec: float = 2.0,
     gap_sec: float = 0.5,
+    xy_sync: bool | None = None,
+    xy_step_mm: float = DEFAULT_XY_STEP_MM,
+    xy_feed: float = DEFAULT_XY_FEED,
 ) -> SpindleSpeedReport:
-    """执行主轴转速自动测试场景。"""
+    """执行主轴转速自动测试场景。
+
+    ``xy_sync``：倍率扫描场景默认开启，每档倍率后做 XY 相对正方形往返；
+    其它场景默认关闭。显式传入可覆盖。
+    """
     sid = (scenario_id or "start_stop").strip()
     if sid not in SCENARIO_TITLE:
         sid = "start_stop"
@@ -146,6 +163,12 @@ def run_spindle_speed_auto(
     gap_sec = max(0.05, min(float(gap_sec), 60.0))
     base_rpm = max(0, min(int(base_rpm), 100_000))
     steps = list(speed_steps) or list(DEFAULT_SPEED_STEPS)
+    xy_step_mm = max(0.1, min(float(xy_step_mm), 50.0))
+    xy_feed = max(50.0, min(float(xy_feed), 10000.0))
+    if xy_sync is None:
+        xy_sync = sid in ("override_queue", "override_realtime")
+    else:
+        xy_sync = bool(xy_sync)
 
     report = SpindleSpeedReport(scenario=sid)
     if sid == "start_stop":
@@ -154,10 +177,36 @@ def run_spindle_speed_auto(
             f"保持={hold_sec:g}s 间隔={gap_sec:g}s 轮次={rounds}"
         )
     else:
+        xy_txt = (
+            f" XY同步=开 Δ={xy_step_mm:g}mm F={xy_feed:g}"
+            if xy_sync and sid in ("override_queue", "override_realtime", "full_suite")
+            else ""
+        )
         log(
             f"开始 [{SCENARIO_TITLE[sid]}] 基准S={base_rpm} 保持={hold_sec:g}s "
-            f"间隔={gap_sec:g}s 轮次={rounds}"
+            f"间隔={gap_sec:g}s 轮次={rounds}{xy_txt}"
         )
+
+    def one_xy_square() -> bool:
+        """相对坐标系走一圈正方形（+X +Y -X -Y），与当前主轴倍率同步。"""
+        if not xy_sync:
+            return True
+        d = xy_step_mm
+        f = xy_feed
+        wait_sec = _xy_move_wait_sec(d, f)
+        segs = (
+            ("XY+X", f"G91 G1 X{d:g} F{f:g}"),
+            ("XY+Y", f"G91 G1 Y{d:g} F{f:g}"),
+            ("XY-X", f"G91 G1 X{-d:g} F{f:g}"),
+            ("XY-Y", f"G91 G1 Y{-d:g} F{f:g}"),
+        )
+        log(f"  XY往返：正方形 Δ={d:g}mm F={f:g}")
+        for label, cmd in segs:
+            _send_log(send, log, label, cmd)
+            if _wait(stop_wait, wait_sec):
+                return False
+            report.steps_ok += 1
+        return True
 
     def one_start_stop() -> bool:
         rpm = random.randint(START_STOP_RPM_MIN, START_STOP_RPM_MAX)
@@ -193,7 +242,9 @@ def run_spindle_speed_auto(
         for i, pct in enumerate(OVERRIDE_PCTS):
             m = 225 + i
             _send_log(send, log, f"倍率{pct}%", f"M{m}")
-            if _wait(stop_wait, hold_sec):
+            if _wait(stop_wait, max(0.15, min(hold_sec, 0.5))):
+                return False
+            if not one_xy_square():
                 return False
             _maybe_log_s(query_status, log, f"倍率{pct}%")
             report.steps_ok += 1
@@ -211,7 +262,9 @@ def run_spindle_speed_auto(
         for i, pct in enumerate(OVERRIDE_PCTS):
             hx = 0xD0 + i
             _send_log(send, log, f"实时倍率{pct}%", bytes([hx]))
-            if _wait(stop_wait, hold_sec):
+            if _wait(stop_wait, max(0.15, min(hold_sec, 0.5))):
+                return False
+            if not one_xy_square():
                 return False
             _maybe_log_s(query_status, log, f"实时{pct}%")
             report.steps_ok += 1
@@ -248,7 +301,6 @@ def run_spindle_speed_auto(
             log(f"第 {i + 1}/{rounds} 轮")
             if not run_one():
                 report.detail = "STOPPED"
-                # 安全停轴
                 try:
                     send("M05")
                 except Exception:
