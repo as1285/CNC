@@ -2883,7 +2883,10 @@ class PeripheralTestModule:
         self._probe_auto_repeat_count.setVisible(is_probe)
         self._spindle_speed_rounds.setVisible(is_speed)
         if is_holder:
-            hint = "按 MS.CM 位反向发紧刀/松刀并计时；次数 0=无限。"
+            hint = (
+                "按周期上报 MS.CM（0松/1紧/2中间/3运动）稳定后再反向发紧/松并计时；"
+                "次数 0=无限。"
+            )
         elif is_probe:
             hint = (
                 "按周期上报 MS.PM（0升/1降/2中间/3运动）稳定后再反向发上/下并计时；"
@@ -3105,7 +3108,7 @@ class PeripheralTestModule:
         return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
     def _start_spindle_auto_test(self) -> None:
-        """按 MS.CM 位状态发反向指令并计时（M233 紧刀/M234 松刀）；次数=0 为无限循环。"""
+        """按周期上报 MS.CM 稳定后再反向发令并计时（M233 紧刀/M234 松刀）；次数=0 无限。"""
         if self._spindle_page_auto_busy():
             self.log("自动测试已在运行中", "WARNING")
             return
@@ -3113,61 +3116,153 @@ class PeripheralTestModule:
             n = int(float((self._spindle_auto_repeat_count.text() or "0").strip()))
         except ValueError:
             n = 0
-        if n < 0: n = 0
+        if n < 0:
+            n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            label = f"=== 主轴自动测试（按 MS.CM 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            label = (
+                f"=== 刀柄紧松刀自动测试（周期 MS.CM 到位后再反向"
+                f"{'无限' if n == 0 else str(n) + ' 轮'}）===\n\n"
+            )
             self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._spindle_auto_stop.clear()
-        total_a = total_b = 0.0; ok_rounds = 0
+        total_a = total_b = 0.0
+        ok_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
+        # CM: 0松 1紧 2中间 3运动中
+        cm_bit = 28
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
             try:
+                self._seed_ms_bits_if_empty()
                 counter = 0
                 while True:
-                    if self._spindle_auto_stop.is_set(): break
-                    if n > 0 and counter >= n: break
-                    cur = self._query_ms_bit(28)
+                    if self._spindle_auto_stop.is_set():
+                        break
+                    if n > 0 and counter >= n:
+                        break
+                    # 先等到松/紧稳态，再决定下一步；中间/运动中不发令
+                    if (
+                        self._wait_for_ms_bit_in(
+                            cm_bit, (0, 1), self._spindle_auto_stop, timeout_sec=30.0
+                        )
+                        < 0
+                    ):
+                        line = (
+                            f"第 {counter + 1} 轮: 等待 CM 稳定超时"
+                            f"（CM={self._query_ms_bit(cm_bit)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"刀柄紧松刀自动测试: {line.strip()}", "WARNING")
+                        if self._spindle_auto_stop.is_set():
+                            break
+                        continue
+                    cur = self._query_ms_bit(cm_bit)
+                    if cur is None:
+                        self.log(
+                            f"刀柄紧松刀自动测试: 第 {counter + 1} 轮读 MS.CM 失败，重试",
+                            "WARNING",
+                        )
+                        if self._spindle_auto_stop.wait(0.5):
+                            break
+                        continue
                     if cur == 0:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M234", "松刀", 1, "M233", "紧刀", 0
+                        # 当前松 → 先紧再松
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
+                            "M233",
+                            "紧刀",
+                            1,
+                            "M234",
+                            "松刀",
+                            0,
+                        )
                     else:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M233", "紧刀", 0, "M234", "松刀", 1
+                        # 当前紧 → 先松再紧
+                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
+                            "M234",
+                            "松刀",
+                            0,
+                            "M233",
+                            "紧刀",
+                            1,
+                        )
+                    self.log(
+                        f"刀柄紧松刀自动测试: 第 {counter + 1} 轮 CM={cur} → {lbl1}({cmd1})",
+                        "INFO",
+                    )
                     self._send_sync_quiet(cmd1)
-                    t1 = self._wait_for_ms_bit(28, tgt1, self._spindle_auto_stop)
+                    t1 = self._wait_for_ms_bit(
+                        cm_bit, tgt1, self._spindle_auto_stop, timeout_sec=45.0
+                    )
                     if t1 < 0:
-                        append_line(f"第 {counter+1} 轮: {lbl1}超时/停止\n")
-                        if self._spindle_auto_stop.is_set(): break
+                        line = (
+                            f"第 {counter + 1} 轮: {lbl1}超时/停止"
+                            f"（CM={self._query_ms_bit(cm_bit)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"刀柄紧松刀自动测试: {line.strip()}", "WARNING")
+                        if self._spindle_auto_stop.is_set():
+                            break
                         continue
                     self._send_sync_quiet(cmd2)
-                    t2 = self._wait_for_ms_bit(28, tgt2, self._spindle_auto_stop)
+                    t2 = self._wait_for_ms_bit(
+                        cm_bit, tgt2, self._spindle_auto_stop, timeout_sec=45.0
+                    )
                     if t2 < 0:
-                        append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n")
-                        if self._spindle_auto_stop.is_set(): break
+                        line = (
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止"
+                            f"（CM={self._query_ms_bit(cm_bit)}）\n"
+                        )
+                        append_line(line)
+                        flush_lines()
+                        self.log(f"刀柄紧松刀自动测试: {line.strip()}", "WARNING")
+                        if self._spindle_auto_stop.is_set():
+                            break
                         continue
-                    total_a += t1; total_b += t2; ok_rounds += 1
-                    append_line(f"第 {counter+1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n")
+                    total_a += t1
+                    total_b += t2
+                    ok_rounds += 1
+                    line = f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n"
+                    append_line(line)
+                    flush_lines()
+                    self.log(f"刀柄紧松刀自动测试: {line.strip()}", "INFO")
                     counter += 1
                 flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
-                n_str = f"{'∞ 无限' if n==0 else str(n)}"
-                self.parent.insert_test_result_block(tw, f"\n=== 主轴自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n平均: {avg_a:.2f}s / {avg_b:.2f}s\n")
-                self.log(f"主轴自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s", "INFO")
+                n_str = f"{'∞ 无限' if n == 0 else str(n)}"
+                self.parent.insert_test_result_block(
+                    tw,
+                    f"\n=== 刀柄紧松刀自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n"
+                    f"平均: {avg_a:.2f}s / {avg_b:.2f}s\n",
+                )
+                self.log(
+                    f"刀柄紧松刀自动测试结束: {ok_rounds}/{n_str} 轮, "
+                    f"均值 {avg_a:.2f}s / {avg_b:.2f}s",
+                    "INFO",
+                )
             except Exception as e:
-                self.log(f"主轴自动测试异常: {e}", "ERROR")
+                self.log(f"刀柄紧松刀自动测试异常: {e}", "ERROR")
             finally:
                 flush_lines()
                 self._spindle_auto_stop.set()
 
-        self._spindle_auto_thread = threading.Thread(target=worker, daemon=True, name="SpindleAutoTest")
+        self._spindle_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="SpindleAutoTest"
+        )
         self._spindle_auto_thread.start()
-        self.log(f"主轴自动测试: 已启动（{'无限' if n==0 else str(n)+' 轮'}，MS.CM 位反向）", "INFO")
+        self.log(
+            f"刀柄紧松刀自动测试: 已启动（{'无限' if n == 0 else str(n) + ' 轮'}，"
+            f"周期 MS.CM 到位后反向）",
+            "INFO",
+        )
 
     def _stop_probe_auto_test(self) -> None:
         self._probe_auto_stop.set()
