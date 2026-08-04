@@ -2834,12 +2834,3 @@ class PeripheralTestModule:
         speed = self.spindle_speed_entry.text()
         if speed:
             self.send_command(f"M03 S{speed}")
-    
-    def start_probe(self):
-        """开始探测"""
-        distance = self.probe_distance_entry.text()
-        feed = self.probe_feed_entry.text()
-        if distance and feed:
-            self.send_command(f"G38.2 G91 Z-{distance} F{feed}")
-    
-    
