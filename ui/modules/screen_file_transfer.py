@@ -59,8 +59,9 @@ class ScreenFileTransferModule:
         )
 
         hint = QLabel(
-            "经小屏 gRPC 的 sendMessage（ContentType=Gcode）整包发送加工程序。"
-            "需先在顶部连接条切换到「小屏 gRPC」并连接。协议联调时可切换包装格式。"
+            "经小屏 gRPC 的 sendMessage（ContentType=Gcode）按 begin/chunk/end 分片发送加工程序"
+            "（与 Nest Studio / auto_test3 一致）。需先连接「小屏 gRPC」。"
+            "裸文件/文件名头仅供协议联调，小屏通常无法识别。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -93,9 +94,11 @@ class ScreenFileTransferModule:
 
         opt_row.addWidget(QLabel(tab, text="包装格式"))
         self._wrap_combo = QComboBox(tab)
+        self._wrap_combo.addItem("分片协议 (chunked)", "chunked")
         self._wrap_combo.addItem("裸文件内容 (raw)", "raw")
         self._wrap_combo.addItem("文件名头 (name_header)", "name_header")
-        tune_form_control(self._wrap_combo, chars=22, max_chars=28)
+        self._wrap_combo.setCurrentIndex(0)
+        tune_form_control(self._wrap_combo, chars=24, max_chars=30)
         opt_row.addWidget(self._wrap_combo)
         opt_row.addStretch(1)
         file_l.addLayout(opt_row)
@@ -199,14 +202,16 @@ class ScreenFileTransferModule:
     def _current_wrap_mode(self) -> str:
         """读取包装格式（优先 userData）。"""
         if self._wrap_combo is None:
-            return "raw"
+            return "chunked"
         data = self._wrap_combo.currentData()
         if data:
             return str(data)
         text = (self._wrap_combo.currentText() or "").lower()
         if "name_header" in text or "文件名" in text:
             return "name_header"
-        return "raw"
+        if "raw" in text or "裸" in text:
+            return "raw"
+        return "chunked"
 
     def _on_send_clicked(self) -> None:
         """校验条件后后台发送。"""
@@ -237,7 +242,7 @@ class ScreenFileTransferModule:
             reply = QMessageBox.question(
                 self.parent,
                 "确认",
-                f"文件约 {size / (1024 * 1024):.1f} MB，将整包经 gRPC 发送，是否继续？",
+                f"文件约 {size / (1024 * 1024):.1f} MB，将经 gRPC 分片发送，是否继续？",
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return

@@ -73,7 +73,8 @@ flowchart TB
 | **core/machine_param_settings.py** | `$$` / `$N=` 机器参数协议表与解析。 |
 | **core/tool_data_format.py** | `$A` 载荷 `{toolData:[…]}` 逐槽位释义；支持分条 `{'toolData':[…], 'T':n}` 合并解析。 |
 | **core/wifi_wire.py** | 小屏 gRPC 载荷编解码、ASCII-HEX/Base64 多层解码、监控日志格式化。 |
-| **core/grpc_screen_bridge.py** | 小屏 gRPC 收发桥接，与 `SerialCommunication` 共用读缓冲；支持摄像头流与 **Gcode 文件**（`write_gcode_content`）。 |
+| **core/grpc_screen_bridge.py** | 小屏 gRPC 收发桥接，与 `SerialCommunication` 共用读缓冲；支持摄像头流与 **Gcode 分片文件**（`write_gcode_messages`）。 |
+| **core/gcode_screen_transfer.py** | 小屏 Gcode begin/chunk/end 分片载荷构造（与 auto_test3 一致）。 |
 | **core/gui_diagnostic_log.py** | 未捕获异常与 GUI 卡死事件写入 `gui_diagnostics.db`。 |
 | **core/ui_watchdog.py** | 主线程 QTimer 心跳；超时打印全线程栈；`suspend_for` / `notify_activity`。 |
 | **core/auto_update.py** | 可选：从 GitLab Releases 检查/下载更新（依赖 `config` 中版本与项目 ID 等常量）。 |
@@ -203,11 +204,11 @@ flowchart TB
 
 - 入口：**控制台 → 小屏文件**（`ui/modules/screen_file_transfer.py`）。
 - 前置：顶部连接条切换到 **小屏 gRPC** 并连接成功；串口模式下发送会被拒绝。
-- 发送：选择 `.nc` / `.gcode` / `.txt`，经 `sendMessage` 且 `ContentType=Gcode` **整包**下发（通道上限约 100MB；超过 8MB 会二次确认）。
-- 包装格式（联调用）：
-  - **裸文件内容 (raw)**：按所选编码读入后的正文；
-  - **文件名头 (name_header)**：UTF-8 `文件名\n` + 正文。
-- 真机若回包类型为 Gcode，本页日志与 MONITOR 摘要可见；协议细节若与小屏固件不符，优先改包装或 `write_gcode_content` 一处即可。
+- 发送：选择 `.nc` / `.gcode` / `.txt`，经 `sendMessage` 且 `ContentType=Gcode` 按 **begin → chunk×N → end** 分片下发（与 Nest Studio / auto_test3 一致；分片 256KB，content 为 base64；重组字节为 UTF-8 `文件名\n` + 原文件）。超过 8MB 会二次确认。
+- 包装格式：
+  - **分片协议 (chunked)**：默认，小屏可识别；
+  - **裸文件内容 (raw)** / **文件名头 (name_header)**：仅协议联调，小屏通常忽略。
+- 实现：`core/gcode_screen_transfer.py`；真机 Gcode 回包见本页日志。
 
 ---
 
@@ -227,7 +228,7 @@ flowchart TB
 | `ui/modules/machine_params.py` | `MachineParamsModule` | 「机器」子页：`$$` 查询、参数表编辑与 `$N=` 写入 |
 | `ui/modules/single_board_test.py` | `SingleBoardTestModule` | 单板轮询组帧、自动测试、解析 |
 | `ui/modules/ota_upgrade.py` | `OTAUpgradeModule` | OTA 界面、自动化测试、Ymodem 进度 |
-| `ui/modules/screen_file_transfer.py` | `ScreenFileTransferModule` | 控制台「小屏文件」：gRPC Gcode 整包发送 |
+| `ui/modules/screen_file_transfer.py` | `ScreenFileTransferModule` | 控制台「小屏文件」：gRPC Gcode 分片发送 |
 | `ui/modules/production_test.py` | `ProductionTestModule` | 生产测试各子页调度、光栅尺、RFID/PROBE/`$$` 回调分发 |
 | `ui/modules/production_test_complete_machine.py` | `CompleteMachinePanel` | 整机联调子页 |
 | `ui/modules/production_test_tool_library.py` | `ToolLibraryPanel` | 生产测试刀库子页 |

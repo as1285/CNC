@@ -326,15 +326,21 @@ class SerialCommunication:
         path: str,
         *,
         encoding: str = "utf-8",
-        wrap_mode: str = "raw",
+        wrap_mode: str = "chunked",
     ) -> tuple[bool, str]:
         """向小屏发送 G-code 文件（ContentType.Gcode）。仅 WiFi/gRPC 模式。
 
         wrap_mode:
-          - ``raw``: 按 encoding 读入后的正文 bytes
-          - ``name_header``: UTF-8 ``文件名\\n`` + 正文 bytes
+          - ``chunked``: begin/chunk/end 分片（与 auto_test3 一致，默认）
+          - ``raw``: 单条裸正文（联调用）
+          - ``name_header``: 单条 UTF-8 ``文件名\\n`` + 正文（联调用）
         """
         from pathlib import Path
+
+        from core.gcode_screen_transfer import (
+            build_gcode_transfer_messages,
+            build_named_gcode_bytes,
+        )
 
         if not self.is_wifi_mode:
             return False, "向小屏传文件需要「小屏连接 (gRPC)」，当前为串口模式"
@@ -352,8 +358,8 @@ class SerialCommunication:
             return False, f"不支持的扩展名: {suffix or '(无)'}（请使用 .nc / .gcode / .txt）"
 
         enc = (encoding or "utf-8").strip().lower() or "utf-8"
-        mode = (wrap_mode or "raw").strip().lower() or "raw"
-        if mode not in ("raw", "name_header"):
+        mode = (wrap_mode or "chunked").strip().lower() or "chunked"
+        if mode not in ("chunked", "raw", "name_header"):
             return False, f"未知包装格式: {wrap_mode}"
 
         try:
@@ -361,20 +367,33 @@ class SerialCommunication:
         except OSError as e:
             return False, f"读取文件失败: {e}"
 
+        name = file_path.name
         try:
+            if mode == "chunked":
+                # 与 auto_test3 一致：文件名头 + 原始文件字节，再分片
+                full_bytes = build_named_gcode_bytes(file_path, body=raw)
+                messages = build_gcode_transfer_messages(full_bytes)
+                if hasattr(port, "write_gcode_messages"):
+                    n = port.write_gcode_messages(messages)
+                else:
+                    n = 0
+                    for msg in messages:
+                        n += port.write_gcode_content(msg)
+                return (
+                    True,
+                    f"已发送 {name}（{len(full_bytes)} 字节载荷，"
+                    f"{len(messages)} 条消息，wrap=chunked）",
+                )
+
             text = raw.decode(enc, errors="replace")
             body = text.encode(enc, errors="replace")
+            if mode == "name_header":
+                payload = name.encode("utf-8") + b"\n" + body
+            else:
+                payload = body
+            n = port.write_gcode_content(payload)
         except LookupError:
             return False, f"不支持的编码: {encoding}"
-
-        name = file_path.name
-        if mode == "name_header":
-            payload = name.encode("utf-8") + b"\n" + body
-        else:
-            payload = body
-
-        try:
-            n = port.write_gcode_content(payload)
         except OSError as e:
             return False, str(e)
         except Exception as e:
