@@ -2387,6 +2387,9 @@ class PeripheralTestModule:
             )
 
         self._spindle_speed_auto_stop.clear()
+        tw = ui_ctx[0] if ui_ctx else None
+        # 步骤日志同步写入右侧「测试结果」；批量刷新避免每步拖死 UI
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def stop_wait(sec: float) -> bool:
             return self._spindle_speed_auto_stop.wait(sec)
@@ -2404,7 +2407,14 @@ class PeripheralTestModule:
             return str(resp) if resp is not None else None
 
         def log_line(msg: str) -> None:
-            self.log(f"主轴转速: {msg}", "INFO")
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"主轴转速: {text}", "INFO")
+            append_line(f"{text}\n")
+            # 轮次/分段标题立即刷出，便于右侧及时看到进度
+            if text.startswith("第 ") or text.startswith("──"):
+                flush_lines()
 
         def worker() -> None:
             try:
@@ -2420,11 +2430,12 @@ class PeripheralTestModule:
                     hold_sec=hold_ms / 1000.0,
                     gap_sec=gap_ms / 1000.0,
                 )
+                flush_lines()
                 level = "INFO" if report.ok else "WARNING"
                 self.log(f"主轴转速自动测试结束: {report.summary()}", level)
-                if ui_ctx and ui_ctx[0] is not None:
+                if tw is not None:
                     self.parent.insert_test_result_block(
-                        ui_ctx[0],
+                        tw,
                         f"\n=== 主轴转速自动测试结束: {report.summary()} ===\n"
                         f"{report.detail}\n",
                     )
@@ -2435,6 +2446,7 @@ class PeripheralTestModule:
                 except Exception:
                     pass
             finally:
+                flush_lines()
                 self._spindle_speed_auto_stop.set()
 
         self._spindle_speed_auto_thread = threading.Thread(

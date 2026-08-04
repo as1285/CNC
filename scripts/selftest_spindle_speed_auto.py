@@ -71,6 +71,12 @@ def test_ui_wire() -> None:
     assert "_start_spindle_page_auto_test" in peri
     assert "_start_spindle_speed_auto_test" in peri
     assert "speed:full_suite" in peri
+    # 步骤日志须写入右侧「测试结果」，不能只打开始/结束摘要
+    speed_fn = peri.split("def _start_spindle_speed_auto_test", 1)[1].split(
+        "\n    def ", 1
+    )[0]
+    assert "_make_result_line_batcher" in speed_fn
+    assert "append_line" in speed_fn
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "主轴转速自动测试" in runner
     assert "_SpindleSpeedRunner" in runner
