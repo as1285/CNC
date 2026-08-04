@@ -287,10 +287,16 @@ class PeripheralTestModule:
         self._fa_aging_stop = threading.Event()
         self._fa_aging_stop.set()
         self._fa_aging_thread = None
-        self._fa_aging_step = QLineEdit("360")
-        self._fa_aging_feed = QLineEdit("3600")
-        self._fa_aging_rounds = QLineEdit("10")
-        self._fa_aging_dwell_ms = QLineEdit("300")
+        self._fa_aging_step = QLineEdit("5")
+        self._fa_aging_feed = QLineEdit("20000")
+        self._fa_aging_rounds = QLineEdit("1000")
+        self._fa_aging_dwell_ms = QLineEdit("50")
+        self._fa_aging_lost_tol = QLineEdit("0.05")
+        self._fa_aging_check_lost = QCheckBox("检查丢步")
+        self._fa_aging_check_lost.setChecked(True)
+        self._fa_aging_check_lost.setToolTip(
+            "每轮 A+/A- 后读 MPos.A，与起点比对；超差记为丢步并停止"
+        )
         self._fa_aging_xy_enable = QCheckBox("同步XY往返")
         self._fa_aging_xy_enable.setChecked(False)
         self._fa_aging_xy_step = QLineEdit("5")
@@ -895,12 +901,12 @@ class PeripheralTestModule:
         lay.addStretch()
 
     def create_fourth_axis_tab(self):
-        """外设：第四轴点动与老化测试（A 轴一圈 360°，默认步长 360）。"""
+        """外设：第四轴快速正反往返，核对 MPos.A 检查丢步。"""
         _inner, lay = self._scroll_tab("第四轴")
 
         tip = QLabel(
-            "A 轴一圈 = 360°。老化按步长整圈正反向往返（G91 G1 A±步长）；"
-            "可选每段后同步 XY 正方形。轮次 0=无限。"
+            "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时每轮读 MPos.A，"
+            "回到起点误差超容差即判定丢步并停止。轮次 0=无限。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -915,8 +921,8 @@ class PeripheralTestModule:
             self._pbtn(
                 "正转一步",
                 lambda: self.send_command(
-                    f"G91 G1 A{(self._fa_aging_step.text() or '360').strip() or '360'} "
-                    f"F{(self._fa_aging_feed.text() or '3600').strip() or '3600'}"
+                    f"G91 G1 A{(self._fa_aging_step.text() or '5').strip() or '5'} "
+                    f"F{(self._fa_aging_feed.text() or '20000').strip() or '20000'}"
                 ),
                 max_width=80,
             )
@@ -925,8 +931,8 @@ class PeripheralTestModule:
             self._pbtn(
                 "反转一步",
                 lambda: self.send_command(
-                    f"G91 G1 A-{(self._fa_aging_step.text() or '360').strip() or '360'} "
-                    f"F{(self._fa_aging_feed.text() or '3600').strip() or '3600'}"
+                    f"G91 G1 A-{(self._fa_aging_step.text() or '5').strip() or '5'} "
+                    f"F{(self._fa_aging_feed.text() or '20000').strip() or '20000'}"
                 ),
                 max_width=80,
             )
@@ -935,14 +941,14 @@ class PeripheralTestModule:
         ml.addLayout(row)
         lay.addWidget(manual)
 
-        aging = QGroupBox("第四轴老化测试")
+        aging = QGroupBox("第四轴快速往返 / 丢步检查")
         al = QVBoxLayout(aging)
         al.setContentsMargins(8, 14, 8, 8)
         al.setSpacing(6)
         r1 = QHBoxLayout()
         r1.addWidget(QLabel("步长(°):"))
         self._fa_aging_step.setMaximumWidth(64)
-        self._fa_aging_step.setToolTip("一圈 360°，默认步长 360")
+        self._fa_aging_step.setToolTip("小步长+高 F 更易暴露丢步；一圈=360")
         r1.addWidget(self._fa_aging_step)
         r1.addWidget(QLabel("F(°/min):"))
         self._fa_aging_feed.setMaximumWidth(72)
@@ -955,6 +961,14 @@ class PeripheralTestModule:
         r1.addWidget(self._fa_aging_dwell_ms)
         r1.addStretch(1)
         al.addLayout(r1)
+        r_tol = QHBoxLayout()
+        r_tol.addWidget(self._fa_aging_check_lost)
+        r_tol.addWidget(QLabel("容差(°):"))
+        self._fa_aging_lost_tol.setMaximumWidth(56)
+        self._fa_aging_lost_tol.setToolTip("往返回到起点允许误差，默认 0.05°")
+        r_tol.addWidget(self._fa_aging_lost_tol)
+        r_tol.addStretch(1)
+        al.addLayout(r_tol)
         r2 = QHBoxLayout()
         r2.addWidget(self._fa_aging_xy_enable)
         r2.addWidget(QLabel("ΔXY(mm):"))
@@ -963,7 +977,7 @@ class PeripheralTestModule:
         r2.addWidget(QLabel("Fxy:"))
         self._fa_aging_xy_feed.setMaximumWidth(64)
         r2.addWidget(self._fa_aging_xy_feed)
-        r2.addWidget(self._pbtn("开始老化", self._start_fourth_axis_aging, max_width=72))
+        r2.addWidget(self._pbtn("开始", self._start_fourth_axis_aging, max_width=52))
         r2.addWidget(self._pbtn("停止", self._stop_fourth_axis_aging, max_width=52))
         r2.addStretch(1)
         al.addLayout(r2)
@@ -976,7 +990,7 @@ class PeripheralTestModule:
         self.log("第四轴老化: 已请求停止", "INFO")
 
     def _start_fourth_axis_aging(self) -> None:
-        """外设页启动第四轴整圈正反向老化（默认步长 360°）。"""
+        """外设页启动第四轴快速往返，并按 MPos.A 检查丢步。"""
         if (
             self._fa_aging_thread is not None
             and self._fa_aging_thread.is_alive()
@@ -984,26 +998,30 @@ class PeripheralTestModule:
             self.log("第四轴老化已在运行中", "WARNING")
             return
         try:
-            step = float((self._fa_aging_step.text() or "360").strip())
+            step = float((self._fa_aging_step.text() or "5").strip())
         except ValueError:
-            self.log("第四轴老化: 步长无效，须为数字（默认 360）", "WARNING")
+            self.log("第四轴老化: 步长无效，须为数字", "WARNING")
             return
         if abs(step) < 1e-6:
             self.log("第四轴老化: 步长不能为 0", "WARNING")
             return
         step = abs(step)
         try:
-            feed = float((self._fa_aging_feed.text() or "3600").strip())
+            feed = float((self._fa_aging_feed.text() or "20000").strip())
         except ValueError:
-            feed = 3600.0
+            feed = 20000.0
         try:
-            rounds = int(float((self._fa_aging_rounds.text() or "10").strip()))
+            rounds = int(float((self._fa_aging_rounds.text() or "1000").strip()))
         except ValueError:
-            rounds = 10
+            rounds = 1000
         try:
-            dwell_ms = int(float((self._fa_aging_dwell_ms.text() or "300").strip()))
+            dwell_ms = int(float((self._fa_aging_dwell_ms.text() or "50").strip()))
         except ValueError:
-            dwell_ms = 300
+            dwell_ms = 50
+        try:
+            lost_tol = float((self._fa_aging_lost_tol.text() or "0.05").strip())
+        except ValueError:
+            lost_tol = 0.05
         try:
             xy_step = float((self._fa_aging_xy_step.text() or "5").strip())
         except ValueError:
@@ -1013,15 +1031,17 @@ class PeripheralTestModule:
         except ValueError:
             xy_feed = 2000.0
         xy_sync = bool(self._fa_aging_xy_enable.isChecked())
-        dwell_ms = max(50, min(dwell_ms, 60_000))
+        check_lost = bool(self._fa_aging_check_lost.isChecked())
+        dwell_ms = max(0, min(dwell_ms, 60_000))
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
             self.parent.insert_test_result_block(
                 ui_ctx[0],
-                f"=== 第四轴老化（步长 {step:g}°，F={feed:g}°/min，"
+                f"=== 第四轴快速往返/丢步（步长 {step:g}°，F={feed:g}°/min，"
                 f"轮次={'∞' if rounds <= 0 else rounds}，"
+                f"丢步检查={'开' if check_lost else '关'} 容差={lost_tol:g}°，"
                 f"XY={'开' if xy_sync else '关'}）===\n\n",
             )
 
@@ -1035,13 +1055,30 @@ class PeripheralTestModule:
         def send(cmd: str | bytes) -> object:
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
+        def query_status() -> str | None:
+            try:
+                resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+            except Exception:
+                return None
+            if isinstance(resp, (bytes, bytearray)):
+                return resp.decode("utf-8", errors="replace")
+            return str(resp) if resp is not None else None
+
+        def get_a() -> float | None:
+            try:
+                from auto_test.common.state import machstate
+
+                return float(machstate.mpos_a)
+            except Exception:
+                return None
+
         def log_line(msg: str) -> None:
             text = str(msg or "").rstrip()
             if not text:
                 return
             self.log(f"第四轴老化: {text}", "INFO")
             append_line(f"{text}\n")
-            if text.startswith("第 "):
+            if text.startswith("第 ") or "丢步" in text:
                 flush_lines()
 
         def worker() -> None:
@@ -1057,6 +1094,11 @@ class PeripheralTestModule:
                     xy_sync=xy_sync,
                     xy_step_mm=xy_step,
                     xy_feed=xy_feed,
+                    check_lost_steps=check_lost,
+                    lost_tol_deg=lost_tol,
+                    fail_on_lost=True,
+                    query_status=query_status,
+                    get_a=get_a,
                 )
                 flush_lines()
                 level = "INFO" if report.ok else "WARNING"
@@ -1078,8 +1120,8 @@ class PeripheralTestModule:
         )
         self._fa_aging_thread.start()
         self.log(
-            f"第四轴老化: 已启动 步长={step:g}° F={feed:g} "
-            f"轮次={'∞' if rounds <= 0 else rounds}",
+            f"第四轴快速往返: 已启动 步长={step:g}° F={feed:g} "
+            f"轮次={'∞' if rounds <= 0 else rounds} 丢步检查={'开' if check_lost else '关'}",
             "INFO",
         )
 
