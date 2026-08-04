@@ -44,6 +44,7 @@ from utils.magazine_coords import (
     format_magazine_coord_batch,
     magazine_slot_xyz,
 )
+from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
 from utils.spindle_speed_auto import (
     SCENARIO_HINT as SPINDLE_SPEED_HINT,
     SCENARIO_META as SPINDLE_SPEED_META,
@@ -283,6 +284,17 @@ class PeripheralTestModule:
         self._vise_auto_thread = None
         self._vise_auto_interval_ms = QLineEdit("3000")
         self._vise_auto_repeat_count = QLineEdit("0")
+        self._fa_aging_stop = threading.Event()
+        self._fa_aging_stop.set()
+        self._fa_aging_thread = None
+        self._fa_aging_step = QLineEdit("360")
+        self._fa_aging_feed = QLineEdit("3600")
+        self._fa_aging_rounds = QLineEdit("10")
+        self._fa_aging_dwell_ms = QLineEdit("300")
+        self._fa_aging_xy_enable = QCheckBox("同步XY往返")
+        self._fa_aging_xy_enable.setChecked(False)
+        self._fa_aging_xy_step = QLineEdit("5")
+        self._fa_aging_xy_feed = QLineEdit("2000")
         self._tool_change_auto_checks: list[QCheckBox] = []
         for i in range(1, 6):
             cb = QCheckBox(f"T{i}")
@@ -372,6 +384,7 @@ class PeripheralTestModule:
         self.parent.schedule_ui(200, self._apply_peripheral_result_sash)
 
         self.create_spindle_tab()
+        self.create_fourth_axis_tab()
         self.create_tool_changer_tab()
         self.create_subcontroller_tab()
         self.create_auxiliary_tab()
@@ -880,6 +893,195 @@ class PeripheralTestModule:
         ov_l.addLayout(spin_row)
         lay.addWidget(ov)
         lay.addStretch()
+
+    def create_fourth_axis_tab(self):
+        """外设：第四轴点动与老化测试（A 轴一圈 360°，默认步长 360）。"""
+        _inner, lay = self._scroll_tab("第四轴")
+
+        tip = QLabel(
+            "A 轴一圈 = 360°。老化按步长整圈正反向往返（G91 G1 A±步长）；"
+            "可选每段后同步 XY 正方形。轮次 0=无限。"
+        )
+        tip.setFont(QFont(FONT_UI_SMALL, 9))
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+
+        manual = QGroupBox("第四轴控制")
+        ml = QVBoxLayout(manual)
+        ml.setContentsMargins(8, 14, 8, 8)
+        row = QHBoxLayout()
+        row.addWidget(self._pbtn("A轴回零($HA)", lambda: self.send_command("$HA"), max_width=110))
+        row.addWidget(
+            self._pbtn(
+                "正转一步",
+                lambda: self.send_command(
+                    f"G91 G1 A{(self._fa_aging_step.text() or '360').strip() or '360'} "
+                    f"F{(self._fa_aging_feed.text() or '3600').strip() or '3600'}"
+                ),
+                max_width=80,
+            )
+        )
+        row.addWidget(
+            self._pbtn(
+                "反转一步",
+                lambda: self.send_command(
+                    f"G91 G1 A-{(self._fa_aging_step.text() or '360').strip() or '360'} "
+                    f"F{(self._fa_aging_feed.text() or '3600').strip() or '3600'}"
+                ),
+                max_width=80,
+            )
+        )
+        row.addStretch(1)
+        ml.addLayout(row)
+        lay.addWidget(manual)
+
+        aging = QGroupBox("第四轴老化测试")
+        al = QVBoxLayout(aging)
+        al.setContentsMargins(8, 14, 8, 8)
+        al.setSpacing(6)
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("步长(°):"))
+        self._fa_aging_step.setMaximumWidth(64)
+        self._fa_aging_step.setToolTip("一圈 360°，默认步长 360")
+        r1.addWidget(self._fa_aging_step)
+        r1.addWidget(QLabel("F(°/min):"))
+        self._fa_aging_feed.setMaximumWidth(72)
+        r1.addWidget(self._fa_aging_feed)
+        r1.addWidget(QLabel("轮次:"))
+        self._fa_aging_rounds.setMaximumWidth(56)
+        r1.addWidget(self._fa_aging_rounds)
+        r1.addWidget(QLabel("保持(ms):"))
+        self._fa_aging_dwell_ms.setMaximumWidth(56)
+        r1.addWidget(self._fa_aging_dwell_ms)
+        r1.addStretch(1)
+        al.addLayout(r1)
+        r2 = QHBoxLayout()
+        r2.addWidget(self._fa_aging_xy_enable)
+        r2.addWidget(QLabel("ΔXY(mm):"))
+        self._fa_aging_xy_step.setMaximumWidth(48)
+        r2.addWidget(self._fa_aging_xy_step)
+        r2.addWidget(QLabel("Fxy:"))
+        self._fa_aging_xy_feed.setMaximumWidth(64)
+        r2.addWidget(self._fa_aging_xy_feed)
+        r2.addWidget(self._pbtn("开始老化", self._start_fourth_axis_aging, max_width=72))
+        r2.addWidget(self._pbtn("停止", self._stop_fourth_axis_aging, max_width=52))
+        r2.addStretch(1)
+        al.addLayout(r2)
+        lay.addWidget(aging)
+        lay.addStretch(1)
+
+    def _stop_fourth_axis_aging(self) -> None:
+        """停止外设页第四轴老化。"""
+        self._fa_aging_stop.set()
+        self.log("第四轴老化: 已请求停止", "INFO")
+
+    def _start_fourth_axis_aging(self) -> None:
+        """外设页启动第四轴整圈正反向老化（默认步长 360°）。"""
+        if (
+            self._fa_aging_thread is not None
+            and self._fa_aging_thread.is_alive()
+        ):
+            self.log("第四轴老化已在运行中", "WARNING")
+            return
+        try:
+            step = float((self._fa_aging_step.text() or "360").strip())
+        except ValueError:
+            self.log("第四轴老化: 步长无效，须为数字（默认 360）", "WARNING")
+            return
+        if abs(step) < 1e-6:
+            self.log("第四轴老化: 步长不能为 0", "WARNING")
+            return
+        step = abs(step)
+        try:
+            feed = float((self._fa_aging_feed.text() or "3600").strip())
+        except ValueError:
+            feed = 3600.0
+        try:
+            rounds = int(float((self._fa_aging_rounds.text() or "10").strip()))
+        except ValueError:
+            rounds = 10
+        try:
+            dwell_ms = int(float((self._fa_aging_dwell_ms.text() or "300").strip()))
+        except ValueError:
+            dwell_ms = 300
+        try:
+            xy_step = float((self._fa_aging_xy_step.text() or "5").strip())
+        except ValueError:
+            xy_step = 5.0
+        try:
+            xy_feed = float((self._fa_aging_xy_feed.text() or "2000").strip())
+        except ValueError:
+            xy_feed = 2000.0
+        xy_sync = bool(self._fa_aging_xy_enable.isChecked())
+        dwell_ms = max(50, min(dwell_ms, 60_000))
+
+        ui_ctx = self._peripheral_result_ui_context()
+        if ui_ctx and ui_ctx[0] is not None:
+            self.parent._clear_text_widget_safe(ui_ctx[0])
+            self.parent.insert_test_result_block(
+                ui_ctx[0],
+                f"=== 第四轴老化（步长 {step:g}°，F={feed:g}°/min，"
+                f"轮次={'∞' if rounds <= 0 else rounds}，"
+                f"XY={'开' if xy_sync else '关'}）===\n\n",
+            )
+
+        self._fa_aging_stop.clear()
+        tw = ui_ctx[0] if ui_ctx else None
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
+
+        def stop_wait(sec: float) -> bool:
+            return self._fa_aging_stop.wait(sec)
+
+        def send(cmd: str | bytes) -> object:
+            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        def log_line(msg: str) -> None:
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"第四轴老化: {text}", "INFO")
+            append_line(f"{text}\n")
+            if text.startswith("第 "):
+                flush_lines()
+
+        def worker() -> None:
+            try:
+                report = run_fourth_axis_aging(
+                    angles_deg=[step],
+                    feed_deg_min=feed,
+                    send=send,
+                    log=log_line,
+                    stop_wait=stop_wait,
+                    rounds=rounds,
+                    dwell_sec=dwell_ms / 1000.0,
+                    xy_sync=xy_sync,
+                    xy_step_mm=xy_step,
+                    xy_feed=xy_feed,
+                )
+                flush_lines()
+                level = "INFO" if report.ok else "WARNING"
+                self.log(f"第四轴老化结束: {report.summary()}", level)
+                if tw is not None:
+                    self.parent.insert_test_result_block(
+                        tw,
+                        f"\n=== 第四轴老化结束: {report.summary()} ===\n"
+                        f"{report.detail}\n",
+                    )
+            except Exception as e:
+                self.log(f"第四轴老化异常: {e}", "ERROR")
+            finally:
+                flush_lines()
+                self._fa_aging_stop.set()
+
+        self._fa_aging_thread = threading.Thread(
+            target=worker, daemon=True, name="PeripheralFourthAxisAging"
+        )
+        self._fa_aging_thread.start()
+        self.log(
+            f"第四轴老化: 已启动 步长={step:g}° F={feed:g} "
+            f"轮次={'∞' if rounds <= 0 else rounds}",
+            "INFO",
+        )
 
     def create_subcontroller_tab(self):
         """副控制器：排渣螺杆启停与方向（队列 + 实时）。"""

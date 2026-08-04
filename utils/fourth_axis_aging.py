@@ -13,7 +13,8 @@ SendFn = Callable[[str | bytes], object]
 LogFn = Callable[[str], None]
 StopWaitFn = Callable[[float], bool]
 
-DEFAULT_ANGLES_DEG = (90.0, 180.0, 360.0)
+# A 轴一圈 360°；老化默认按整圈步长往返
+DEFAULT_ANGLES_DEG = (360.0,)
 DEFAULT_FEED_DEG_MIN = 3600.0
 DEFAULT_XY_STEP_MM = 5.0
 DEFAULT_XY_FEED = 2000.0

@@ -17,6 +17,7 @@ def _ok(msg: str) -> None:
 def test_parse_and_run() -> None:
     from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
 
+    assert parse_angle_list("360") == [360.0]
     assert parse_angle_list("90, 180;360") == [90.0, 180.0, 360.0]
     sent: list[str] = []
 
@@ -24,7 +25,7 @@ def test_parse_and_run() -> None:
         sent.append(str(cmd))
 
     report = run_fourth_axis_aging(
-        angles_deg=[90],
+        angles_deg=[360],
         feed_deg_min=3600,
         send=send,
         log=lambda _m: None,
@@ -36,20 +37,23 @@ def test_parse_and_run() -> None:
         xy_feed=2000,
     )
     assert report.ok and report.rounds_done == 2
-    assert any("G91 G1 A90" in c for c in sent)
-    assert any("G91 G1 A-90" in c for c in sent)
+    assert any("G91 G1 A360" in c for c in sent)
+    assert any("G91 G1 A-360" in c for c in sent)
     assert any(c.startswith("G91 G1 X") for c in sent)
-    _ok("parse + A± + XY sync")
+    _ok("parse + A±360 + XY sync")
 
 
 def test_ui_wire() -> None:
-    src = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
-    assert "第四轴老化测试" in src
-    assert "_start_fourth_axis_aging" in src
-    assert "run_fourth_axis_aging" in src
+    peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
+    assert "create_fourth_axis_tab" in peri
+    assert "_start_fourth_axis_aging" in peri
+    assert 'QLineEdit("360")' in peri or 'setText("360")' in peri or '_fa_aging_step = QLineEdit("360")' in peri
+    prod = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
+    assert "第四轴老化测试" in prod
     util = (ROOT / "utils" / "fourth_axis_aging.py").read_text(encoding="utf-8")
     assert "def run_fourth_axis_aging" in util
-    _ok("ui + util wire")
+    assert "DEFAULT_ANGLES_DEG = (360.0,)" in util
+    _ok("peripheral + production + util wire")
 
 
 def main() -> int:
