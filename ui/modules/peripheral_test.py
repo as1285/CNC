@@ -1,8 +1,6 @@
-import random
 import re
 import threading
 import time
-from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -70,23 +68,6 @@ _DEFAULT_MAGAZINE_COORDS_BATCH = DEFAULT_MAGAZINE_COORDS_BATCH
 _DEFAULT_MAGAZINE_COORDS = DEFAULT_MAGAZINE_COORDS
 _MAGAZINE_OFFSETS_VERT = MAGAZINE_OFFSETS_VERT
 _MAGAZINE_OFFSETS_HORIZ = MAGAZINE_OFFSETS_HORIZ
-
-_RFID_TOOL_DATA_FIELD_KEYS = ("T", "C", "A", "BD", "HD", "SD", "P", "BL", "SL", "O", "F", "U")
-_RFID_TOOL_DATA_FIELD_LABELS = {
-    "T": "刀类",
-    "C": "涂层",
-    "A": "角度",
-    "BD": "刀刃直径",
-    "HD": "刀柄直径",
-    "SD": "刀肩直径",
-    "P": "螺距",
-    "BL": "刃长",
-    "SL": "刀肩长",
-    "O": "总长",
-    "F": "刃数",
-    "U": "使用时间",
-}
-
 
 def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
     """解析固件回显中的 ``$200=…``、``$210=…`` 等行，返回参号→字符串值（后者覆盖前者）。"""
@@ -163,46 +144,8 @@ def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
     return out
 
 
-def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
-    """将 ASCII 十六进制转储解码为字节串。"""
-    try:
-        text = data.decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    compact = "".join(text.split())
-    if not compact or len(compact) % 2 != 0:
-        return None
-    if not all(c in "0123456789abcdefABCDEF" for c in compact):
-        return None
-    try:
-        decoded = bytes.fromhex(compact)
-    except ValueError:
-        return None
-    return decoded if decoded and decoded != data else None
-
-
-def _rfid_response_candidates(response: Any) -> list[bytes]:
-    """将 RFID 响应整理为可继续解析的字节候选列表。"""
-    if response is None:
-        return []
-    if isinstance(response, bytes):
-        raw = response
-    else:
-        text = str(response).strip()
-        try:
-            raw = bytes.fromhex("".join(text.split()))
-        except ValueError:
-            raw = text.encode("utf-8", errors="replace")
-
-    candidates: list[bytes] = []
-    for item in (raw, _decode_ascii_hex_dump(raw)):
-        if item and item not in candidates:
-            candidates.append(item)
-    return candidates
-
-
 def _rfid_frame_payloads(data: bytes) -> list[bytes]:
-    """从 RFID 响应中的 FE FE...FA 帧提取载荷。"""
+    """从 FE FE...FA 帧提取载荷（供 $ 参数回显解析）。"""
     payloads: list[bytes] = []
     i = 0
     while i + 8 <= len(data):
@@ -220,144 +163,6 @@ def _rfid_frame_payloads(data: bytes) -> list[bytes]:
             payloads.append(data[payload_start : payload_start + length])
         i = frame_end
     return payloads
-
-
-def _rfid_response_byte_blobs(response: Any) -> list[bytes]:
-    """递归展开 RFID 响应中的原始字节、十六进制和帧载荷。"""
-    byte_blobs: list[bytes] = []
-    for candidate in _rfid_response_candidates(response):
-        queue = [candidate]
-        while queue:
-            blob = queue.pop(0)
-            if not blob or blob in byte_blobs:
-                continue
-            byte_blobs.append(blob)
-            decoded = _decode_ascii_hex_dump(blob)
-            if decoded and decoded not in byte_blobs:
-                queue.append(decoded)
-            for payload in _rfid_frame_payloads(blob):
-                if payload and payload not in byte_blobs:
-                    queue.append(payload)
-    return byte_blobs
-
-
-def _extract_rfid_tool_data(response: Any) -> list[Any] | None:
-    """从 RFID 读取响应中提取 toolData 列表（含分条 T 格式合并）。"""
-    from core.tool_data_format import (
-        extract_ascii_via_fe_fe_payloads,
-        merge_tool_data_messages,
-        _iter_tool_data_objects,
-    )
-
-    all_objects: list[dict] = []
-    for candidate in _rfid_response_candidates(response):
-        byte_blobs = _rfid_response_byte_blobs(candidate)
-        text_blobs: list[str] = []
-        for blob in byte_blobs:
-            try:
-                text_blobs.append(extract_ascii_via_fe_fe_payloads(blob))
-            except Exception:
-                pass
-            try:
-                text_blobs.append(blob.decode("utf-8", errors="replace"))
-            except Exception:
-                pass
-        for text in text_blobs:
-            if "toolData" not in text:
-                continue
-            all_objects.extend(_iter_tool_data_objects(text))
-    if not all_objects:
-        return None
-    return merge_tool_data_messages(all_objects)
-
-
-def _format_rfid_tool_slot(tool_data: list[Any] | None, tool_no: int) -> str | None:
-    """格式化指定刀号对应的 RFID toolData 槽位内容。"""
-    if not tool_data:
-        return None
-    slot_idx = tool_no - 1
-    if slot_idx < 0 or slot_idx >= len(tool_data):
-        return f"刀号 {tool_no} 对应槽位 {slot_idx}，但读回 toolData 只有 {len(tool_data)} 个槽位\n"
-    row = tool_data[slot_idx]
-    if not isinstance(row, (list, tuple)):
-        return f"刀号 {tool_no} 对应槽位 {slot_idx}: 非列表数据 {row!r}\n"
-    lines = [f"  —— 刀号 {tool_no} / 槽位 {slot_idx} · toolData 解析 ——"]
-    for pos, key in enumerate(_RFID_TOOL_DATA_FIELD_KEYS):
-        label = _RFID_TOOL_DATA_FIELD_LABELS.get(key, key)
-        value = row[pos] if pos < len(row) else "—（载荷缺列）"
-        lines.append(f"      {label}({key}): {value}")
-    if len(row) > len(_RFID_TOOL_DATA_FIELD_KEYS):
-        lines.append(f"      （额外字段 {len(row) - len(_RFID_TOOL_DATA_FIELD_KEYS)} 列: {row[len(_RFID_TOOL_DATA_FIELD_KEYS):]!r}）")
-    return "\n".join(lines) + "\n"
-
-
-def _parse_rfid_write_fields(cmd: str) -> dict[str, str]:
-    """解析 RFID 写入命令中的字段键值。"""
-    fields: dict[str, str] = {}
-    for token in (cmd or "").split("|"):
-        token = token.strip()
-        if not token or token == "$":
-            continue
-        m = re.match(r"([A-Z]+)(.*)", token, flags=re.IGNORECASE)
-        if m:
-            fields[m.group(1).upper()] = m.group(2).strip()
-    return fields
-
-
-def _rfid_values_equal(expected: str, actual: Any) -> bool:
-    """按数值容差或文本相等比较 RFID 字段值。"""
-    if actual is None:
-        return False
-    exp_text = str(expected).strip()
-    act_text = str(actual).strip()
-    try:
-        return abs(float(exp_text) - float(act_text)) <= 0.001
-    except (TypeError, ValueError):
-        return exp_text == act_text
-
-
-def _compare_rfid_tool_data(cmd: str, tool_data: list[Any] | None) -> tuple[bool, str]:
-    """比较 RFID 写入命令与读回 toolData 是否一致。"""
-    expected = _parse_rfid_write_fields(cmd)
-    try:
-        tool_no = int(float(expected.get("N", "0")))
-    except ValueError:
-        return False, "写入命令中刀号 N 无效"
-    if not tool_data:
-        return False, "读回数据中没有 toolData"
-
-    expected_values = [expected.get(key, "") for key in _RFID_TOOL_DATA_FIELD_KEYS]
-    slot_idx = tool_no - 1
-    if slot_idx < 0:
-        return False, f"写入命令中刀号 N 无效: {tool_no}"
-    if slot_idx >= len(tool_data):
-        return False, f"刀号 {tool_no} 对应槽位 {slot_idx}，但读回 toolData 只有 {len(tool_data)} 个槽位"
-
-    row = tool_data[slot_idx]
-    if not isinstance(row, (list, tuple)):
-        return False, f"刀号 {tool_no} 对应槽位 {slot_idx} 不是列表数据: {row!r}"
-    if len(row) < len(_RFID_TOOL_DATA_FIELD_KEYS):
-        return False, f"刀号 {tool_no} 对应槽位 {slot_idx} 数据列不足: 期望 {len(_RFID_TOOL_DATA_FIELD_KEYS)} 列，实际 {len(row)} 列"
-
-    mismatches = []
-    for pos, key in enumerate(_RFID_TOOL_DATA_FIELD_KEYS):
-        exp_val = expected_values[pos]
-        act_val = row[pos]
-        if not _rfid_values_equal(exp_val, act_val):
-            label = _RFID_TOOL_DATA_FIELD_LABELS.get(key, key)
-            mismatches.append(f"{label}({key}) 期望 {exp_val}，实际 {act_val}")
-    if not mismatches:
-        return True, f"刀号 {tool_no} 校验通过（刀位 {tool_no} 对应槽位 {slot_idx}）"
-
-    details = "\n".join(f"    - {item}" for item in mismatches)
-    actual = list(row[: len(_RFID_TOOL_DATA_FIELD_KEYS)])
-    return (
-        False,
-        f"刀号 {tool_no} 校验失败（刀位 {tool_no} 对应槽位 {slot_idx}）\n"
-        f"    期望: {expected_values}\n"
-        f"    实际: {actual}\n"
-        f"{details}",
-    )
 
 
 def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
@@ -391,12 +196,6 @@ class PeripheralTestModule:
         self._tool_change_auto_stop = threading.Event()
         self._tool_change_auto_stop.set()
         self._tool_change_auto_thread = None
-        self._rfid_auto_stop = threading.Event()
-        self._rfid_auto_stop.set()
-        self._rfid_auto_thread = None
-        self._rfid_auto_result_lock = threading.Lock()
-        self._rfid_auto_result_pending: list[str] = []
-        self._rfid_auto_result_flush_scheduled = False
         self._tool_setting_entries: dict[int, QLineEdit] = {}
         self._peripheral_tab = None
         self._peripheral_splitter = None
@@ -414,11 +213,6 @@ class PeripheralTestModule:
         self._rfid_f = QLineEdit("3")
         self._rfid_u = QLineEdit("6000")
         self._rfid_write_line_edit = QLineEdit()
-        self._rfid_auto_interval_ms = QLineEdit("1500")
-        self._rfid_auto_tools_edit = QLineEdit("1-5")
-        self._rfid_auto_round_count = QLineEdit("1")
-        self._rfid_p43 = QLineEdit("50")
-        self._rfid_p46 = QLineEdit("20")
         self._probe_auto_repeat_count = QLineEdit("0")
         self._spindle_auto_stop = threading.Event()
         self._spindle_auto_stop.set()
@@ -824,60 +618,7 @@ class PeripheralTestModule:
         rfid_btn_row.addWidget(self._pbtn("RFID数据写入", self._send_rfid_data_write))
         rfid_btn_row.addStretch(1)
         rfid_l.addLayout(rfid_btn_row)
-
-        rfid_auto_row = QHBoxLayout()
-        rfid_auto_row.setSpacing(4)
-        rfid_auto_row.addWidget(QLabel("RFID自动写入"))
-        rfid_auto_row.addWidget(QLabel("(仅U使用时间随机)"))
-        rfid_auto_row.addWidget(QLabel("刀号:"))
-        self._rfid_auto_tools_edit.setMaximumWidth(72)
-        self._rfid_auto_tools_edit.setToolTip("支持 1-5、1,3,5、2-4；仅允许 1 到 5 号刀")
-        rfid_auto_row.addWidget(self._rfid_auto_tools_edit)
-        rfid_auto_row.addWidget(QLabel("间隔(ms):"))
-        self._rfid_auto_interval_ms.setMaximumWidth(72)
-        rfid_auto_row.addWidget(self._rfid_auto_interval_ms)
-        rfid_auto_row.addWidget(QLabel("轮数:"))
-        self._rfid_auto_round_count.setMaximumWidth(60)
-        rfid_auto_row.addWidget(self._rfid_auto_round_count)
-        rfid_auto_row.addWidget(self._pbtn("开始", self._start_rfid_auto_write_test))
-        rfid_auto_row.addWidget(self._pbtn("停止", self._stop_rfid_auto_write_test))
-        rfid_auto_row.addStretch(1)
-        rfid_l.addLayout(rfid_auto_row)
         lay.addWidget(rfid_frame)
-
-        rfid_cmd_frame = QGroupBox("RFID 参数指令")
-        cmd_l = QVBoxLayout(rfid_cmd_frame)
-        cmd_l.setContentsMargins(8, 14, 8, 8)
-        cmd_l.setSpacing(4)
-        sa_row = QHBoxLayout()
-        sa_row.addWidget(self._pbtn("读RFID功率 ($SA)", lambda: self.send_command("$SA")))
-        sa_row.addStretch(1)
-        cmd_l.addLayout(sa_row)
-
-        pgrid = QGridLayout()
-        pgrid.setHorizontalSpacing(8)
-        pgrid.setVerticalSpacing(4)
-        for r, c, label, edit, key in (
-            (0, 0, "$43 读取次数", self._rfid_p43, "43"),
-            (0, 1, "$46 RFID功率", self._rfid_p46, "46"),
-        ):
-            cell = QWidget()
-            cell_g = QGridLayout(cell)
-            cell_g.setContentsMargins(0, 0, 0, 0)
-            cell_g.setHorizontalSpacing(4)
-            lbl = QLabel(label)
-            lbl.setFont(QFont(FONT_UI_SMALL, 9))
-            edit.setMaximumWidth(80)
-            cell_g.addWidget(lbl, 0, 0, 1, 2)
-            cell_g.addWidget(edit, 1, 0)
-            cell_g.addWidget(
-                self._pbtn("发送", lambda k=key, e=edit: self._send_dollar_param(k, e)),
-                1,
-                1,
-            )
-            pgrid.addWidget(cell, r, c)
-        cmd_l.addLayout(pgrid)
-        lay.addWidget(rfid_cmd_frame)
         lay.addStretch()
         self._sync_rfid_write_line_from_fields()
 
@@ -1727,36 +1468,6 @@ class PeripheralTestModule:
         except RuntimeError:
             pass
 
-    def schedule_rfid_params_from_sa_response(self, rx: bytes) -> None:
-        """从 ``$SA`` 回显解析 RFID 参数（$43/$46）并更新 RFID 参数输入框。"""
-        if not rx:
-            return
-        mapping = parse_dollar_param_lines_from_controller_rx(rx)
-        fields = {
-            43: self._rfid_p43,
-            46: self._rfid_p46,
-        }
-        parsed = {key: mapping[key] for key in fields if key in mapping}
-        if not parsed:
-            self.log("RFID参数: $SA 回显未解析到 $43/$46", "WARNING")
-            return
-
-        def apply():
-            """在 UI 线程把 $SA 回显参数填入 RFID 输入框。"""
-            for param, val in parsed.items():
-                fields[param].setText(val)
-            if self.result_text is not None:
-                lines = ["RFID 参数解析（$SA）:"]
-                for param in (43, 46):
-                    if param in parsed:
-                        lines.append(f"  ${param} = {parsed[param]}")
-                self.parent.insert_test_result_block(self.result_text, "\n".join(lines) + "\n")
-            self.log(f"RFID参数: 已从 $SA 回显更新 {len(parsed)} 个参数字段", "INFO")
-
-        try:
-            self.parent.run_on_ui(apply)
-        except RuntimeError:
-            pass
     def _chip_screw_speed_open(self, base_m: int, pct_edit: QLineEdit) -> None:
         """发送 M<base>.xxx：xxx 为 000~100，表示 0%~100%（排渣螺杆启停、主轴风扇 M108 等）。"""
         try:
@@ -1795,7 +1506,7 @@ class PeripheralTestModule:
         self.send_command(self._rfid_write_line_edit.text().strip())
 
     def _peripheral_result_ui_context(self):
-        """外设测试右侧「测试结果」控件上下文（供后台 RFID 自动写入等固定写入）。"""
+        """外设测试右侧「测试结果」控件上下文（供后台自动测试固定写入）。"""
         rt = self.result_text
         return (rt, False) if rt is not None else None
 
@@ -1819,293 +1530,6 @@ class PeripheralTestModule:
 
         return append_line, flush
 
-    def _append_rfid_auto_result(self, ui_ctx, body: str) -> None:
-        """缓存 RFID 自动写入结果并安排批量刷新。"""
-        if not ui_ctx or ui_ctx[0] is None:
-            return
-        if not body:
-            return
-        schedule_flush = False
-        try:
-            with self._rfid_auto_result_lock:
-                self._rfid_auto_result_pending.append(body)
-                if not self._rfid_auto_result_flush_scheduled:
-                    self._rfid_auto_result_flush_scheduled = True
-                    schedule_flush = True
-        except RuntimeError:
-            return
-
-        if schedule_flush:
-            try:
-                self.parent.schedule_ui(120, self._flush_rfid_auto_results, ui_ctx)
-            except Exception:
-                pass
-
-    def _flush_rfid_auto_results(self, ui_ctx) -> None:
-        """在 UI 线程批量写入 RFID 自动测试结果。"""
-        if not ui_ctx or ui_ctx[0] is None:
-            with self._rfid_auto_result_lock:
-                self._rfid_auto_result_pending.clear()
-                self._rfid_auto_result_flush_scheduled = False
-            return
-
-        with self._rfid_auto_result_lock:
-            pending = self._rfid_auto_result_pending
-            self._rfid_auto_result_pending = []
-            self._rfid_auto_result_flush_scheduled = False
-        if not pending:
-            return
-
-        try:
-            self.parent.insert_test_result_block(ui_ctx[0], "".join(pending))
-            self.parent._trim_result_text_widget(ui_ctx[0], 1000)
-            wd = getattr(self.parent, "_ui_watchdog", None)
-            if wd is not None:
-                wd.notify_activity()
-        except Exception:
-            pass
-
-    def _stop_rfid_auto_write_test(self) -> None:
-        """停止 RFID 自动写入测试。"""
-        self._rfid_auto_stop.set()
-        self.log("RFID自动写入: 已请求停止", "INFO")
-
-    def _rfid_write_field_snapshot(self) -> dict[str, str]:
-        """UI 线程：快照 RFID 自动写入所需字段，后台线程不得直接访问 Qt 控件。"""
-        g = lambda edit, d: (edit.text() or "").strip() or d
-        return {
-            "T": g(self._rfid_t, "1"),
-            "C": g(self._rfid_c, "1"),
-            "A": g(self._rfid_a, "90"),
-            "BD": g(self._rfid_bd, "3.175"),
-            "HD": g(self._rfid_hd, "3.175"),
-            "SD": g(self._rfid_sd, "3.175"),
-            "P": g(self._rfid_p, "0.5"),
-            "BL": g(self._rfid_bl, "10"),
-            "SL": g(self._rfid_sl, "20"),
-            "O": g(self._rfid_o, "50"),
-            "F": g(self._rfid_f, "3"),
-        }
-
-    def _random_rfid_write_line(self, n: int, fields: dict[str, str]) -> str:
-        """生成刀号 n、仅 U 使用时间随机，其余字段使用开始测试时的快照。"""
-        t = fields.get("T", "1")
-        c = fields.get("C", "1")
-        a = fields.get("A", "90")
-        bd = fields.get("BD", "3.175")
-        hd = fields.get("HD", "3.175")
-        sd = fields.get("SD", "3.175")
-        p = fields.get("P", "0.5")
-        bl = fields.get("BL", "10")
-        sl = fields.get("SL", "20")
-        o = fields.get("O", "50")
-        f = fields.get("F", "3")
-        u = str(random.randint(0, 9999))
-        return (
-            f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|"
-            f"P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
-        )
-
-    def _parse_tool_selection(self, raw: str) -> tuple[int, ...]:
-        """解析刀号选择文本并限制到 1 到 5 号刀。"""
-        raw = (raw or "1-5").strip()
-        tools: list[int] = []
-        for part in re.split(r"[,，\s]+", raw):
-            part = part.strip()
-            if not part:
-                continue
-            m = re.fullmatch(r"(\d+)\s*[-~至]\s*(\d+)", part)
-            if m:
-                start, end = int(m.group(1)), int(m.group(2))
-                if start > end:
-                    start, end = end, start
-                values = range(start, end + 1)
-            else:
-                try:
-                    values = (int(part),)
-                except ValueError:
-                    continue
-            for value in values:
-                if 1 <= value <= 5 and value not in tools:
-                    tools.append(value)
-        return tuple(tools) or (1, 2, 3, 4, 5)
-
-    def _parse_rfid_auto_tools(self) -> tuple[int, ...]:
-        """读取 RFID 自动写入刀号选择。"""
-        return self._parse_tool_selection(self._rfid_auto_tools_edit.text())
-
-    def _start_rfid_auto_write_test(self) -> None:
-        """依次对指定刀号发送 RFID 写入（仅 U 使用时间随机）。"""
-        if self._rfid_auto_thread is not None and self._rfid_auto_thread.is_alive():
-            self.log("RFID自动写入已在运行中", "WARNING")
-            return
-        try:
-            interval_ms = int(float((self._rfid_auto_interval_ms.text() or "1500").strip()))
-        except ValueError:
-            interval_ms = 1500
-        interval_ms = max(100, min(interval_ms, 600_000))
-        interval_sec = interval_ms / 1000.0
-        tools = self._parse_rfid_auto_tools()
-        tools_text = ",".join(str(t) for t in tools)
-        try:
-            round_count = int(float((self._rfid_auto_round_count.text() or "1").strip()))
-        except ValueError:
-            round_count = 1
-        round_count = max(1, min(round_count, 100_000))
-        rfid_fields = self._rfid_write_field_snapshot()
-
-        ui_ctx = self._peripheral_result_ui_context()
-        if ui_ctx and ui_ctx[0] is not None:
-            self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== RFID 自动写入（刀号 {tools_text}，轮数 {round_count}，仅 U 使用时间随机，其余沿用界面输入）===\n\n",
-            )
-
-        self._rfid_auto_stop.clear()
-
-        def worker() -> None:
-            """后台执行 RFID 自动写入与读回校验循环。"""
-            pass_count = 0
-            fail_count = 0
-            try:
-                total = len(tools)
-                completed = True
-                for round_no in range(1, round_count + 1):
-                    if self._rfid_auto_stop.is_set():
-                        completed = False
-                        break
-                    self._append_rfid_auto_result(ui_ctx, f"--- 第 {round_no}/{round_count} 轮开始 ---\n")
-                    for idx, n in enumerate(tools, start=1):
-                        if self._rfid_auto_stop.is_set():
-                            self.log(f"RFID自动写入: 第 {round_no} 轮刀号 {n} 前已停止", "INFO")
-                            completed = False
-                            break
-                        cmd = self._random_rfid_write_line(n, rfid_fields)
-                        prefix = f"第 {round_no}/{round_count} 轮 刀号 {n}（{idx}/{total}）"
-                        self.log(f"RFID自动写入: {prefix} → {cmd}", "INFO")
-                        self._append_rfid_auto_result(ui_ctx, f"{prefix} 开始写入\n发送: {cmd}\n")
-
-                        def _show_line(c: str = cmd, tool_no: int = n) -> None:
-                            """在 UI 线程显示当前自动写入命令和刀号。"""
-                            try:
-                                self._rfid_write_line_edit.setText(c)
-                                self._rfid_n.setText(str(tool_no))
-                            except RuntimeError:
-                                pass
-
-                        try:
-                            self.parent.run_on_ui(_show_line)
-                        except Exception:
-                            pass
-
-                        write_response = self.parent.send_command(
-                            cmd,
-                            quick_debug_ui=False,
-                            _ui_context=ui_ctx,
-                            _clear_result_widget=False,
-                        )
-                        if self._rfid_auto_stop.is_set():
-                            completed = False
-                            break
-                        self._append_rfid_auto_result(ui_ctx, f"{prefix} 写入完成，等待 1 秒后查询校验\n")
-                        if self._rfid_auto_stop.wait(1.0):
-                            completed = False
-                            break
-                        ok = False
-                        reason = ""
-                        read_response = None
-                        tool_data = None
-                        max_query_attempts = 3  # 首次查询 + 失败后再重试 2 次
-                        for attempt in range(1, max_query_attempts + 1):
-                            if self._rfid_auto_stop.is_set():
-                                completed = False
-                                break
-                            if attempt > 1:
-                                self._append_rfid_auto_result(
-                                    ui_ctx,
-                                    f"{prefix} 校验失败，第 {attempt}/{max_query_attempts} 次重试查询 $A\n",
-                                )
-                                if self._rfid_auto_stop.wait(1.0):
-                                    completed = False
-                                    break
-                            read_response = self.parent.send_command(
-                                "$A",
-                                quick_debug_ui=False,
-                                _ui_context=ui_ctx,
-                                _clear_result_widget=False,
-                            )
-                            tool_data = _extract_rfid_tool_data(read_response)
-                            parsed_readback = _format_rfid_tool_slot(tool_data, n)
-                            if parsed_readback:
-                                self._append_rfid_auto_result(
-                                    ui_ctx,
-                                    f"{prefix} 第 {attempt}/{max_query_attempts} 次读回响应解析:\n{parsed_readback}",
-                                )
-                            ok, reason = _compare_rfid_tool_data(cmd, tool_data)
-                            if ok:
-                                if attempt > 1:
-                                    reason = f"{reason}（第 {attempt} 次查询通过）"
-                                break
-                            if attempt < max_query_attempts:
-                                self._append_rfid_auto_result(
-                                    ui_ctx,
-                                    f"{prefix} 第 {attempt}/{max_query_attempts} 次校验失败，将重试查询\n{reason}\n",
-                                )
-                        if not completed:
-                            break
-                        if ok:
-                            pass_count += 1
-                            status = "通过"
-                            body = f"{prefix} 写入校验{status}\n{reason}\n"
-                        else:
-                            fail_count += 1
-                            status = "失败"
-                            body = (
-                                f"{prefix} 写入校验{status}（已查询 {max_query_attempts} 次）\n"
-                                f"写入响应: {write_response or '无响应'}\n"
-                                f"读取响应: {read_response or '无响应'}\n"
-                                f"{reason}\n"
-                            )
-                        self._append_rfid_auto_result(ui_ctx, body)
-                        self.log(f"RFID自动写入: {prefix} 校验{status} - {reason}", "INFO" if ok else "ERROR")
-                        if (idx < total or round_no < round_count) and self._rfid_auto_stop.wait(interval_sec):
-                            completed = False
-                            break
-                    if not completed:
-                        break
-                    self._append_rfid_auto_result(ui_ctx, f"--- 第 {round_no}/{round_count} 轮完成 ---\n")
-                checked = pass_count + fail_count
-                rate = (pass_count / checked * 100.0) if checked else 0.0
-                summary = (
-                    f"RFID 自动写入统计: 刀号 {tools_text}，计划 {round_count} 轮，"
-                    f"已校验 {checked} 次，通过 {pass_count}，失败 {fail_count}，"
-                    f"成功率 {rate:.1f}%"
-                )
-                if completed:
-                    summary = (
-                        f"RFID 自动写入: 刀号 {tools_text} 共 {round_count} 轮已全部写入并校验\n"
-                        f"{summary}"
-                    )
-                else:
-                    summary = f"RFID 自动写入已停止\n{summary}"
-                self.log(summary.replace("\n", " | "), "INFO")
-                self._append_rfid_auto_result(ui_ctx, f"{summary}\n")
-            except Exception as e:
-                self.log(f"RFID自动写入异常: {e}", "ERROR")
-                self._append_rfid_auto_result(ui_ctx, f"RFID 自动写入异常: {e}\n")
-            finally:
-                self._rfid_auto_stop.set()
-
-        self._rfid_auto_thread = threading.Thread(
-            target=worker, daemon=True, name="RfidAutoWriteTest"
-        )
-        self._rfid_auto_thread.start()
-        self.log(
-            f"RFID自动写入: 已启动（间隔 {interval_ms} ms，刀号 {tools_text}，轮数 {round_count}，仅 U 使用时间随机）",
-            "INFO",
-        )
-    
     def _send_dollar_param(self, key: str, entry: QLineEdit) -> None:
         """发送 $key=value 形式的 RFID/刀库参数字符串（如 $43=50）。"""
         v = (entry.text() or "").strip()

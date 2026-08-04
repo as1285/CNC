@@ -7136,7 +7136,7 @@ class MainWindow(QMainWindow):
         """提交到串口快/慢工作队列，避免 UI 线程等待串口超时或频繁创建线程。
 
         ``ui_context`` 为 ``(result_text, is_single_board)`` 时可在后台线程固定写入指定「测试结果」框；
-        ``clear_result=False`` 时追加解析块而不先清空（如 RFID 自动写入多刀连续测试）。
+        ``clear_result=False`` 时追加解析块而不先清空（如连续自动测试多条结果）。
         ``?`` 状态轮询去重：队列中已有未执行的 ? 时合并为一次。
         """
         if ui_context is None and quick_debug_ui:
@@ -7438,19 +7438,6 @@ class MainWindow(QMainWindow):
         if pe is None or result_widget is not getattr(pe, "result_text", None):
             return
         pe.schedule_tool_setting_from_t_response(response)
-
-    def _maybe_apply_peripheral_rfid_params_from_sa_response(
-        self, command, result_widget, response: bytes
-    ) -> None:
-        """串口线程：发送 ``$SA`` 且结果写外设栏时，把 ``$43-$46`` 回填到 RFID 参数区。"""
-        if not isinstance(command, str) or not response:
-            return
-        if command.strip() != "$SA":
-            return
-        pe = getattr(self, "peripheral_test_module", None)
-        if pe is None or result_widget is not getattr(pe, "result_text", None):
-            return
-        pe.schedule_rfid_params_from_sa_response(response)
 
     def _append_wifi_peripheral_response_parse(
         self, command, result_widget, wire: bytes, wire_log: str, response: bytes
@@ -7787,12 +7774,6 @@ class MainWindow(QMainWindow):
                     rt,
                     response_text.encode("utf-8", errors="replace"),
                 )
-                self._maybe_apply_peripheral_rfid_params_from_sa_response(command, rt, response)
-                self._maybe_apply_peripheral_rfid_params_from_sa_response(
-                    command,
-                    rt,
-                    response_text.encode("utf-8", errors="replace"),
-                )
             return response
 
         raw_frame = _try_parse_raw_hex_protocol_frame(command)
@@ -8027,7 +8008,6 @@ class MainWindow(QMainWindow):
                         )
                         self._maybe_refresh_machine_info_from_rx(command, rt, response)
                         self._maybe_apply_peripheral_tool_setting_from_t_response(command, rt, response)
-                        self._maybe_apply_peripheral_rfid_params_from_sa_response(command, rt, response)
                 elif rt is None and not is_single_board:
                     self._parse_frame(response, "外设响应数据")
             self.log(f"接收外设响应: {hex_response}")
