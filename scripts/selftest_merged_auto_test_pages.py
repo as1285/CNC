@@ -547,6 +547,28 @@ def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
         time.sleep(0.02)
     assert survey.phase == "axis", (survey.phase, survey._stage, logs[-5:])
     survey.stop()
+
+    # Ready 一直不上报 Homing，但坐标已回零 → 回退判定可继续
+    client2 = FakeClient()
+    exe2 = FakeConnectedExecutor(client2)
+    survey2 = TravelSurveyController(exe2)  # type: ignore[arg-type]
+    survey2.HOMING_TIMEOUT_MS = 5_000
+    survey2.HOMING_READY_FALLBACK_MS = 50
+    survey2.READY_STABLE_MS = 50
+    survey2.POLL_MS = 20
+    machstate.idle_status = "Ready"
+    machstate.mpos_x = machstate.mpos_y = machstate.mpos_z = 0.0
+    survey2.start(axes=["X"], repeat_count=1)
+    survey2._tick_homing()
+    assert survey2._stage == "wait_home_done"
+    survey2._home_sent_at = time.time() - 1.0
+    t1 = time.time()
+    while survey2.phase == "homing" and time.time() - t1 < 2.0:
+        survey2._tick_homing()
+        app.processEvents()
+        time.sleep(0.02)
+    assert survey2.phase == "axis", (survey2.phase, survey2._stage)
+    survey2.stop()
     print("[PASS] TravelSurveyController homing state machine")
 
 

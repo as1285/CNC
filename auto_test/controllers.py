@@ -2701,6 +2701,9 @@ class TravelSurveyController(QObject):
     FEED_APPROACH = 1500
     FEED_LIMIT = 50
     HOMING_TIMEOUT_MS = 120_000
+    # gRPC 等链路可能不上报 Homing：发 $H 后若 Ready 且坐标已回零，用此回退判定
+    HOMING_READY_FALLBACK_MS = 15_000
+    HOMING_MPOS_EPS = 0.5
     APPROACH_TIMEOUT_MS = 90_000
     UNLOCK_TIMEOUT_MS = 15_000
     READY_STABLE_MS = 400
@@ -2732,6 +2735,7 @@ class TravelSurveyController(QObject):
         self._wait_ready_since = 0.0
         self._stage_deadline = 0.0
         self._homing_busy_seen = False
+        self._home_sent_at = 0.0
         self._limits: dict[str, dict[str, float | None]] = {}
         self._travels: dict[str, float | None] = {}
         self._saved_auto_unlock = False
@@ -2805,6 +2809,7 @@ class TravelSurveyController(QObject):
         self._stage = "send_home"
         self._homing_busy_seen = False
         self._wait_ready_since = 0.0
+        self._home_sent_at = time.time()
         self.progress.emit(
             f"===== 第 {self._repeat_index}/{self._repeat_total} 次测试：回零 ====="
         )
@@ -2862,6 +2867,28 @@ class TravelSurveyController(QObject):
         """回零过程中是否已离开 Ready（Homing/Moving/Alarm 等）。"""
         return machstate.idle_status.strip().lower() != "ready"
 
+    def _mpos_near_home(self) -> bool:
+        eps = float(self.HOMING_MPOS_EPS)
+        return (
+            abs(float(machstate.mpos_x)) <= eps
+            and abs(float(machstate.mpos_y)) <= eps
+            and abs(float(machstate.mpos_z)) <= eps
+        )
+
+    def _try_homing_ready_fallback(self) -> bool:
+        """状态未上报 Homing 时：Ready + 坐标已回零则视为回零完成。"""
+        if self._homing_busy_seen or self._home_sent_at <= 0:
+            return False
+        if time.time() - self._home_sent_at < self.HOMING_READY_FALLBACK_MS / 1000.0:
+            return False
+        if not (self._is_ready() and self._mpos_near_home()):
+            return False
+        self._homing_busy_seen = True
+        self.progress.emit(
+            "未观察到 Homing 态，但 Ready 且坐标已回零，按回零完成继续"
+        )
+        return True
+
     def _abort(self, reason: str):
         self.progress.emit(f"行程摸底失败：{reason}")
         self.running = False
@@ -2884,8 +2911,8 @@ class TravelSurveyController(QObject):
                 hint = ""
                 if self.phase == "homing" and not self._homing_busy_seen:
                     hint = (
-                        "；状态一直为 Ready，可能主控未响应 $H/"
-                        "状态轮询，请确认小屏已转发主控数据"
+                        "；状态一直为 Ready 且坐标未回零，可能主控未执行 $H/"
+                        "状态轮询异常，请确认小屏已转发主控数据"
                     )
                 self._abort(
                     f"超时（phase={self.phase}, stage={self._stage}{hint}）"
@@ -2923,8 +2950,9 @@ class TravelSurveyController(QObject):
                 self._wait_ready_since = 0.0
                 return
             if not self._homing_busy_seen:
-                # 尚未观察到离开 Ready：继续等回零真正开始或状态刷新
-                return
+                # 尚未观察到离开 Ready：尝试 Ready+坐标回零回退，否则继续等
+                if not self._try_homing_ready_fallback():
+                    return
             if self._is_ready():
                 if self._wait_ready_since <= 0:
                     self._wait_ready_since = time.time()

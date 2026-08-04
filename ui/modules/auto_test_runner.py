@@ -929,12 +929,15 @@ class AutoTestRunner(QObject):
     def _init_default_controllers(self):
         ctrl = TravelSurveyController(self._executor)
         ctrl.setParent(self._root_tab or self.parent)
+        ctrl.progress.connect(lambda msg: self._append_log(f"[行程摸底] {msg}"))
         ctrl.finished.connect(self._on_ctrl_finished)
         for k in ("行程摸底-X", "行程摸底-Y", "行程摸底-Z"):
             self._controllers[k] = ctrl
 
         ctrl2 = LimitTriggerRepeatController(self._executor)
         ctrl2.setParent(self._root_tab or self.parent)
+        if hasattr(ctrl2, "progress"):
+            ctrl2.progress.connect(lambda msg: self._append_log(f"[限位触发] {msg}"))
         ctrl2.finished.connect(self._on_limit_trigger_finished)
         self._controllers["限位触发-XYZ"] = ctrl2
 
@@ -1135,7 +1138,11 @@ class AutoTestRunner(QObject):
 
     def _ctrl_result_str(self, result) -> str:
         if isinstance(result, dict):
-            return result.get("result", str(result))
+            res = str(result.get("result", "OK"))
+            detail = str(result.get("detail") or "").strip()
+            if detail and not _suite_result_is_pass(res):
+                return f"{res} ({detail})"
+            return res
         if isinstance(result, tuple):
             return f"axis={result[0]}"
         return str(result)
@@ -1776,7 +1783,12 @@ class AutoTestRunner(QObject):
         enabled_items = [i for i in self._test_items if i.enabled]
         total = len(enabled_items)
         passed = sum(1 for i in enabled_items if _suite_result_is_pass(i.result))
-        failed = total - passed
+        skipped = sum(1 for i in enabled_items if not i.result)
+        failed = sum(
+            1
+            for i in enabled_items
+            if i.result and not _suite_result_is_pass(i.result)
+        )
         if rounds > 1:
             step_ok = sum(1 for h in history if _suite_result_is_pass(h.get("result")))
             step_fail = len(history) - step_ok
@@ -1787,8 +1799,8 @@ class AutoTestRunner(QObject):
             )
         else:
             _out(
-                f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, 失败 {failed}；"
-                f"总耗时 {total_elapsed:.1f}s"
+                f"一键自动化测试完成: 共 {total} 项, 通过 {passed}, "
+                f"失败 {failed}, 跳过 {skipped}；总耗时 {total_elapsed:.1f}s"
             )
             for item in enabled_items:
                 if item.result:
