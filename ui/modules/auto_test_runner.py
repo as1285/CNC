@@ -40,6 +40,7 @@ from auto_test.dispatch import ProductionTestDispatch
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
 from auto_test.suite_registry import (
+    CATEGORY_EXPAND_DEFAULT,
     HOME_ITEM_NAME,
     MAGAZINE_SUBGROUPS,
     PRESETS,
@@ -658,19 +659,43 @@ class _HomeAllRunner(QObject):
 
 
 class _CollapsibleGroupBox(QWidget):
-    def __init__(self, title: str, expanded: bool = True, parent=None):
+    def __init__(
+        self,
+        title: str,
+        expanded: bool = True,
+        parent=None,
+        *,
+        on_select_all=None,
+        on_clear=None,
+    ):
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
 
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(4)
         self._btn = QPushButton(self, text=title)
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
         self._btn.setMinimumHeight(26)
         self._btn.clicked.connect(self._toggle)
         self._apply_button_style(expanded)
-        self._layout.addWidget(self._btn)
+        head.addWidget(self._btn, 1)
+        if callable(on_select_all):
+            all_btn = QPushButton(self, text="全选", compact=True)
+            tune_push_button(all_btn, role="compact")
+            all_btn.setFixedWidth(44)
+            all_btn.clicked.connect(on_select_all)
+            head.addWidget(all_btn)
+        if callable(on_clear):
+            clr_btn = QPushButton(self, text="清空", compact=True)
+            tune_push_button(clr_btn, role="compact")
+            clr_btn.setFixedWidth(44)
+            clr_btn.clicked.connect(on_clear)
+            head.addWidget(clr_btn)
+        self._layout.addLayout(head)
 
         self._content = QWidget(self)
         self._content_layout = QVBoxLayout(self._content)
@@ -820,6 +845,8 @@ class AutoTestRunner(QObject):
         self.progress_bar = QProgressBar(tab)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        self.progress_bar.setFormat("待命")
         root.addWidget(self.progress_bar)
 
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -834,11 +861,11 @@ class AutoTestRunner(QObject):
         split.addWidget(scroll)
 
         log_wrap, self.result_text = make_scroll_text(tab, height_lines=18, read_only=True)
-        self.result_text.setMaximumBlockCount(500)
+        self.result_text.setMaximumBlockCount(2000)
         split.addWidget(log_wrap)
-        split.setStretchFactor(0, 1)
-        split.setStretchFactor(1, 1)
-        split.setSizes([520, 520])
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 3)
+        split.setSizes([420, 580])
         root.addWidget(split, 1)
 
         status_row = QHBoxLayout()
@@ -893,7 +920,15 @@ class AutoTestRunner(QObject):
         self._export_word_btn = QPushButton(
             tab, text="Word 报告", command=self._export_word, compact=True
         )
-        for btn in (self._export_txt_btn, self._export_csv_btn, self._export_word_btn):
+        self._clear_log_btn = QPushButton(
+            tab, text="清空日志", command=self._clear_result_log, compact=True
+        )
+        for btn in (
+            self._export_txt_btn,
+            self._export_csv_btn,
+            self._export_word_btn,
+            self._clear_log_btn,
+        ):
             tune_push_button(btn, role="compact")
             report_row.addWidget(btn)
         report_row.addStretch(1)
@@ -1182,6 +1217,7 @@ class AutoTestRunner(QObject):
         )
         self._refresh_stats_ui()
         self.progress_bar.setValue(self._running_index + 1)
+        self._update_progress_ui()
         if self._fail_fast and not _suite_result_is_pass(res):
             self._append_log(f"!!! 失败即停：中止后续项（{name} -> {res}）")
             self._halt_all_controllers()
@@ -1267,19 +1303,83 @@ class AutoTestRunner(QObject):
         ordered.extend(it for it in items if it.name not in seen)
         return ordered
 
+    def _set_category_checks(self, category: str, checked: bool) -> None:
+        """分组全选 / 清空。"""
+        if self.is_suite_running():
+            return
+        for item in self._test_items:
+            if item.category != category:
+                continue
+            item.enabled = checked
+            if item.checkbox is not None:
+                item.checkbox.setChecked(checked)
+        self._update_count()
+        self._persist_settings()
+
     def _build_test_list(self, parent):
         categories: dict[str, list[_TestItem]] = {}
         for item in self._test_items:
             categories.setdefault(item.category, []).append(item)
 
         for cat, items in categories.items():
-            gb = _CollapsibleGroupBox(cat, expanded=True, parent=parent)
+            expanded = CATEGORY_EXPAND_DEFAULT.get(cat, True)
+            gb = _CollapsibleGroupBox(
+                cat,
+                expanded=expanded,
+                parent=parent,
+                on_select_all=lambda c=cat: self._set_category_checks(c, True),
+                on_clear=lambda c=cat: self._set_category_checks(c, False),
+            )
             if cat == "刀库":
                 items = self._ordered_magazine_items(items)
+            n = len(items)
+            gb._btn.setText(f"{cat}（{n}）")
             self._add_items_grid(gb.content_layout(), gb, items, cols=2)
             self._check_layout.addWidget(gb)
-        # 顶对齐，不在底部塞 stretch 造成大片空白
         self._update_count()
+
+    def _clear_result_log(self) -> None:
+        """清空右侧运行日志（不影响已缓存的末次汇总，便于再导出）。"""
+        if self.result_text is not None:
+            self.result_text.clear()
+        self._append_log("（日志已清空）")
+
+    def _set_suite_selection_enabled(self, enabled: bool) -> None:
+        """运行中锁定勾选/预设，避免误改队列。"""
+        for item in self._test_items:
+            if item.checkbox is not None:
+                item.checkbox.setEnabled(enabled)
+        for w in (
+            getattr(self, "select_all_btn", None),
+            getattr(self, "deselect_all_btn", None),
+            getattr(self, "_preset_combo", None),
+            getattr(self, "_apply_preset_btn", None),
+            getattr(self, "_fail_fast_cb", None),
+            getattr(self, "_rounds_spin", None),
+        ):
+            if w is not None:
+                w.setEnabled(enabled)
+
+    def _update_progress_ui(self, *, finished: bool = False) -> None:
+        """同步进度条文案与运行状态。"""
+        queued = getattr(self, "_queued_tests", []) or []
+        n = len(queued)
+        idx = getattr(self, "_running_index", -1) + 1
+        cur = getattr(self, "_current_test_name", "") or ""
+        if finished:
+            self.progress_bar.setFormat(f"完成 {n}/{n}" if n else "完成")
+            return
+        if n <= 0:
+            self.progress_bar.setFormat("待命")
+            return
+        self.progress_bar.setMaximum(n)
+        self.progress_bar.setValue(max(0, min(idx, n)))
+        label = f"{idx}/{n}"
+        if cur:
+            label = f"{label} {cur}"
+        self.progress_bar.setFormat(label)
+        if getattr(self, "_run_status_label", None) is not None and self.is_suite_running():
+            self._run_status_label.setText(f"运行中 {label}")
 
     def _on_check_toggle(self, item: _TestItem):
         item.enabled = item.checkbox is not None and item.checkbox.isChecked()
@@ -1605,6 +1705,7 @@ class AutoTestRunner(QObject):
         self._reset_stats_ui()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
+        self._set_suite_selection_enabled(False)
         self._append_log("=" * 60)
         if rounds > 1:
             self._append_log(
@@ -1618,9 +1719,14 @@ class AutoTestRunner(QObject):
             )
         if ordered and ordered[0].name == HOME_ITEM_NAME:
             self._append_log("执行顺序：全轴回零优先")
+        order_preview = " → ".join(i.name for i in ordered[:8])
+        if len(ordered) > 8:
+            order_preview += f" → …（共 {len(ordered)} 项）"
+        self._append_log(f"队列: {order_preview}")
         self._append_log("=" * 60)
         self.progress_bar.setValue(0)
         self.progress_bar.setMaximum(len(self._queued_tests))
+        self.progress_bar.setFormat("启动中…")
         self._start_poll()
         self._run_next_test()
 
@@ -1650,6 +1756,7 @@ class AutoTestRunner(QObject):
         self._current_test_name = item.name
         self._test_start_time = time.monotonic()
         self._arm_timeout()
+        self._update_progress_ui()
 
         try:
             if item.name in ("G53重复精度-X", "回程间隙-X"):
@@ -1753,7 +1860,9 @@ class AutoTestRunner(QObject):
         self._cancel_timeout()
         self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
+        self._set_suite_selection_enabled(True)
         self.progress_bar.setValue(self.progress_bar.maximum())
+        self._update_progress_ui(finished=True)
         summary: list[str] = []
 
         def _out(msg: str) -> None:

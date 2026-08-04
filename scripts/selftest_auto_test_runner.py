@@ -59,6 +59,7 @@ def test_dispatch_rfid_and_probe() -> None:
 
 def test_suite_registry() -> None:
     from auto_test.suite_registry import (
+        CATEGORY_EXPAND_DEFAULT,
         HOME_ITEM_NAME,
         MAGAZINE_SUBGROUPS,
         PRESETS,
@@ -75,6 +76,9 @@ def test_suite_registry() -> None:
     assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
     assert set(PRESETS) >= {"外设冒烟", "刀库全套", "精度相关", "运动安全"}
+    cats = {s.category for s in SUITE_ITEMS}
+    assert cats == {"运动", "精度", "刀库", "探针", "外设"}, cats
+    assert set(CATEGORY_EXPAND_DEFAULT) == cats
     mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
     flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
     assert set(flat) == set(mag_names)
@@ -90,7 +94,7 @@ def test_suite_registry() -> None:
     assert ordered[0] == HOME_ITEM_NAME
     assert ordered[1:] == ["行程摸底-X", "虎钳自动测试"]
     assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
-    _ok("suite_registry 24 items + magazine subgroups + home-first order")
+    _ok("suite_registry 24 items + categories + home-first order")
 
 
 def test_registry_wiring_in_runner() -> None:
@@ -98,7 +102,11 @@ def test_registry_wiring_in_runner() -> None:
     assert "from auto_test.suite_registry import" in src
     assert "SUITE_ITEMS" in src
     assert "MAGAZINE_SUBGROUPS" in src
+    assert "CATEGORY_EXPAND_DEFAULT" in src
     assert "_ordered_magazine_items" in src
+    assert "_set_category_checks" in src
+    assert "_clear_result_log" in src
+    assert "_set_suite_selection_enabled" in src
     assert "ToolProbeTestController" not in src
     assert "_MagazineCoordsFromT1Runner" in src
     assert "刀库坐标按1号刀换算" in src

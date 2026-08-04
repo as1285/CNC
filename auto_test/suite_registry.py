@@ -21,13 +21,16 @@ class SuiteItemSpec:
 
 
 SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
-    SuiteItemSpec("行程摸底-X", "行程摸底", {"axes": ["X"]}, ("motion",)),
-    SuiteItemSpec("行程摸底-Y", "行程摸底", {"axes": ["Y"]}, ("motion",)),
-    SuiteItemSpec("行程摸底-Z", "行程摸底", {"axes": ["Z"]}, ("motion",)),
-    SuiteItemSpec("限位触发-XYZ", "限位触发", {"repeat_count": 10}, ("motion",)),
-    SuiteItemSpec("G53重复精度-X", "精度测试", {}, ("precision", "grating")),
-    SuiteItemSpec("回程间隙-X", "精度测试", {}, ("precision", "grating")),
-    # 刀库：按 RFID → 门控 → 坐标 梳理；UI 用 MAGAZINE_SUBGROUPS 分子区展示
+    # 运动：回零优先展示，执行时若勾选也会排到队首
+    SuiteItemSpec(HOME_ITEM_NAME, "运动", {}, ("motion", "home")),
+    SuiteItemSpec("行程摸底-X", "运动", {"axes": ["X"]}, ("motion",)),
+    SuiteItemSpec("行程摸底-Y", "运动", {"axes": ["Y"]}, ("motion",)),
+    SuiteItemSpec("行程摸底-Z", "运动", {"axes": ["Z"]}, ("motion",)),
+    SuiteItemSpec("限位触发-XYZ", "运动", {"repeat_count": 10}, ("motion",)),
+    SuiteItemSpec("XY软限位撞击", "运动", {"max_cycles": 3}, ("motion",)),
+    SuiteItemSpec("G53重复精度-X", "精度", {}, ("precision", "grating")),
+    SuiteItemSpec("回程间隙-X", "精度", {}, ("precision", "grating")),
+    # 刀库：RFID → 门控 → 坐标
     SuiteItemSpec("RFID读取测试", "刀库", {"tool_numbers": [1, 2, 3, 4, 5]}, ("magazine", "rfid")),
     SuiteItemSpec("RFID读写测试", "刀库", {}, ("magazine", "rfid")),
     SuiteItemSpec("RFID擦除测试", "刀库", {"tool_numbers": [1, 2]}, ("magazine", "rfid")),
@@ -54,32 +57,39 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     SuiteItemSpec("Z轴探针往复", "探针", {"times": 10}, ("probe",)),
     SuiteItemSpec(
         "分中测试-50x50",
-        "分中",
+        "探针",
         {"width": 50, "height": 50, "repeat_count": 3},
         ("probe",),
     ),
-    SuiteItemSpec("XY软限位撞击", "软限位", {"max_cycles": 3}, ("motion",)),
-    SuiteItemSpec(HOME_ITEM_NAME, "回零", {}, ("motion", "home")),
-    SuiteItemSpec("主轴刀柄自动测试", "外设测试", {"cycles": 3}, ("peripheral",)),
-    SuiteItemSpec("主轴转速自动测试", "外设测试", {}, ("peripheral", "spindle")),
-    SuiteItemSpec("探针自动测试", "外设测试", {"cycles": 3}, ("peripheral",)),
+    SuiteItemSpec("主轴刀柄自动测试", "外设", {"cycles": 3}, ("peripheral",)),
+    SuiteItemSpec("主轴转速自动测试", "外设", {}, ("peripheral", "spindle")),
+    SuiteItemSpec("探针自动测试", "外设", {"cycles": 3}, ("peripheral",)),
     SuiteItemSpec(
         "刀库门自动测试",
-        "外设测试",
+        "外设",
         {"cycles": 3},
         ("peripheral", "door"),
         tooltip="外设页同款：按 MS.TD 位反向开关门并计时",
     ),
-    SuiteItemSpec("虎钳自动测试", "外设测试", {"cycles": 3}, ("peripheral",)),
-    SuiteItemSpec("辅助设备自动测试", "外设测试", {"cycles": 2}, ("peripheral",)),
-    SuiteItemSpec("排渣螺杆自动测试", "外设测试", {"cycles": 1}, ("peripheral", "chip")),
-    SuiteItemSpec("排渣螺杆堵转保护", "外设测试", {}, ("peripheral", "chip", "stall")),
+    SuiteItemSpec("虎钳自动测试", "外设", {"cycles": 3}, ("peripheral",)),
+    SuiteItemSpec("辅助设备自动测试", "外设", {"cycles": 2}, ("peripheral",)),
+    SuiteItemSpec("排渣螺杆自动测试", "外设", {"cycles": 1}, ("peripheral", "chip")),
+    SuiteItemSpec("排渣螺杆堵转保护", "外设", {}, ("peripheral", "chip", "stall")),
 )
 
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
 SUITE_BY_NAME: dict[str, SuiteItemSpec] = {s.name: s for s in SUITE_ITEMS}
 
-# 场景套件「刀库」折叠区内的子分组（名称顺序即展示顺序）
+# 折叠区默认展开（精度/探针默认收起，减少首屏噪音）
+CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
+    "运动": True,
+    "精度": False,
+    "刀库": True,
+    "探针": False,
+    "外设": True,
+}
+
+# 场景套件「刀库」内排序（与注册表一致时可作校验）
 MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "RFID",
@@ -125,7 +135,6 @@ def default_run_order(names: list[str] | tuple[str, ...]) -> list[str]:
     ordered = [n for n in SUITE_ITEM_NAMES if n in selected]
     if HOME_ITEM_NAME in selected:
         ordered = [HOME_ITEM_NAME] + [n for n in ordered if n != HOME_ITEM_NAME]
-    # 兜底：注册表外名称保持原相对顺序
     extras = [n for n in names if n not in SUITE_BY_NAME]
     return ordered + extras
 
@@ -136,3 +145,7 @@ def validate_presets() -> None:
         for name in items:
             if name not in SUITE_BY_NAME:
                 raise KeyError(f"preset {preset!r} unknown item {name!r}")
+    mag = {s.name for s in SUITE_ITEMS if s.category == "刀库"}
+    flat = {n for _, names in MAGAZINE_SUBGROUPS for n in names}
+    if mag != flat:
+        raise KeyError(f"MAGAZINE_SUBGROUPS mismatch: {mag ^ flat}")
