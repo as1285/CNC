@@ -27,22 +27,22 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     SuiteItemSpec("限位触发-XYZ", "限位触发", {"repeat_count": 10}, ("motion",)),
     SuiteItemSpec("G53重复精度-X", "精度测试", {}, ("precision", "grating")),
     SuiteItemSpec("回程间隙-X", "精度测试", {}, ("precision", "grating")),
-    SuiteItemSpec("对刀重复测试", "刀库", {"times": 5}, ("magazine",)),
+    # 刀库：按 RFID → 门控 → 坐标 梳理；UI 用 MAGAZINE_SUBGROUPS 分子区展示
     SuiteItemSpec("RFID读取测试", "刀库", {"tool_numbers": [1, 2, 3, 4, 5]}, ("magazine", "rfid")),
     SuiteItemSpec("RFID读写测试", "刀库", {}, ("magazine", "rfid")),
     SuiteItemSpec("RFID擦除测试", "刀库", {"tool_numbers": [1, 2]}, ("magazine", "rfid")),
+    SuiteItemSpec(
+        "装取刀RFID测试",
+        "刀库",
+        {"tool_no": 1, "total_count": 5},
+        ("magazine", "rfid"),
+    ),
     SuiteItemSpec(
         "刀库门循环",
         "刀库",
         {"pair_count": 3},
         ("magazine", "door"),
         tooltip="生产测试刀库门循环（换刀流程向 ToolDoorCycle）",
-    ),
-    SuiteItemSpec(
-        "装取刀RFID测试",
-        "刀库",
-        {"tool_no": 1, "total_count": 5},
-        ("magazine", "rfid"),
     ),
     SuiteItemSpec(
         "刀库坐标按1号刀换算",
@@ -79,6 +79,16 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
 SUITE_BY_NAME: dict[str, SuiteItemSpec] = {s.name: s for s in SUITE_ITEMS}
 
+# 场景套件「刀库」折叠区内的子分组（名称顺序即展示顺序）
+MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "RFID",
+        ("RFID读取测试", "RFID读写测试", "RFID擦除测试", "装取刀RFID测试"),
+    ),
+    ("门控", ("刀库门循环",)),
+    ("坐标", ("刀库坐标按1号刀换算",)),
+)
+
 PRESETS: dict[str, tuple[str, ...]] = {
     "外设冒烟": (
         "主轴刀柄自动测试",
@@ -88,12 +98,11 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "辅助设备自动测试",
     ),
     "刀库全套": (
-        "对刀重复测试",
         "RFID读取测试",
         "RFID读写测试",
         "RFID擦除测试",
-        "刀库门循环",
         "装取刀RFID测试",
+        "刀库门循环",
         "刀库坐标按1号刀换算",
     ),
     "精度相关": (

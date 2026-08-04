@@ -32,7 +32,6 @@ from auto_test.controllers import (
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
     ToolDoorCycleController,
-    ToolProbeTestController,
     TravelSurveyController,
     XAbsG53RepeatController,
     ZProbeStressTestController,
@@ -42,6 +41,7 @@ from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
 from auto_test.suite_registry import (
     HOME_ITEM_NAME,
+    MAGAZINE_SUBGROUPS,
     PRESETS,
     SUITE_BY_NAME,
     SUITE_ITEMS,
@@ -934,12 +934,6 @@ class AutoTestRunner(QObject):
         ctrl4.finished.connect(self._on_backlash_finished)
         self._controllers["回程间隙-X"] = ctrl4
 
-        ctrl5 = ToolProbeTestController(self._executor)
-        ctrl5.setParent(self._root_tab or self.parent)
-        ctrl5.progress.connect(lambda msg: self._append_log(f"[对刀重复测试] {msg}"))
-        ctrl5.finished.connect(self._on_ctrl_finished)
-        self._controllers["对刀重复测试"] = ctrl5
-
         for name, cls in [
             ("RFID读取测试", RFIDReadTestController),
             ("RFID读写测试", RFIDWriteReadTestController),
@@ -1105,9 +1099,6 @@ class AutoTestRunner(QObject):
     def _wire_dispatch_handlers(self) -> None:
         """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""
         self._dispatch.clear()
-        probe = self._controllers.get("对刀重复测试")
-        if probe is not None and hasattr(probe, "on_probe_result"):
-            self._dispatch.register_probe_z(probe.on_probe_result)
         centering = self._controllers.get("分中测试-50x50")
         if centering is not None and hasattr(centering, "on_probe"):
             self._dispatch.register_probe_xyz(centering.on_probe)
@@ -1178,56 +1169,89 @@ class AutoTestRunner(QObject):
             return
         QTimer.singleShot(200, self._root_tab or self.parent, self._run_next_test)
 
+    def _make_suite_item_widget(self, parent, item: _TestItem):
+        """构建单项勾选控件（含装取刀 T / 限位次数等附属输入）。"""
+        cb = QCheckBox(parent, text=item.name, command=lambda i=item: self._on_check_toggle(i))
+        cb.setChecked(False)
+        tip = SUITE_BY_NAME.get(item.name)
+        if tip is not None and tip.tooltip:
+            cb.setToolTip(tip.tooltip)
+        item.enabled = False
+        item.checkbox = cb
+        if item.name == "装取刀RFID测试":
+            h = QHBoxLayout()
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(cb)
+            h.addWidget(QLabel(parent, text="T"))
+            sp = QSpinBox(parent)
+            sp.setRange(1, 5)
+            sp.setValue(item.start_kw.get("tool_no", 1))
+            sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
+            h.addWidget(sp)
+            h.addStretch(1)
+            return h
+        if item.name == "限位触发-XYZ":
+            h = QHBoxLayout()
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(cb)
+            h.addWidget(QLabel(parent, text="次/侧"))
+            sp = QSpinBox(parent)
+            sp.setRange(1, 500)
+            sp.setValue(int(item.start_kw.get("repeat_count", 10)))
+            sp.setToolTip("每侧限位触发重复次数（默认 10）")
+            sp.valueChanged.connect(
+                lambda v, kw=item: kw.start_kw.update({"repeat_count": int(v)})
+            )
+            self._limit_repeat_spin = sp
+            h.addWidget(sp)
+            h.addStretch(1)
+            return h
+        return cb
+
+    def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 3) -> None:
+        """把测试项铺成网格。"""
+        gl = QGridLayout()
+        gl.setContentsMargins(0, 2, 0, 2)
+        gl.setHorizontalSpacing(12)
+        gl.setVerticalSpacing(4)
+        for i, item in enumerate(items):
+            cell = self._make_suite_item_widget(parent, item)
+            if isinstance(cell, QHBoxLayout):
+                gl.addLayout(cell, i // cols, i % cols)
+            else:
+                gl.addWidget(cell, i // cols, i % cols)
+        host_layout.addLayout(gl)
+
+    def _build_magazine_group(self, parent, items: list[_TestItem]) -> _CollapsibleGroupBox:
+        """刀库：RFID / 门控 / 坐标分子区，避免混排。"""
+        gb = _CollapsibleGroupBox("刀库", expanded=True, parent=parent)
+        by_name = {it.name: it for it in items}
+        used: set[str] = set()
+        for sub_title, names in MAGAZINE_SUBGROUPS:
+            sub_items = [by_name[n] for n in names if n in by_name]
+            if not sub_items:
+                continue
+            used.update(it.name for it in sub_items)
+            sub_lbl = QLabel(gb, text=sub_title)
+            sub_lbl.setStyleSheet("color: #555; font-weight: 600;")
+            gb.content_layout().addWidget(sub_lbl)
+            self._add_items_grid(gb.content_layout(), gb, sub_items, cols=2)
+        leftovers = [it for it in items if it.name not in used]
+        if leftovers:
+            self._add_items_grid(gb.content_layout(), gb, leftovers, cols=2)
+        return gb
+
     def _build_test_list(self, parent):
         categories = {}
         for item in self._test_items:
             categories.setdefault(item.category, []).append(item)
 
         for cat, items in categories.items():
+            if cat == "刀库":
+                self._check_layout.addWidget(self._build_magazine_group(parent, items))
+                continue
             gb = _CollapsibleGroupBox(cat, expanded=True, parent=parent)
-            gl = QGridLayout()
-            gl.setContentsMargins(0, 4, 0, 4)
-            gl.setHorizontalSpacing(12)
-            gl.setVerticalSpacing(4)
-            for i, item in enumerate(items):
-                cb = QCheckBox(gb, text=item.name, command=lambda i=item: self._on_check_toggle(i))
-                cb.setChecked(False)
-                tip = SUITE_BY_NAME.get(item.name)
-                if tip is not None and tip.tooltip:
-                    cb.setToolTip(tip.tooltip)
-                item.enabled = False
-                item.checkbox = cb
-                if item.name == "装取刀RFID测试":
-                    h = QHBoxLayout()
-                    h.setContentsMargins(0, 0, 0, 0)
-                    h.addWidget(cb)
-                    h.addWidget(QLabel(gb, text="T"))
-                    sp = QSpinBox(gb)
-                    sp.setRange(1, 5)
-                    sp.setValue(item.start_kw.get("tool_no", 1))
-                    sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
-                    h.addWidget(sp)
-                    h.addStretch(1)
-                    gl.addLayout(h, i // 3, i % 3)
-                elif item.name == "限位触发-XYZ":
-                    h = QHBoxLayout()
-                    h.setContentsMargins(0, 0, 0, 0)
-                    h.addWidget(cb)
-                    h.addWidget(QLabel(gb, text="次/侧"))
-                    sp = QSpinBox(gb)
-                    sp.setRange(1, 500)
-                    sp.setValue(int(item.start_kw.get("repeat_count", 10)))
-                    sp.setToolTip("每侧限位触发重复次数（默认 10）")
-                    sp.valueChanged.connect(
-                        lambda v, kw=item: kw.start_kw.update({"repeat_count": int(v)})
-                    )
-                    self._limit_repeat_spin = sp
-                    h.addWidget(sp)
-                    h.addStretch(1)
-                    gl.addLayout(h, i // 3, i % 3)
-                else:
-                    gl.addWidget(cb, i // 3, i % 3)
-            gb.content_layout().addLayout(gl)
+            self._add_items_grid(gb.content_layout(), gb, items, cols=3)
             self._check_layout.addWidget(gb)
         self._check_layout.addStretch(1)
         self._update_count()
@@ -1769,7 +1793,6 @@ class AutoTestRunner(QObject):
 
     def _any_dispatch_test_running(self) -> bool:
         names = (
-            "对刀重复测试",
             "RFID读取测试",
             "RFID读写测试",
             "RFID擦除测试",

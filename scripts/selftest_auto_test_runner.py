@@ -60,6 +60,7 @@ def test_dispatch_rfid_and_probe() -> None:
 def test_suite_registry() -> None:
     from auto_test.suite_registry import (
         HOME_ITEM_NAME,
+        MAGAZINE_SUBGROUPS,
         PRESETS,
         SUITE_BY_NAME,
         SUITE_ITEM_NAMES,
@@ -69,23 +70,36 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    assert len(SUITE_ITEMS) == 25, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) == 24, len(SUITE_ITEMS)
+    assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
     assert set(PRESETS) >= {"外设冒烟", "刀库全套", "精度相关", "运动安全"}
+    mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
+    flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
+    assert set(flat) == set(mag_names)
+    assert mag_names[:4] == [
+        "RFID读取测试",
+        "RFID读写测试",
+        "RFID擦除测试",
+        "装取刀RFID测试",
+    ]
     ordered = default_run_order(
         ["行程摸底-X", HOME_ITEM_NAME, "虎钳自动测试"]
     )
     assert ordered[0] == HOME_ITEM_NAME
     assert ordered[1:] == ["行程摸底-X", "虎钳自动测试"]
     assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
-    _ok("suite_registry 25 items + presets + home-first order")
+    _ok("suite_registry 24 items + magazine subgroups + home-first order")
 
 
 def test_registry_wiring_in_runner() -> None:
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "from auto_test.suite_registry import" in src
     assert "SUITE_ITEMS" in src
+    assert "MAGAZINE_SUBGROUPS" in src
+    assert "_build_magazine_group" in src
+    assert "ToolProbeTestController" not in src
     assert "_MagazineCoordsFromT1Runner" in src
     assert "刀库坐标按1号刀换算" in src
     assert "_fail_fast" in src
