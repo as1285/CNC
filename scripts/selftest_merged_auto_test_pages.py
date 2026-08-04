@@ -220,14 +220,13 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert "自动化测试" in special_titles, special_titles
     assert "稳定性测试" not in special_titles, special_titles
     assert "一键自动化" not in special_titles, special_titles
-    hub = getattr(window, "_automation_hub_notebook", None)
-    assert hub is not None
-    hub_titles = [hub.tabText(i) for i in range(hub.count())]
-    assert "场景套件" in hub_titles and "指令浸泡" in hub_titles, hub_titles
+    assert "指令浸泡" not in special_titles, special_titles
     assert window._switch_main_tab("一键自动化") is True
-    assert hub.tabText(hub.currentIndex()) == "场景套件"
-    assert window._switch_main_tab("稳定性测试") is True
-    assert hub.tabText(hub.currentIndex()) == "指令浸泡"
+    assert special.tabText(special.currentIndex()) == "自动化测试"
+    runner = window.auto_test_runner_module
+    assert getattr(runner, "_stat_total_label", None) is not None
+    assert getattr(runner, "_export_csv_btn", None) is not None
+    assert getattr(runner, "_export_word_btn", None) is not None
 
     prod = window.production_test_module
     for i in range(prod._sub_tabs.count()):
@@ -242,7 +241,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert window._serial_cmd_stop.is_set()
     print(
         f"[PASS] MainWindow startup/shutdown smoke tabs={titles} "
-        f"special={special_titles} hub={hub_titles}"
+        f"special={special_titles}"
     )
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import re
 import threading
 import time
@@ -52,7 +53,7 @@ from utils.magazine_coords import (
     parse_magazine_coords_from_rx,
 )
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button, tune_spin_box
-from ui.qt_widget_shims import QCheckBox, QLabel, QPushButton, QProgressBar
+from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QPushButton, QProgressBar
 
 _SETTINGS_ORG = "CNC4TestTool"
 _SETTINGS_APP = "AutoTestRunner"
@@ -745,15 +746,15 @@ class AutoTestRunner(QObject):
         self._append_log(f"发送: {text}")
 
     def is_suite_running(self) -> bool:
-        """场景套件是否正在执行（用于与指令浸泡互斥）。"""
+        """场景套件是否正在执行。"""
         stop = getattr(self, "stop_btn", None)
         start = getattr(self, "start_btn", None)
         if stop is None or start is None:
             return False
         return bool(stop.isEnabled() and not start.isEnabled())
 
-    def create_tab(self, notebook=None, *, tab_title: str = "场景套件"):
-        """创建场景套件页；可挂到「专项测试」或自动化测试 hub。"""
+    def create_tab(self, notebook=None, *, tab_title: str = "自动化测试"):
+        """创建自动化测试（场景套件）页。"""
         target = notebook if notebook is not None else self.notebook
         tab = QWidget(target)
         self._root_tab = tab
@@ -788,8 +789,6 @@ class AutoTestRunner(QObject):
         self._rounds_spin.setValue(1)
         self._rounds_spin.setToolTip("整轮勾选项目重复执行次数")
         tune_spin_box(self._rounds_spin, chars=4)
-        self._export_btn = QPushButton(tab, text="导出结果", command=self._export_results, compact=True)
-        tune_push_button(self._export_btn, role="compact")
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
         self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all, compact=True)
         self.stop_btn.setEnabled(False)
@@ -802,7 +801,6 @@ class AutoTestRunner(QObject):
         top_row.addWidget(self._rounds_label)
         top_row.addWidget(self._rounds_spin)
         top_row.addStretch(1)
-        top_row.addWidget(self._export_btn)
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.stop_btn)
         root.addLayout(top_row)
@@ -828,6 +826,64 @@ class AutoTestRunner(QObject):
         split.setStretchFactor(1, 1)
         split.setSizes([520, 520])
         root.addWidget(split, 1)
+
+        status_row = QHBoxLayout()
+        status_row.addWidget(QLabel(tab, text="运行状态:"))
+        self._run_status_label = QLabel(tab, text="未运行")
+        self._run_status_label.setWordWrap(True)
+        status_row.addWidget(self._run_status_label, 1)
+        root.addLayout(status_row)
+
+        stats_group = QGroupBox(tab, text="统计数据")
+        stats_grid = QGridLayout(stats_group)
+        stats_grid.setContentsMargins(8, 12, 8, 6)
+        stats_grid.setHorizontalSpacing(10)
+        stats_grid.setVerticalSpacing(2)
+        self._stat_total_label = QLabel(stats_group, text="0")
+        self._stat_pass_label = QLabel(stats_group, text="0")
+        self._stat_fail_label = QLabel(stats_group, text="0")
+        self._stat_rate_label = QLabel(stats_group, text="0%")
+        self._stat_avg_label = QLabel(stats_group, text="0.00s")
+        self._stat_max_name_label = QLabel(stats_group, text="无")
+        self._stat_max_time_label = QLabel(stats_group, text="0.00s")
+        self._stat_elapsed_label = QLabel(stats_group, text="0.0s")
+        for col, (lab, val) in enumerate(
+            (
+                ("测试次数:", self._stat_total_label),
+                ("成功:", self._stat_pass_label),
+                ("失败:", self._stat_fail_label),
+                ("成功率:", self._stat_rate_label),
+            )
+        ):
+            stats_grid.addWidget(QLabel(stats_group, text=lab), 0, col * 2, Qt.AlignmentFlag.AlignRight)
+            stats_grid.addWidget(val, 0, col * 2 + 1, Qt.AlignmentFlag.AlignLeft)
+        for col, (lab, val) in enumerate(
+            (
+                ("平均耗时:", self._stat_avg_label),
+                ("最长项目:", self._stat_max_name_label),
+                ("最长耗时:", self._stat_max_time_label),
+                ("总耗时:", self._stat_elapsed_label),
+            )
+        ):
+            stats_grid.addWidget(QLabel(stats_group, text=lab), 1, col * 2, Qt.AlignmentFlag.AlignRight)
+            stats_grid.addWidget(val, 1, col * 2 + 1, Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(stats_group)
+
+        report_row = QHBoxLayout()
+        self._export_txt_btn = QPushButton(
+            tab, text="导出结果", command=self._export_results, compact=True
+        )
+        self._export_csv_btn = QPushButton(
+            tab, text="导出 CSV", command=self._export_csv, compact=True
+        )
+        self._export_word_btn = QPushButton(
+            tab, text="Word 报告", command=self._export_word, compact=True
+        )
+        for btn in (self._export_txt_btn, self._export_csv_btn, self._export_word_btn):
+            tune_push_button(btn, role="compact")
+            report_row.addWidget(btn)
+        report_row.addStretch(1)
+        root.addLayout(report_row)
 
         self.parent.schedule_ui(0, self._finish_init)
 
@@ -1112,6 +1168,7 @@ class AutoTestRunner(QObject):
                 "elapsed": elapsed,
             }
         )
+        self._refresh_stats_ui()
         self.progress_bar.setValue(self._running_index + 1)
         if self._fail_fast and not _suite_result_is_pass(res):
             self._append_log(f"!!! 失败即停：中止后续项（{name} -> {res}）")
@@ -1259,6 +1316,62 @@ class AutoTestRunner(QObject):
         except Exception:
             pass
 
+    def _reset_stats_ui(self) -> None:
+        """开始测试前清空统计显示。"""
+        if getattr(self, "_run_status_label", None) is not None:
+            self._run_status_label.setText("运行中…")
+        for lab, text in (
+            (getattr(self, "_stat_total_label", None), "0"),
+            (getattr(self, "_stat_pass_label", None), "0"),
+            (getattr(self, "_stat_fail_label", None), "0"),
+            (getattr(self, "_stat_rate_label", None), "0%"),
+            (getattr(self, "_stat_avg_label", None), "0.00s"),
+            (getattr(self, "_stat_max_name_label", None), "无"),
+            (getattr(self, "_stat_max_time_label", None), "0.00s"),
+            (getattr(self, "_stat_elapsed_label", None), "0.0s"),
+        ):
+            if lab is not None:
+                lab.setText(text)
+
+    def _refresh_stats_ui(self, *, finished: bool = False) -> None:
+        """按 ``_round_history`` 刷新统计区。"""
+        history = list(getattr(self, "_round_history", []) or [])
+        total = len(history)
+        passed = sum(1 for h in history if _suite_result_is_pass(h.get("result")))
+        failed = total - passed
+        rate = f"{100.0 * passed / total:.1f}%" if total else "0%"
+        avg = (
+            sum(float(h.get("elapsed") or 0) for h in history) / total if total else 0.0
+        )
+        max_h = max(history, key=lambda h: float(h.get("elapsed") or 0), default=None)
+        started = getattr(self, "_suite_started_at", None)
+        elapsed = (time.monotonic() - started) if started else 0.0
+        if getattr(self, "_stat_total_label", None) is not None:
+            self._stat_total_label.setText(str(total))
+            self._stat_pass_label.setText(str(passed))
+            self._stat_fail_label.setText(str(failed))
+            self._stat_rate_label.setText(rate)
+            self._stat_avg_label.setText(f"{avg:.2f}s")
+            if max_h:
+                self._stat_max_name_label.setText(str(max_h.get("name") or "无")[:18])
+                self._stat_max_time_label.setText(f"{float(max_h.get('elapsed') or 0):.2f}s")
+            else:
+                self._stat_max_name_label.setText("无")
+                self._stat_max_time_label.setText("0.00s")
+            self._stat_elapsed_label.setText(f"{elapsed:.1f}s")
+        if getattr(self, "_run_status_label", None) is not None:
+            if finished:
+                self._run_status_label.setText(
+                    f"已结束：通过 {passed}/{total}，成功率 {rate}，总耗时 {elapsed:.1f}s"
+                )
+            elif self.is_suite_running():
+                cur = getattr(self, "_current_test_name", "") or ""
+                idx = getattr(self, "_running_index", -1) + 1
+                n = len(getattr(self, "_queued_tests", []) or [])
+                self._run_status_label.setText(
+                    f"运行中 {idx}/{n}" + (f" — {cur}" if cur else "")
+                )
+
     def _export_results(self) -> None:
         lines = list(self._last_summary_lines)
         if not lines and self.result_text is not None:
@@ -1274,7 +1387,7 @@ class AutoTestRunner(QObject):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         default_path = str(default_dir / f"auto_test_suite_{stamp}.txt")
         path, _ = QFileDialog.getSaveFileName(
-            self.parent, "导出一键自动化结果", default_path, "Text (*.txt)"
+            self.parent, "导出场景套件结果", default_path, "Text (*.txt)"
         )
         if not path:
             return
@@ -1283,6 +1396,96 @@ class AutoTestRunner(QObject):
             self._append_log(f"结果已导出: {path}")
         except Exception as e:
             QMessageBox.warning(self.parent, "导出失败", str(e))
+
+    def _export_csv(self) -> None:
+        """导出步骤明细 CSV。"""
+        history = list(getattr(self, "_round_history", []) or [])
+        if not history:
+            QMessageBox.information(self.parent, "提示", "没有测试结果可以导出")
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_dir = Path(__file__).resolve().parents[2] / "output"
+        try:
+            default_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            default_dir = Path.home()
+        path, _ = QFileDialog.getSaveFileName(
+            self.parent,
+            "导出 CSV",
+            str(default_dir / f"auto_test_suite_{stamp}.csv"),
+            "CSV文件 (*.csv);;所有文件 (*.*)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.writer(f)
+                writer.writerow(["轮次", "项目", "结果", "是否通过", "耗时(s)"])
+                for h in history:
+                    writer.writerow(
+                        [
+                            h.get("round", ""),
+                            h.get("name", ""),
+                            h.get("result", ""),
+                            "是" if _suite_result_is_pass(h.get("result")) else "否",
+                            f"{float(h.get('elapsed') or 0):.2f}",
+                        ]
+                    )
+            QMessageBox.information(self.parent, "成功", f"CSV 已导出:\n{path}")
+            self._append_log(f"CSV 已导出: {path}")
+        except Exception as e:
+            QMessageBox.critical(self.parent, "错误", f"导出失败: {e}")
+
+    def _export_word(self) -> None:
+        """导出场景套件 Word 报告。"""
+        history = list(getattr(self, "_round_history", []) or [])
+        if not history and not self._last_summary_lines:
+            QMessageBox.information(self.parent, "提示", "没有测试结果可以导出")
+            return
+        from utils.suite_report_docx import write_suite_report_docx
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_dir = Path(__file__).resolve().parents[2]
+        path, _ = QFileDialog.getSaveFileName(
+            self.parent,
+            "导出 Word 报告",
+            str(default_dir / f"场景套件测试报告_{stamp}.docx"),
+            "Word 文档 (*.docx);;所有文件 (*.*)",
+        )
+        if not path:
+            return
+        started = getattr(self, "_suite_started_at", None)
+        elapsed = (time.monotonic() - started) if started else 0.0
+        steps = [
+            {
+                "round": h.get("round"),
+                "name": h.get("name"),
+                "result": h.get("result"),
+                "elapsed": h.get("elapsed"),
+                "pass": _suite_result_is_pass(h.get("result")),
+            }
+            for h in history
+        ]
+        config = {
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "duration_text": f"{elapsed:.1f}s",
+            "rounds": getattr(self, "_suite_rounds", 1),
+            "fail_fast": bool(getattr(self, "_fail_fast", True)),
+            "selected_items": [i.name for i in self._test_items if i.enabled],
+            "summary_text": "\n".join(self._last_summary_lines),
+        }
+        try:
+            out = write_suite_report_docx(path, steps=steps, config=config)
+            QMessageBox.information(self.parent, "成功", f"Word 报告已保存:\n{out}")
+            self._append_log(f"Word 报告已导出: {out}")
+        except ImportError as e:
+            QMessageBox.critical(
+                self.parent,
+                "错误",
+                f"缺少依赖 python-docx，请执行: pip install python-docx\n{e}",
+            )
+        except Exception as e:
+            QMessageBox.critical(self.parent, "错误", f"导出 Word 报告失败: {e}")
 
     def _append_log(self, message: str):
         if self._shutdown:
@@ -1324,9 +1527,6 @@ class AutoTestRunner(QObject):
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
-        exclusive = getattr(self.parent, "_ensure_automation_modes_exclusive", None)
-        if callable(exclusive) and not exclusive(starting="suite"):
-            return
         selected = [item for item in self._test_items if item.enabled]
         if not selected:
             QMessageBox.warning(self.parent, "提示", "请至少勾选一个测试项")
@@ -1353,6 +1553,7 @@ class AutoTestRunner(QObject):
                 self._queued_tests.append((r + 1, item))
         self._running_index = -1
         self._suite_started_at = time.monotonic()
+        self._reset_stats_ui()
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self._append_log("=" * 60)
@@ -1418,6 +1619,7 @@ class AutoTestRunner(QObject):
                             "elapsed": 0.0,
                         }
                     )
+                    self._refresh_stats_ui()
                     self._schedule_next(100)
                     return
             kw = dict(item.start_kw)
@@ -1446,6 +1648,7 @@ class AutoTestRunner(QObject):
                     "elapsed": 0.0,
                 }
             )
+            self._refresh_stats_ui()
             self._schedule_next(100)
 
     def _arm_timeout(self):
@@ -1561,6 +1764,7 @@ class AutoTestRunner(QObject):
         _out("=" * 60)
         self._last_summary_lines = summary
         self._current_ctrl = None
+        self._refresh_stats_ui(finished=True)
         self._persist_settings()
 
     def _any_dispatch_test_running(self) -> bool:
