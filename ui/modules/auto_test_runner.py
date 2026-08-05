@@ -1097,6 +1097,9 @@ class AutoTestRunner(QObject):
             ("真空吸盘关", "M126"),
             ("照明灯开", "M138"),
             ("照明灯关", "M139"),
+            ("状态灯红色", "M244"),
+            ("状态灯蓝色", "M245"),
+            ("状态灯绿色", "M246"),
         ]
         aux = _StepListRunner(
             lambda cmd: self._send_sync(cmd),

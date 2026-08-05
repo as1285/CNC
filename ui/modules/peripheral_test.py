@@ -456,6 +456,16 @@ class PeripheralTestModule:
                 2,
                 96,
             ),
+            (
+                "状态灯",
+                (
+                    ("红色 (M244)", "M244"),
+                    ("蓝色 (M245)", "M245"),
+                    ("绿色 (M246)", "M246"),
+                ),
+                3,
+                96,
+            ),
         )
 
         row = QHBoxLayout()
@@ -473,7 +483,8 @@ class PeripheralTestModule:
         auto_l.setContentsMargins(6, 10, 6, 6)
         auto_l.setSpacing(4)
         auto_hint = QLabel(
-            "每轮依次：喷淋开→关、吹渣开→关、空气净化风扇开→关、真空吸盘开→关、照明灯开→关。"
+            "每轮依次：喷淋开→关、吹渣开→关、风扇开→关、吸盘开→关、照明开→关、"
+            "状态灯红→蓝→绿。"
         )
         auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
         auto_hint.setWordWrap(True)
@@ -2208,7 +2219,7 @@ class PeripheralTestModule:
         self.log("辅助设备自动测试: 已请求停止", "INFO")
 
     def _start_aux_auto_test(self) -> None:
-        """按间隔与次数循环喷淋/吹渣/风扇/吸盘/照明开与关。"""
+        """按间隔与次数循环喷淋/吹渣/风扇/吸盘/照明/状态灯。"""
         if self._aux_auto_thread is not None and self._aux_auto_thread.is_alive():
             self.log("辅助设备自动测试已在运行中", "WARNING")
             return
@@ -2238,6 +2249,9 @@ class PeripheralTestModule:
             ("真空吸盘关", "M126"),
             ("照明灯开", "M138"),
             ("照明灯关", "M139"),
+            ("状态灯红色", "M244"),
+            ("状态灯蓝色", "M245"),
+            ("状态灯绿色", "M246"),
         )
 
         ui_ctx = self._peripheral_result_ui_context()
