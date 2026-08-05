@@ -590,9 +590,11 @@ class PeripheralTestModule:
         for cb in self._tool_change_auto_checks:
             tool_chg.addWidget(cb)
         tool_chg.addWidget(QLabel("间隔(ms):"))
-        self._tool_change_auto_interval_ms.setMaximumWidth(72)
+        self._tool_change_auto_interval_ms.setMinimumWidth(88)
+        self._tool_change_auto_interval_ms.setMaximumWidth(110)
         tool_chg.addWidget(self._tool_change_auto_interval_ms)
         tool_chg.addWidget(QLabel("次数:"))
+        self._tool_change_auto_repeat_count.setMinimumWidth(48)
         self._tool_change_auto_repeat_count.setMaximumWidth(72)
         tool_chg.addWidget(self._tool_change_auto_repeat_count)
         tool_chg.addWidget(self._pbtn("开始", self._start_tool_change_auto_test, max_width=52))
