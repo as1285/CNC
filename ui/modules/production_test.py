@@ -65,8 +65,6 @@ from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
 from ui.modules.production_test_tool_library import ToolLibraryPanel
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QCheckBox, QLabel, QLineEdit, QPushButton, QtStringVar
-from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
-
 
 class ProductionTestModule:
     """生产测试主模块：子页涵盖三轴、刀库、探针、第四轴等。"""
@@ -97,9 +95,6 @@ class ProductionTestModule:
         self._root_tab: QWidget | None = None
         self._shutdown = False
         self._fa_timer: QTimer | None = None
-        self._fa_aging_stop = threading.Event()
-        self._fa_aging_stop.set()
-        self._fa_aging_thread: threading.Thread | None = None
         self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self.soft_limit_xy_start_btn: QPushButton | None = None
         self.soft_limit_xy_stop_btn: QPushButton | None = None
@@ -361,12 +356,6 @@ class ProductionTestModule:
         for ctrl in self._controllers.values():
             if getattr(ctrl, "running", False):
                 return True
-        if (
-            self._fa_aging_thread is not None
-            and self._fa_aging_thread.is_alive()
-            and not self._fa_aging_stop.is_set()
-        ):
-            return True
         return self._gcode_running
 
     def halt_for_serial_disconnect(self) -> None:
@@ -391,7 +380,6 @@ class ProductionTestModule:
         self._stop_poll()
         if self._fa_timer is not None:
             self._fa_timer.stop()
-        self._fa_aging_stop.set()
         self._spindle_cooling.halt()
         travel = self._controllers.get("travel")
         if travel is not None and travel.running:
@@ -1160,84 +1148,6 @@ class ProductionTestModule:
         run_row.addWidget(self.fa_actual_speed)
         run_row.addStretch()
         lay.addLayout(run_row)
-
-        aging = QGroupBox("第四轴快速往返 / 丢步检查")
-        aging_l = QVBoxLayout(aging)
-        aging_l.setContentsMargins(8, 12, 8, 8)
-        aging_l.setSpacing(6)
-        tip_a = QLabel(
-            page,
-            text="快速 A± 往返；开启「检查丢步」时到位后读 MPos.A，超差记入统计，默认继续运动。"
-            " 勾选「丢步即停」则首次超差停止。可选同步 XY。轮次 0=无限。",
-        )
-        tip_a.setWordWrap(True)
-        aging_l.addWidget(tip_a)
-        r1 = QHBoxLayout()
-        r1.addWidget(QLabel(page, text="角度列表(°):"))
-        self.fa_aging_angles = QLineEdit(page)
-        self.fa_aging_angles.setText("5")
-        self.fa_aging_angles.setToolTip("小步长+高 F 更易暴露丢步；可填多角度如 5,90,360")
-        self.fa_aging_angles.setMinimumWidth(140)
-        r1.addWidget(self.fa_aging_angles)
-        r1.addWidget(QLabel(page, text="F(°/min):"))
-        self.fa_aging_feed = QLineEdit(page)
-        self.fa_aging_feed.setText("20000")
-        self.fa_aging_feed.setMaximumWidth(72)
-        r1.addWidget(self.fa_aging_feed)
-        r1.addWidget(QLabel(page, text="轮次:"))
-        self.fa_aging_rounds = QLineEdit(page)
-        self.fa_aging_rounds.setText("1000")
-        self.fa_aging_rounds.setMaximumWidth(56)
-        r1.addWidget(self.fa_aging_rounds)
-        r1.addWidget(QLabel(page, text="保持(ms):"))
-        self.fa_aging_dwell_ms = QLineEdit(page)
-        self.fa_aging_dwell_ms.setText("50")
-        self.fa_aging_dwell_ms.setMaximumWidth(56)
-        r1.addWidget(self.fa_aging_dwell_ms)
-        r1.addStretch()
-        aging_l.addLayout(r1)
-        r_tol = QHBoxLayout()
-        self.fa_aging_check_lost = QCheckBox(page, text="检查丢步")
-        self.fa_aging_check_lost.setChecked(True)
-        self.fa_aging_check_lost.setToolTip(
-            "每轮 A+/A- 到位后读 MPos.A 比对；超差记入统计，默认继续运动"
-        )
-        r_tol.addWidget(self.fa_aging_check_lost)
-        self.fa_aging_fail_on_lost = QCheckBox(page, text="丢步即停")
-        self.fa_aging_fail_on_lost.setChecked(False)
-        self.fa_aging_fail_on_lost.setToolTip("勾选后首次超差立即停止")
-        r_tol.addWidget(self.fa_aging_fail_on_lost)
-        r_tol.addWidget(QLabel(page, text="容差(°):"))
-        self.fa_aging_lost_tol = QLineEdit(page)
-        self.fa_aging_lost_tol.setText("0.05")
-        self.fa_aging_lost_tol.setMaximumWidth(56)
-        self.fa_aging_lost_tol.setToolTip("往返回到起点允许误差，默认 0.05°")
-        r_tol.addWidget(self.fa_aging_lost_tol)
-        r_tol.addStretch()
-        aging_l.addLayout(r_tol)
-        r2 = QHBoxLayout()
-        self.fa_aging_xy_enable = QCheckBox(page, text="同步XY往返")
-        self.fa_aging_xy_enable.setChecked(False)
-        r2.addWidget(self.fa_aging_xy_enable)
-        r2.addWidget(QLabel(page, text="ΔXY(mm):"))
-        self.fa_aging_xy_step = QLineEdit(page)
-        self.fa_aging_xy_step.setText("5")
-        self.fa_aging_xy_step.setMaximumWidth(48)
-        r2.addWidget(self.fa_aging_xy_step)
-        r2.addWidget(QLabel(page, text="Fxy:"))
-        self.fa_aging_xy_feed = QLineEdit(page)
-        self.fa_aging_xy_feed.setText("2000")
-        self.fa_aging_xy_feed.setMaximumWidth(64)
-        r2.addWidget(self.fa_aging_xy_feed)
-        r2.addWidget(
-            QPushButton(page, text="开始", command=self._start_fourth_axis_aging, compact=True)
-        )
-        r2.addWidget(
-            QPushButton(page, text="停止", command=self._stop_fourth_axis_aging, compact=True)
-        )
-        r2.addStretch()
-        aging_l.addLayout(r2)
-        lay.addWidget(aging)
         lay.addStretch()
 
         self._fa_timer = QTimer(self._timer_parent())
@@ -1318,118 +1228,6 @@ class ProductionTestModule:
             self._fa_rotate_start_time = None
             if not self._any_test_running():
                 self._stop_poll()
-
-    def _stop_fourth_axis_aging(self) -> None:
-        """请求停止第四轴老化后台线程。"""
-        self._fa_aging_stop.set()
-        self._append_log("第四轴老化: 已请求停止")
-
-    def _start_fourth_axis_aging(self) -> None:
-        """启动第四轴快速往返，并按 MPos.A 检查丢步。"""
-        if self._shutdown or not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接设备")
-            return
-        if self._fa_aging_thread is not None and self._fa_aging_thread.is_alive():
-            QMessageBox.warning(self.parent, "提示", "第四轴老化已在运行中")
-            return
-        angles = parse_angle_list(self.fa_aging_angles.text(), fallback=(5.0,))
-        try:
-            feed = float((self.fa_aging_feed.text() or "20000").strip())
-        except ValueError:
-            QMessageBox.warning(self.parent, "提示", "请填写有效 F(°/min)")
-            return
-        try:
-            rounds = int(float((self.fa_aging_rounds.text() or "1000").strip()))
-        except ValueError:
-            rounds = 1000
-        try:
-            dwell_ms = int(float((self.fa_aging_dwell_ms.text() or "50").strip()))
-        except ValueError:
-            dwell_ms = 50
-        try:
-            lost_tol = float((self.fa_aging_lost_tol.text() or "0.05").strip())
-        except ValueError:
-            lost_tol = 0.05
-        try:
-            xy_step = float((self.fa_aging_xy_step.text() or "5").strip())
-        except ValueError:
-            xy_step = 5.0
-        try:
-            xy_feed = float((self.fa_aging_xy_feed.text() or "2000").strip())
-        except ValueError:
-            xy_feed = 2000.0
-        xy_sync = bool(self.fa_aging_xy_enable.isChecked())
-        check_lost = bool(self.fa_aging_check_lost.isChecked())
-        fail_on_lost = bool(self.fa_aging_fail_on_lost.isChecked())
-        dwell_ms = max(0, min(dwell_ms, 60_000))
-
-        self._append_log(
-            f"=== 第四轴快速往返/丢步：角度={','.join(f'{a:g}' for a in angles)} "
-            f"F={feed:g} 轮次={'∞' if rounds <= 0 else rounds} "
-            f"丢步检查={'开' if check_lost else '关'} 容差={lost_tol:g}° "
-            f"丢步即停={'是' if fail_on_lost else '否'} "
-            f"XY={'开' if xy_sync else '关'} ==="
-        )
-        self._fa_aging_stop.clear()
-        self._start_poll()
-
-        def stop_wait(sec: float) -> bool:
-            return self._fa_aging_stop.wait(sec)
-
-        def send(cmd: str | bytes) -> object:
-            text = cmd.decode("utf-8", errors="replace") if isinstance(cmd, (bytes, bytearray)) else str(cmd)
-            self._send_simple(text)
-            return None
-
-        def query_status() -> str | None:
-            try:
-                resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
-            except Exception:
-                return None
-            if isinstance(resp, (bytes, bytearray)):
-                return resp.decode("utf-8", errors="replace")
-            return str(resp) if resp is not None else None
-
-        def get_a() -> float | None:
-            try:
-                return float(machstate.mpos_a)
-            except Exception:
-                return None
-
-        def worker() -> None:
-            try:
-                report = run_fourth_axis_aging(
-                    angles_deg=angles,
-                    feed_deg_min=feed,
-                    send=send,
-                    log=lambda m: self._append_log(f"[第四轴老化] {m}"),
-                    stop_wait=stop_wait,
-                    rounds=rounds,
-                    dwell_sec=dwell_ms / 1000.0,
-                    xy_sync=xy_sync,
-                    xy_step_mm=xy_step,
-                    xy_feed=xy_feed,
-                    check_lost_steps=check_lost,
-                    lost_tol_deg=lost_tol,
-                    fail_on_lost=fail_on_lost,
-                    query_status=query_status,
-                    get_a=get_a,
-                )
-                self._append_log(f"=== 第四轴老化结束: {report.summary()} ===")
-            except Exception as e:
-                self._append_log(f"第四轴老化异常: {e}")
-            finally:
-                self._fa_aging_stop.set()
-                if not self._any_test_running():
-                    try:
-                        self.parent.run_on_ui(self._stop_poll)
-                    except Exception:
-                        pass
-
-        self._fa_aging_thread = threading.Thread(
-            target=worker, daemon=True, name="FourthAxisAging"
-        )
-        self._fa_aging_thread.start()
 
     # ----- 分中 -----
 

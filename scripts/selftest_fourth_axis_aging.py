@@ -179,10 +179,13 @@ def test_ui_wire() -> None:
     assert "create_fourth_axis_tab" in peri
     assert "检查丢步" in peri
     assert "位置稳定" in peri
+    prod = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
+    assert "第四轴快速往返" not in prod
+    assert "run_fourth_axis_aging" not in prod
     util = (ROOT / "utils" / "fourth_axis_aging.py").read_text(encoding="utf-8")
     assert "_wait_a_move_settled" in util
     assert "parse_busy_from_status" in util
-    _ok("peripheral + util settle wire")
+    _ok("peripheral + util settle wire; production aging removed")
 
 
 def main() -> int:
