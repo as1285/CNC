@@ -456,16 +456,6 @@ class PeripheralTestModule:
                 2,
                 96,
             ),
-            (
-                "状态灯",
-                (
-                    ("红色 (M244)", "M244"),
-                    ("蓝色 (M245)", "M245"),
-                    ("绿色 (M246)", "M246"),
-                ),
-                3,
-                96,
-            ),
         )
 
         row = QHBoxLayout()
@@ -477,6 +467,23 @@ class PeripheralTestModule:
             group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
             row.addWidget(group)
         tab_layout.addLayout(row)
+
+        # 状态灯单独一行，避免与上面三组并排被右侧结果区挤掉蓝/绿按钮
+        lamp = QGroupBox("状态灯")
+        lamp_l = QVBoxLayout(lamp)
+        lamp_l.setContentsMargins(6, 10, 6, 6)
+        lamp_l.addLayout(
+            self._btn_grid(
+                (
+                    ("红色 (M244)", "M244"),
+                    ("蓝色 (M245)", "M245"),
+                    ("绿色 (M246)", "M246"),
+                ),
+                cols=3,
+                max_width=110,
+            )
+        )
+        tab_layout.addWidget(lamp)
 
         auto_gb = QGroupBox("自动测试")
         auto_l = QVBoxLayout(auto_gb)
