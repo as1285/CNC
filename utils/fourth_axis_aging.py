@@ -2,6 +2,10 @@
 
 指令：``G91 G1 A{±step} F{deg/min}``；每轮 ``A+``→``A-`` 后应回到起点。
 可选同步 XY 正方形。
+
+丢步核对必须在运动真正结束且位置稳定后进行：发令后先等进入运动
+（或 A 发生变化），再等 Idle/Ready，并做连续稳定读数，避免把运动中
+的 MPos 误判为丢步。
 """
 
 from __future__ import annotations
@@ -23,6 +27,10 @@ DEFAULT_FEED_DEG_MIN = 3600.0
 DEFAULT_XY_STEP_MM = 5.0
 DEFAULT_XY_FEED = 2000.0
 DEFAULT_LOST_TOL_DEG = 0.05
+# 连续 Idle + 位置不变才认为到位
+_SETTLE_IDLE_POLLS = 3
+_SETTLE_A_EPS_DEG = 0.01
+_BUSY_WAIT_SEC = 1.2
 
 
 @dataclass
@@ -41,13 +49,15 @@ class FourthAxisAgingReport:
         if self.lost_steps > 0:
             return False
         d = str(self.detail)
-        if d.startswith(("STOPPED", "FAIL", "NG")):
+        if d.startswith(("STOPPED", "FAIL", "NG", "TIMEOUT")):
             return False
         return self.rounds_done > 0
 
     def summary(self) -> str:
         if self.lost_steps > 0:
             st = "NG"
+        elif str(self.detail).startswith("TIMEOUT"):
+            st = "TIMEOUT"
         elif "STOPPED" in str(self.detail):
             st = "STOPPED"
         elif self.ok:
@@ -103,6 +113,13 @@ def parse_ready_from_status(text: str) -> bool:
     return "<ready" in low or "<idle" in low
 
 
+def parse_busy_from_status(text: str) -> bool:
+    """状态是否在运动中（非 Idle/Ready 的状态行）。"""
+    if not text or "<" not in text:
+        return False
+    return not parse_ready_from_status(text)
+
+
 def _send_log(send: SendFn, log: LogFn, label: str, cmd: str) -> None:
     log(f"  {label}: {cmd}")
     send(cmd)
@@ -113,13 +130,17 @@ def _wait(stop_wait: StopWaitFn, sec: float) -> bool:
 
 
 def _a_move_wait_sec(angle_deg: float, feed_deg_min: float) -> float:
-    # 快速小角度时下限缩短，便于高频往返
-    base = abs(angle_deg) / max(feed_deg_min, 1.0) * 60.0 + 0.12
-    return max(0.08, min(base, 120.0))
+    """估算单段 A 运动最长等待（含加减速余量）。
+
+    高 F 小角度时理论时间极短，但加减速往往占主导；过短会读到运动中位置。
+    """
+    base = abs(angle_deg) / max(feed_deg_min, 1.0) * 60.0
+    accel_margin = 2.5
+    return max(4.0, min(base + accel_margin, 180.0))
 
 
 def _xy_move_wait_sec(step_mm: float, feed: float) -> float:
-    return max(0.15, abs(step_mm) / max(feed, 1.0) * 60.0 + 0.15)
+    return max(0.5, abs(step_mm) / max(feed, 1.0) * 60.0 + 0.5)
 
 
 def _read_a(
@@ -142,47 +163,113 @@ def _read_a(
     return None
 
 
-def _wait_ready_a(
+def _wait_a_move_settled(
     *,
+    a_before: float | None,
+    expected_delta: float | None,
     query_status: QueryStatusFn | None,
     get_a: GetAFn | None,
     stop_wait: StopWaitFn,
     timeout_sec: float,
 ) -> tuple[bool, float | None, bool]:
-    """等到 Ready（若可查询）并读取 A。
+    """等待一段 A 运动结束并位置稳定。
 
-    返回 ``(stopped, a_pos, ready_seen)``。
+    返回 ``(stopped, a_pos, settled)``。
+    ``settled=True`` 表示已见到运动迹象后再次 Idle，且连续读数稳定。
     """
-    deadline = time.time() + max(0.2, timeout_sec)
-    last_a: float | None = None
-    ready_seen = False
+    if query_status is None:
+        # 无状态查询：按估算时间等待后读一次
+        if _wait(stop_wait, max(0.2, timeout_sec * 0.5)):
+            return True, None, False
+        return False, _read_a(None, get_a), True
+
+    deadline = time.time() + max(1.0, timeout_sec)
+    busy_deadline = time.time() + _BUSY_WAIT_SEC
+    motion_seen = False
+    last_a = a_before
+    idle_streak = 0
+    stable_a: float | None = None
+
+    # 阶段1：等进入运动（Run）或 A 相对发令前变化，避免把发令前的 Idle 当完成
+    while time.time() < busy_deadline:
+        if stop_wait(0):
+            return True, last_a, False
+        try:
+            text = query_status()
+        except Exception:
+            text = None
+        if text:
+            a = parse_a_from_status(text)
+            if a is not None:
+                last_a = a
+            if parse_busy_from_status(text):
+                motion_seen = True
+                break
+            if (
+                a_before is not None
+                and a is not None
+                and abs(a - a_before) >= max(0.05, abs(expected_delta or 0) * 0.02)
+            ):
+                motion_seen = True
+                break
+        if stop_wait(0.04):
+            return True, last_a, False
+
+    # 阶段2：等 Idle 且位置连续稳定
     while time.time() < deadline:
         if stop_wait(0):
-            return True, last_a, ready_seen
-        text = None
-        if query_status is not None:
-            try:
-                text = query_status()
-            except Exception:
-                text = None
-            if text:
-                a = parse_a_from_status(text)
+            return True, last_a, False
+        try:
+            text = query_status()
+        except Exception:
+            text = None
+        if text:
+            a = parse_a_from_status(text)
+            if a is not None:
+                last_a = a
+            if parse_busy_from_status(text):
+                motion_seen = True
+                idle_streak = 0
+                stable_a = None
+            elif parse_ready_from_status(text):
+                if a is None:
+                    a = _read_a(None, get_a)
+                    if a is not None:
+                        last_a = a
                 if a is not None:
-                    last_a = a
-                if parse_ready_from_status(text):
-                    ready_seen = True
-                    if last_a is None:
-                        last_a = _read_a(None, get_a)
+                    if (
+                        stable_a is not None
+                        and abs(a - stable_a) <= _SETTLE_A_EPS_DEG
+                    ):
+                        idle_streak += 1
+                    else:
+                        idle_streak = 1
+                        stable_a = a
+                else:
+                    idle_streak += 1
+                # 未见运动迹象时多等几拍，降低「发令前 Idle」误判
+                need = _SETTLE_IDLE_POLLS if motion_seen else _SETTLE_IDLE_POLLS + 2
+                if idle_streak >= need and last_a is not None:
+                    # 若已知期望位移，位置仍离目标很远则继续等（多半还在动/状态滞后）
+                    if (
+                        motion_seen
+                        and a_before is not None
+                        and expected_delta is not None
+                        and abs(expected_delta) >= 0.5
+                    ):
+                        expect = a_before + expected_delta
+                        if abs(last_a - expect) > max(1.0, abs(expected_delta) * 0.35):
+                            idle_streak = 0
+                            if stop_wait(0.05):
+                                return True, last_a, False
+                            continue
                     return False, last_a, True
-        else:
-            last_a = _read_a(None, get_a)
-            # 无状态查询时靠超时估算等待
-            break
         if stop_wait(0.05):
-            return True, last_a, ready_seen
+            return True, last_a, False
+
     if last_a is None:
         last_a = _read_a(query_status, get_a)
-    return False, last_a, ready_seen
+    return False, last_a, False
 
 
 def run_fourth_axis_aging(
@@ -206,7 +293,7 @@ def run_fourth_axis_aging(
     """快速 A± 往返；核对每轮回到起点的误差以检测丢步。
 
     ``rounds=0`` 无限循环。``check_lost_steps`` 开启时在每轮 ``A+/A-`` 后
-    比较 MPos.A 与轮初值，超差记为丢步。
+    比较稳定后的 MPos.A 与轮初值，超差记为丢步。
     """
     angles = [float(a) for a in (angles_deg or DEFAULT_ANGLES_DEG) if abs(float(a)) > 1e-6]
     if not angles:
@@ -234,46 +321,57 @@ def run_fourth_axis_aging(
         f = xy_feed
         wait_sec = _xy_move_wait_sec(d, f)
         log(f"  XY往返：正方形 Δ={d:g}mm F={f:g}")
-        for label, cmd in (
-            ("XY+X", f"G91 G1 X{d:g} F{f:g}"),
-            ("XY+Y", f"G91 G1 Y{d:g} F{f:g}"),
-            ("XY-X", f"G91 G1 X{-d:g} F{f:g}"),
-            ("XY-Y", f"G91 G1 Y{-d:g} F{f:g}"),
+        for label, cmd, delta_hint in (
+            ("XY+X", f"G91 G1 X{d:g} F{f:g}", None),
+            ("XY+Y", f"G91 G1 Y{d:g} F{f:g}", None),
+            ("XY-X", f"G91 G1 X{-d:g} F{f:g}", None),
+            ("XY-Y", f"G91 G1 Y{-d:g} F{f:g}", None),
         ):
+            a_before = _read_a(query_status, get_a)
             _send_log(send, log, label, cmd)
-            stopped, _a, _ = _wait_ready_a(
+            stopped, _a, settled = _wait_a_move_settled(
+                a_before=a_before,
+                expected_delta=delta_hint,
                 query_status=query_status,
                 get_a=get_a,
                 stop_wait=stop_wait,
-                timeout_sec=wait_sec + 2.0,
+                timeout_sec=wait_sec + 3.0,
             )
             if stopped:
                 return False
-            if query_status is None and _wait(stop_wait, wait_sec):
-                return False
+            if not settled and query_status is not None:
+                log("  警告: XY 段未等到稳定 Idle")
             report.steps_ok += 1
         return True
 
-    def one_a_move(angle: float, tag: str) -> tuple[bool, float | None]:
+    def one_a_move(angle: float, tag: str) -> tuple[bool, float | None, bool]:
+        """执行一段 A 运动。返回 ``(ok_continue, a_pos, settled)``。"""
+        a_before = _read_a(query_status, get_a)
         cmd = f"G91 G1 A{angle:g} F{feed:g}"
         _send_log(send, log, tag, cmd)
-        timeout = _a_move_wait_sec(angle, feed) + 1.5
-        stopped, a_pos, _ready = _wait_ready_a(
+        timeout = _a_move_wait_sec(angle, feed) + max(0.0, dwell_sec)
+        stopped, a_pos, settled = _wait_a_move_settled(
+            a_before=a_before,
+            expected_delta=angle,
             query_status=query_status,
             get_a=get_a,
             stop_wait=stop_wait,
             timeout_sec=timeout,
         )
         if stopped:
-            return False, a_pos
-        if query_status is None:
-            if _wait(stop_wait, _a_move_wait_sec(angle, feed)):
-                return False, a_pos
-            a_pos = _read_a(None, get_a)
+            return False, a_pos, False
         if dwell_sec > 0 and _wait(stop_wait, dwell_sec):
-            return False, a_pos
+            return False, a_pos, False
+        # 保持后再读一次，避免刚进 Idle 时 MPos 仍滞后
+        a_pos = _read_a(query_status, get_a)
+        if not settled:
+            log(
+                f"  警告: {tag} 未确认到位（可能仍在运动或状态滞后），"
+                f"当前A={a_pos if a_pos is not None else 'N/A'}"
+            )
+            return True, a_pos, False
         report.steps_ok += 1
-        return True, a_pos
+        return True, a_pos, True
 
     try:
         for i in range(rounds):
@@ -283,7 +381,6 @@ def run_fourth_axis_aging(
             log(f"第 {i + 1}{'/∞' if infinite else f'/{rounds}'} 轮")
             a0 = _read_a(query_status, get_a)
             if check_lost_steps and a0 is None:
-                # 强制 ? 再取一次
                 a0 = _read_a(query_status, get_a)
             stopped = False
             for ang in angles:
@@ -291,11 +388,19 @@ def run_fourth_axis_aging(
                 if stop_wait(0):
                     stopped = True
                     break
-                ok, a_mid = one_a_move(step, f"A+{step:g}°")
+                ok, a_mid, mid_ok = one_a_move(step, f"A+{step:g}°")
                 if not ok:
                     stopped = True
                     break
-                if check_lost_steps and a0 is not None and a_mid is not None:
+                if check_lost_steps and not mid_ok:
+                    report.detail = (
+                        f"TIMEOUT: 去程未稳定，跳过丢步判定 "
+                        f"(A={a_mid if a_mid is not None else 'N/A'})"
+                    )
+                    log(f"  !!! {report.detail}")
+                    stopped = True
+                    break
+                if check_lost_steps and a0 is not None and a_mid is not None and mid_ok:
                     err_mid = abs(a_mid - (a0 + step))
                     report.max_error_deg = max(report.max_error_deg, err_mid)
                     if err_mid > lost_tol_deg:
@@ -313,11 +418,19 @@ def run_fourth_axis_aging(
                 if not one_xy_square():
                     stopped = True
                     break
-                ok, a_back = one_a_move(-step, f"A-{step:g}°")
+                ok, a_back, back_ok = one_a_move(-step, f"A-{step:g}°")
                 if not ok:
                     stopped = True
                     break
-                if check_lost_steps and a0 is not None and a_back is not None:
+                if check_lost_steps and not back_ok:
+                    report.detail = (
+                        f"TIMEOUT: 回程未稳定，跳过丢步判定 "
+                        f"(A={a_back if a_back is not None else 'N/A'})"
+                    )
+                    log(f"  !!! {report.detail}")
+                    stopped = True
+                    break
+                if check_lost_steps and a0 is not None and a_back is not None and back_ok:
                     err = abs(a_back - a0)
                     report.max_error_deg = max(report.max_error_deg, err)
                     if err > lost_tol_deg:
@@ -340,7 +453,6 @@ def run_fourth_axis_aging(
                 if not one_xy_square():
                     stopped = True
                     break
-                # 下一角度以当前位置为新基准
                 if a_back is not None:
                     a0 = a_back
             if stopped:

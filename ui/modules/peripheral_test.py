@@ -905,8 +905,8 @@ class PeripheralTestModule:
         _inner, lay = self._scroll_tab("第四轴")
 
         tip = QLabel(
-            "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时每轮读 MPos.A，"
-            "回到起点误差超容差即判定丢步并停止。轮次 0=无限。"
+            "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时等 Idle 且位置稳定后"
+            "再读 MPos.A，回到起点误差超容差即判定丢步并停止。轮次 0=无限。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
