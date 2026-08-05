@@ -116,8 +116,32 @@ def test_detect_lost_steps() -> None:
     )
     assert not report.ok
     assert report.lost_steps >= 1
+    assert report.rounds_done == 0
     assert "丢步" in report.detail or report.lost_steps > 0
-    _ok("lost-step detection stops")
+    _ok("lost-step detection stops when fail_on_lost")
+
+
+def test_continue_after_lost() -> None:
+    from utils.fourth_axis_aging import run_fourth_axis_aging
+
+    axis = _FakeAxis(lose_on_return=0.2)
+    report = run_fourth_axis_aging(
+        angles_deg=[5],
+        feed_deg_min=20000,
+        send=axis.send,
+        log=lambda _m: None,
+        stop_wait=axis.stop_wait,
+        rounds=3,
+        dwell_sec=0.0,
+        check_lost_steps=True,
+        lost_tol_deg=0.05,
+        fail_on_lost=False,
+        query_status=axis.query_status,
+    )
+    assert report.rounds_done == 3
+    assert report.lost_steps >= 1
+    assert not report.ok
+    _ok("continue motion after lost steps")
 
 
 def test_no_false_lost_on_mid_motion() -> None:
@@ -164,6 +188,7 @@ def test_ui_wire() -> None:
 def main() -> int:
     test_parse_and_run()
     test_detect_lost_steps()
+    test_continue_after_lost()
     test_no_false_lost_on_mid_motion()
     test_ui_wire()
     print("all ok")

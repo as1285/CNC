@@ -250,7 +250,7 @@ def _wait_a_move_settled(
                 # 未见运动迹象时多等几拍，降低「发令前 Idle」误判
                 need = _SETTLE_IDLE_POLLS if motion_seen else _SETTLE_IDLE_POLLS + 2
                 if idle_streak >= need and last_a is not None:
-                    # 若已知期望位移，位置仍离目标很远则继续等（多半还在动/状态滞后）
+                    # 若已知期望位移，离目标仍远则继续等（避免把中间角当到位）
                     if (
                         motion_seen
                         and a_before is not None
@@ -258,7 +258,9 @@ def _wait_a_move_settled(
                         and abs(expected_delta) >= 0.5
                     ):
                         expect = a_before + expected_delta
-                        if abs(last_a - expect) > max(1.0, abs(expected_delta) * 0.35):
+                        # 5° 步长时约 0.4°；原先 1.75° 过宽，48.5° 会被误判到位
+                        near_tol = max(0.25, min(0.8, abs(expected_delta) * 0.08))
+                        if abs(last_a - expect) > near_tol:
                             idle_streak = 0
                             if stop_wait(0.05):
                                 return True, last_a, False
@@ -286,7 +288,7 @@ def run_fourth_axis_aging(
     xy_feed: float = DEFAULT_XY_FEED,
     check_lost_steps: bool = True,
     lost_tol_deg: float = DEFAULT_LOST_TOL_DEG,
-    fail_on_lost: bool = True,
+    fail_on_lost: bool = False,
     query_status: QueryStatusFn | None = None,
     get_a: GetAFn | None = None,
 ) -> FourthAxisAgingReport:
@@ -294,6 +296,7 @@ def run_fourth_axis_aging(
 
     ``rounds=0`` 无限循环。``check_lost_steps`` 开启时在每轮 ``A+/A-`` 后
     比较稳定后的 MPos.A 与轮初值，超差记为丢步。
+    默认 ``fail_on_lost=False``：丢步只记统计并继续运动；为 True 时首次丢步即停。
     """
     angles = [float(a) for a in (angles_deg or DEFAULT_ANGLES_DEG) if abs(float(a)) > 1e-6]
     if not angles:
@@ -311,7 +314,8 @@ def run_fourth_axis_aging(
         f"开始第四轴快速往返/丢步检查：步长={','.join(f'{a:g}' for a in angles)}° "
         f"F={feed:g}°/min 轮次={'∞' if infinite else rounds} "
         f"保持={dwell_sec:g}s 丢步检查={'开' if check_lost_steps else '关'}"
-        f"（容差 {lost_tol_deg:g}°） XY同步={'开' if xy_sync else '关'}"
+        f"（容差 {lost_tol_deg:g}°，丢步即停={'是' if fail_on_lost else '否'}） "
+        f"XY同步={'开' if xy_sync else '关'}"
     )
 
     def one_xy_square() -> bool:
@@ -393,14 +397,11 @@ def run_fourth_axis_aging(
                     stopped = True
                     break
                 if check_lost_steps and not mid_ok:
-                    report.detail = (
-                        f"TIMEOUT: 去程未稳定，跳过丢步判定 "
-                        f"(A={a_mid if a_mid is not None else 'N/A'})"
+                    log(
+                        f"  警告: 去程未稳定，跳过本段丢步判定 "
+                        f"(A={a_mid if a_mid is not None else 'N/A'})，继续运动"
                     )
-                    log(f"  !!! {report.detail}")
-                    stopped = True
-                    break
-                if check_lost_steps and a0 is not None and a_mid is not None and mid_ok:
+                elif check_lost_steps and a0 is not None and a_mid is not None and mid_ok:
                     err_mid = abs(a_mid - (a0 + step))
                     report.max_error_deg = max(report.max_error_deg, err_mid)
                     if err_mid > lost_tol_deg:
@@ -409,7 +410,7 @@ def run_fourth_axis_aging(
                             f"丢步(去程): 期望 A={a0 + step:.4f} 实际={a_mid:.4f} "
                             f"误差={err_mid:.4f}° > {lost_tol_deg:g}°"
                         )
-                        log(f"  !!! {msg}")
+                        log(f"  !!! {msg}" + ("" if fail_on_lost else "（继续）"))
                         report.samples.append(msg)
                         if fail_on_lost:
                             report.detail = f"NG: {msg}"
@@ -423,14 +424,11 @@ def run_fourth_axis_aging(
                     stopped = True
                     break
                 if check_lost_steps and not back_ok:
-                    report.detail = (
-                        f"TIMEOUT: 回程未稳定，跳过丢步判定 "
-                        f"(A={a_back if a_back is not None else 'N/A'})"
+                    log(
+                        f"  警告: 回程未稳定，跳过本段丢步判定 "
+                        f"(A={a_back if a_back is not None else 'N/A'})，继续运动"
                     )
-                    log(f"  !!! {report.detail}")
-                    stopped = True
-                    break
-                if check_lost_steps and a0 is not None and a_back is not None and back_ok:
+                elif check_lost_steps and a0 is not None and a_back is not None and back_ok:
                     err = abs(a_back - a0)
                     report.max_error_deg = max(report.max_error_deg, err)
                     if err > lost_tol_deg:
@@ -439,7 +437,7 @@ def run_fourth_axis_aging(
                             f"丢步(往返): 起点 A={a0:.4f} 回到={a_back:.4f} "
                             f"误差={err:.4f}° > {lost_tol_deg:g}°"
                         )
-                        log(f"  !!! {msg}")
+                        log(f"  !!! {msg}" + ("" if fail_on_lost else "（继续）"))
                         report.samples.append(msg)
                         if fail_on_lost:
                             report.detail = f"NG: {msg}"
@@ -453,8 +451,11 @@ def run_fourth_axis_aging(
                 if not one_xy_square():
                     stopped = True
                     break
+                # 下一角度/轮以实际位置为基准，避免单次误差连锁
                 if a_back is not None:
                     a0 = a_back
+                elif a_mid is not None:
+                    a0 = a_mid
             if stopped:
                 if not report.detail:
                     report.detail = "STOPPED"

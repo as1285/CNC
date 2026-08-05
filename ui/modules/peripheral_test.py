@@ -295,8 +295,11 @@ class PeripheralTestModule:
         self._fa_aging_check_lost = QCheckBox("检查丢步")
         self._fa_aging_check_lost.setChecked(True)
         self._fa_aging_check_lost.setToolTip(
-            "每轮 A+/A- 后读 MPos.A，与起点比对；超差记为丢步并停止"
+            "每轮 A+/A- 到位后读 MPos.A 比对；超差记入丢步统计，默认继续运动"
         )
+        self._fa_aging_fail_on_lost = QCheckBox("丢步即停")
+        self._fa_aging_fail_on_lost.setChecked(False)
+        self._fa_aging_fail_on_lost.setToolTip("勾选后首次超差立即停止；默认不勾选，记数后继续")
         self._fa_aging_xy_enable = QCheckBox("同步XY往返")
         self._fa_aging_xy_enable.setChecked(False)
         self._fa_aging_xy_step = QLineEdit("5")
@@ -906,7 +909,7 @@ class PeripheralTestModule:
 
         tip = QLabel(
             "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时等 Idle 且位置稳定后"
-            "再读 MPos.A，回到起点误差超容差即判定丢步并停止。轮次 0=无限。"
+            "再读 MPos.A，超差记入统计并默认继续（可勾选「丢步即停」）。轮次 0=无限。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -963,6 +966,7 @@ class PeripheralTestModule:
         al.addLayout(r1)
         r_tol = QHBoxLayout()
         r_tol.addWidget(self._fa_aging_check_lost)
+        r_tol.addWidget(self._fa_aging_fail_on_lost)
         r_tol.addWidget(QLabel("容差(°):"))
         self._fa_aging_lost_tol.setMaximumWidth(56)
         self._fa_aging_lost_tol.setToolTip("往返回到起点允许误差，默认 0.05°")
@@ -1032,6 +1036,7 @@ class PeripheralTestModule:
             xy_feed = 2000.0
         xy_sync = bool(self._fa_aging_xy_enable.isChecked())
         check_lost = bool(self._fa_aging_check_lost.isChecked())
+        fail_on_lost = bool(self._fa_aging_fail_on_lost.isChecked())
         dwell_ms = max(0, min(dwell_ms, 60_000))
 
         ui_ctx = self._peripheral_result_ui_context()
@@ -1042,6 +1047,7 @@ class PeripheralTestModule:
                 f"=== 第四轴快速往返/丢步（步长 {step:g}°，F={feed:g}°/min，"
                 f"轮次={'∞' if rounds <= 0 else rounds}，"
                 f"丢步检查={'开' if check_lost else '关'} 容差={lost_tol:g}°，"
+                f"丢步即停={'是' if fail_on_lost else '否'}，"
                 f"XY={'开' if xy_sync else '关'}）===\n\n",
             )
 
@@ -1096,7 +1102,7 @@ class PeripheralTestModule:
                     xy_feed=xy_feed,
                     check_lost_steps=check_lost,
                     lost_tol_deg=lost_tol,
-                    fail_on_lost=True,
+                    fail_on_lost=fail_on_lost,
                     query_status=query_status,
                     get_a=get_a,
                 )

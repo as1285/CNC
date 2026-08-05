@@ -1167,8 +1167,8 @@ class ProductionTestModule:
         aging_l.setSpacing(6)
         tip_a = QLabel(
             page,
-            text="快速 A± 往返；开启「检查丢步」时读 MPos.A，回到起点超容差即判定丢步并停止。"
-            " 可选同步 XY。轮次 0=无限。",
+            text="快速 A± 往返；开启「检查丢步」时到位后读 MPos.A，超差记入统计，默认继续运动。"
+            " 勾选「丢步即停」则首次超差停止。可选同步 XY。轮次 0=无限。",
         )
         tip_a.setWordWrap(True)
         aging_l.addWidget(tip_a)
@@ -1200,9 +1200,13 @@ class ProductionTestModule:
         self.fa_aging_check_lost = QCheckBox(page, text="检查丢步")
         self.fa_aging_check_lost.setChecked(True)
         self.fa_aging_check_lost.setToolTip(
-            "每轮 A+/A- 后读 MPos.A，与起点比对；超差记为丢步并停止"
+            "每轮 A+/A- 到位后读 MPos.A 比对；超差记入统计，默认继续运动"
         )
         r_tol.addWidget(self.fa_aging_check_lost)
+        self.fa_aging_fail_on_lost = QCheckBox(page, text="丢步即停")
+        self.fa_aging_fail_on_lost.setChecked(False)
+        self.fa_aging_fail_on_lost.setToolTip("勾选后首次超差立即停止")
+        r_tol.addWidget(self.fa_aging_fail_on_lost)
         r_tol.addWidget(QLabel(page, text="容差(°):"))
         self.fa_aging_lost_tol = QLineEdit(page)
         self.fa_aging_lost_tol.setText("0.05")
@@ -1356,12 +1360,14 @@ class ProductionTestModule:
             xy_feed = 2000.0
         xy_sync = bool(self.fa_aging_xy_enable.isChecked())
         check_lost = bool(self.fa_aging_check_lost.isChecked())
+        fail_on_lost = bool(self.fa_aging_fail_on_lost.isChecked())
         dwell_ms = max(0, min(dwell_ms, 60_000))
 
         self._append_log(
             f"=== 第四轴快速往返/丢步：角度={','.join(f'{a:g}' for a in angles)} "
             f"F={feed:g} 轮次={'∞' if rounds <= 0 else rounds} "
             f"丢步检查={'开' if check_lost else '关'} 容差={lost_tol:g}° "
+            f"丢步即停={'是' if fail_on_lost else '否'} "
             f"XY={'开' if xy_sync else '关'} ==="
         )
         self._fa_aging_stop.clear()
@@ -1405,7 +1411,7 @@ class ProductionTestModule:
                     xy_feed=xy_feed,
                     check_lost_steps=check_lost,
                     lost_tol_deg=lost_tol,
-                    fail_on_lost=True,
+                    fail_on_lost=fail_on_lost,
                     query_status=query_status,
                     get_a=get_a,
                 )
