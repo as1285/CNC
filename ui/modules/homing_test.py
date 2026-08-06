@@ -153,6 +153,52 @@ class HomingTestModule:
         auto_l.addLayout(row)
         root.addWidget(auto)
 
+        pulloff = QGroupBox("新回零回抽验证(+2mm)")
+        pulloff_l = QVBoxLayout(pulloff)
+        apply_compact_layout(pulloff_l, margins=(8, 14, 8, 8), spacing=4)
+        tip_p = QLabel(
+            "针对固件 new_limits_go_home：脱离限位后再多移约 2mm 再置零。"
+            "流程：回零成功 → 慢速压向限位 → 用触发时 |MPos| 校验期望回抽。"
+            "仅适用于新逻辑机型；OldVersion（hw 0.5.3/0.5.4/1.2.3）仍按 homing_pulloff，可能 NG。"
+        )
+        tip_p.setFont(QFont(FONT_UI_SMALL, 9))
+        tip_p.setWordWrap(True)
+        pulloff_l.addWidget(tip_p)
+        prow = QHBoxLayout()
+        prow.setSpacing(6)
+        prow.addWidget(QLabel("轴:"))
+        self._pulloff_axis_x = QCheckBox("X")
+        self._pulloff_axis_y = QCheckBox("Y")
+        self._pulloff_axis_z = QCheckBox("Z")
+        for cb in (self._pulloff_axis_x, self._pulloff_axis_y, self._pulloff_axis_z):
+            cb.setChecked(True)
+            prow.addWidget(cb)
+        prow.addWidget(QLabel("期望(mm):"))
+        self._pulloff_expect = QLineEdit("2")
+        tune_form_control(self._pulloff_expect, chars=4, fixed=True)
+        self._pulloff_expect.setToolTip("脱离限位后再多移的距离，默认 2")
+        prow.addWidget(self._pulloff_expect)
+        prow.addWidget(QLabel("容差(mm):"))
+        self._pulloff_tol = QLineEdit("1")
+        tune_form_control(self._pulloff_tol, chars=4, fixed=True)
+        self._pulloff_tol.setToolTip("触发 |MPos| 相对期望的允许偏差，默认 ±1")
+        prow.addWidget(self._pulloff_tol)
+        prow.addWidget(QLabel("逼近F:"))
+        self._pulloff_feed = QLineEdit("50")
+        tune_form_control(self._pulloff_feed, chars=5, fixed=True)
+        prow.addWidget(self._pulloff_feed)
+        btn_pulloff = QPushButton("开始验证")
+        tune_push_button(btn_pulloff, role="primary")
+        btn_pulloff.clicked.connect(self._start_pulloff_verify)
+        prow.addWidget(btn_pulloff)
+        btn_pulloff_stop = QPushButton("停止")
+        tune_push_button(btn_pulloff_stop, role="compact")
+        btn_pulloff_stop.clicked.connect(self._stop_auto)
+        prow.addWidget(btn_pulloff_stop)
+        prow.addStretch(1)
+        pulloff_l.addLayout(prow)
+        root.addWidget(pulloff)
+
         result = QGroupBox("测试结果")
         result_l = QVBoxLayout(result)
         apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
@@ -646,6 +692,270 @@ class HomingTestModule:
             self._append("回零测试: 停止已生效（后台通信若未返回会自行结束）\n")
         else:
             self._thread = None
+
+    # 新回零回抽：零点侧硬限位在正方向附近（负行程工作区），逼近目标略大于期望 2mm
+    _PULLOFF_SOFT = {
+        "X": {"probe": 25.0, "mid": -100.0},
+        "Y": {"probe": 25.0, "mid": -100.0},
+        "Z": {"probe": 25.0, "mid": -60.0},
+    }
+
+    def _pulloff_selected_axes(self) -> list[str]:
+        axes: list[str] = []
+        if self._pulloff_axis_x.isChecked():
+            axes.append("X")
+        if self._pulloff_axis_y.isChecked():
+            axes.append("Y")
+        if self._pulloff_axis_z.isChecked():
+            axes.append("Z")
+        return axes
+
+    def _pulloff_params(self) -> tuple[float, float, float]:
+        try:
+            expect = float((self._pulloff_expect.text() or "2").strip())
+        except ValueError:
+            expect = 2.0
+        try:
+            tol = float((self._pulloff_tol.text() or "1").strip())
+        except ValueError:
+            tol = 1.0
+        try:
+            feed = float((self._pulloff_feed.text() or "50").strip())
+        except ValueError:
+            feed = 50.0
+        expect = max(0.1, min(expect, 50.0))
+        tol = max(0.05, min(tol, 20.0))
+        feed = max(1.0, min(feed, 500.0))
+        return expect, tol, feed
+
+    def _mpos_axis(self, axis: str, text: str) -> float | None:
+        coords = self._parse_mpos(text)
+        if not coords:
+            return None
+        idx = {"X": 0, "Y": 1, "Z": 2, "A": 3}.get(axis)
+        if idx is None or idx >= len(coords):
+            return None
+        return float(coords[idx])
+
+    def _is_alarm1_text(self, text: str) -> bool:
+        low = (text or "").lower()
+        if "<alarm" not in low and "alarm:" not in low:
+            return False
+        m = re.search(r"(?i)alarm:\s*(\d+)", text or "")
+        if m:
+            return int(m.group(1)) == 1
+        # 状态行为 <Alarm:1|...> 或仅 Alarm 且无其它码时保守当作限位
+        m2 = re.search(r"(?i)<alarm:(\d+)", text or "")
+        if m2:
+            return int(m2.group(1)) == 1
+        return "<alarm" in low
+
+    def _wait_alarm1_or_idle(
+        self, *, timeout_sec: float = 90.0, label: str = "逼近限位"
+    ) -> tuple[str, str]:
+        """轮询直至 Alarm:1（成功撞限位）或非预期故障/超时。
+
+        返回 ``(outcome, detail)``：outcome 为 ``alarm1`` / ``idle`` / ``fault`` / ``stop`` / ``timeout``。
+        """
+        t0 = time.time()
+        last_progress = 0.0
+        while time.time() - t0 < timeout_sec:
+            if self._stop.is_set():
+                return "stop", "已停止"
+            st_text = self._query_status_text()
+            if st_text.startswith("__query_fail__:"):
+                return "fault", f"状态查询失败: {st_text.split(':', 1)[-1]}"
+            if self._is_alarm1_text(st_text):
+                return "alarm1", st_text
+            fault = self._fault_from_text(st_text, status_poll=True)
+            if fault and "Alarm" in fault:
+                # 其它 Alarm 码
+                if not self._is_alarm1_text(st_text):
+                    return "fault", fault
+            elif fault:
+                return "fault", fault
+            status = self._status_name(st_text) or "?"
+            now = time.time()
+            if now - last_progress >= 2.0:
+                self._append(f"  {label}中… {now - t0:.0f}s 状态={status}\n")
+                last_progress = now
+            if self._is_idle_status(st_text):
+                # 未撞到限位就停稳 → 目标不够远或限位未触发
+                return "idle", st_text
+            time.sleep(0.25)
+        return "timeout", f"{label}超时 {timeout_sec:.0f}s"
+
+    def _creep_to_home_limit(
+        self, axis: str, *, feed: float, timeout_sec: float = 90.0
+    ) -> tuple[bool, float | None, str]:
+        """从零点慢速压向回零侧硬限位，返回 (撞到限位?, |MPos|, 说明)。"""
+        soft = self._PULLOFF_SOFT[axis]
+        target = float(soft["probe"])
+        cmd = f"G53 G90 G21 G1 {axis}{target:g} F{feed:g}"
+        self._append(f"  [{axis}] 慢速逼近限位: {cmd}\n")
+        try:
+            self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            return False, None, f"发送失败: {e}"
+        outcome, detail = self._wait_alarm1_or_idle(
+            timeout_sec=timeout_sec, label=f"{axis}逼近限位"
+        )
+        if outcome == "stop":
+            return False, None, detail
+        if outcome == "fault":
+            return False, None, detail
+        if outcome == "timeout":
+            return False, None, detail
+        if outcome == "idle":
+            return False, None, f"未触发硬限位即停稳（目标 {axis}={target:g}）"
+        # alarm1
+        pos = self._mpos_axis(axis, detail if isinstance(detail, str) else "")
+        if pos is None:
+            st2 = self._query_status_text()
+            pos = self._mpos_axis(axis, st2)
+        if pos is None:
+            return True, None, "已 Alarm:1 但未解析到 MPos"
+        return True, abs(pos), f"Alarm:1 MPos.{axis}={pos:.4f} |MPos|={abs(pos):.4f}"
+
+    def _unlock_and_retract(self, axis: str) -> None:
+        """解锁并回该轴中间安全位。"""
+        mid = self._PULLOFF_SOFT[axis]["mid"]
+        try:
+            self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+        except Exception:
+            pass
+        time.sleep(0.3)
+        cmd = f"G53 G90 G21 G1 {axis}{mid:g} F1500"
+        self._append(f"  [{axis}] 解锁回中: {cmd}\n")
+        try:
+            self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            self._append(f"  [{axis}] 回中发送失败: {e}\n")
+            return
+        ok, detail = self._wait_idle(timeout_sec=60.0, label=f"{axis}回中")
+        if not ok:
+            self._append(f"  [{axis}] 回中异常: {detail}\n")
+            try:
+                self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+            except Exception:
+                pass
+
+    def _verify_axis_pulloff(
+        self, axis: str, *, expect: float, tol: float, feed: float
+    ) -> tuple[bool, str]:
+        """单轴：回零 → 慢速撞限位 → 判 |MPos|∈[expect±tol]。"""
+        cmd = _HOMING_CMDS[axis]
+        ok, detail, home_sec = self._execute_homing_once(axis, cmd)
+        if not ok:
+            return False, f"回零失败: {detail}"
+        if home_sec is not None:
+            self._record_home_time(home_sec)
+        self._append(f"  [{axis}] 回零通过 — {detail}{self._fmt_sec(home_sec)}\n")
+
+        hit, abs_pos, creep_detail = self._creep_to_home_limit(axis, feed=feed)
+        self._append(f"  [{axis}] {creep_detail}\n")
+        if not hit or abs_pos is None:
+            self._unlock_and_retract(axis)
+            return False, creep_detail
+
+        lo, hi = expect - tol, expect + tol
+        ok_span = lo <= abs_pos <= hi
+        verdict = "OK" if ok_span else "NG"
+        msg = (
+            f"触发 |MPos|={abs_pos:.4f} 期望={expect:g}±{tol:g} "
+            f"[{lo:g},{hi:g}] → {verdict}"
+        )
+        self._unlock_and_retract(axis)
+        return ok_span, msg
+
+    def _start_pulloff_verify(self) -> None:
+        """开始新回零回抽（+2mm）验证。"""
+        if not self._prepare_start():
+            return
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        axes = self._pulloff_selected_axes()
+        if not axes:
+            QMessageBox.warning(self.parent, "提示", "请至少勾选一根轴（X/Y/Z）")
+            return
+        expect, tol, feed = self._pulloff_params()
+
+        self._stop.clear()
+        self._run_gen += 1
+        gen = self._run_gen
+        self._has_a_axis = False
+        self._clear()
+        self._reset_home_stats()
+        self._append(
+            f"=== 新回零回抽验证(+2mm)：轴={','.join(axes)} "
+            f"期望={expect:g}±{tol:g}mm 逼近F={feed:g} ===\n"
+            "说明: OldVersion 机型回抽非固定 2mm，结果可能 NG（属预期）\n\n"
+        )
+
+        def worker() -> None:
+            release_rx = self._hold_rx_interest()
+            ok_n = 0
+            fail_n = 0
+            try:
+                if gen != self._run_gen or self._stop.is_set():
+                    return
+                self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                for axis in axes:
+                    if gen != self._run_gen or self._stop.is_set():
+                        self._append("已停止\n")
+                        break
+                    self._append(f"—— {axis} 轴 ——\n")
+                    self.log(f"回抽验证: 开始 {axis} 轴", "INFO")
+                    try:
+                        self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                    except Exception:
+                        pass
+                    ok, msg = self._verify_axis_pulloff(
+                        axis, expect=expect, tol=tol, feed=feed
+                    )
+                    if gen != self._run_gen:
+                        self._append("已停止\n")
+                        break
+                    if ok:
+                        ok_n += 1
+                        self._append(f"  [{axis}] {msg}\n")
+                        self.log(f"回抽验证 {axis}: {msg}", "INFO")
+                    else:
+                        fail_n += 1
+                        self._append(f"  [{axis}] {msg}\n")
+                        self.log(f"回抽验证 {axis}: {msg}", "WARNING")
+                else:
+                    total = ok_n + fail_n
+                    summary = (
+                        f"通过 {ok_n}/{total}，失败 {fail_n}"
+                        if total
+                        else "未执行"
+                    )
+                    self._append(f"\n=== 新回零回抽验证结束：{summary} ===\n")
+                    self.log(f"回抽验证结束: {summary}", "INFO")
+            except Exception as e:
+                self._append(f"回抽验证异常: {e}\n")
+                self.log(f"回抽验证异常: {e}", "ERROR")
+            finally:
+                if release_rx is not None:
+                    try:
+                        release_rx()
+                    except Exception:
+                        pass
+                if gen == self._run_gen:
+                    self._stop.set()
+                if self._thread is threading.current_thread():
+                    self._thread = None
+
+        self._thread = threading.Thread(
+            target=worker, daemon=True, name="HomingPulloffVerify"
+        )
+        self._thread.start()
+        self.log(
+            f"回抽验证已启动（轴={','.join(axes)} 期望={expect:g}±{tol:g}）",
+            "INFO",
+        )
 
     def _start_oneshot(self, key: str) -> None:
         if not self._prepare_start():

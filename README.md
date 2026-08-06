@@ -108,7 +108,7 @@ flowchart TB
 
 | 子页 | 说明 |
 |------|------|
-| **回零测试** | 单轴/全轴 `$H`、反向预移（XYZ 分距）、回零后 MPos≈0 判定、耗时统计、反复测试（`ui/modules/homing_test.py`）。 |
+| **回零测试** | 单轴/全轴 `$H`、反向预移（XYZ 分距）、回零后 MPos≈0 判定、耗时统计、反复测试；**新回零回抽验证(+2mm)**（慢速撞限位用 \|MPos\| 校验，`ui/modules/homing_test.py`）。 |
 | **换刀专项测试** | 还刀/拿刀/刀库/末端板场景 + **换刀过程外设互锁**（喷淋/喷气实时指令在 tool_change_active 时应被忽略）；登记与导出。 |
 | **自动化测试** | 产品场景勾选串行执行；预设/勾选记忆/失败即停/回零优先；底部统计数据；导出 TXT/CSV/Word（`ui/modules/auto_test_runner.py`）。 |
 
@@ -218,7 +218,7 @@ flowchart TB
 |------|-----------|----------|
 | `main.py` | — | `QApplication`、全局样式、可选 GitLab 更新检查 |
 | `ui/main_window.py` | `MainWindow` | 主窗口、标签页调度、`send_command` / `_send_command_async`、串口快慢队列、`run_on_ui`、GCODE、稳定性 |
-| `ui/modules/homing_test.py` | `HomingTestModule` | 回零专项：预移、反复、MPos≈0 |
+| `ui/modules/homing_test.py` | `HomingTestModule` | 回零专项：预移、反复、MPos≈0、新回抽+2mm 验证 |
 | `ui/modules/tool_change_special_test.py` | `ToolChangeSpecialTestModule` | 换刀专项：还刀/拿刀/刀库/末端板场景登记 |
 | `ui/modules/peripheral_test.py` | `PeripheralTestModule` | 外设各子页、`send_command` 封装、RFID/刀库/主轴/虎钳等 |
 | `ui/modules/realtime_cmd_test.py` | `RealtimeCmdTestModule` | 实时单字节指令分组按钮 |
