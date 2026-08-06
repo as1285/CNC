@@ -1,0 +1,212 @@
+"""回零原理回归（可挂自动化套件）：对照 limits_go_home / isHomed / 分轴。"""
+
+from __future__ import annotations
+
+import re
+import time
+from typing import Callable
+
+from utils.machine_profile import build_machine_profile, fallback_profile
+from utils.peripheral_principle_common import (
+    PrincipleReport,
+    parse_alarm_code,
+    record,
+    send_log,
+)
+
+SendFn = Callable[[str | bytes], object]
+LogFn = Callable[[str], None]
+StopWaitFn = Callable[[float], bool]
+QueryStatusFn = Callable[[], str | None]
+
+
+def _status(query: QueryStatusFn) -> str:
+    try:
+        return query() or ""
+    except Exception as e:
+        return f"__err__:{e}"
+
+
+def _busy(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        s in low
+        for s in ("<homing", "<run", "<jog", "<moving", "<hold", "<check")
+    )
+
+
+def _idle(text: str) -> bool:
+    low = (text or "").lower()
+    return "<ready" in low or "<idle" in low
+
+
+def _wait_idle(
+    query: QueryStatusFn, stop_wait: StopWaitFn, *, timeout: float = 180.0
+) -> tuple[bool, str]:
+    t0 = time.time()
+    saw_busy = False
+    while time.time() - t0 < timeout:
+        if stop_wait(0):
+            return False, "已停止"
+        st = _status(query)
+        code = parse_alarm_code(st)
+        if code is not None and code not in (0,):
+            return False, f"Alarm:{code}"
+        if _busy(st):
+            saw_busy = True
+        if _idle(st) and (saw_busy or time.time() - t0 > 1.0):
+            return True, "Idle/Ready"
+        if stop_wait(0.25):
+            return False, "已停止"
+    return False, "等待 Idle 超时"
+
+
+def _parse_mpos_near_zero(text: str, *, tol: float = 0.5) -> tuple[bool, str]:
+    m = re.search(r"MPos:([^|>\r\n]+)", text or "", re.IGNORECASE)
+    if not m:
+        return False, "无 MPos"
+    parts = [p.strip() for p in m.group(1).split(",") if p.strip() != ""]
+    try:
+        vals = [float(p) for p in parts[:3]]
+    except ValueError:
+        return False, f"MPos 解析失败: {m.group(1)}"
+    if len(vals) < 3:
+        return False, f"MPos 轴数不足: {vals}"
+    ok = all(abs(v) <= tol for v in vals)
+    return ok, f"MPos={vals}"
+
+
+def _read_is_homed(text: str) -> int | None:
+    m = re.search(r"\|H:(\d+)", text or "")
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
+
+
+def run_homing_principle_auto(
+    *,
+    send: SendFn,
+    log: LogFn,
+    stop_wait: StopWaitFn,
+    query_status: QueryStatusFn,
+    do_h: bool = True,
+    do_axes: bool = True,
+    do_a: bool = True,
+    axes: str | list[str] | None = None,
+) -> PrincipleReport:
+    """$H+|H:1 → 分轴 $HX/$HY/$HZ → 可选 $HA（A 在线时）。
+
+    回抽数值校验请另跑「新回零回抽验证」；本项聚焦流程与 isHomed 语义。
+    """
+    report = PrincipleReport(title="回零原理回归")
+    if isinstance(axes, str):
+        ax_list = [a.strip().upper() for a in axes.replace(",", " ").split() if a.strip()]
+    elif axes:
+        ax_list = [str(a).upper() for a in axes]
+    else:
+        ax_list = ["X", "Y", "Z"]
+    ax_list = [a for a in ax_list if a in ("X", "Y", "Z")] or ["X", "Y", "Z"]
+
+    log(f"开始 [{report.title}] $H={do_h} 分轴={do_axes} A={do_a} 轴={','.join(ax_list)}")
+    send_log(send, log, "解锁", "$X")
+    if stop_wait(0.3):
+        record(report, log, "流程", None, "已停止")
+        return report
+
+    send_log(send, log, "读$$", "$$")
+    stop_wait(0.8)
+    dollar = _status(query_status)
+    send_log(send, log, "读$V", "$V")
+    stop_wait(0.5)
+    ver = _status(query_status)
+    profile = build_machine_profile(dollar_text=dollar, version_text=ver)
+    if not profile.settings:
+        profile = fallback_profile()
+    record(
+        report,
+        log,
+        "机台参数",
+        True,
+        f"$27={profile.homing_pulloff_mm:g} "
+        f"main={profile.main_version or '-'} "
+        f"ext={profile.extended_axis_version or '-'}",
+    )
+
+    if do_h:
+        send_log(send, log, "全轴回零", "$H")
+        ok, detail = _wait_idle(query_status, stop_wait, timeout=240.0)
+        st = _status(query_status)
+        near, mpos_detail = _parse_mpos_near_zero(st)
+        record(report, log, "$H Idle", ok, detail)
+        record(report, log, "$H MPos≈0", ok and near, mpos_detail if ok else detail)
+        hflag = _read_is_homed(st)
+        if hflag is None:
+            # Idle 后再读一次
+            stop_wait(0.3)
+            hflag = _read_is_homed(_status(query_status))
+        if hflag is None:
+            record(report, log, "$H → |H:1", None, "状态无 |H: 字段")
+        else:
+            record(
+                report,
+                log,
+                "$H → |H:1",
+                hflag == 1,
+                f"|H:{hflag}（整机 $H 成功应置 sys.isHomed）",
+            )
+
+    if do_axes:
+        for axis in ax_list:
+            if stop_wait(0):
+                record(report, log, "流程", None, "已停止")
+                return report
+            try:
+                send("$X")
+            except Exception:
+                pass
+            stop_wait(0.2)
+            cmd = {"X": "$HX", "Y": "$HY", "Z": "$HZ"}[axis]
+            send_log(send, log, f"{axis}分轴回零", cmd)
+            ok, detail = _wait_idle(query_status, stop_wait, timeout=180.0)
+            st = _status(query_status)
+            near, mpos_detail = _parse_mpos_near_zero(st)
+            record(
+                report,
+                log,
+                f"{cmd} MPos≈0",
+                ok and near,
+                f"{detail}; {mpos_detail}",
+            )
+
+    if do_a:
+        ext = (profile.extended_axis_version or "").strip()
+        online = bool(ext) and ext not in ("0.0.0", "0", "0.0")
+        if not online:
+            record(
+                report,
+                log,
+                "$HA",
+                None,
+                "未检测到第四轴版本（$H 应静默跳过 A）",
+            )
+        else:
+            try:
+                send("$X")
+            except Exception:
+                pass
+            stop_wait(0.2)
+            send_log(send, log, "A轴回零", "$HA")
+            ok, detail = _wait_idle(query_status, stop_wait, timeout=120.0)
+            record(
+                report,
+                log,
+                "$HA Idle",
+                ok,
+                f"{detail}；A 回抽固定≈5°，勿用 $27 卡",
+            )
+
+    log(report.summary())
+    return report

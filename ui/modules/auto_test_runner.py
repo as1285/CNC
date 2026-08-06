@@ -41,9 +41,11 @@ from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
 from auto_test.soft_limit_xy import SoftLimitXYHitController
 from auto_test.suite_registry import (
     CATEGORY_EXPAND_DEFAULT,
+    CATEGORY_ORDER,
     HOME_ITEM_NAME,
     MAGAZINE_SUBGROUPS,
     PRESETS,
+    REGRESSION_ORDER,
     SUITE_BY_NAME,
     SUITE_ITEMS,
     default_run_order,
@@ -1272,15 +1274,20 @@ class AutoTestRunner(QObject):
         mag.finished.connect(self._on_ctrl_finished)
         self._controllers["刀库坐标按1号刀换算"] = mag
 
-        # 原理回归 / 5.3 换刀分支
+        # 回归分类：原理回归 / 5.3 换刀分支
         from utils.branch53_regression_auto import (
             run_pulloff_suite,
             run_spindle_gate_alarm23,
             run_toolchange_interlock,
         )
+        from utils.homing_principle_auto import run_homing_principle_auto
         from utils.peripheral_principle_auto import (
+            run_aux_principle,
+            run_chip_auger_principle,
             run_fourth_axis_principle,
             run_magazine_principle,
+            run_tool_setting_principle,
+            run_vise_principle,
         )
         from utils.spindle_principle_auto import run_spindle_principle_auto
 
@@ -1295,12 +1302,17 @@ class AutoTestRunner(QObject):
             r.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = r
 
-        _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
-        _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
-        _wire_fn("第四轴原理回归", run_fourth_axis_principle, "第四轴原理")
+        _wire_fn("回零原理回归", run_homing_principle_auto, "回零原理")
         _wire_fn("新回零回抽验证", run_pulloff_suite, "回抽")
-        _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
+        _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
         _wire_fn("松刀门控Alarm23", run_spindle_gate_alarm23, "Alarm23")
+        _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
+        _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
+        _wire_fn("对刀原理回归", run_tool_setting_principle, "对刀原理")
+        _wire_fn("第四轴原理回归", run_fourth_axis_principle, "第四轴原理")
+        _wire_fn("虎钳原理回归", run_vise_principle, "虎钳原理")
+        _wire_fn("辅助设备原理回归", run_aux_principle, "辅助原理")
+        _wire_fn("排渣螺杆原理回归", run_chip_auger_principle, "排渣原理")
 
     def _wire_dispatch_handlers(self) -> None:
         """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""
@@ -1457,6 +1469,19 @@ class AutoTestRunner(QObject):
         ordered.extend(it for it in items if it.name not in seen)
         return ordered
 
+    def _ordered_regression_items(self, items: list[_TestItem]) -> list[_TestItem]:
+        """回归项按 REGRESSION_ORDER 排列。"""
+        by_name = {it.name: it for it in items}
+        ordered: list[_TestItem] = []
+        seen: set[str] = set()
+        for name in REGRESSION_ORDER:
+            it = by_name.get(name)
+            if it is not None:
+                ordered.append(it)
+                seen.add(name)
+        ordered.extend(it for it in items if it.name not in seen)
+        return ordered
+
     def _set_category_checks(self, category: str, checked: bool) -> None:
         """分组全选 / 清空。"""
         if self.is_suite_running():
@@ -1475,7 +1500,10 @@ class AutoTestRunner(QObject):
         for item in self._test_items:
             categories.setdefault(item.category, []).append(item)
 
-        for cat, items in categories.items():
+        cat_names = [c for c in CATEGORY_ORDER if c in categories]
+        cat_names.extend(c for c in categories if c not in cat_names)
+        for cat in cat_names:
+            items = categories[cat]
             expanded = CATEGORY_EXPAND_DEFAULT.get(cat, True)
             gb = _CollapsibleGroupBox(
                 cat,
@@ -1486,6 +1514,8 @@ class AutoTestRunner(QObject):
             )
             if cat == "刀库":
                 items = self._ordered_magazine_items(items)
+            elif cat == "回归":
+                items = self._ordered_regression_items(items)
             n = len(items)
             gb._btn.setText(f"{cat}（{n}）")
             self._add_items_grid(gb.content_layout(), gb, items, cols=2)

@@ -60,9 +60,11 @@ def test_dispatch_rfid_and_probe() -> None:
 def test_suite_registry() -> None:
     from auto_test.suite_registry import (
         CATEGORY_EXPAND_DEFAULT,
+        CATEGORY_ORDER,
         HOME_ITEM_NAME,
         MAGAZINE_SUBGROUPS,
         PRESETS,
+        REGRESSION_ORDER,
         SUITE_BY_NAME,
         SUITE_ITEM_NAMES,
         SUITE_ITEMS,
@@ -71,7 +73,7 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    assert len(SUITE_ITEMS) == 30, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) == 35, len(SUITE_ITEMS)
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
@@ -81,13 +83,20 @@ def test_suite_registry() -> None:
         "精度相关",
         "运动安全",
         "5.3换刀分支回归",
+        "固件原理回归",
     }
     assert "主轴原理回归" in SUITE_BY_NAME
     assert "5.3换刀过程互锁" in SUITE_BY_NAME
     assert "新回零回抽验证" in SUITE_BY_NAME
+    assert "回零原理回归" in SUITE_BY_NAME
+    assert "对刀原理回归" in SUITE_BY_NAME
+    assert "虎钳原理回归" in SUITE_BY_NAME
     cats = {s.category for s in SUITE_ITEMS}
-    assert cats == {"运动", "精度", "刀库", "探针", "外设"}, cats
+    assert cats == {"回归", "运动", "精度", "刀库", "探针", "外设"}, cats
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
+    assert CATEGORY_ORDER[0] == "回归"
+    assert set(REGRESSION_ORDER) == {s.name for s in SUITE_ITEMS if s.category == "回归"}
+    assert SUITE_BY_NAME["主轴原理回归"].category == "回归"
     mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
     flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
     assert set(flat) == set(mag_names)
@@ -106,7 +115,8 @@ def test_suite_registry() -> None:
     branch = PRESETS["5.3换刀分支回归"]
     assert branch[0] == HOME_ITEM_NAME
     assert "5.3换刀过程互锁" in branch and "新回零回抽验证" in branch
-    _ok("suite_registry 30 items + 5.3 preset + home-first order")
+    assert PRESETS["固件原理回归"] == REGRESSION_ORDER
+    _ok("suite_registry 35 items + 回归 category + presets")
 
 
 def test_registry_wiring_in_runner() -> None:
@@ -115,13 +125,20 @@ def test_registry_wiring_in_runner() -> None:
     assert "SUITE_ITEMS" in src
     assert "MAGAZINE_SUBGROUPS" in src
     assert "CATEGORY_EXPAND_DEFAULT" in src
+    assert "CATEGORY_ORDER" in src
+    assert "REGRESSION_ORDER" in src
     assert "_ordered_magazine_items" in src
+    assert "_ordered_regression_items" in src
     assert "_set_category_checks" in src
     assert "_clear_result_log" in src
     assert "_set_suite_selection_enabled" in src
     assert "_FnReportRunner" in src
     assert "run_toolchange_interlock" in src
+    assert "run_homing_principle_auto" in src
+    assert "run_vise_principle" in src
+    assert "run_tool_setting_principle" in src
     assert "主轴原理回归" in src
+    assert "回零原理回归" in src
     assert "ToolProbeTestController" not in src
     assert "_MagazineCoordsFromT1Runner" in src
     assert "刀库坐标按1号刀换算" in src
@@ -138,7 +155,7 @@ def test_registry_wiring_in_runner() -> None:
     assert 'item.name == "装取刀RFID测试"' in src
     assert "M233" in src and "M234" in src
     assert 'build_chip_auger_steps("full_suite")' in src
-    _ok("runner wiring: registry/presets/fail-fast/export/magazine")
+    _ok("runner wiring: registry/presets/fail-fast/export/regression")
 
 
 def test_grating_gate_in_runner() -> None:

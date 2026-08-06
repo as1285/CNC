@@ -75,56 +75,101 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     SuiteItemSpec("辅助设备自动测试", "外设", {"cycles": 2}, ("peripheral",)),
     SuiteItemSpec("排渣螺杆自动测试", "外设", {"cycles": 1}, ("peripheral", "chip")),
     SuiteItemSpec("排渣螺杆堵转保护", "外设", {}, ("peripheral", "chip", "stall")),
-    # 原理回归 / 5.3 换刀分支关键路径
+    # —— 回归：原理回归 + 5.3 换刀分支相关路径（独立折叠区，便于一键勾选）——
     SuiteItemSpec(
-        "主轴原理回归",
-        "外设",
+        "回零原理回归",
+        "回归",
         {},
-        ("peripheral", "principle", "spindle"),
-        tooltip="紧刀→M03 |S|/|M|→倍率→风扇→松刀 Alarm:23",
-    ),
-    SuiteItemSpec(
-        "刀库原理回归",
-        "刀库",
-        {},
-        ("magazine", "principle"),
-        tooltip="$V/TK → M117/M118 验 MS.TD",
-    ),
-    SuiteItemSpec(
-        "第四轴原理回归",
-        "外设",
-        {},
-        ("peripheral", "principle", "aaxis"),
-        tooltip="$HA + A±；离线测 Alarm:9",
+        ("regression", "homing", "principle"),
+        tooltip="$H+|H:1 → 分轴 → 可选 $HA（对照 limits_go_home）",
     ),
     SuiteItemSpec(
         "新回零回抽验证",
-        "运动",
+        "回归",
         {"axis": "Z", "mode": "plus2"},
-        ("motion", "homing", "pulloff", "branch53"),
+        ("regression", "homing", "pulloff", "branch53"),
         tooltip="5.3 新回零：脱离限位后再多移约 +2mm；也可改 mode=$27",
     ),
     SuiteItemSpec(
-        "5.3换刀过程互锁",
-        "刀库",
-        {"tool_no": 2},
-        ("magazine", "interlock", "branch53"),
-        tooltip="换刀过程中注入喷淋/松刀/主轴，验证不卡死可收尾（对照 5.3 换刀分支）",
+        "主轴原理回归",
+        "回归",
+        {},
+        ("regression", "principle", "spindle"),
+        tooltip="紧刀→M03 |S|/|M|→倍率→风扇→松刀 Alarm:23",
     ),
     SuiteItemSpec(
         "松刀门控Alarm23",
-        "外设",
+        "回归",
         {},
-        ("peripheral", "spindle", "branch53"),
+        ("regression", "spindle", "branch53"),
         tooltip="M234 后 M03 应 Alarm:23",
+    ),
+    SuiteItemSpec(
+        "刀库原理回归",
+        "回归",
+        {},
+        ("regression", "magazine", "principle"),
+        tooltip="$V/TK → M117/M118 验 MS.TD",
+    ),
+    SuiteItemSpec(
+        "5.3换刀过程互锁",
+        "回归",
+        {"tool_no": 2},
+        ("regression", "magazine", "interlock", "branch53"),
+        tooltip="换刀过程中注入喷淋/松刀/主轴，验证不卡死可收尾（对照 5.3 换刀分支）",
+    ),
+    SuiteItemSpec(
+        "对刀原理回归",
+        "回归",
+        {},
+        ("regression", "tool_setting", "principle"),
+        tooltip="$T 解析 → 按 1 号刀换算 → 抽样写回校验",
+    ),
+    SuiteItemSpec(
+        "第四轴原理回归",
+        "回归",
+        {},
+        ("regression", "aaxis", "principle"),
+        tooltip="$HA + A±；离线测 Alarm:9",
+    ),
+    SuiteItemSpec(
+        "虎钳原理回归",
+        "回归",
+        {},
+        ("regression", "vise", "principle"),
+        tooltip="EV/$V → M242/M241 → M243",
+    ),
+    SuiteItemSpec(
+        "辅助设备原理回归",
+        "回归",
+        {},
+        ("regression", "aux", "principle"),
+        tooltip="照明/喷淋/风扇/吹渣对照 MS",
+    ),
+    SuiteItemSpec(
+        "排渣螺杆原理回归",
+        "回归",
+        {},
+        ("regression", "chip", "principle"),
+        tooltip="前螺杆 M128/M129 对照 MS.FSW",
     ),
 )
 
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
 SUITE_BY_NAME: dict[str, SuiteItemSpec] = {s.name: s for s in SUITE_ITEMS}
 
-# 折叠区默认展开（精度/探针默认收起，减少首屏噪音）
+# 折叠区展示顺序与默认展开
+CATEGORY_ORDER: tuple[str, ...] = (
+    "回归",
+    "运动",
+    "刀库",
+    "外设",
+    "探针",
+    "精度",
+)
+
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
+    "回归": True,
     "运动": True,
     "精度": False,
     "刀库": True,
@@ -138,11 +183,50 @@ MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "RFID",
         ("RFID读取测试", "RFID读写测试", "RFID擦除测试", "装取刀RFID测试"),
     ),
-    ("门控", ("刀库门循环", "刀库原理回归", "5.3换刀过程互锁")),
+    ("门控", ("刀库门循环",)),
     ("坐标", ("刀库坐标按1号刀换算",)),
 )
 
+# 「回归」区内展示顺序
+REGRESSION_ORDER: tuple[str, ...] = (
+    "回零原理回归",
+    "新回零回抽验证",
+    "主轴原理回归",
+    "松刀门控Alarm23",
+    "刀库原理回归",
+    "5.3换刀过程互锁",
+    "对刀原理回归",
+    "第四轴原理回归",
+    "虎钳原理回归",
+    "辅助设备原理回归",
+    "排渣螺杆原理回归",
+)
+
 PRESETS: dict[str, tuple[str, ...]] = {
+    "固件原理回归": tuple(REGRESSION_ORDER),
+    # 对照 feature/5.3v-new-change-tool / fix/T21… / open-door-bug 等近期修 BUG
+    "5.3换刀分支回归": (
+        HOME_ITEM_NAME,
+        "回零原理回归",
+        "新回零回抽验证",
+        "主轴原理回归",
+        "松刀门控Alarm23",
+        "主轴刀柄自动测试",
+        "刀库原理回归",
+        "刀库门自动测试",
+        "5.3换刀过程互锁",
+        "装取刀RFID测试",
+        "刀库坐标按1号刀换算",
+        "对刀原理回归",
+        "探针自动测试",
+        "排渣螺杆自动测试",
+        "排渣螺杆原理回归",
+        "XY软限位撞击",
+        "辅助设备自动测试",
+        "辅助设备原理回归",
+        "虎钳原理回归",
+        "第四轴原理回归",
+    ),
     "外设冒烟": (
         "主轴刀柄自动测试",
         "探针自动测试",
@@ -169,24 +253,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "行程摸底-Z",
         "限位触发-XYZ",
     ),
-    # 对照 feature/5.3v-new-change-tool / fix/T21… / open-door-bug 等近期修 BUG
-    "5.3换刀分支回归": (
-        HOME_ITEM_NAME,
-        "新回零回抽验证",
-        "主轴原理回归",
-        "松刀门控Alarm23",
-        "主轴刀柄自动测试",
-        "刀库原理回归",
-        "刀库门自动测试",
-        "5.3换刀过程互锁",
-        "装取刀RFID测试",
-        "刀库坐标按1号刀换算",
-        "探针自动测试",
-        "排渣螺杆自动测试",
-        "XY软限位撞击",
-        "辅助设备自动测试",
-        "第四轴原理回归",
-    ),
 }
 
 
@@ -210,3 +276,9 @@ def validate_presets() -> None:
     flat = {n for _, names in MAGAZINE_SUBGROUPS for n in names}
     if mag != flat:
         raise KeyError(f"MAGAZINE_SUBGROUPS mismatch: {mag ^ flat}")
+    reg = {s.name for s in SUITE_ITEMS if s.category == "回归"}
+    if set(REGRESSION_ORDER) != reg:
+        raise KeyError(f"REGRESSION_ORDER mismatch: {set(REGRESSION_ORDER) ^ reg}")
+    cats = {s.category for s in SUITE_ITEMS}
+    if set(CATEGORY_ORDER) != cats:
+        raise KeyError(f"CATEGORY_ORDER mismatch: {set(CATEGORY_ORDER) ^ cats}")
