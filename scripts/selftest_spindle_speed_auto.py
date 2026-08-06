@@ -96,10 +96,11 @@ def test_parse_and_run_simulate() -> None:
 
 def test_ui_wire() -> None:
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
-    assert "自动测试（刀柄 / 探针 / 主轴转速）" in peri
+    assert "自动测试（原理回归 / 刀柄 / 探针 / 主轴转速）" in peri
     assert "_start_spindle_page_auto_test" in peri
     assert "_start_spindle_speed_auto_test" in peri
     assert "speed:full_suite" in peri
+    assert "principle" in peri
     # 步骤日志须写入右侧「测试结果」，不能只打开始/结束摘要
     speed_fn = peri.split("def _start_spindle_speed_auto_test", 1)[1].split(
         "\n    def ", 1

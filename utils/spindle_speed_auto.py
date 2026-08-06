@@ -3,6 +3,9 @@
 指令：``M03 S{rpm}`` 正转、``M05`` 停止；
 倍率队列 ``M225``～``M232``（50%～120%），实时 ``0xD0``～``0xD7``。
 倍率扫描可同步穿插 XY 相对往返，验证倍率变化下进给联动。
+
+判定（有 ``query_status`` 时）：对照固件 ``|S:`` 为**指令转速**、``|M:`` 为模态
+3/4/5；无实际 VFD 反馈，故按指令值容差校验，避免假 tach 失败。
 """
 
 from __future__ import annotations
@@ -19,40 +22,43 @@ QueryStatusFn = Callable[[], str | None]
 
 DEFAULT_SPEED_STEPS = (1000, 3000, 6000, 10000)
 OVERRIDE_PCTS = tuple(range(50, 121, 10))  # 50..120
-# 启停循环每轮随机转速范围
+# 启停循环每轮随机转速范围（可被 max_rpm / $30 上限裁剪）
 START_STOP_RPM_MIN = 100
 START_STOP_RPM_MAX = 18000
 DEFAULT_XY_STEP_MM = 5.0
 DEFAULT_XY_FEED = 2000.0
+# 指令 S 相对期望的允许相对误差（固件报告常带小数）
+S_TOL_RATIO = 0.08
+S_TOL_ABS = 80.0
 
 SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     (
         "start_stop",
         "启停循环",
         f"每轮在 {START_STOP_RPM_MIN}～{START_STOP_RPM_MAX} 随机取转速，"
-        "发 M03→保持→M05；核对主轴能启停。",
+        "发 M03→保持→M05；校验状态 |M:3| 与 |S:≈指令|。",
     ),
     (
         "speed_steps",
         "转速阶梯",
-        "按转速列表依次 M03 Sxxx→保持→M05；默认 1000/3000/6000/10000。",
+        "按转速列表依次 M03 Sxxx→保持→M05；校验 |S:|/|M:|；默认 1000/3000/6000/10000。",
     ),
     (
         "override_queue",
         "倍率扫描(队列)",
         "先 M03 基准转速，再依次 M225～M232（50%～120%）；"
-        "每档倍率后同步做 XY 相对往返，最后 M05。",
+        "校验 |S:≈基准×倍率|；每档后可选 XY 往返，最后 M05。",
     ),
     (
         "override_realtime",
         "倍率扫描(实时)",
         "先 M03 基准转速，再依次实时 0xD0～0xD7；"
-        "每档倍率后同步做 XY 相对往返，最后 M05。",
+        "校验 |S:≈基准×倍率|（优先用绝对倍率，不用 0x9A 细调）；最后 M05。",
     ),
     (
         "full_suite",
         "综合套件",
-        "启停1轮 → 转速阶梯 → 实时倍率扫描；每段结束 M05。",
+        "启停1轮 → 转速阶梯 → 实时倍率扫描；逐步校验 |S:|/|M:|。",
     ),
 )
 
@@ -67,16 +73,33 @@ class SpindleSpeedReport:
     scenario: str
     rounds_done: int = 0
     steps_ok: int = 0
+    checks_ok: int = 0
+    checks_fail: int = 0
     detail: str = ""
     samples: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return self.rounds_done > 0 and not self.detail.startswith("STOPPED")
+        if self.rounds_done <= 0:
+            return False
+        if self.detail.startswith("STOPPED") or self.detail.startswith("FAIL"):
+            return False
+        if self.checks_fail > 0:
+            return False
+        return True
 
     def summary(self) -> str:
-        st = "OK" if self.ok else ("STOPPED" if "STOPPED" in self.detail else "NG")
-        return f"{st} | {SCENARIO_TITLE.get(self.scenario, self.scenario)} 轮次={self.rounds_done} 步骤={self.steps_ok}"
+        if self.detail.startswith("STOPPED"):
+            st = "STOPPED"
+        elif self.ok:
+            st = "OK"
+        else:
+            st = "NG"
+        return (
+            f"{st} | {SCENARIO_TITLE.get(self.scenario, self.scenario)} "
+            f"轮次={self.rounds_done} 步骤={self.steps_ok} "
+            f"校验={self.checks_ok}/{self.checks_ok + self.checks_fail}"
+        )
 
 
 def parse_speed_list(text: str, fallback: Sequence[int] = DEFAULT_SPEED_STEPS) -> list[int]:
@@ -95,13 +118,43 @@ def parse_speed_list(text: str, fallback: Sequence[int] = DEFAULT_SPEED_STEPS) -
 
 
 def parse_s_from_status(text: str) -> str | None:
-    """从 ``?`` 状态行取主轴 S 字段。"""
+    """从 ``?`` 状态行取主轴 S 字段原文。"""
     if not text:
         return None
     m = re.search(r"\|S:([^|>]+)", text)
     if m:
         return m.group(1).strip()
     return None
+
+
+def parse_s_rpm(text: str) -> float | None:
+    """解析状态行 ``|S:`` 为转速数值。"""
+    raw = parse_s_from_status(text)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def parse_m_modal(text: str) -> int | None:
+    """解析 ``|M:3/4/5`` 主轴模态；无字段返回 None。"""
+    if not text:
+        return None
+    m = re.search(r"\|M:(\d+)", text)
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
+
+
+def s_within_tol(got: float, expect: float) -> bool:
+    """指令 S 容差：相对 + 绝对取较大者。"""
+    band = max(S_TOL_ABS, abs(expect) * S_TOL_RATIO)
+    return abs(got - expect) <= band
 
 
 def _send_log(send: SendFn, log: LogFn, label: str, cmd: str | bytes) -> None:
@@ -117,16 +170,53 @@ def _wait(stop_wait: StopWaitFn, sec: float) -> bool:
     return bool(stop_wait(max(0.0, sec)))
 
 
-def _maybe_log_s(query_status: QueryStatusFn | None, log: LogFn, tag: str) -> None:
+def _verify_spindle_status(
+    query_status: QueryStatusFn | None,
+    log: LogFn,
+    report: SpindleSpeedReport,
+    *,
+    tag: str,
+    expect_s: float | None = None,
+    expect_m: int | None = None,
+) -> bool:
+    """有 query 时校验 |S:|/|M:|；无 query 则跳过（不记失败）。"""
     if not query_status:
-        return
+        return True
     try:
-        text = query_status()
-    except Exception:
-        return
-    s_val = parse_s_from_status(text or "")
-    if s_val is not None:
-        log(f"  [{tag}] 状态行 S={s_val}")
+        text = query_status() or ""
+    except Exception as e:
+        report.checks_fail += 1
+        log(f"  [{tag}] 状态查询失败: {e}")
+        return False
+    if not text.strip():
+        report.checks_fail += 1
+        log(f"  [{tag}] 状态空，无法校验")
+        return False
+    ok = True
+    if expect_m is not None:
+        got_m = parse_m_modal(text)
+        if got_m is None:
+            log(f"  [{tag}] 无 |M: 字段（跳过模态校验）")
+        elif got_m != expect_m:
+            ok = False
+            log(f"  [{tag}] |M:={got_m} 期望 {expect_m} → NG")
+        else:
+            log(f"  [{tag}] |M:={got_m} OK")
+    if expect_s is not None:
+        got_s = parse_s_rpm(text)
+        if got_s is None:
+            log(f"  [{tag}] 无 |S: 字段（跳过转速校验）")
+        elif not s_within_tol(got_s, expect_s):
+            ok = False
+            log(f"  [{tag}] |S:={got_s:g} 期望≈{expect_s:g} → NG")
+        else:
+            log(f"  [{tag}] |S:={got_s:g}≈{expect_s:g} OK")
+    if ok:
+        report.checks_ok += 1
+    else:
+        report.checks_fail += 1
+        report.samples.append(f"{tag}:FAIL")
+    return ok
 
 
 def _xy_move_wait_sec(step_mm: float, feed: float) -> float:
@@ -149,11 +239,15 @@ def run_spindle_speed_auto(
     xy_sync: bool | None = None,
     xy_step_mm: float = DEFAULT_XY_STEP_MM,
     xy_feed: float = DEFAULT_XY_FEED,
+    max_rpm: int | None = None,
+    verify_status: bool = True,
 ) -> SpindleSpeedReport:
     """执行主轴转速自动测试场景。
 
     ``xy_sync``：倍率扫描场景默认开启，每档倍率后做 XY 相对正方形往返；
     其它场景默认关闭。显式传入可覆盖。
+    ``max_rpm``：裁剪随机/阶梯上限（通常取固件 ``$30``）。
+    ``verify_status``：有 query 时校验指令 ``|S:``/``|M:``。
     """
     sid = (scenario_id or "start_stop").strip()
     if sid not in SCENARIO_TITLE:
@@ -161,20 +255,25 @@ def run_spindle_speed_auto(
     rounds = max(1, min(int(rounds), 100_000))
     hold_sec = max(0.2, min(float(hold_sec), 600.0))
     gap_sec = max(0.05, min(float(gap_sec), 60.0))
-    base_rpm = max(0, min(int(base_rpm), 100_000))
-    steps = list(speed_steps) or list(DEFAULT_SPEED_STEPS)
+    rpm_hi = START_STOP_RPM_MAX
+    if max_rpm is not None and int(max_rpm) > 0:
+        rpm_hi = max(START_STOP_RPM_MIN, min(int(max_rpm), START_STOP_RPM_MAX))
+    base_rpm = max(0, min(int(base_rpm), rpm_hi))
+    steps = [min(int(v), rpm_hi) for v in (list(speed_steps) or list(DEFAULT_SPEED_STEPS))]
     xy_step_mm = max(0.1, min(float(xy_step_mm), 50.0))
     xy_feed = max(50.0, min(float(xy_feed), 10000.0))
     if xy_sync is None:
         xy_sync = sid in ("override_queue", "override_realtime")
     else:
         xy_sync = bool(xy_sync)
+    do_verify = bool(verify_status) and query_status is not None
 
     report = SpindleSpeedReport(scenario=sid)
     if sid == "start_stop":
         log(
-            f"开始 [{SCENARIO_TITLE[sid]}] S={START_STOP_RPM_MIN}～{START_STOP_RPM_MAX} "
-            f"保持={hold_sec:g}s 间隔={gap_sec:g}s 轮次={rounds}"
+            f"开始 [{SCENARIO_TITLE[sid]}] S={START_STOP_RPM_MIN}～{rpm_hi} "
+            f"保持={hold_sec:g}s 间隔={gap_sec:g}s 轮次={rounds} "
+            f"状态校验={'开' if do_verify else '关'}"
         )
     else:
         xy_txt = (
@@ -184,7 +283,8 @@ def run_spindle_speed_auto(
         )
         log(
             f"开始 [{SCENARIO_TITLE[sid]}] 基准S={base_rpm} 保持={hold_sec:g}s "
-            f"间隔={gap_sec:g}s 轮次={rounds}{xy_txt}"
+            f"间隔={gap_sec:g}s 轮次={rounds}{xy_txt} "
+            f"状态校验={'开' if do_verify else '关'}"
         )
 
     def one_xy_square() -> bool:
@@ -208,16 +308,30 @@ def run_spindle_speed_auto(
             report.steps_ok += 1
         return True
 
+    def check(tag: str, *, expect_s: float | None = None, expect_m: int | None = None) -> bool:
+        if not do_verify:
+            return True
+        return _verify_spindle_status(
+            query_status,
+            log,
+            report,
+            tag=tag,
+            expect_s=expect_s,
+            expect_m=expect_m,
+        )
+
     def one_start_stop() -> bool:
-        rpm = random.randint(START_STOP_RPM_MIN, START_STOP_RPM_MAX)
+        rpm = random.randint(START_STOP_RPM_MIN, rpm_hi)
         _send_log(send, log, f"正转 S{rpm}", f"M03 S{rpm}")
         if _wait(stop_wait, hold_sec):
             return False
-        _maybe_log_s(query_status, log, f"S{rpm}")
+        if not check(f"S{rpm}", expect_s=float(rpm), expect_m=3):
+            return False
         report.steps_ok += 1
         _send_log(send, log, "停止", "M05")
         if _wait(stop_wait, gap_sec):
             return False
+        check("M05", expect_m=5)
         report.steps_ok += 1
         return True
 
@@ -226,7 +340,8 @@ def run_spindle_speed_auto(
             _send_log(send, log, f"正转 S{rpm}", f"M03 S{rpm}")
             if _wait(stop_wait, hold_sec):
                 return False
-            _maybe_log_s(query_status, log, f"S{rpm}")
+            if not check(f"S{rpm}", expect_s=float(rpm), expect_m=3):
+                return False
             report.steps_ok += 1
             _send_log(send, log, "停止", "M05")
             if _wait(stop_wait, gap_sec):
@@ -238,15 +353,19 @@ def run_spindle_speed_auto(
         _send_log(send, log, "正转(基准)", f"M03 S{base_rpm}")
         if _wait(stop_wait, hold_sec):
             return False
+        if not check("基准", expect_s=float(base_rpm), expect_m=3):
+            return False
         report.steps_ok += 1
         for i, pct in enumerate(OVERRIDE_PCTS):
             m = 225 + i
+            expect = float(base_rpm) * (pct / 100.0)
             _send_log(send, log, f"倍率{pct}%", f"M{m}")
             if _wait(stop_wait, max(0.15, min(hold_sec, 0.5))):
                 return False
             if not one_xy_square():
                 return False
-            _maybe_log_s(query_status, log, f"倍率{pct}%")
+            if not check(f"倍率{pct}%", expect_s=expect, expect_m=3):
+                return False
             report.steps_ok += 1
         _send_log(send, log, "停止", "M05")
         if _wait(stop_wait, gap_sec):
@@ -258,15 +377,19 @@ def run_spindle_speed_auto(
         _send_log(send, log, "正转(基准)", f"M03 S{base_rpm}")
         if _wait(stop_wait, hold_sec):
             return False
+        if not check("基准", expect_s=float(base_rpm), expect_m=3):
+            return False
         report.steps_ok += 1
         for i, pct in enumerate(OVERRIDE_PCTS):
             hx = 0xD0 + i
+            expect = float(base_rpm) * (pct / 100.0)
             _send_log(send, log, f"实时倍率{pct}%", bytes([hx]))
             if _wait(stop_wait, max(0.15, min(hold_sec, 0.5))):
                 return False
             if not one_xy_square():
                 return False
-            _maybe_log_s(query_status, log, f"实时{pct}%")
+            if not check(f"实时{pct}%", expect_s=expect, expect_m=3):
+                return False
             report.steps_ok += 1
         _send_log(send, log, "停止", "M05")
         if _wait(stop_wait, gap_sec):
@@ -300,7 +423,10 @@ def run_spindle_speed_auto(
                 break
             log(f"第 {i + 1}/{rounds} 轮")
             if not run_one():
-                report.detail = "STOPPED"
+                if report.checks_fail > 0 and not report.detail.startswith("STOPPED"):
+                    report.detail = f"FAIL: 状态校验失败 {report.checks_fail} 项"
+                else:
+                    report.detail = "STOPPED"
                 try:
                     send("M05")
                 except Exception:
@@ -308,7 +434,10 @@ def run_spindle_speed_auto(
                 break
             report.rounds_done += 1
         else:
-            report.detail = "完成"
+            if report.checks_fail > 0:
+                report.detail = f"FAIL: 状态校验失败 {report.checks_fail} 项"
+            else:
+                report.detail = "完成"
     except Exception as e:
         report.detail = f"FAIL: {e}"
         try:

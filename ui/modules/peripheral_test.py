@@ -45,6 +45,7 @@ from utils.magazine_coords import (
     magazine_slot_xyz,
 )
 from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
+from utils.spindle_principle_auto import run_spindle_principle_auto
 from utils.spindle_speed_auto import (
     SCENARIO_HINT as SPINDLE_SPEED_HINT,
     SCENARIO_META as SPINDLE_SPEED_META,
@@ -222,13 +223,14 @@ class PeripheralTestModule:
         self._spindle_speed_auto_stop = threading.Event()
         self._spindle_speed_auto_stop.set()
         self._spindle_speed_auto_thread = None
-        # 主轴页统一自动测试：刀柄 / 探针 / 转速场景
+        # 主轴页统一自动测试：原理回归 / 刀柄 / 探针 / 转速场景
         self._spindle_page_auto_kind = QComboBox()
+        self._spindle_page_auto_kind.addItem("原理回归", "principle")
         self._spindle_page_auto_kind.addItem("刀柄紧松刀", "holder")
         self._spindle_page_auto_kind.addItem("探针升降", "probe")
         for sid, title, _h in SPINDLE_SPEED_META:
             self._spindle_page_auto_kind.addItem(f"转速·{title}", f"speed:{sid}")
-        idx = self._spindle_page_auto_kind.findData("speed:full_suite")
+        idx = self._spindle_page_auto_kind.findData("principle")
         if idx >= 0:
             self._spindle_page_auto_kind.setCurrentIndex(idx)
         self._spindle_speed_list_edit = QLineEdit("1000,3000,6000,10000")
@@ -706,6 +708,7 @@ class PeripheralTestModule:
         speed_row.addWidget(self.spindle_speed_entry)
         speed_row.addSpacing(8)
         speed_row.addWidget(self._pbtn("正转", self.spindle_forward, max_width=52))
+        speed_row.addWidget(self._pbtn("反转", self.spindle_reverse, max_width=52))
         speed_row.addWidget(self._pbtn("停止", lambda: self.send_command("M05"), max_width=52))
         speed_row.addStretch(1)
         sc_l.addLayout(speed_row)
@@ -772,7 +775,7 @@ class PeripheralTestModule:
         probe_ctrl_l.addLayout(pc_row)
         lay.addWidget(probe_ctrl)
 
-        auto_gb = QGroupBox("自动测试（刀柄 / 探针 / 主轴转速）")
+        auto_gb = QGroupBox("自动测试（原理回归 / 刀柄 / 探针 / 主轴转速）")
         auto_l = QVBoxLayout(auto_gb)
         auto_l.setContentsMargins(8, 14, 8, 8)
         auto_l.setSpacing(4)
@@ -838,9 +841,9 @@ class PeripheralTestModule:
         ss_row_xy.addStretch(1)
         ss_l.addWidget(self._spindle_speed_xy_row_host)
         tip_ss = QLabel(
-            "启停循环：每轮在 100～18000 随机转速发 M03→M05；"
-            "阶梯：基准取上方「转速」；"
-            "倍率扫描：每档后同步 XY 往返（可关）；结束后 M05。"
+            "转速类：发令后校验状态 |M:|/|S:|（指令值，非实测转速）；"
+            "启停随机 100～18000；阶梯用转速列表；"
+            "倍率用 M225–232 / 0xD0–D7，可同步 XY；结束后 M05。"
         )
         tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
         tip_ss.setWordWrap(True)
@@ -2629,8 +2632,10 @@ class PeripheralTestModule:
         is_speed = kind.startswith("speed:")
         is_probe = kind == "probe"
         is_holder = kind == "holder"
+        is_principle = kind == "principle"
         if hasattr(self, "_spindle_speed_params_host"):
-            self._spindle_speed_params_host.setVisible(is_speed)
+            # 原理回归复用保持/基准转速；隐藏 XY 行
+            self._spindle_speed_params_host.setVisible(is_speed or is_principle)
         self._spindle_auto_repeat_count.setVisible(is_holder)
         self._probe_auto_repeat_count.setVisible(is_probe)
         self._spindle_speed_rounds.setVisible(is_speed)
@@ -2638,6 +2643,8 @@ class PeripheralTestModule:
         show_xy = sid in ("override_queue", "override_realtime", "full_suite")
         if hasattr(self, "_spindle_speed_xy_row_host"):
             self._spindle_speed_xy_row_host.setVisible(is_speed and show_xy)
+        if hasattr(self, "_spindle_speed_list_edit"):
+            self._spindle_speed_list_edit.setVisible(is_speed)
         if is_holder:
             hint = (
                 "按周期上报 MS.CM（0松/1紧/2中间/3运动）稳定后再反向发紧/松并计时；"
@@ -2647,6 +2654,11 @@ class PeripheralTestModule:
             hint = (
                 "按周期上报 MS.PM（0升/1降/2中间/3运动）稳定后再反向发上/下并计时；"
                 "次数 0=无限。"
+            )
+        elif is_principle:
+            hint = (
+                "对照固件：紧刀→M03 校验 |S|/|M|→绝对倍率→M04→风扇→"
+                "松刀后 M03 应 Alarm:23（非 22）；基准转速取上方「转速」，保持取保持(ms)。"
             )
         else:
             hint = SPINDLE_SPEED_HINT.get(sid, SPINDLE_SPEED_TITLE.get(sid, ""))
@@ -2670,7 +2682,9 @@ class PeripheralTestModule:
             self.log("自动测试已在运行中", "WARNING")
             return
         kind = str(self._spindle_page_auto_kind.currentData() or "holder")
-        if kind == "holder":
+        if kind == "principle":
+            self._start_spindle_principle_auto_test()
+        elif kind == "holder":
             self._start_spindle_auto_test()
         elif kind == "probe":
             self._start_probe_auto_test()
@@ -2678,6 +2692,110 @@ class PeripheralTestModule:
             self._start_spindle_speed_auto_test(kind.split(":", 1)[-1])
         else:
             self.log(f"未知自动测试类型: {kind}", "WARNING")
+
+    def _start_spindle_principle_auto_test(self) -> None:
+        """主轴原理回归：紧刀门控 / 指令转速 / 倍率 / 风扇 / Alarm:23。"""
+        if self._spindle_page_auto_busy():
+            self.log("自动测试已在运行中", "WARNING")
+            return
+        try:
+            base = int(float((self.spindle_speed_entry.text() or "3000").strip()))
+        except ValueError:
+            base = 3000
+        base = max(100, min(base, 18000))
+        try:
+            hold_ms = int(float((self._spindle_speed_hold_ms.text() or "1500").strip()))
+        except ValueError:
+            hold_ms = 1500
+        hold_ms = max(300, min(hold_ms, 30_000))
+
+        ui_ctx = self._peripheral_result_ui_context()
+        tw = ui_ctx[0] if ui_ctx else None
+        if tw is not None:
+            self.parent._clear_text_widget_safe(tw)
+            self.parent.insert_test_result_block(
+                tw,
+                f"=== 主轴原理回归（基准S={base}，保持{hold_ms}ms）===\n"
+                "对照 spindle_control / spindle_end：Alarm:23、|S:|/|M:|、"
+                "M225–232/0xD0–D7、M108/M110\n\n",
+            )
+
+        self._spindle_speed_auto_stop.clear()
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
+
+        def stop_wait(sec: float) -> bool:
+            return self._spindle_speed_auto_stop.wait(sec)
+
+        def send(cmd: str | bytes) -> object:
+            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        def query_status() -> str | None:
+            try:
+                resp = self.parent.send_command(
+                    "?", quick_debug_ui=False, log_level="DEBUG"
+                )
+            except Exception:
+                return None
+            if isinstance(resp, (bytes, bytearray)):
+                from core.wifi_wire import format_wifi_response_text
+
+                text = format_wifi_response_text(bytes(resp))
+                return text or bytes(resp).decode("utf-8", errors="replace")
+            return str(resp) if resp is not None else None
+
+        def wait_ms(bit: int, targets: tuple[int, ...], timeout: float) -> float:
+            return self._wait_for_ms_bit_in(
+                bit, targets, self._spindle_speed_auto_stop, timeout_sec=timeout
+            )
+
+        def log_line(msg: str) -> None:
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"主轴原理: {text}", "INFO")
+            append_line(f"{text}\n")
+            if text.startswith("──") or text.startswith("开始"):
+                flush_lines()
+
+        def worker() -> None:
+            try:
+                report = run_spindle_principle_auto(
+                    send=send,
+                    log=log_line,
+                    stop_wait=stop_wait,
+                    query_status=query_status,
+                    query_ms_bit=self._query_ms_bit,
+                    wait_ms_bit=wait_ms,
+                    base_rpm=base,
+                    hold_sec=hold_ms / 1000.0,
+                )
+                flush_lines()
+                level = "INFO" if report.ok else "WARNING"
+                self.log(f"主轴原理回归结束: {report.summary()}", level)
+                if tw is not None:
+                    lines = "\n".join(
+                        f"  {m:4}  {n}: {d}" for n, m, d in report.rows
+                    )
+                    self.parent.insert_test_result_block(
+                        tw,
+                        f"\n=== 主轴原理回归结束: {report.summary()} ===\n{lines}\n",
+                    )
+            except Exception as e:
+                self.log(f"主轴原理回归异常: {e}", "ERROR")
+                try:
+                    send("M05")
+                except Exception:
+                    pass
+            finally:
+                self._spindle_speed_auto_stop.set()
+                if self._spindle_speed_auto_thread is threading.current_thread():
+                    self._spindle_speed_auto_thread = None
+
+        self._spindle_speed_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="SpindlePrincipleAuto"
+        )
+        self._spindle_speed_auto_thread.start()
+        self.log(f"主轴原理回归已启动（S={base}）", "INFO")
 
     def _stop_spindle_speed_auto_test(self) -> None:
         """停止主轴转速自动测试，并请求停轴。"""
@@ -3231,3 +3349,9 @@ class PeripheralTestModule:
         speed = self.spindle_speed_entry.text()
         if speed:
             self.send_command(f"M03 S{speed}")
+
+    def spindle_reverse(self):
+        """主轴反转（M04）；需已紧刀，否则固件 Alarm:23。"""
+        speed = self.spindle_speed_entry.text()
+        if speed:
+            self.send_command(f"M04 S{speed}")
