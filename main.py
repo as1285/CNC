@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QApplication
 
 from config.config import GITLAB_PROJECT_ID, GITLAB_TOKEN
 from core.auto_update import check_and_prompt_update
-from core.gui_diagnostic_log import install_exception_logging
+from core.gui_diagnostic_log import install_exception_logging, record_process_exit
 from ui.main_window import MainWindow
 from ui.qt_style import apply_app_style
 
@@ -21,7 +21,9 @@ def main() -> int:
         check_and_prompt_update(window, GITLAB_PROJECT_ID, GITLAB_TOKEN)
 
     window.show()
-    return app.exec()
+    code = app.exec()
+    record_process_exit(code)
+    return code
 
 
 if __name__ == "__main__":

@@ -74,9 +74,75 @@ def _format_unhandled(exc_type, exc, tb) -> tuple[str, str]:
     return f"{getattr(exc_type, '__name__', str(exc_type))}: {exc}", buf.getvalue()
 
 
+def install_native_crash_log(log_dir: str | None = None) -> str | None:
+    """把 C 层致命信号（段错误等）栈写入文件。
+
+    Qt/C++ 侧崩溃不经过 ``sys.excepthook``，只靠 SQLite 记录会完全丢失现场
+    （表现为「进程直接消失、终端无输出、库里无记录」）。faulthandler 需要一个
+    常驻的真实文件句柄，故单独落盘而不复用 SQLite。
+    """
+    import os
+
+    try:
+        import faulthandler
+
+        target_dir = log_dir or os.path.join(os.getcwd(), "log")
+        os.makedirs(target_dir, exist_ok=True)
+        path = os.path.join(target_dir, "native_crash.log")
+        # 常驻句柄：不能用 with，否则 faulthandler 在崩溃时写入已关闭的 fd
+        fh = open(path, "a", encoding="utf-8", errors="replace")
+        fh.write(
+            f"\n===== 进程启动 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+            f" pid={os.getpid()} =====\n"
+        )
+        fh.flush()
+        faulthandler.enable(file=fh, all_threads=True)
+        global _native_crash_file
+        # 重复安装时释放上一个句柄，避免占用文件（Windows 下会阻止删除/轮转）
+        _close_native_crash_file()
+        _native_crash_file = fh
+        return path
+    except Exception:
+        return None
+
+
+def _close_native_crash_file() -> None:
+    """释放 C 层崩溃日志句柄（仅重复安装/测试清理用）。"""
+    global _native_crash_file
+    fh, _native_crash_file = _native_crash_file, None
+    if fh is None:
+        return
+    try:
+        import faulthandler
+
+        faulthandler.disable()
+    except Exception:
+        pass
+    try:
+        fh.close()
+    except Exception:
+        pass
+
+
+def record_process_exit(exit_code: int) -> None:
+    """记录进程退出码，便于区分「正常关窗」与「异常退出」。"""
+    if exit_code == 0:
+        return
+    record_gui_incident(
+        "process_exit_nonzero",
+        f"app.exec() 返回 {exit_code}（非 0 退出，可能为异常退出或被中断）",
+        "若同时存在 unhandled_exception / ui_stall_suspected 记录，请优先看那条；"
+        "若 log/native_crash.log 有新内容，则为 C 层崩溃。",
+    )
+
+
+_native_crash_file = None
+
+
 def install_exception_logging(db_path: str | None = None) -> None:
     """安装 sys.excepthook 与 threading.excepthook，记录未捕获异常。"""
     _resolve_db_file(db_path)
+    install_native_crash_log()
 
     global _prev_excepthook, _prev_threading_excepthook
     _prev_excepthook = sys.excepthook
