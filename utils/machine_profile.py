@@ -1,0 +1,204 @@
+"""从 ``$$`` / ``$V`` 解析机台行程与回零回抽等参数，供专项测试使用。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from core.machine_param_settings import (
+    parse_dollar_settings_from_lines,
+    parse_dollar_settings_from_rx as parse_dollar_settings_str_from_rx,
+)
+
+# 固件侧 OldVersion 启发式：这些副控/主控版本走标准 $27 回抽，无固定 +2mm
+_OLD_VERSION_HINTS = ("0.5.3", "0.5.4", "1.2.3")
+
+DEFAULT_HOMING_PULLOFF_MM = 5.0
+DEFAULT_TRAVEL = {"X": 240.0, "Y": 206.0, "Z": 127.0}
+NEW_PULLOFF_EXTRA_MM = 2.0
+
+
+@dataclass
+class MachineProfile:
+    """机台参数快照（一次 ``$$``/``$V`` 查询结果）。"""
+
+    settings: dict[int, float] = field(default_factory=dict)
+    main_version: str = ""
+    vice_version: str = ""
+    extended_axis_version: str = ""
+    raw_v: str = ""
+    source: str = ""  # "$$+$V" / "$$" / "fallback"
+
+    @property
+    def homing_pulloff_mm(self) -> float:
+        v = self.settings.get(27)
+        if v is None or v <= 0:
+            return DEFAULT_HOMING_PULLOFF_MM
+        return float(v)
+
+    def travel_mm(self, axis: str) -> float:
+        key = {"X": 130, "Y": 131, "Z": 132, "A": 133}.get((axis or "").upper())
+        if key is None:
+            return DEFAULT_TRAVEL.get((axis or "X").upper(), 200.0)
+        v = self.settings.get(key)
+        if v is None or abs(v) < 1e-6:
+            return DEFAULT_TRAVEL.get((axis or "X").upper(), 200.0)
+        return abs(float(v))
+
+    @property
+    def is_old_version_hint(self) -> bool:
+        """副控/主控版本串命中已知 OldVersion 列表。"""
+        blob = " ".join(
+            (
+                self.main_version,
+                self.vice_version,
+                self.extended_axis_version,
+                self.raw_v,
+            )
+        )
+        return any(h in blob for h in _OLD_VERSION_HINTS)
+
+    def supports_plus2_pulloff(self, *, mode: str) -> bool:
+        """``plus2`` 模式是否允许按 +2mm 判定（OldVersion 强制否）。"""
+        m = (mode or "auto").strip().lower()
+        if m in ("dollar27", "$27", "pulloff", "auto"):
+            return False
+        if m in ("plus2", "new", "+2", "2mm"):
+            return not self.is_old_version_hint
+        return False
+
+    def pulloff_expect_mm(self, *, mode: str) -> tuple[float, str]:
+        """按判定模式返回 (期望回抽 mm, 说明)。
+
+        mode:
+          - ``auto`` / ``dollar27``: 用 ``$27``（当前固件树默认行为）
+          - ``plus2``: 固定 +2mm；OldVersion 自动回退到 ``$27``
+        """
+        m = (mode or "auto").strip().lower()
+        pulloff = self.homing_pulloff_mm
+        if m in ("plus2", "new", "+2", "2mm"):
+            if self.is_old_version_hint:
+                return (
+                    pulloff,
+                    f"新逻辑(+2mm)被 OldVersion 门控拦截 → 改用 $27={pulloff:g}",
+                )
+            return (
+                NEW_PULLOFF_EXTRA_MM,
+                f"新逻辑(+2mm)；$27={pulloff:g}（对照）",
+            )
+        note = f"标准回抽 $27={pulloff:g}"
+        if m in ("auto",):
+            note = f"自动→{note}"
+        if self.is_old_version_hint:
+            note += "（OldVersion 提示）"
+        return pulloff, note
+
+    def axis_geometry(
+        self, axis: str, *, expect_mm: float, tol_mm: float
+    ) -> dict[str, float]:
+        """回抽逼近/回中几何：正向逼近略超过期望，回中取行程一半负向。"""
+        ax = (axis or "X").upper()
+        travel = self.travel_mm(ax)
+        probe = max(expect_mm + tol_mm + 5.0, 15.0, expect_mm * 2.0)
+        # 不超过行程的 15%，避免冲过太远（正方向过零）
+        probe = min(probe, max(15.0, travel * 0.15))
+        mid = -max(20.0, travel * 0.5)
+        return {"probe": probe, "mid": mid, "travel": travel}
+
+    def summary(self) -> str:
+        return (
+            f"$27={self.homing_pulloff_mm:g} "
+            f"$130={self.travel_mm('X'):g} "
+            f"$131={self.travel_mm('Y'):g} "
+            f"$132={self.travel_mm('Z'):g} "
+            f"main={self.main_version or '?'} "
+            f"vice={self.vice_version or '?'} "
+            f"src={self.source or '?'}"
+        )
+
+
+def _settings_to_float(raw: dict[int, str | float]) -> dict[int, float]:
+    out: dict[int, float] = {}
+    for k, v in (raw or {}).items():
+        try:
+            out[int(k)] = float(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def parse_dollar_settings_numeric(text: str | bytes | None) -> dict[int, float]:
+    """从文本或原始回包提取 ``$N=值`` → float。"""
+    if text is None:
+        return {}
+    if isinstance(text, (bytes, bytearray)):
+        return _settings_to_float(parse_dollar_settings_str_from_rx(bytes(text)))
+    s = str(text)
+    lines = [ln.strip() for ln in s.replace("\r\n", "\n").split("\n") if ln.strip()]
+    out = _settings_to_float(parse_dollar_settings_from_lines(lines))
+    if out:
+        return out
+    # 行内夹杂时用全局正则兜底
+    return _settings_to_float(
+        {int(a): b for a, b in re.findall(r"\$(\d+)\s*=\s*([^\s\r\n;]+)", s)}
+    )
+
+
+def parse_version_report(text: str) -> dict[str, str]:
+    """解析 ``$V`` / ``[main-version:…]`` 风格版本串。"""
+    t = text or ""
+    out: dict[str, str] = {"raw": t.strip()[:500]}
+    for key in (
+        "main-version",
+        "vice-version",
+        "extended-axis-version",
+        "magazine_tool-version",
+        "spindle_end-version",
+        "extended-vise-version",
+        "handwheel-version",
+    ):
+        m = re.search(rf"{re.escape(key)}\s*:\s*([^,\]\|]+)", t, re.IGNORECASE)
+        if m:
+            out[key] = m.group(1).strip()
+    return out
+
+
+def build_machine_profile(
+    *,
+    dollar_text: str | bytes | None = None,
+    version_text: str | None = None,
+    settings: dict[int, float] | None = None,
+) -> MachineProfile:
+    """合并 ``$$`` 与 ``$V`` 结果为 MachineProfile。"""
+    parsed = dict(settings or {})
+    if dollar_text is not None:
+        parsed.update(parse_dollar_settings_numeric(dollar_text))
+    vers = parse_version_report(version_text or "")
+    src_parts = []
+    if parsed:
+        src_parts.append("$$")
+    if vers.get("main-version") or vers.get("vice-version"):
+        src_parts.append("$V")
+    if not src_parts:
+        src_parts.append("fallback")
+    return MachineProfile(
+        settings=parsed,
+        main_version=vers.get("main-version", ""),
+        vice_version=vers.get("vice-version", ""),
+        extended_axis_version=vers.get("extended-axis-version", ""),
+        raw_v=vers.get("raw", ""),
+        source="+".join(src_parts),
+    )
+
+
+def fallback_profile() -> MachineProfile:
+    """无固件回包时的默认 profile（与历史 AXIS_SOFT 量级接近）。"""
+    return MachineProfile(
+        settings={
+            27: DEFAULT_HOMING_PULLOFF_MM,
+            130: DEFAULT_TRAVEL["X"],
+            131: DEFAULT_TRAVEL["Y"],
+            132: DEFAULT_TRAVEL["Z"],
+        },
+        source="fallback",
+    )

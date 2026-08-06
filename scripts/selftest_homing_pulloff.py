@@ -1,4 +1,4 @@
-"""离线自测：新回零回抽（+2mm）专项 UI / 判定辅助。"""
+"""离线自测：回零回抽专项 UI / 判定辅助。"""
 
 from __future__ import annotations
 
@@ -16,23 +16,25 @@ def _ok(msg: str) -> None:
 
 def test_homing_pulloff_wire() -> None:
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
-    assert "新回零回抽验证(+2mm)" in src
+    assert "回零回抽验证" in src
     assert "_start_pulloff_verify" in src
     assert "_creep_to_home_limit" in src
-    assert 'QLineEdit("2")' in src
-    assert "new_limits_go_home" in src
-    _ok("homing_test pulloff UI + methods")
+    assert "_fetch_machine_profile" in src
+    assert "_pulloff_mode" in src
+    assert "plus2" in src
+    assert "machine_profile" in src
+    _ok("homing_test pulloff UI + profile gating")
 
 
 def test_pulloff_span_logic() -> None:
-    """期望 2±1：|MPos| 在 [1,3] 为 OK。"""
-    expect, tol = 2.0, 1.0
-    lo, hi = expect - tol, expect + tol
-    assert lo <= 2.0 <= hi
-    assert lo <= 1.0 <= hi
-    assert lo <= 3.0 <= hi
-    assert not (lo <= 0.5 <= hi)
-    assert not (lo <= 4.0 <= hi)
+    """$27=5±1：|MPos| 在 [4,6] 为 OK；+2mm 时 [1,3] 为 OK。"""
+    for expect, tol in ((5.0, 1.0), (2.0, 1.0)):
+        lo, hi = expect - tol, expect + tol
+        assert lo <= expect <= hi
+        assert lo <= expect - tol <= hi
+        assert lo <= expect + tol <= hi
+        assert not (lo <= expect - tol - 0.5 <= hi)
+        assert not (lo <= expect + tol + 0.5 <= hi)
     _ok("pulloff tolerance window")
 
 

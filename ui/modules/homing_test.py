@@ -29,6 +29,11 @@ from ui.qt_style import (
 )
 from core.wifi_wire import format_wifi_response_text
 from utils.grbl_errors import get_grbl_error_explanation
+from utils.machine_profile import (
+    MachineProfile,
+    build_machine_profile,
+    fallback_profile,
+)
 
 _HOMING_CMDS = {
     "X": "$HX",
@@ -58,6 +63,8 @@ class HomingTestModule:
         self._has_a_axis: bool | None = None
         self._home_times: list[float] = []
         self._stats_label: QLabel | None = None
+        self._pulloff_profile: MachineProfile | None = None
+        self._pulloff_geom: dict[str, dict[str, float]] = {}
 
     def create_tab(self, notebook=None) -> None:
         """创建回零测试页；notebook 可挂到「专项测试」子页。"""
@@ -153,13 +160,13 @@ class HomingTestModule:
         auto_l.addLayout(row)
         root.addWidget(auto)
 
-        pulloff = QGroupBox("新回零回抽验证(+2mm)")
+        pulloff = QGroupBox("回零回抽验证")
         pulloff_l = QVBoxLayout(pulloff)
         apply_compact_layout(pulloff_l, margins=(8, 14, 8, 8), spacing=4)
         tip_p = QLabel(
-            "针对固件 new_limits_go_home：脱离限位后再多移约 2mm 再置零。"
-            "流程：回零成功 → 慢速压向限位 → 用触发时 |MPos| 校验期望回抽。"
-            "仅适用于新逻辑机型；OldVersion（hw 0.5.3/0.5.4/1.2.3）仍按 homing_pulloff，可能 NG。"
+            "开始时读取 $$/$V：默认按 $27（复位返回行程）判定；"
+            "可选「新逻辑(+2mm)」仅在非 OldVersion 时启用。"
+            "流程：回零 → 慢速压限位 → 用触发 |MPos| 校验期望；逼近/回中距离由 $130–$132 推算。"
         )
         tip_p.setFont(QFont(FONT_UI_SMALL, 9))
         tip_p.setWordWrap(True)
@@ -173,10 +180,21 @@ class HomingTestModule:
         for cb in (self._pulloff_axis_x, self._pulloff_axis_y, self._pulloff_axis_z):
             cb.setChecked(True)
             prow.addWidget(cb)
+        prow.addWidget(QLabel("模式:"))
+        self._pulloff_mode = QComboBox()
+        self._pulloff_mode.addItem("自动($27)", "auto")
+        self._pulloff_mode.addItem("新逻辑(+2mm)", "plus2")
+        self._pulloff_mode.addItem("强制$27", "dollar27")
+        tune_form_control(self._pulloff_mode, chars=14, fixed=True)
+        self._pulloff_mode.setToolTip(
+            "自动/强制$27：期望=固件 $27；新逻辑(+2mm)：期望=2，"
+            "OldVersion（0.5.3/0.5.4/1.2.3）自动回退 $27"
+        )
+        prow.addWidget(self._pulloff_mode)
         prow.addWidget(QLabel("期望(mm):"))
-        self._pulloff_expect = QLineEdit("2")
+        self._pulloff_expect = QLineEdit("5")
         tune_form_control(self._pulloff_expect, chars=4, fixed=True)
-        self._pulloff_expect.setToolTip("脱离限位后再多移的距离，默认 2")
+        self._pulloff_expect.setToolTip("开始验证时会按模式用 $27 或 2 覆盖；也可手动改")
         prow.addWidget(self._pulloff_expect)
         prow.addWidget(QLabel("容差(mm):"))
         self._pulloff_tol = QLineEdit("1")
@@ -693,11 +711,11 @@ class HomingTestModule:
         else:
             self._thread = None
 
-    # 新回零回抽：零点侧硬限位在正方向附近（负行程工作区），逼近目标略大于期望 2mm
+    # 无 $$ 时的回抽逼近/回中兜底（与 fallback_profile 行程量级接近）
     _PULLOFF_SOFT = {
-        "X": {"probe": 25.0, "mid": -100.0},
-        "Y": {"probe": 25.0, "mid": -100.0},
-        "Z": {"probe": 25.0, "mid": -60.0},
+        "X": {"probe": 25.0, "mid": -120.0},
+        "Y": {"probe": 25.0, "mid": -103.0},
+        "Z": {"probe": 25.0, "mid": -63.5},
     }
 
     def _pulloff_selected_axes(self) -> list[str]:
@@ -710,11 +728,22 @@ class HomingTestModule:
             axes.append("Z")
         return axes
 
+    def _pulloff_mode_key(self) -> str:
+        data = self._pulloff_mode.currentData()
+        if isinstance(data, str) and data:
+            return data
+        text = (self._pulloff_mode.currentText() or "").strip()
+        if "2mm" in text or "+2" in text:
+            return "plus2"
+        if "强制" in text:
+            return "dollar27"
+        return "auto"
+
     def _pulloff_params(self) -> tuple[float, float, float]:
         try:
-            expect = float((self._pulloff_expect.text() or "2").strip())
+            expect = float((self._pulloff_expect.text() or "5").strip())
         except ValueError:
-            expect = 2.0
+            expect = 5.0
         try:
             tol = float((self._pulloff_tol.text() or "1").strip())
         except ValueError:
@@ -727,6 +756,66 @@ class HomingTestModule:
         tol = max(0.05, min(tol, 20.0))
         feed = max(1.0, min(feed, 500.0))
         return expect, tol, feed
+
+    def _fetch_machine_profile(self) -> MachineProfile:
+        """发送 $$ / $V 构建机台 profile；失败则用默认值。"""
+        dollar_text = ""
+        version_text = ""
+        try:
+            self._append("机台参数: 发送 $$ …\n")
+            resp = self.send_command("$$", quick_debug_ui=False, log_level="INFO")
+            dollar_text = self._rx_text(resp)
+        except Exception as e:
+            self._append(f"机台参数: $$ 失败（将用默认）: {e}\n")
+        try:
+            self._append("机台参数: 发送 $V …\n")
+            resp_v = self.send_command("$V", quick_debug_ui=False, log_level="INFO")
+            version_text = self._rx_text(resp_v)
+        except Exception as e:
+            self._append(f"机台参数: $V 失败（版本门控可能不准）: {e}\n")
+        profile = build_machine_profile(
+            dollar_text=dollar_text or None,
+            version_text=version_text or None,
+        )
+        if not profile.settings:
+            profile = fallback_profile()
+            if version_text:
+                v = build_machine_profile(version_text=version_text)
+                profile.main_version = v.main_version
+                profile.vice_version = v.vice_version
+                profile.extended_axis_version = v.extended_axis_version
+                profile.raw_v = v.raw_v
+                profile.source = "fallback+$V"
+        self._append(f"机台参数: {profile.summary()}\n")
+        return profile
+
+    def _apply_pulloff_profile(
+        self, profile: MachineProfile, *, mode: str, tol: float
+    ) -> tuple[float, str]:
+        """按 profile+模式计算期望，并缓存各轴几何；期望框在 UI 线程刷新。"""
+        expect, note = profile.pulloff_expect_mm(mode=mode)
+        tol = max(0.05, min(float(tol), 20.0))
+        geom: dict[str, dict[str, float]] = {}
+        for ax in ("X", "Y", "Z"):
+            geom[ax] = profile.axis_geometry(ax, expect_mm=expect, tol_mm=tol)
+        self._pulloff_profile = profile
+        self._pulloff_geom = geom
+        expect_txt = f"{expect:g}"
+
+        def apply() -> None:
+            self._pulloff_expect.setText(expect_txt)
+
+        try:
+            self.parent.run_on_ui(apply)
+        except Exception:
+            pass
+        return expect, note
+
+    def _axis_soft(self, axis: str) -> dict[str, float]:
+        soft = self._pulloff_geom.get(axis) or self._PULLOFF_SOFT.get(axis)
+        if soft:
+            return soft
+        return {"probe": 25.0, "mid": -100.0}
 
     def _mpos_axis(self, axis: str, text: str) -> float | None:
         coords = self._parse_mpos(text)
@@ -789,7 +878,7 @@ class HomingTestModule:
         self, axis: str, *, feed: float, timeout_sec: float = 90.0
     ) -> tuple[bool, float | None, str]:
         """从零点慢速压向回零侧硬限位，返回 (撞到限位?, |MPos|, 说明)。"""
-        soft = self._PULLOFF_SOFT[axis]
+        soft = self._axis_soft(axis)
         target = float(soft["probe"])
         cmd = f"G53 G90 G21 G1 {axis}{target:g} F{feed:g}"
         self._append(f"  [{axis}] 慢速逼近限位: {cmd}\n")
@@ -819,7 +908,7 @@ class HomingTestModule:
 
     def _unlock_and_retract(self, axis: str) -> None:
         """解锁并回该轴中间安全位。"""
-        mid = self._PULLOFF_SOFT[axis]["mid"]
+        mid = float(self._axis_soft(axis)["mid"])
         try:
             self.send_command("$X", quick_debug_ui=False, log_level="INFO")
         except Exception:
@@ -869,7 +958,7 @@ class HomingTestModule:
         return ok_span, msg
 
     def _start_pulloff_verify(self) -> None:
-        """开始新回零回抽（+2mm）验证。"""
+        """开始回零回抽验证（默认 $27；可选 +2mm 门控）。"""
         if not self._prepare_start():
             return
         if not self.is_connected():
@@ -879,18 +968,21 @@ class HomingTestModule:
         if not axes:
             QMessageBox.warning(self.parent, "提示", "请至少勾选一根轴（X/Y/Z）")
             return
-        expect, tol, feed = self._pulloff_params()
+        mode = self._pulloff_mode_key()
+        _, tol, feed = self._pulloff_params()
 
         self._stop.clear()
         self._run_gen += 1
         gen = self._run_gen
         self._has_a_axis = False
+        self._pulloff_geom = {}
+        self._pulloff_profile = None
         self._clear()
         self._reset_home_stats()
         self._append(
-            f"=== 新回零回抽验证(+2mm)：轴={','.join(axes)} "
-            f"期望={expect:g}±{tol:g}mm 逼近F={feed:g} ===\n"
-            "说明: OldVersion 机型回抽非固定 2mm，结果可能 NG（属预期）\n\n"
+            f"=== 回零回抽验证：轴={','.join(axes)} 模式={mode} "
+            f"容差±{tol:g}mm 逼近F={feed:g} ===\n"
+            "先读 $$/$V，再按模式确定期望回抽…\n\n"
         )
 
         def worker() -> None:
@@ -900,6 +992,18 @@ class HomingTestModule:
             try:
                 if gen != self._run_gen or self._stop.is_set():
                     return
+                profile = self._fetch_machine_profile()
+                expect, note = self._apply_pulloff_profile(
+                    profile, mode=mode, tol=tol
+                )
+                self._append(f"判定: {note} → 期望={expect:g}±{tol:g}mm\n")
+                for ax in axes:
+                    g = self._axis_soft(ax)
+                    self._append(
+                        f"  [{ax}] 行程≈{g.get('travel', 0):g} "
+                        f"逼近={g['probe']:g} 回中={g['mid']:g}\n"
+                    )
+                self._append("\n")
                 self.send_command("$X", quick_debug_ui=False, log_level="INFO")
                 for axis in axes:
                     if gen != self._run_gen or self._stop.is_set():
@@ -932,7 +1036,7 @@ class HomingTestModule:
                         if total
                         else "未执行"
                     )
-                    self._append(f"\n=== 新回零回抽验证结束：{summary} ===\n")
+                    self._append(f"\n=== 回零回抽验证结束：{summary} ===\n")
                     self.log(f"回抽验证结束: {summary}", "INFO")
             except Exception as e:
                 self._append(f"回抽验证异常: {e}\n")
@@ -953,7 +1057,7 @@ class HomingTestModule:
         )
         self._thread.start()
         self.log(
-            f"回抽验证已启动（轴={','.join(axes)} 期望={expect:g}±{tol:g}）",
+            f"回抽验证已启动（轴={','.join(axes)} 模式={mode} 容差±{tol:g}）",
             "INFO",
         )
 
