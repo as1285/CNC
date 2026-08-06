@@ -68,7 +68,10 @@ from core.cnc4_alarm_status import (
     detect_device_safety_halt,
     detect_device_safety_halt_from_log_message,
     detect_device_safety_halt_in_bytes,
+    enrich_cnc4_alarm_lines,
     explain_cnc4_alarm_status_payload,
+    format_alarm_code_table_text,
+    iter_alarm_code_table,
 )
 from core.tool_data_format import format_tool_data_from_rx, format_tool_data_response
 from core.ota_upgrade import serial_data_is_ota_active_report
@@ -2387,6 +2390,7 @@ class MainWindow(QMainWindow):
         menu.addAction("查看机器状态", self._ctx_view_machine_status)
         menu.addAction("查看/修改 主控机器参数", self._ctx_open_machine_params)
         menu.addAction("查看/播放 gcode刀路", self._ctx_open_gcode)
+        menu.addAction("Alarm 故障码表", self._show_alarm_code_table)
         menu.addSeparator()
         menu.addAction("更改主题色", self.switch_theme)
         menu.addAction("清空错误弹窗和报警弹窗", self._ctx_clear_error_alarm_popups)
@@ -2445,6 +2449,60 @@ class MainWindow(QMainWindow):
     def _ctx_open_console(self) -> None:
         """处理工具菜单的控制台入口。"""
         self._show_console_popup()
+
+    def _show_alarm_code_table(self) -> None:
+        """工具菜单：Alarm 0–34 说明与固件触发原因对照表。"""
+        from PySide6.QtWidgets import (
+            QDialog,
+            QDialogButtonBox,
+            QHBoxLayout,
+            QHeaderView,
+            QPushButton,
+            QTableWidget,
+            QTableWidgetItem,
+            QVBoxLayout,
+        )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Alarm 故障码表")
+        dlg.resize(980, 620)
+        root = QVBoxLayout(dlg)
+
+        table = QTableWidget(dlg)
+        table.setColumnCount(3)
+        table.setHorizontalHeaderLabels(["码", "说明", "固件触发原因"])
+        table.setRowCount(0)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setAlternatingRowColors(True)
+        hdr = table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setVisible(False)
+
+        for code, desc, trig in iter_alarm_code_table():
+            row = table.rowCount()
+            table.insertRow(row)
+            table.setItem(row, 0, QTableWidgetItem(str(code)))
+            table.setItem(row, 1, QTableWidgetItem(desc))
+            table.setItem(row, 2, QTableWidgetItem(trig))
+
+        root.addWidget(table)
+
+        btn_row = QHBoxLayout()
+        copy_btn = QPushButton("复制全文", dlg)
+        copy_btn.clicked.connect(
+            lambda: QApplication.clipboard().setText(format_alarm_code_table_text())
+        )
+        btn_row.addWidget(copy_btn)
+        btn_row.addStretch(1)
+        root.addLayout(btn_row)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dlg)
+        buttons.rejected.connect(dlg.reject)
+        root.addWidget(buttons)
+        dlg.exec()
 
     def _show_console_popup(self) -> None:
         """显示控制台悬浮窗；坐标直接取周期上报的 MPos/WPos，不主动轮询 ?。"""
@@ -4196,7 +4254,9 @@ class MainWindow(QMainWindow):
                 typ = payload_info.get("type")
                 if typ == "text":
                     raw = payload_info.get("content", "")
-                    pl_disp = enrich_grbl_error_lines(raw).rstrip("\n")
+                    pl_disp = enrich_cnc4_alarm_lines(
+                        enrich_grbl_error_lines(raw)
+                    ).rstrip("\n")
                     if raw.strip().startswith("<") and raw.strip().endswith(">"):
                         if omit_status_reports:
                             continue
@@ -4306,7 +4366,9 @@ class MainWindow(QMainWindow):
                     if omit_status_reports and is_status:
                         ui_updates.append("  载荷: （已省略周期性状态上报）\n")
                     else:
-                        pl_disp = enrich_grbl_error_lines(payload_str).rstrip('\n')
+                        pl_disp = enrich_cnc4_alarm_lines(
+                            enrich_grbl_error_lines(payload_str)
+                        ).rstrip("\n")
                         ui_updates.append(f"  载荷: {pl_disp}\n")
                 else:
                     ui_updates.append(f"  载荷: {payload_info['content']}\n")

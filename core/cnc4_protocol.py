@@ -280,7 +280,20 @@ def format_cnc4_status_bracket_body(body: str, *, omit_ms_bit_decode: bool = Fal
             k = k.strip()
             v = v.strip()
             label = CNC4_STATUS_FIELD_LABELS.get(k, f"字段 {k!r}")
-            out_lines.append(f"  · {label}\n    [{k}] = {v}")
+            extra = ""
+            if k.lower() == "alarm" and v.isdigit():
+                from core.cnc4_alarm_status import (
+                    describe_alarm_code,
+                    describe_alarm_trigger,
+                )
+
+                desc = describe_alarm_code(int(v, 10))
+                trig = describe_alarm_trigger(int(v, 10))
+                if desc:
+                    extra = f"\n    说明: {desc}"
+                    if trig:
+                        extra += f"\n    触发: {trig}"
+            out_lines.append(f"  · {label}\n    [{k}] = {v}{extra}")
             if k == "MS" and not omit_ms_bit_decode:
                 ms_detail = _format_ms_status_decode(v)
                 if ms_detail:
