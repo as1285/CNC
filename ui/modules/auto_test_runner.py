@@ -407,6 +407,125 @@ class _SpindleSpeedRunner(QObject):
             self._stop.set()
 
 
+class _FnReportRunner(QObject):
+    """通用：在后台线程调用返回 PrincipleReport 的函数。"""
+
+    finished = Signal(dict)
+
+    def __init__(self, send_sync, *, run_fn, parent=None, on_log=None, name="Principle"):
+        super().__init__(parent)
+        self._send_sync = send_sync
+        self._run_fn = run_fn
+        self._name = name
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.running = False
+        self._on_log = on_log
+        self._start_kw: dict = {}
+
+    def start(self, **kw):
+        if self.running:
+            return
+        self._start_kw = dict(kw or {})
+        self.running = True
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._worker, daemon=True, name=self._name
+        )
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _log(self, msg: str) -> None:
+        if callable(self._on_log):
+            try:
+                self._on_log(msg)
+            except Exception:
+                pass
+
+    def _query_status(self) -> str | None:
+        try:
+            resp = self._send_sync("?")
+        except Exception:
+            return None
+        if isinstance(resp, (bytes, bytearray)):
+            return resp.decode("utf-8", errors="replace")
+        return str(resp) if resp is not None else None
+
+    def _query_ms_bit(self, bit_index: int) -> int | None:
+        from auto_test.common.state import get_ms_bit
+
+        # 先用 ? 刷新缓存
+        text = self._query_status() or ""
+        m = re.search(r"<[^>]*MS:([0-9]+)", text) or re.search(r"MS:([0-9]+)", text)
+        if m:
+            from auto_test.common.state import machstate
+
+            machstate.ms_bits = m.group(1)
+        return get_ms_bit(bit_index)
+
+    def _wait_ms_bit(
+        self, bit_index: int, targets: tuple[int, ...], timeout: float
+    ) -> float:
+        want = set(targets)
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if self._stop.is_set():
+                return -1.0
+            val = self._query_ms_bit(bit_index)
+            if val is not None and val in want:
+                return time.time() - t0
+            if self._stop.wait(0.15):
+                return -1.0
+        return -1.0
+
+    def _worker(self) -> None:
+        import inspect
+
+        try:
+            cand = {
+                "send": lambda cmd: self._send_sync(cmd),
+                "log": self._log,
+                "stop_wait": lambda sec: self._stop.wait(sec),
+                "query_status": self._query_status,
+                "query_ms_bit": self._query_ms_bit,
+                "wait_ms_bit": self._wait_ms_bit,
+                **self._start_kw,
+            }
+            try:
+                sig = inspect.signature(self._run_fn)
+                params = {
+                    k: v
+                    for k, v in cand.items()
+                    if k in sig.parameters
+                    or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                }
+            except (TypeError, ValueError):
+                params = cand
+            report = self._run_fn(**params)
+            rows = getattr(report, "rows", [])
+            result = "OK" if getattr(report, "ok", False) else "NG"
+            if (
+                rows
+                and any(m == "SKIP" for _, m, _ in rows)
+                and not any(m == "FAIL" for _, m, _ in rows)
+                and not any(m == "PASS" for _, m, _ in rows)
+            ):
+                result = "SKIP"
+            summary = report.summary() if hasattr(report, "summary") else str(report)
+            self._log(summary)
+            self.finished.emit({"result": result, "summary": summary})
+        except Exception as e:
+            self.finished.emit({"result": f"FAIL: {e}"})
+        finally:
+            self.running = False
+            self._stop.set()
+
+
 class _ChipStallRunner(QObject):
     """排渣螺杆堵转保护：模拟「停→反转3s→正转」×3 后停机。"""
 
@@ -1153,6 +1272,36 @@ class AutoTestRunner(QObject):
         mag.finished.connect(self._on_ctrl_finished)
         self._controllers["刀库坐标按1号刀换算"] = mag
 
+        # 原理回归 / 5.3 换刀分支
+        from utils.branch53_regression_auto import (
+            run_pulloff_suite,
+            run_spindle_gate_alarm23,
+            run_toolchange_interlock,
+        )
+        from utils.peripheral_principle_auto import (
+            run_fourth_axis_principle,
+            run_magazine_principle,
+        )
+        from utils.spindle_principle_auto import run_spindle_principle_auto
+
+        def _wire_fn(name: str, fn, log_tag: str) -> None:
+            r = _FnReportRunner(
+                self._send_sync,
+                run_fn=fn,
+                parent=parent_w,
+                on_log=lambda m, t=log_tag: self._append_log(f"[{t}] {m}"),
+                name=name.replace(" ", ""),
+            )
+            r.finished.connect(self._on_ctrl_finished)
+            self._controllers[name] = r
+
+        _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
+        _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
+        _wire_fn("第四轴原理回归", run_fourth_axis_principle, "第四轴原理")
+        _wire_fn("新回零回抽验证", run_pulloff_suite, "回抽")
+        _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
+        _wire_fn("松刀门控Alarm23", run_spindle_gate_alarm23, "Alarm23")
+
     def _wire_dispatch_handlers(self) -> None:
         """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""
         self._dispatch.clear()
@@ -1240,7 +1389,7 @@ class AutoTestRunner(QObject):
             cb.setToolTip(tip.tooltip)
         item.enabled = False
         item.checkbox = cb
-        if item.name == "装取刀RFID测试":
+        if item.name in ("装取刀RFID测试", "5.3换刀过程互锁"):
             wrap = QWidget(parent)
             h = QHBoxLayout(wrap)
             h.setContentsMargins(0, 0, 0, 0)
@@ -1249,7 +1398,7 @@ class AutoTestRunner(QObject):
             h.addWidget(QLabel(wrap, text="T"), 0)
             sp = QSpinBox(wrap)
             sp.setRange(1, 5)
-            sp.setValue(item.start_kw.get("tool_no", 1))
+            sp.setValue(item.start_kw.get("tool_no", 1 if item.name == "装取刀RFID测试" else 2))
             tune_spin_box(sp, chars=2)
             sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
             h.addWidget(sp, 0)

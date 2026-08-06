@@ -75,6 +75,49 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     SuiteItemSpec("辅助设备自动测试", "外设", {"cycles": 2}, ("peripheral",)),
     SuiteItemSpec("排渣螺杆自动测试", "外设", {"cycles": 1}, ("peripheral", "chip")),
     SuiteItemSpec("排渣螺杆堵转保护", "外设", {}, ("peripheral", "chip", "stall")),
+    # 原理回归 / 5.3 换刀分支关键路径
+    SuiteItemSpec(
+        "主轴原理回归",
+        "外设",
+        {},
+        ("peripheral", "principle", "spindle"),
+        tooltip="紧刀→M03 |S|/|M|→倍率→风扇→松刀 Alarm:23",
+    ),
+    SuiteItemSpec(
+        "刀库原理回归",
+        "刀库",
+        {},
+        ("magazine", "principle"),
+        tooltip="$V/TK → M117/M118 验 MS.TD",
+    ),
+    SuiteItemSpec(
+        "第四轴原理回归",
+        "外设",
+        {},
+        ("peripheral", "principle", "aaxis"),
+        tooltip="$HA + A±；离线测 Alarm:9",
+    ),
+    SuiteItemSpec(
+        "新回零回抽验证",
+        "运动",
+        {"axis": "Z", "mode": "plus2"},
+        ("motion", "homing", "pulloff", "branch53"),
+        tooltip="5.3 新回零：脱离限位后再多移约 +2mm；也可改 mode=$27",
+    ),
+    SuiteItemSpec(
+        "5.3换刀过程互锁",
+        "刀库",
+        {"tool_no": 2},
+        ("magazine", "interlock", "branch53"),
+        tooltip="换刀过程中注入喷淋/松刀/主轴，验证不卡死可收尾（对照 5.3 换刀分支）",
+    ),
+    SuiteItemSpec(
+        "松刀门控Alarm23",
+        "外设",
+        {},
+        ("peripheral", "spindle", "branch53"),
+        tooltip="M234 后 M03 应 Alarm:23",
+    ),
 )
 
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
@@ -95,7 +138,7 @@ MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "RFID",
         ("RFID读取测试", "RFID读写测试", "RFID擦除测试", "装取刀RFID测试"),
     ),
-    ("门控", ("刀库门循环",)),
+    ("门控", ("刀库门循环", "刀库原理回归", "5.3换刀过程互锁")),
     ("坐标", ("刀库坐标按1号刀换算",)),
 )
 
@@ -125,6 +168,24 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "行程摸底-Y",
         "行程摸底-Z",
         "限位触发-XYZ",
+    ),
+    # 对照 feature/5.3v-new-change-tool / fix/T21… / open-door-bug 等近期修 BUG
+    "5.3换刀分支回归": (
+        HOME_ITEM_NAME,
+        "新回零回抽验证",
+        "主轴原理回归",
+        "松刀门控Alarm23",
+        "主轴刀柄自动测试",
+        "刀库原理回归",
+        "刀库门自动测试",
+        "5.3换刀过程互锁",
+        "装取刀RFID测试",
+        "刀库坐标按1号刀换算",
+        "探针自动测试",
+        "排渣螺杆自动测试",
+        "XY软限位撞击",
+        "辅助设备自动测试",
+        "第四轴原理回归",
     ),
 }
 
