@@ -146,6 +146,51 @@ def test_page_build() -> None:
     _ok("页面构建：分类/徽标/参数 SpinBox 与注册表一致")
 
 
+def test_category_and_global_buttons_click() -> None:
+    """点真按钮（而非直接调槽）：clicked 的 checked 参数不得顶掉分类名。"""
+    runner, _p, _nb = _build_page()
+    gb = runner._category_groups["回归"]
+    reg_items = [i for i in runner._test_items if i.category == "回归"]
+    other = [i for i in runner._test_items if i.category != "回归"]
+
+    gb._select_all_btn.click()
+    _check(
+        all(i.enabled for i in reg_items),
+        f"分类全选应勾满该类，实际 {sum(1 for i in reg_items if i.enabled)}/{len(reg_items)}",
+    )
+    _check(not any(i.enabled for i in other), "分类全选不应影响其它分类")
+    n = len(reg_items)
+    _check(
+        f"{n}/{n}" in gb._btn.text(),
+        f"标题应更新为已选/总数，实际 {gb._btn.text()}",
+    )
+
+    gb._clear_btn.click()
+    _check(not any(i.enabled for i in reg_items), "分类清空应清掉该类全部勾选")
+
+    runner.select_all_btn.click()
+    _check(all(i.enabled for i in runner._test_items), "顶部全选应勾满全部项")
+    runner.deselect_all_btn.click()
+    _check(not any(i.enabled for i in runner._test_items), "顶部全不选应清空全部勾选")
+    _ok("分类/顶部 全选·清空 按钮点击生效")
+
+
+def test_select_all_respects_filter() -> None:
+    """筛选生效时，全选/清空只作用于可见项。"""
+    runner, _p, _nb = _build_page()
+    runner._apply_item_filter("rfid")
+    visible = [i for i in runner._test_items if not i.row_widget.isHidden()]
+    hidden = [i for i in runner._test_items if i.row_widget.isHidden()]
+    _check(bool(visible) and bool(hidden), "筛选应同时留下可见项与隐藏项")
+
+    runner.select_all_btn.click()
+    _check(all(i.enabled for i in visible), "全选应勾满可见项")
+    _check(not any(i.enabled for i in hidden), "全选不应勾选被筛掉的项")
+
+    runner._apply_item_filter("")
+    _ok("全选/清空 遵循筛选范围")
+
+
 def test_new_coverage_items_wired() -> None:
     """新补齐项都有控制器，且轴向/场景参数会传下去。"""
     runner, _p, _nb = _build_page()
@@ -477,6 +522,8 @@ def main() -> int:
     app = QApplication.instance() or QApplication([])
     tests = (
         test_page_build,
+        test_category_and_global_buttons_click,
+        test_select_all_respects_filter,
         test_new_coverage_items_wired,
         test_choice_param_scenario,
         test_real_runners_accept_registry_kw,

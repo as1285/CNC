@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import csv
 import re
@@ -920,18 +920,22 @@ class _CollapsibleGroupBox(QWidget):
         self._btn.clicked.connect(self._toggle)
         self._apply_button_style(expanded)
         head.addWidget(self._btn, 1)
+        # clicked 会带 checked 布尔；回调是带默认参数的 lambda，若直连会被这个
+        # 布尔顶掉默认值（分类名变成 False），故统一吞掉信号参数再无参调用。
         if callable(on_select_all):
             all_btn = QPushButton(self, text="全选", compact=True)
             tune_push_button(all_btn, role="compact")
             all_btn.setFixedWidth(44)
-            all_btn.clicked.connect(on_select_all)
+            all_btn.clicked.connect(lambda *_a, _f=on_select_all: _f())
             head.addWidget(all_btn)
+            self._select_all_btn = all_btn
         if callable(on_clear):
             clr_btn = QPushButton(self, text="清空", compact=True)
             tune_push_button(clr_btn, role="compact")
             clr_btn.setFixedWidth(44)
-            clr_btn.clicked.connect(on_clear)
+            clr_btn.clicked.connect(lambda *_a, _f=on_clear: _f())
             head.addWidget(clr_btn)
+            self._clear_btn = clr_btn
         self._layout.addLayout(head)
 
         self._content = QWidget(self)
@@ -1735,17 +1739,22 @@ class AutoTestRunner(QObject):
         return ordered
 
     def _set_category_checks(self, category: str, checked: bool) -> None:
-        """分组全选 / 清空。"""
+        """分组全选 / 清空；筛选生效时只作用于可见项。"""
         if self.is_suite_running():
             return
         for item in self._test_items:
-            if item.category != category:
+            if item.category != category or self._item_filtered_out(item):
                 continue
             item.enabled = checked
             if item.checkbox is not None:
                 item.checkbox.setChecked(checked)
         self._update_count()
         self._persist_settings()
+
+    def _item_filtered_out(self, item: _TestItem) -> bool:
+        """该项是否已被筛选隐藏（未建行控件时视为可见）。"""
+        row = getattr(item, "row_widget", None)
+        return bool(row is not None and row.isHidden())
 
     def _build_test_list(self, parent):
         categories: dict[str, list[_TestItem]] = {}
@@ -1848,18 +1857,28 @@ class AutoTestRunner(QObject):
         self._refresh_estimate_label()
 
     def _select_all(self):
+        """顶部全选；筛选生效时只勾选可见项。"""
+        if self.is_suite_running():
+            return
         for item in self._test_items:
+            if self._item_filtered_out(item):
+                continue
+            item.enabled = True
             if item.checkbox:
                 item.checkbox.setChecked(True)
-            item.enabled = True
         self._update_count()
         self._persist_settings()
 
     def _deselect_all(self):
+        """顶部全不选；筛选生效时只清除可见项。"""
+        if self.is_suite_running():
+            return
         for item in self._test_items:
+            if self._item_filtered_out(item):
+                continue
+            item.enabled = False
             if item.checkbox:
                 item.checkbox.setChecked(False)
-            item.enabled = False
         self._update_count()
         self._persist_settings()
 
