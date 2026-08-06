@@ -45,6 +45,8 @@ from utils.magazine_coords import (
     magazine_slot_xyz,
 )
 from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
+from utils.peripheral_principle_auto import MODULE_META as PERI_PRINCIPLE_META
+from utils.peripheral_principle_auto import run_peripheral_principle
 from utils.spindle_principle_auto import run_spindle_principle_auto
 from utils.spindle_speed_auto import (
     SCENARIO_HINT as SPINDLE_SPEED_HINT,
@@ -288,6 +290,9 @@ class PeripheralTestModule:
         self._vise_auto_repeat_count = QLineEdit("0")
         self._fa_aging_stop = threading.Event()
         self._fa_aging_stop.set()
+        self._peri_principle_stop = threading.Event()
+        self._peri_principle_stop.set()
+        self._peri_principle_thread = None
         self._fa_aging_thread = None
         self._fa_aging_step = QLineEdit("5")
         self._fa_aging_feed = QLineEdit("20000")
@@ -529,6 +534,7 @@ class PeripheralTestModule:
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
         tab_layout.addWidget(auto_gb)
+        self._add_principle_bar(tab_layout, "aux")
 
     def create_vise_tab(self):
         """创建虎钳队列指令和实时指令测试页。"""
@@ -591,6 +597,7 @@ class PeripheralTestModule:
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
         layout.addWidget(auto_gb)
+        self._add_principle_bar(layout, "vise")
 
     def create_tool_changer_tab(self):
         """刀库测试（简化 Qt 布局，保留核心业务控件）"""
@@ -688,6 +695,7 @@ class PeripheralTestModule:
         rfid_btn_row.addStretch(1)
         rfid_l.addLayout(rfid_btn_row)
         lay.addWidget(rfid_frame)
+        self._add_principle_bar(lay, "magazine")
         lay.addStretch()
         self._sync_rfid_write_line_from_fields()
 
@@ -1027,7 +1035,181 @@ class PeripheralTestModule:
         r2.addStretch(1)
         al.addLayout(r2)
         lay.addWidget(aging)
+        self._add_principle_bar(lay, "fourth_axis")
         lay.addStretch(1)
+
+    def _add_principle_bar(self, lay: QVBoxLayout, module_id: str) -> None:
+        """各外设子页统一「原理回归」条。"""
+        title, hint = PERI_PRINCIPLE_META.get(
+            module_id, (f"{module_id}原理回归", "对照固件关键路径做 PASS/FAIL 汇总。")
+        )
+        gb = QGroupBox(title)
+        gl = QVBoxLayout(gb)
+        gl.setContentsMargins(8, 14, 8, 8)
+        gl.setSpacing(4)
+        tip = QLabel(hint)
+        tip.setFont(QFont(FONT_UI_SMALL, 9))
+        tip.setWordWrap(True)
+        gl.addWidget(tip)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(
+            self._pbtn(
+                "开始回归",
+                lambda mid=module_id: self._start_peripheral_principle(mid),
+                max_width=72,
+            )
+        )
+        row.addWidget(
+            self._pbtn("停止", self._stop_peripheral_principle, max_width=52)
+        )
+        row.addStretch(1)
+        gl.addLayout(row)
+        lay.addWidget(gb)
+
+    def _stop_peripheral_principle(self) -> None:
+        """停止外设原理回归。"""
+        self._peri_principle_stop.set()
+        self.log("外设原理回归: 已请求停止", "INFO")
+
+    def _start_peripheral_principle(self, module_id: str) -> None:
+        """启动指定外设模块的原理回归。"""
+        mid = (module_id or "").strip()
+        if mid not in PERI_PRINCIPLE_META:
+            self.log(f"未知原理回归模块: {mid}", "WARNING")
+            return
+        if (
+            self._peri_principle_thread is not None
+            and self._peri_principle_thread.is_alive()
+        ):
+            self.log("外设原理回归已在运行中", "WARNING")
+            return
+        title, _h = PERI_PRINCIPLE_META[mid]
+        ui_ctx = self._peripheral_result_ui_context()
+        tw = ui_ctx[0] if ui_ctx else None
+        if tw is not None:
+            self.parent._clear_text_widget_safe(tw)
+            self.parent.insert_test_result_block(
+                tw, f"=== {title}（对照 stm32Grbl）===\n\n"
+            )
+
+        self._peri_principle_stop.clear()
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
+
+        def stop_wait(sec: float) -> bool:
+            return self._peri_principle_stop.wait(sec)
+
+        def send(cmd: str | bytes) -> object:
+            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        def query_status() -> str | None:
+            try:
+                resp = self.parent.send_command(
+                    "?", quick_debug_ui=False, log_level="DEBUG"
+                )
+            except Exception:
+                return None
+            if isinstance(resp, (bytes, bytearray)):
+                from core.wifi_wire import format_wifi_response_text
+
+                text = format_wifi_response_text(bytes(resp))
+                return text or bytes(resp).decode("utf-8", errors="replace")
+            return str(resp) if resp is not None else None
+
+        def wait_ms(bit: int, targets: tuple[int, ...], timeout: float) -> float:
+            return self._wait_for_ms_bit_in(
+                bit, targets, self._peri_principle_stop, timeout_sec=timeout
+            )
+
+        def fetch_dollar_map() -> dict[int, float]:
+            resp = self.parent.send_command(
+                "$T", quick_debug_ui=False, log_level="INFO"
+            )
+            raw = b""
+            if isinstance(resp, (bytes, bytearray)):
+                raw = bytes(resp)
+            else:
+                raw = str(resp or "").encode("utf-8", errors="replace")
+            mapping = parse_dollar_param_lines_from_controller_rx(raw)
+            out: dict[int, float] = {}
+            for k, v in mapping.items():
+                try:
+                    out[int(k)] = float(v)
+                except (TypeError, ValueError):
+                    continue
+            # 回退：已填在对刀输入框的值
+            if len(out) < 3:
+                for p, entry in self._tool_setting_entries.items():
+                    try:
+                        out[int(p)] = float((entry.text() or "").strip())
+                    except (TypeError, ValueError):
+                        continue
+            return out
+
+        def log_line(msg: str) -> None:
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"{title}: {text}", "INFO")
+            append_line(f"{text}\n")
+            if text.startswith("──") or text.startswith("开始") or text.startswith("OK") or text.startswith("NG"):
+                flush_lines()
+
+        kwargs: dict = {
+            "send": send,
+            "log": log_line,
+            "stop_wait": stop_wait,
+            "query_status": query_status,
+            "query_ms_bit": self._query_ms_bit,
+            "wait_ms_bit": wait_ms,
+        }
+        if mid == "tool_setting":
+            kwargs["fetch_dollar_map"] = fetch_dollar_map
+            kwargs.pop("query_ms_bit", None)
+            kwargs.pop("wait_ms_bit", None)
+        elif mid == "fourth_axis":
+            try:
+                kwargs["step_deg"] = float(
+                    (self._fa_aging_step.text() or "5").strip()
+                )
+            except ValueError:
+                kwargs["step_deg"] = 5.0
+            try:
+                kwargs["feed"] = float(
+                    (self._fa_aging_feed.text() or "2000").strip()
+                )
+            except ValueError:
+                kwargs["feed"] = 2000.0
+            kwargs.pop("wait_ms_bit", None)
+        elif mid in ("aux", "chip_auger"):
+            kwargs.pop("wait_ms_bit", None)
+
+        def worker() -> None:
+            try:
+                report = run_peripheral_principle(mid, **kwargs)
+                flush_lines()
+                level = "INFO" if report.ok else "WARNING"
+                self.log(f"{title}结束: {report.summary()}", level)
+                if tw is not None:
+                    lines = "\n".join(
+                        f"  {m:4}  {n}: {d}" for n, m, d in report.rows
+                    )
+                    self.parent.insert_test_result_block(
+                        tw,
+                        f"\n=== {title}结束: {report.summary()} ===\n{lines}\n",
+                    )
+            except Exception as e:
+                self.log(f"{title}异常: {e}", "ERROR")
+            finally:
+                self._peri_principle_stop.set()
+                if self._peri_principle_thread is threading.current_thread():
+                    self._peri_principle_thread = None
+
+        self._peri_principle_thread = threading.Thread(
+            target=worker, daemon=True, name=f"PeriPrinciple-{mid}"
+        )
+        self._peri_principle_thread.start()
+        self.log(f"{title}已启动", "INFO")
 
     def _stop_fourth_axis_aging(self) -> None:
         """停止外设页第四轴老化。"""
@@ -1354,6 +1536,7 @@ class PeripheralTestModule:
         stall_tip.setWordWrap(True)
         stall_l.addWidget(stall_tip)
         lay.addWidget(stall_gb)
+        self._add_principle_bar(lay, "chip_auger")
         lay.addStretch()
 
     def create_tool_setting_tab(self):
@@ -1476,6 +1659,7 @@ class PeripheralTestModule:
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
         lay.addWidget(tip)
+        self._add_principle_bar(lay, "tool_setting")
         lay.addStretch()
 
     def _parse_tool_setting_batch_coords(self, text: str) -> list[tuple[int, str]]:
