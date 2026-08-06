@@ -97,6 +97,13 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
             (0xE9, "M246", "状态灯绿色"),
         ],
     ),
+    (
+        "主轴灯光",
+        [
+            (0xEA, "M247", "主轴灯光开"),
+            (0xEB, "M248", "主轴灯光关"),
+        ],
+    ),
 ]
 
 

@@ -1100,6 +1100,8 @@ class AutoTestRunner(QObject):
             ("状态灯红色", "M244"),
             ("状态灯蓝色", "M245"),
             ("状态灯绿色", "M246"),
+            ("主轴灯光开", "M247"),
+            ("主轴灯光关", "M248"),
         ]
         aux = _StepListRunner(
             lambda cmd: self._send_sync(cmd),

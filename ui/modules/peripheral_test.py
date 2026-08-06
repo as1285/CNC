@@ -468,7 +468,9 @@ class PeripheralTestModule:
             row.addWidget(group)
         tab_layout.addLayout(row)
 
-        # 状态灯单独一行，避免与上面三组并排被右侧结果区挤掉蓝/绿按钮
+        # 状态灯 / 主轴灯光单独一行，避免与上面三组并排被挤掉
+        lamp_row = QHBoxLayout()
+        lamp_row.setSpacing(8)
         lamp = QGroupBox("状态灯")
         lamp_l = QVBoxLayout(lamp)
         lamp_l.setContentsMargins(6, 10, 6, 6)
@@ -483,7 +485,23 @@ class PeripheralTestModule:
                 max_width=110,
             )
         )
-        tab_layout.addWidget(lamp)
+        lamp_row.addWidget(lamp)
+        spindle_led = QGroupBox("主轴灯光")
+        spindle_led_l = QVBoxLayout(spindle_led)
+        spindle_led_l.setContentsMargins(6, 10, 6, 6)
+        spindle_led_l.addLayout(
+            self._btn_grid(
+                (
+                    ("开 (M247)", "M247"),
+                    ("关 (M248)", "M248"),
+                ),
+                cols=2,
+                max_width=96,
+            )
+        )
+        lamp_row.addWidget(spindle_led)
+        lamp_row.addStretch(1)
+        tab_layout.addLayout(lamp_row)
 
         auto_gb = QGroupBox("自动测试")
         auto_l = QVBoxLayout(auto_gb)
@@ -491,7 +509,7 @@ class PeripheralTestModule:
         auto_l.setSpacing(4)
         auto_hint = QLabel(
             "每轮依次：喷淋开→关、吹渣开→关、风扇开→关、吸盘开→关、照明开→关、"
-            "状态灯红→蓝→绿。"
+            "状态灯红→蓝→绿、主轴灯光开→关。"
         )
         auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
         auto_hint.setWordWrap(True)
@@ -2259,6 +2277,8 @@ class PeripheralTestModule:
             ("状态灯红色", "M244"),
             ("状态灯蓝色", "M245"),
             ("状态灯绿色", "M246"),
+            ("主轴灯光开", "M247"),
+            ("主轴灯光关", "M248"),
         )
 
         ui_ctx = self._peripheral_result_ui_context()
