@@ -23,7 +23,24 @@ def test_homing_pulloff_wire() -> None:
     assert "_pulloff_mode" in src
     assert "plus2" in src
     assert "machine_profile" in src
-    _ok("homing_test pulloff UI + profile gating")
+    assert "回零原理回归" in src
+    assert "_start_principle_regression" in src
+    assert "_parse_is_homed" in src
+    assert "|H:" in src
+    _ok("homing_test pulloff + principle regression")
+
+
+def test_parse_is_homed() -> None:
+    from ui.modules.homing_test import HomingTestModule
+
+    class _Dummy:
+        pass
+
+    mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
+    assert mod._parse_is_homed("<Ready|MPos:0,0,0|H:1|SF:0>") is True
+    assert mod._parse_is_homed("<Ready|MPos:0,0,0|H:0|SF:0>") is False
+    assert mod._parse_is_homed("<Ready|MPos:0,0,0|HW:1>") is None
+    _ok("parse |H: isHomed")
 
 
 def test_pulloff_span_logic() -> None:
@@ -40,6 +57,7 @@ def test_pulloff_span_logic() -> None:
 
 def main() -> int:
     test_homing_pulloff_wire()
+    test_parse_is_homed()
     test_pulloff_span_logic()
     print("all ok")
     return 0

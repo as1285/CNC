@@ -217,6 +217,52 @@ class HomingTestModule:
         pulloff_l.addLayout(prow)
         root.addWidget(pulloff)
 
+        principle = QGroupBox("回零原理回归")
+        principle_l = QVBoxLayout(principle)
+        apply_compact_layout(principle_l, margins=(8, 14, 8, 8), spacing=4)
+        tip_r = QLabel(
+            "对照 stm32Grbl limits_go_home：读 $$/$V → $H（MPos≈0 且 |H:1）→ "
+            "按 $27 验回抽 → 分轴 $HX/$HY/$HZ → 有第四轴则 $HA。"
+            "A 轴回抽固定约 5°、不受 $27；停止按钮可中断。"
+        )
+        tip_r.setFont(QFont(FONT_UI_SMALL, 9))
+        tip_r.setWordWrap(True)
+        principle_l.addWidget(tip_r)
+        rrow = QHBoxLayout()
+        rrow.setSpacing(6)
+        self._reg_step_h = QCheckBox("$H+isHomed")
+        self._reg_step_pulloff = QCheckBox("$27回抽")
+        self._reg_step_axes = QCheckBox("分轴$HX…")
+        self._reg_step_a = QCheckBox("含A/$HA")
+        for cb in (
+            self._reg_step_h,
+            self._reg_step_pulloff,
+            self._reg_step_axes,
+            self._reg_step_a,
+        ):
+            cb.setChecked(True)
+            rrow.addWidget(cb)
+        self._reg_step_h.setToolTip("全轴 $H 后校验 MPos≈0 与状态行 |H:1（sys.isHomed）")
+        self._reg_step_pulloff.setToolTip("各轴回零后慢速再撞限位，|MPos| 应对齐 $27")
+        self._reg_step_axes.setToolTip("分轴回零成功；|H: 仅整机 $H 置 1，分轴不单独置位")
+        self._reg_step_a.setToolTip("探测到第四轴时测 $HA；离线则 SKIP（$H 本应静默跳过 A）")
+        rrow.addWidget(QLabel("容差:"))
+        self._reg_tol = QLineEdit("1")
+        tune_form_control(self._reg_tol, chars=4, fixed=True)
+        self._reg_tol.setToolTip("回抽 |MPos| 容差(mm)，默认 ±1")
+        rrow.addWidget(self._reg_tol)
+        btn_reg = QPushButton("开始回归")
+        tune_push_button(btn_reg, role="primary")
+        btn_reg.clicked.connect(self._start_principle_regression)
+        rrow.addWidget(btn_reg)
+        btn_reg_stop = QPushButton("停止")
+        tune_push_button(btn_reg_stop, role="compact")
+        btn_reg_stop.clicked.connect(self._stop_auto)
+        rrow.addWidget(btn_reg_stop)
+        rrow.addStretch(1)
+        principle_l.addLayout(rrow)
+        root.addWidget(principle)
+
         result = QGroupBox("测试结果")
         result_l = QVBoxLayout(result)
         apply_compact_layout(result_l, margins=(6, 12, 6, 6), spacing=2)
@@ -442,6 +488,23 @@ class HomingTestModule:
             return [float(p) for p in parts]
         except ValueError:
             return None
+
+    def _parse_is_homed(self, text: str) -> bool | None:
+        """从实时状态解析 ``|H:``（sys.isHomed）；无字段返回 None。"""
+        m = re.search(r"\|H:(\d+)", text or "")
+        if not m:
+            return None
+        return m.group(1) != "0"
+
+    def _read_is_homed(self) -> tuple[bool | None, str]:
+        """查 ? 返回 (isHomed, 原始片段说明)。"""
+        st = self._query_status_text()
+        if st.startswith("__query_fail__:"):
+            return None, st
+        flag = self._parse_is_homed(st)
+        if flag is None:
+            return None, "状态行无 |H: 字段"
+        return flag, f"|H:{1 if flag else 0}"
 
     def _axes_to_verify(self, key: str) -> tuple[str, ...]:
         """回零成功后需校验为 0 的轴。"""
@@ -1060,6 +1123,255 @@ class HomingTestModule:
             f"回抽验证已启动（轴={','.join(axes)} 模式={mode} 容差±{tol:g}）",
             "INFO",
         )
+
+    def _reg_tol_feed(self) -> tuple[float, float]:
+        try:
+            tol = float((self._reg_tol.text() or "1").strip())
+        except ValueError:
+            tol = 1.0
+        try:
+            feed = float((self._pulloff_feed.text() or "50").strip())
+        except ValueError:
+            feed = 50.0
+        return max(0.05, min(tol, 20.0)), max(1.0, min(feed, 500.0))
+
+    def _reg_record(
+        self, rows: list[tuple[str, str, str]], name: str, ok: bool | None, detail: str
+    ) -> None:
+        """ok: True=PASS False=FAIL None=SKIP。"""
+        if ok is True:
+            mark = "PASS"
+        elif ok is False:
+            mark = "FAIL"
+        else:
+            mark = "SKIP"
+        rows.append((name, mark, detail))
+        self._append(f"  [{mark}] {name}: {detail}\n")
+        level = "INFO" if ok is not False else "WARNING"
+        self.log(f"回零回归 {mark} {name}: {detail}", level)
+
+    def _reg_stopped(self, gen: int) -> bool:
+        return gen != self._run_gen or self._stop.is_set()
+
+    def _start_principle_regression(self) -> None:
+        """一键：profile → $H/isHomed → $27 回抽 → 分轴 → 可选 A。"""
+        if not self._prepare_start():
+            return
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        do_h = self._reg_step_h.isChecked()
+        do_pulloff = self._reg_step_pulloff.isChecked()
+        do_axes = self._reg_step_axes.isChecked()
+        do_a = self._reg_step_a.isChecked()
+        if not any((do_h, do_pulloff, do_axes, do_a)):
+            QMessageBox.warning(self.parent, "提示", "请至少勾选一项回归步骤")
+            return
+        tol, feed = self._reg_tol_feed()
+        axes = self._pulloff_selected_axes() or ["X", "Y", "Z"]
+
+        self._stop.clear()
+        self._run_gen += 1
+        gen = self._run_gen
+        self._has_a_axis = None
+        self._pulloff_geom = {}
+        self._pulloff_profile = None
+        self._clear()
+        self._reset_home_stats()
+        self._append(
+            "=== 回零原理回归（对照 limits_go_home / $27）===\n"
+            f"步骤: $H={do_h} 回抽={do_pulloff} 分轴={do_axes} A={do_a} "
+            f"轴={','.join(axes)} 容差±{tol:g} 逼近F={feed:g}\n\n"
+        )
+
+        def worker() -> None:
+            release_rx = self._hold_rx_interest()
+            rows: list[tuple[str, str, str]] = []
+            try:
+                if self._reg_stopped(gen):
+                    return
+                try:
+                    self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+                except Exception:
+                    pass
+
+                profile = self._fetch_machine_profile()
+                expect, note = self._apply_pulloff_profile(
+                    profile, mode="dollar27", tol=tol
+                )
+                self._append(f"判定基准: {note} → 期望回抽={expect:g}±{tol:g}mm\n\n")
+
+                has_a = self._probe_has_a_axis()
+
+                # —— 1) 全轴 $H + isHomed ——
+                if do_h and not self._reg_stopped(gen):
+                    self._append("—— [1] $H 全流程 + isHomed ——\n")
+                    ok, detail, home_sec = self._run_home_command(
+                        "ALL", "$H", label="全轴回零"
+                    )
+                    if self._reg_stopped(gen):
+                        self._append("已停止\n")
+                        return
+                    if home_sec is not None and ok:
+                        self._record_home_time(home_sec)
+                    self._reg_record(
+                        rows,
+                        "$H MPos≈0",
+                        ok,
+                        f"{detail}{self._fmt_sec(home_sec)}",
+                    )
+                    if ok:
+                        flag, hdetail = self._read_is_homed()
+                        if flag is None:
+                            self._reg_record(
+                                rows, "$H → |H:1", None, f"无法读取 ({hdetail})"
+                            )
+                        else:
+                            self._reg_record(
+                                rows,
+                                "$H → |H:1",
+                                flag is True,
+                                f"{hdetail}（期望 1，整机 $H 成功置 sys.isHomed）",
+                            )
+                    else:
+                        self._reg_record(
+                            rows, "$H → |H:1", False, "因 $H 失败跳过 isHomed 判定"
+                        )
+
+                # —— 2) $27 回抽 ——
+                if do_pulloff and not self._reg_stopped(gen):
+                    self._append(
+                        f"—— [2] $27 回抽验证（期望={expect:g}±{tol:g}）——\n"
+                    )
+                    for axis in axes:
+                        if self._reg_stopped(gen):
+                            self._append("已停止\n")
+                            return
+                        try:
+                            self.send_command(
+                                "$X", quick_debug_ui=False, log_level="INFO"
+                            )
+                        except Exception:
+                            pass
+                        ok, msg = self._verify_axis_pulloff(
+                            axis, expect=expect, tol=tol, feed=feed
+                        )
+                        self._reg_record(rows, f"{axis} 回抽=$27", ok, msg)
+
+                # —— 3) 分轴 ——
+                if do_axes and not self._reg_stopped(gen):
+                    self._append("—— [3] 分轴 $HX/$HY/$HZ ——\n")
+                    for axis in axes:
+                        if self._reg_stopped(gen):
+                            self._append("已停止\n")
+                            return
+                        try:
+                            self.send_command(
+                                "$X", quick_debug_ui=False, log_level="INFO"
+                            )
+                        except Exception:
+                            pass
+                        # 先离开零点，避免“已在零位”掩盖 seek
+                        self._unlock_and_retract(axis)
+                        if self._reg_stopped(gen):
+                            return
+                        cmd = _HOMING_CMDS[axis]
+                        ok, detail, home_sec = self._run_home_command(
+                            axis, cmd, label=f"{axis}分轴回零"
+                        )
+                        if home_sec is not None and ok:
+                            self._record_home_time(home_sec)
+                        self._reg_record(
+                            rows,
+                            f"{cmd} MPos≈0",
+                            ok,
+                            f"{detail}{self._fmt_sec(home_sec)}",
+                        )
+                    flag, hdetail = self._read_is_homed()
+                    if flag is None:
+                        self._reg_record(
+                            rows, "分轴后 |H:", None, f"无法读取 ({hdetail})"
+                        )
+                    elif do_h:
+                        # 前面已成功 $H 时，分轴不应单独清零 isHomed
+                        self._reg_record(
+                            rows,
+                            "分轴后 |H:保持",
+                            flag is True,
+                            f"{hdetail}（此前 $H 成功时应仍为 1；"
+                            "分轴路径不置/不清 isHomed）",
+                        )
+                    else:
+                        self._reg_record(
+                            rows,
+                            "分轴后 |H:",
+                            None,
+                            f"{hdetail}（未跑 $H：分轴成功也不置 isHomed=1，仅记录）",
+                        )
+
+                # —— 4) A 轴 ——
+                if do_a and not self._reg_stopped(gen):
+                    self._append("—— [4] A 轴 $HA ——\n")
+                    if not has_a:
+                        self._reg_record(
+                            rows,
+                            "$HA",
+                            None,
+                            "未检测到第四轴（$H 应静默跳过 A；"
+                            "在线时 $HA 离线会 Alarm:9）",
+                        )
+                    else:
+                        try:
+                            self.send_command(
+                                "$X", quick_debug_ui=False, log_level="INFO"
+                            )
+                        except Exception:
+                            pass
+                        ok, detail, home_sec = self._run_home_command(
+                            "A", "$HA", label="A轴回零"
+                        )
+                        if home_sec is not None and ok:
+                            self._record_home_time(home_sec)
+                        self._reg_record(
+                            rows,
+                            "$HA MPos≈0",
+                            ok,
+                            f"{detail}{self._fmt_sec(home_sec)}；"
+                            "A 回抽固定≈5°，勿用 $27 卡",
+                        )
+
+                # 汇总
+                if self._reg_stopped(gen):
+                    self._append("已停止\n")
+                    return
+                pass_n = sum(1 for _, m, _ in rows if m == "PASS")
+                fail_n = sum(1 for _, m, _ in rows if m == "FAIL")
+                skip_n = sum(1 for _, m, _ in rows if m == "SKIP")
+                self._append("\n=== 回零原理回归汇总 ===\n")
+                for name, mark, detail in rows:
+                    self._append(f"  {mark:4}  {name}: {detail}\n")
+                summary = f"PASS {pass_n} / FAIL {fail_n} / SKIP {skip_n}"
+                self._append(f"\n结果: {summary}\n")
+                self.log(f"回零原理回归结束: {summary}", "INFO")
+            except Exception as e:
+                self._append(f"回零原理回归异常: {e}\n")
+                self.log(f"回零原理回归异常: {e}", "ERROR")
+            finally:
+                if release_rx is not None:
+                    try:
+                        release_rx()
+                    except Exception:
+                        pass
+                if gen == self._run_gen:
+                    self._stop.set()
+                if self._thread is threading.current_thread():
+                    self._thread = None
+
+        self._thread = threading.Thread(
+            target=worker, daemon=True, name="HomingPrincipleRegression"
+        )
+        self._thread.start()
+        self.log("回零原理回归已启动", "INFO")
 
     def _start_oneshot(self, key: str) -> None:
         if not self._prepare_start():
