@@ -73,8 +73,20 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    assert len(SUITE_ITEMS) == 36, len(SUITE_ITEMS)
+    # 不写死总数（会随补齐覆盖增长），只保证下限与关键项存在
+    assert len(SUITE_ITEMS) >= 41, len(SUITE_ITEMS)
     assert "RFID写入读回校验" in SUITE_BY_NAME
+    # 精度三轴与新补齐的外设项
+    for _n in (
+        "G53重复精度-X",
+        "G53重复精度-Y",
+        "G53重复精度-Z",
+        "回程间隙-X",
+        "回程间隙-Y",
+        "回程间隙-Z",
+        "第四轴往返丢步检查",
+    ):
+        assert _n in SUITE_BY_NAME, _n
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
@@ -117,7 +129,10 @@ def test_suite_registry() -> None:
     assert branch[0] == HOME_ITEM_NAME
     assert "5.3换刀过程互锁" in branch and "新回零回抽验证" in branch
     assert PRESETS["固件原理回归"] == REGRESSION_ORDER
-    _ok("suite_registry 36 items + 回归 category + RFID verify")
+    # 整机一键预设：覆盖除精度（强依赖光栅尺）外的全部项
+    whole = PRESETS["整机全项(除精度)"]
+    assert set(whole) == {s.name for s in SUITE_ITEMS if s.category != "精度"}
+    _ok(f"suite_registry {len(SUITE_ITEMS)} items + 回归 category + RFID verify")
 
 
 def test_registry_wiring_in_runner() -> None:
@@ -154,17 +169,142 @@ def test_registry_wiring_in_runner() -> None:
     assert '"max_cycles": 3' in (ROOT / "auto_test" / "suite_registry.py").read_text(
         encoding="utf-8"
     )
-    assert "次/侧" in src
-    assert "RFID写入读回校验" in src
-    assert 'item.name in ("装取刀RFID测试", "5.3换刀过程互锁", "RFID写入读回校验")' in src
+    # 逐项参数改为注册表驱动（item_param_specs），不再逐项硬编码
+    assert "item_param_specs" in src
+    assert "_on_item_param_changed" in src
     assert "M233" in src and "M234" in src
     assert 'build_chip_auger_steps("full_suite")' in src
     _ok("runner wiring: registry/presets/fail-fast/export/regression")
 
 
+def test_registry_timeout_est_params() -> None:
+    """每项超时/预估/参数元数据完整且自洽。"""
+    from auto_test.suite_registry import (
+        ITEM_PARAM_SPECS,
+        SUITE_ITEM_NAMES,
+        estimate_total_sec,
+        format_duration_cn,
+        item_est_sec,
+        item_param_specs,
+        item_timeout_sec,
+        validate_presets,
+    )
+
+    validate_presets()
+    for name in SUITE_ITEM_NAMES:
+        assert item_timeout_sec(name) > item_est_sec(name), name
+        assert item_timeout_sec(name) > 0
+    # 参数元数据必须指向已注册项，默认值在区间内
+    for name, specs in ITEM_PARAM_SPECS.items():
+        assert name in SUITE_ITEM_NAMES, name
+        for ps in specs:
+            assert ps.minimum <= ps.default <= ps.maximum
+    keys = [p.key for p in item_param_specs("RFID写入读回校验")]
+    assert keys == ["tool_no", "rounds", "reads_per_round"]
+    assert [p.key for p in item_param_specs("限位触发-XYZ")] == ["repeat_count"]
+    assert item_param_specs("刀库原理回归") == ()
+    # 参数键必须是该项 start_kw 认识的（或本就用于该 runner）
+    est_one = estimate_total_sec(["刀库原理回归"])
+    assert est_one == item_est_sec("刀库原理回归")
+    assert estimate_total_sec(["刀库原理回归"], rounds=3) == est_one * 3
+    assert format_duration_cn(45) == "45秒"
+    assert format_duration_cn(330) == "5分30秒"
+    assert format_duration_cn(3600) == "1小时"
+    assert format_duration_cn(5000) == "1小时23分"
+    _ok("registry timeout/est/param specs consistent")
+
+
+def test_runner_execution_hardening() -> None:
+    """执行层健壮性：运行代号、启动宽限、逐项超时、跳过、假 PASS 修复。"""
+    src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
+    # 运行代号防止迟到信号污染统计
+    assert "_run_gen" in src and "_suite_active" in src
+    assert "if not self._suite_active:" in src
+    # 逐项超时来自注册表
+    assert "item_timeout_sec(item_name)" in src
+    # 启动宽限：控制器未进入运行态判 SKIP，不再干等到超时
+    assert "_arm_start_grace" in src and "_check_start_grace" in src
+    assert "SKIP:未启动" in src
+    # 跳过当前项
+    assert "_skip_current_test" in src and "SKIP:用户跳过" in src
+    # 无信号控制器不再无条件记 OK
+    assert 'item.result = "OK"' not in src
+    # 总耗时冻结
+    assert "_suite_elapsed_sec" in src
+    # 重跑失败项 / 筛选 / 预估
+    assert "_select_failed_only" in src and "_failed_item_names" in src
+    assert "_apply_item_filter" in src
+    assert "_refresh_estimate_label" in src
+    # 断连未跑套件时不刷假汇总
+    assert "if not self._suite_active:\n            self._halt_all_controllers()" in src
+    _ok("execution hardening: run-gen / grace / per-item timeout / skip")
+
+
+def test_zprobe_controller_reports_result() -> None:
+    """Z 轴探针往复补 finished，避免假 PASS 且缺席统计。"""
+    from auto_test.controllers import ZProbeStressTestController
+
+    assert hasattr(ZProbeStressTestController, "finished")
+    assert hasattr(ZProbeStressTestController, "stop")
+
+    class _Ex:
+        client = object()
+        waiting = False
+
+        def enqueue(self, *_a, **_k):
+            pass
+
+        def clear(self):
+            pass
+
+    c = ZProbeStressTestController(_Ex())
+    got: list[dict] = []
+    c.finished.connect(got.append)
+    c.running = True
+    c.total = 5
+    c.current = 5
+    c._finish()
+    assert got and got[0]["result"] == "OK"
+    assert got[0]["done"] == 5
+    got.clear()
+    c.running = True
+    c.last_result = ""
+    c.current = 2
+    c._finish()
+    assert got and got[0]["result"].startswith("NG")
+    _ok("ZProbeStressTestController finished/stop result")
+
+
+def test_limit_trigger_stop_emits_finished() -> None:
+    """限位触发停止也回报 finished，套件不再等到超时。"""
+    src = (ROOT / "auto_test" / "limit_trigger_repeat.py").read_text(encoding="utf-8")
+    stop_body = src.split("def stop(self):", 1)[1].split("def _client", 1)[0]
+    assert "finished.emit" in stop_body
+    assert '"STOPPED"' in stop_body
+    _ok("LimitTriggerRepeatController.stop emits finished")
+
+
+def test_aggregate_selftest_runner_exists() -> None:
+    """聚合入口存在，且每个 selftest 都能被发现。"""
+    agg = ROOT / "scripts" / "run_all_selftests.py"
+    assert agg.exists()
+    src = agg.read_text(encoding="utf-8")
+    assert "selftest_*.py" in src
+    assert "subprocess" in src
+    found = sorted(p.name for p in (ROOT / "scripts").glob("selftest_*.py"))
+    assert len(found) >= 17
+    # 所有自测都应返回退出码，聚合器才能判定
+    for name in found:
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "SystemExit(main())" in text or "os._exit(" in text, name
+    _ok(f"run_all_selftests discovers {len(found)} scripts, all exit-coded")
+
+
 def test_grating_gate_in_runner() -> None:
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "G53重复精度-X" in src and "_grating_scale_reader" in src
+    # 门禁按分类判定，覆盖 X/Y/Z 三轴的 G53 与回程间隙
+    assert 'item.category == "精度"' in src
+    assert "_grating_scale_reader" in src
     assert "无光栅尺" in src
     _ok("G53/回程间隙 grating gate")
 
@@ -215,6 +355,11 @@ def main() -> int:
     test_dispatch_rfid_and_probe()
     test_suite_registry()
     test_registry_wiring_in_runner()
+    test_registry_timeout_est_params()
+    test_runner_execution_hardening()
+    test_zprobe_controller_reports_result()
+    test_limit_trigger_stop_emits_finished()
+    test_aggregate_selftest_runner_exists()
     test_grating_gate_in_runner()
     test_ms_bit_runner_api()
     test_fail_fast_logic()

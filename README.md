@@ -110,7 +110,7 @@ flowchart TB
 |------|------|
 | **回零测试** | 单轴/全轴 `$H`、反向预移（XYZ 分距）、回零后 MPos≈0 判定、耗时统计、反复测试；**新回零回抽验证(+2mm)**（慢速撞限位用 \|MPos\| 校验，`ui/modules/homing_test.py`）。 |
 | **换刀专项测试** | 还刀/拿刀/刀库/末端板场景 + **换刀过程外设互锁**（喷淋/喷气实时指令在 tool_change_active 时应被忽略）；登记与导出。 |
-| **自动化测试** | 产品场景勾选串行执行；预设/勾选记忆/失败即停/回零优先；底部统计数据；导出 TXT/CSV/Word（`ui/modules/auto_test_runner.py`）。 |
+| **自动化测试** | 场景勾选串行执行；预设即选即用（带项数/预估）、筛选、逐项参数与状态徽标、跳过当前/重跑失败、逐项超时与卡死判定、回零优先；底部统计；导出 TXT/CSV/Word（`ui/modules/auto_test_runner.py`）。 |
 
 ### 换刀专项测试（`ui/modules/tool_change_special_test.py`）
 
@@ -118,17 +118,30 @@ flowchart TB
 
 ### 自动化测试（`ui/modules/auto_test_runner.py` + `auto_test/suite_registry.py`）
 
-入口：**专项测试 → 自动化测试**。勾选测试项后点「开始测试」串行执行；「次数」为整轮重复遍数。支持场景预设（外设冒烟/刀库全套/精度/运动安全/**5.3换刀分支回归**）、勾选记忆、失败即停、分组全选/清空；若勾选全轴回零则自动排到队首。运行中锁定勾选并刷新进度/统计；可导出 TXT、CSV、Word，可清空日志。
+入口：**专项测试 → 自动化测试**。勾选测试项后点「开始测试」串行执行；「次数」为整轮重复遍数。若勾选全轴回零则自动排到队首。
+
+一键自动测试的最短路径：选预设 **整机全项(除精度)** → 「开始测试」。预设下拉直接显示 *项数 / 预估耗时*，选中即应用（无需再点「应用预设」），并自动展开被勾中的折叠分类。
 
 | 分类 | 典型项 | 说明 |
 |------|--------|------|
-| 运动 | 全轴回零、$H$ 后行程摸底 X/Y/Z、限位触发、XY 软限位 | 限位「次/侧」可配；回零勾选时优先执行 |
-| 精度 | G53 重复精度、回程间隙 | 需先在生产测试「光栅尺」打开串口，否则 SKIP（默认折叠） |
-| 刀库 | RFID 读/写/擦除、装取刀、门循环、坐标按1号刀换算 | 本页独立 `toolData` 分发；见 `utils/magazine_coords.py` |
+| 回归 | 回零/主轴/刀库/对刀/第四轴/虎钳/辅助/排渣 原理回归、5.3 换刀互锁、Alarm23 | 预设「固件原理回归」一键全选 |
+| 运动 | 全轴回零、行程摸底 X/Y/Z、限位触发、XY 软限位 | 回零勾选时优先执行 |
+| 精度 | G53 重复精度 X/Y/Z、回程间隙 X/Y/Z | 需先在生产测试「光栅尺」打开串口，否则整类 SKIP（默认折叠） |
+| 刀库 | RFID 读/写/擦除/写入读回校验、装取刀、门循环、坐标按1号刀换算 | 本页独立 `toolData` 分发；见 `utils/magazine_coords.py` |
 | 探针 | Z 轴探针往复、分中 50×50 | 本页独立 PROBE 分发（默认折叠） |
-| 外设 | 主轴刀柄/转速/探针/刀库门/虎钳/辅助/排渣 | 「刀库门循环」与「刀库门自动测试」分别为换刀流程向 / MS.TD 位循环 |
+| 外设 | 主轴刀柄/转速/探针/刀库门/虎钳/辅助/排渣/堵转、第四轴往返丢步检查 | 「刀库门循环」与「刀库门自动测试」分别为换刀流程向 / MS.TD 位循环 |
 
-离线自测：`py -3 scripts/selftest_auto_test_runner.py`、`py -3 scripts/selftest_magazine_offsets.py`、`py -3 scripts/selftest_chip_auger_auto.py`。
+交互要点：
+
+- **逐项状态徽标**：待测 / 运行中 / 通过 / 失败 / 跳过，鼠标悬停看完整结果串。
+- **逐项参数**由注册表 `ITEM_PARAM_SPECS` / `ITEM_CHOICE_SPECS` 声明并自动生成 SpinBox / 下拉（如刀号、轮数、每轮读数、主轴转速场景、排渣场景），改动即持久化。
+- **筛选框**按名称 / 分类 / 标签过滤（如 `rfid`、`grating`、`回归`）；分类标题显示「已选/总数」。
+- **跳过当前**放弃当前项继续后续队列，不触发失败即停；**停止**中止整轮并把当前项记为 `STOPPED`。
+- **重跑失败项**一键只勾选上次未通过项。
+- **每项超时**取自注册表 `ITEM_TIMEOUT_SEC`（如限位触发 30min、原理回归 5min），不再是统一 10min；控制器因前置条件不满足未进入运行态时，宽限期后判 `SKIP:未启动`，队列不再干等。
+- 结束自动落盘汇总到 `output/auto_test_suite_autosave_*.txt`；另可手动导出 TXT / CSV（含分类与预估列）/ Word。
+
+离线自测：`py -3 scripts/run_all_selftests.py`（全量），或单跑 `scripts/selftest_auto_test_suite_ui.py`、`scripts/selftest_auto_test_runner.py`。
 
 ### 生产测试子标签（`ui/modules/production_test.py`）
 
@@ -631,7 +644,7 @@ cnc4_test_tool/
 12. 进给/主轴倍率同样分队列（`M200`～`M215`、`M225`～`M232`）与实时（`0xC0`～`0xCF`、`0xD0`～`0xD7`）；倍率联调优先用实时单字节，避免长队列延迟。
 13. **生产测试** 精度类子页需先在「光栅尺」子页打开光栅尺串口；PROBE / `toolData` / `$$` 回调依赖主控应答，且不要求同包带状态括号行。自动烧录需本机安装 J-Link（手轮需 esptool），固件放 `auto_test/hex/<分区>/`。
 14. `config.json` 与 `auto_test/config.json` 可能含 WiFi 密码、小屏 access_code 等，**勿提交到 Git**；克隆后复制 `config.template.json` 或自行填写本地配置。
-15. 离线自测（无需真机）：`py -3 scripts/selftest_new_features.py`、`selftest_merged_auto_test_pages.py`、`selftest_auto_test_runner.py`、`selftest_chip_auger_auto.py`、`selftest_spindle_speed_auto.py`。
+15. 离线自测（无需真机）：**一键跑全部** `py -3 scripts/run_all_selftests.py`（子进程隔离逐个执行 `scripts/selftest_*.py`，按退出码汇总；`-k 关键字` 筛选、`--failfast` 首败即停、`-v` 打印完整输出）。单跑示例：`py -3 scripts/selftest_auto_test_suite_ui.py`（自动化测试页交互与执行链）、`selftest_auto_test_runner.py`（注册表/接线/超时元数据）。新增自测脚本请让 `main()` 返回退出码并 `raise SystemExit(main())`，否则聚合器无法判定。
 
 ---
 

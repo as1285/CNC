@@ -18,7 +18,7 @@ from utils.magazine_coords import (
 )
 
 
-def main() -> None:
+def main() -> int:
     t1_v = (
         DEFAULT_MAGAZINE_COORDS[210],
         DEFAULT_MAGAZINE_COORDS[211],
@@ -61,7 +61,8 @@ def main() -> None:
     for i, o in enumerate(MAGAZINE_OFFSETS_HORIZ):
         label = ("T1", "T2", "T3", "T4", "T5", "对刀仪")[i]
         print(f"  {label}: dX={o[0]:+.3f} dY={o[1]:+.3f} dZ={o[2]:+.3f}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

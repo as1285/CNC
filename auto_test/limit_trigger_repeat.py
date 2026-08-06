@@ -133,6 +133,15 @@ class LimitTriggerRepeatController(QObject):
             client.send_text("0x85")
             client.send_text("$X")
         self.progress.emit("限位触发测试已停止")
+        # 与其它控制器一致：停止也回报结果，否则套件会等到超时
+        self.finished.emit(
+            {
+                "axes": list(self.axes),
+                "repeat_total": self.repeat_count,
+                "result": "STOPPED",
+                "detail": "用户停止",
+            }
+        )
 
     def _client(self):
         return None if self.executor is None else self.executor.client

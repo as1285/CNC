@@ -1,0 +1,516 @@
+# -*- coding: utf-8 -*-
+"""离线自测：自动化测试页交互与执行链（真建 Qt 页，不接真机）。
+
+覆盖：
+- 页面构建：分类分组、逐项徽标、注册表驱动的参数 SpinBox
+- 交互：预设即选即用（含计数/预估）、筛选、重跑失败项、分类标题 已选/总数
+- 执行：假控制器跑完整队列、失败即停、跳过当前项、启动宽限判 SKIP
+- 健壮性：迟到 finished 不污染统计、停止/断连记账、总耗时冻结
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtWidgets import QApplication, QTabWidget
+
+from auto_test.suite_registry import (
+    PRESETS,
+    SUITE_ITEMS,
+    item_param_specs,
+    item_timeout_sec,
+)
+
+_FAILS: list[str] = []
+
+
+def _ok(msg: str) -> None:
+    print(f"[PASS] {msg}")
+
+
+def _check(cond: bool, msg: str) -> None:
+    if not cond:
+        _FAILS.append(msg)
+        print(f"[FAIL] {msg}")
+
+
+class FakeCtrl(QObject):
+    """可控假控制器：立即或延迟回报指定结果。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    def __init__(self, result: str = "OK", *, autostart: bool = True):
+        super().__init__()
+        self.result = result
+        self.running = False
+        self.autostart = autostart
+        self.started_kw: dict = {}
+        self.stopped = False
+
+    def start(self, **kw):
+        self.started_kw = dict(kw)
+        if not self.autostart:
+            # 模拟「前置条件不满足直接 return」的控制器
+            return
+        self.running = True
+
+    def emit_done(self, result: str | None = None):
+        self.running = False
+        self.finished.emit({"result": result or self.result})
+
+    def stop(self):
+        self.stopped = True
+        self.running = False
+
+
+class FakeParent:
+    """替代 MainWindow 的最小宿主。"""
+
+    def __init__(self):
+        self.logs: list[str] = []
+        self.sent: list[str] = []
+
+    def schedule_ui(self, _ms, fn):
+        fn()
+
+    def send_command(self, cmd, **_kw):
+        self.sent.append(str(cmd))
+        return None
+
+    def log(self, *_a, **_k):
+        pass
+
+
+def _build_page():
+    from ui.modules.auto_test_runner import AutoTestRunner
+
+    # 不让本地 QSettings 影响断言
+    QSettings("CNC4TestTool", "AutoTestRunnerSelftest").clear()
+    parent = FakeParent()
+    nb = QTabWidget()
+    runner = AutoTestRunner(
+        parent,
+        nb,
+        lambda cmd, **kw: parent.sent.append(str(cmd)),
+        lambda: True,
+        parent.log,
+    )
+    runner._settings = QSettings("CNC4TestTool", "AutoTestRunnerSelftest")
+    runner.create_tab(nb, tab_title="自动化测试")
+    return runner, parent, nb
+
+
+def _replace_controllers(runner, result_map: dict[str, str] | None = None):
+    """把全部真控制器换成假控制器，便于离线跑队列。"""
+    result_map = result_map or {}
+    fakes: dict[str, FakeCtrl] = {}
+    for name in list(runner._controllers):
+        c = FakeCtrl(result_map.get(name, "OK"))
+        c.progress.connect(lambda msg, n=name: None)
+        c.finished.connect(runner._on_ctrl_finished)
+        runner._controllers[name] = c
+        fakes[name] = c
+    return fakes
+
+
+def _select(runner, names: list[str]) -> None:
+    for item in runner._test_items:
+        on = item.name in names
+        item.enabled = on
+        if item.checkbox is not None:
+            item.checkbox.setChecked(on)
+    runner._update_count()
+
+
+def test_page_build() -> None:
+    runner, _parent, _nb = _build_page()
+    _check(len(runner._test_items) == len(SUITE_ITEMS), "测试项数量应与注册表一致")
+    _check(len(runner._controllers) == len(SUITE_ITEMS), "每项都应有控制器")
+    _check(bool(getattr(runner, "_category_groups", None)), "应建立分类分组映射")
+    for item in runner._test_items:
+        _check(item.badge is not None, f"{item.name} 应有状态徽标")
+        want = {p.key for p in item_param_specs(item.name)}
+        got = set((item.param_spins or {}).keys())
+        _check(want == got, f"{item.name} 参数 SpinBox 应与注册表一致: {want} vs {got}")
+    _ok("页面构建：分类/徽标/参数 SpinBox 与注册表一致")
+
+
+def test_new_coverage_items_wired() -> None:
+    """新补齐项都有控制器，且轴向/场景参数会传下去。"""
+    runner, _p, _nb = _build_page()
+    for name in (
+        "G53重复精度-Y",
+        "G53重复精度-Z",
+        "回程间隙-Y",
+        "回程间隙-Z",
+        "第四轴往返丢步检查",
+    ):
+        _check(name in runner._controllers, f"{name} 应已接线")
+    # 无光栅尺时精度项应被前置跳过，而不是硬跑
+    fakes = _replace_controllers(runner)
+    import auto_test.controllers as _ac
+
+    _ac.set_grating_scale_reader(None)
+    _select(runner, ["G53重复精度-Z"])
+    runner._fail_fast_cb.setChecked(False)
+    runner._fail_fast = False
+    runner._start_all()
+    hist = runner._round_history
+    _check(
+        hist and hist[-1]["result"] == "SKIP:无光栅尺",
+        f"无光栅尺应跳过精度项，实际 {hist}",
+    )
+    _check(fakes["G53重复精度-Z"].started_kw == {}, "跳过时不应启动控制器")
+    # 注入光栅尺后应真正启动，并按 start_kw 传轴向
+    _ac.set_grating_scale_reader(lambda _axis: 0.0)
+    try:
+        runner._round_history = []
+        _select(runner, ["G53重复精度-Z"])
+        runner._start_all()
+        _check(
+            fakes["G53重复精度-Z"].started_kw.get("axis") == "Z",
+            f"精度项应传 axis=Z，实际 {fakes['G53重复精度-Z'].started_kw}",
+        )
+        runner._stop_all()
+    finally:
+        _ac.set_grating_scale_reader(None)
+    _ok("新补齐项接线：精度 Y/Z（含光栅尺门禁） + 第四轴往返")
+
+
+def test_choice_param_scenario() -> None:
+    """场景下拉：写回 start_kw 且随启动参数下传。"""
+    from auto_test.suite_registry import item_choice_specs
+
+    runner, _p, _nb = _build_page()
+    for name in ("主轴转速自动测试", "排渣螺杆自动测试"):
+        item = next(i for i in runner._test_items if i.name == name)
+        keys = {c.key for c in item_choice_specs(name)}
+        _check(
+            set(item.param_choices.keys()) == keys,
+            f"{name} 场景下拉应与注册表一致: {keys} vs {set(item.param_choices)}",
+        )
+    item = next(i for i in runner._test_items if i.name == "主轴转速自动测试")
+    combo = item.param_choices["scenario"]
+    idx = combo.findData("speed_steps")
+    _check(idx >= 0, "主轴转速应有 speed_steps 场景")
+    combo.setCurrentIndex(idx)
+    _check(
+        item.start_kw.get("scenario") == "speed_steps",
+        f"场景下拉应写回 start_kw，实际 {item.start_kw}",
+    )
+    fakes = _replace_controllers(runner)
+    _select(runner, ["主轴转速自动测试"])
+    runner._start_all()
+    _check(
+        fakes["主轴转速自动测试"].started_kw.get("scenario") == "speed_steps",
+        f"场景应下传控制器，实际 {fakes['主轴转速自动测试'].started_kw}",
+    )
+    runner._stop_all()
+    _ok("场景下拉写回并下传")
+
+
+def test_real_runners_accept_registry_kw() -> None:
+    """真控制器/Runner 必须接受注册表声明的全部 start_kw，避免启动即 FAIL。"""
+    import inspect
+
+    runner, _p, _nb = _build_page()
+    for item in runner._test_items:
+        ctrl = runner._controllers.get(item.name)
+        if ctrl is None:
+            _FAILS.append(f"{item.name} 无控制器")
+            continue
+        fn = getattr(ctrl, "start_test", None) or getattr(ctrl, "start", None)
+        if fn is None:
+            _FAILS.append(f"{item.name} 控制器无 start")
+            continue
+        sig = inspect.signature(fn)
+        has_var_kw = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if has_var_kw:
+            continue
+        for key in item.start_kw:
+            _check(
+                key in sig.parameters,
+                f"{item.name}: start() 不接受注册表参数 {key}（{list(sig.parameters)}）",
+            )
+    _ok("全部项的 start_kw 均可被控制器接受")
+
+
+def test_param_spin_writes_start_kw() -> None:
+    runner, _p, _nb = _build_page()
+    item = next(i for i in runner._test_items if i.name == "RFID写入读回校验")
+    sp = item.param_spins["reads_per_round"]
+    sp.setValue(7)
+    _check(item.start_kw.get("reads_per_round") == 7, "SpinBox 改动应写回 start_kw")
+    # 参数应真正传给控制器
+    fakes = _replace_controllers(runner)
+    _select(runner, ["RFID写入读回校验"])
+    runner._start_all()
+    got = fakes["RFID写入读回校验"].started_kw
+    _check(got.get("reads_per_round") == 7, f"启动参数应含 reads_per_round=7，实际 {got}")
+    runner._stop_all()
+    _ok("逐项参数写回 start_kw 并传入控制器")
+
+
+def test_preset_and_filter_and_headers() -> None:
+    runner, _p, _nb = _build_page()
+    # 预设条目应带项数与预估
+    labels = [runner._preset_combo.itemText(i) for i in range(runner._preset_combo.count())]
+    _check(any("项/约" in t for t in labels), f"预设条目应显示项数与预估: {labels[:3]}")
+    # 即选即用
+    idx = next(
+        i
+        for i in range(runner._preset_combo.count())
+        if runner._preset_combo.itemData(i) == "刀库全套"
+    )
+    runner._preset_combo.setCurrentIndex(idx)
+    on = {i.name for i in runner._test_items if i.enabled}
+    _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
+    # 分类标题显示 已选/总数
+    gb = runner._category_groups["刀库"]
+    _check("（7/7）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    # 预估标签
+    _check("预估耗时: 约" in runner._est_label.text(), "应显示预估耗时")
+    # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）
+    runner._apply_item_filter("rfid")
+    shown = [i.name for i in runner._test_items if not i.row_widget.isHidden()]
+    _check(
+        shown and all("RFID" in n for n in shown),
+        f"筛选 rfid 后应只剩 RFID 项: {shown}",
+    )
+    runner._apply_item_filter("")
+    shown2 = [i for i in runner._test_items if not i.row_widget.isHidden()]
+    _check(len(shown2) == len(SUITE_ITEMS), f"清空筛选应还原全部项，实际 {len(shown2)}")
+    # 按标签筛选也应生效
+    runner._apply_item_filter("grating")
+    tagged = {i.name for i in runner._test_items if not i.row_widget.isHidden()}
+    want_tagged = {i.name for i in SUITE_ITEMS if "grating" in i.tags}
+    _check(
+        tagged == want_tagged and len(tagged) >= 2,
+        f"按标签 grating 筛选应命中精度项，实际 {sorted(tagged)}",
+    )
+    runner._apply_item_filter("")
+    _ok("预设即选即用 + 筛选 + 分类标题计数")
+
+
+def test_queue_run_and_badges() -> None:
+    runner, _p, _nb = _build_page()
+    fakes = _replace_controllers(runner)
+    names = ["刀库原理回归", "虎钳原理回归", "对刀原理回归"]
+    _select(runner, names)
+    runner._fail_fast_cb.setChecked(False)
+    runner._start_all()
+    _check(runner.is_suite_running(), "开始后应处于运行态")
+    _check(runner.skip_btn.isEnabled(), "运行中应可跳过当前项")
+    done = []
+    for _ in range(len(names)):
+        cur = runner._current_test_name
+        item = next(i for i in runner._test_items if i.name == cur)
+        _check(item.badge.text() == "运行中", f"{cur} 运行中徽标")
+        done.append(cur)
+        fakes[cur].emit_done("OK")
+        runner._run_next_test(runner._run_gen)
+    _check(sorted(done) == sorted(names), f"应逐项执行完，实际 {done}")
+    _check(not runner.is_suite_running(), "跑完应退出运行态")
+    _check(len(runner._round_history) == 3, f"历史应 3 条，实际 {runner._round_history}")
+    for n in names:
+        item = next(i for i in runner._test_items if i.name == n)
+        _check(item.badge.text() == "通过", f"{n} 应显示通过徽标")
+    _check(runner._stat_pass_label.text() == "3", "统计通过数应为 3")
+    _ok("队列执行 + 逐项徽标 + 统计")
+
+
+def test_fail_fast_and_rerun_failed() -> None:
+    runner, _p, _nb = _build_page()
+    fakes = _replace_controllers(runner, {"虎钳原理回归": "NG"})
+    names = ["刀库原理回归", "虎钳原理回归", "对刀原理回归"]
+    _select(runner, names)
+    runner._fail_fast_cb.setChecked(True)
+    runner._fail_fast = True
+    runner._start_all()
+    first = runner._current_test_name
+    fakes[first].emit_done("OK")
+    runner._run_next_test(runner._run_gen)
+    second = runner._current_test_name
+    fakes[second].emit_done("NG")
+    _check(not runner.is_suite_running(), "失败即停后应结束")
+    _check(len(runner._round_history) == 2, f"失败即停应只 2 条历史: {runner._round_history}")
+    failed = runner._failed_item_names()
+    _check(failed == [second], f"未通过项应为 {second}，实际 {failed}")
+    _check(runner.rerun_failed_btn.isEnabled(), "应可重跑失败项")
+    runner._select_failed_only()
+    on = {i.name for i in runner._test_items if i.enabled}
+    _check(on == {second}, f"重跑失败项应只勾选 {second}，实际 {on}")
+    _ok("失败即停 + 重跑失败项")
+
+
+def test_skip_current_item() -> None:
+    runner, _p, _nb = _build_page()
+    fakes = _replace_controllers(runner)
+    names = ["刀库原理回归", "虎钳原理回归"]
+    _select(runner, names)
+    runner._fail_fast_cb.setChecked(True)
+    runner._fail_fast = True
+    runner._start_all()
+    cur = runner._current_test_name
+    runner._skip_current_test()
+    _check(fakes[cur].stopped, "跳过应停止当前控制器")
+    hist = runner._round_history
+    _check(hist and hist[-1]["result"] == "SKIP:用户跳过", f"应记跳过，实际 {hist}")
+    # 跳过不应触发失败即停
+    _check(runner.is_suite_running(), "用户跳过不应中止整轮")
+    item = next(i for i in runner._test_items if i.name == cur)
+    _check(item.badge.text() == "跳过", "应显示跳过徽标")
+    runner._stop_all()
+    _ok("跳过当前项不触发失败即停")
+
+
+def test_start_grace_marks_skip() -> None:
+    """控制器未进入运行态（前置条件不满足）应判 SKIP，而非干等超时。"""
+    runner, _p, _nb = _build_page()
+    fakes = _replace_controllers(runner)
+    target = "限位触发-XYZ"
+    fakes[target].autostart = False
+    _select(runner, [target])
+    runner._fail_fast_cb.setChecked(False)
+    runner._fail_fast = False
+    runner._start_all()
+    gen, idx = runner._run_gen, runner._running_index
+    runner._check_start_grace(gen, idx)
+    hist = runner._round_history
+    _check(hist and hist[-1]["result"] == "SKIP:未启动", f"应判 SKIP:未启动，实际 {hist}")
+    _ok("启动宽限：未进入运行态判 SKIP")
+
+
+def test_per_item_timeout_from_registry() -> None:
+    runner, _p, _nb = _build_page()
+    _replace_controllers(runner)
+    _select(runner, ["限位触发-XYZ"])
+    runner._start_all()
+    want = int(item_timeout_sec("限位触发-XYZ") * 1000)
+    _check(
+        runner._current_timeout_ms == want,
+        f"超时应取注册表值 {want}，实际 {runner._current_timeout_ms}",
+    )
+    _check(want != runner._TEST_TIMEOUT_MS, "限位触发超时应不同于默认值（证明逐项生效）")
+    runner._stop_all()
+    _ok("逐项超时取自注册表")
+
+
+def test_late_finished_ignored() -> None:
+    """停止后迟到的 finished 不应污染统计。"""
+    runner, _p, _nb = _build_page()
+    fakes = _replace_controllers(runner)
+    _select(runner, ["刀库原理回归"])
+    runner._start_all()
+    cur = runner._current_test_name
+    runner._stop_all()
+    n_before = len(runner._round_history)
+    elapsed_before = runner._suite_elapsed_sec
+    fakes[cur].emit_done("OK")
+    _check(len(runner._round_history) == n_before, "迟到 finished 不应新增历史")
+    _check(runner._suite_elapsed_sec == elapsed_before, "结束后总耗时应冻结")
+    hist = runner._round_history
+    _check(hist and hist[-1]["result"] == "STOPPED", f"停止应记 STOPPED，实际 {hist}")
+    _ok("迟到 finished 丢弃 + 总耗时冻结")
+
+
+def test_elapsed_frozen_after_finish() -> None:
+    runner, _p, _nb = _build_page()
+    fakes = _replace_controllers(runner)
+    _select(runner, ["刀库原理回归"])
+    runner._fail_fast_cb.setChecked(False)
+    runner._fail_fast = False
+    runner._start_all()
+    fakes[runner._current_test_name].emit_done("OK")
+    runner._run_next_test(runner._run_gen)
+    frozen = runner._suite_elapsed_sec
+    time.sleep(0.35)
+    runner._refresh_stats_ui()
+    _check(
+        abs(runner._suite_elapsed_sec - frozen) < 1e-6,
+        "结束后刷新统计不应让总耗时继续增长",
+    )
+    _ok("结束后统计刷新不再累加耗时")
+
+
+def test_disconnect_without_run_is_quiet() -> None:
+    runner, _p, _nb = _build_page()
+    _replace_controllers(runner)
+    before = runner.result_text.toPlainText()
+    runner.halt_for_serial_disconnect()
+    after = runner.result_text.toPlainText()
+    _check(before == after, "未跑套件时断连不应输出汇总")
+    _check(not runner._last_summary_lines, "未跑套件时断连不应写入汇总缓存")
+    _ok("未运行时断连不刷假汇总")
+
+
+def test_disconnect_during_run_records_fail() -> None:
+    runner, _p, _nb = _build_page()
+    _replace_controllers(runner)
+    _select(runner, ["刀库原理回归", "虎钳原理回归"])
+    runner._start_all()
+    runner.halt_for_serial_disconnect()
+    hist = runner._round_history
+    _check(
+        hist and "连接断开" in str(hist[-1]["result"]),
+        f"运行中断连应记失败，实际 {hist}",
+    )
+    _check(not runner.is_suite_running(), "断连后应退出运行态")
+    _check(runner.start_btn.isEnabled(), "断连后应恢复开始按钮")
+    _ok("运行中断连记账并恢复 UI")
+
+
+def main() -> int:
+    app = QApplication.instance() or QApplication([])
+    tests = (
+        test_page_build,
+        test_new_coverage_items_wired,
+        test_choice_param_scenario,
+        test_real_runners_accept_registry_kw,
+        test_param_spin_writes_start_kw,
+        test_preset_and_filter_and_headers,
+        test_queue_run_and_badges,
+        test_fail_fast_and_rerun_failed,
+        test_skip_current_item,
+        test_start_grace_marks_skip,
+        test_per_item_timeout_from_registry,
+        test_late_finished_ignored,
+        test_elapsed_frozen_after_finish,
+        test_disconnect_without_run_is_quiet,
+        test_disconnect_during_run_records_fail,
+    )
+    for fn in tests:
+        try:
+            fn()
+        except Exception as e:
+            _FAILS.append(f"{fn.__name__}: {e!r}")
+            print(f"[FAIL] {fn.__name__}: {e!r}")
+    QSettings("CNC4TestTool", "AutoTestRunnerSelftest").clear()
+    if _FAILS:
+        print(f"\n{len(_FAILS)} 项失败:")
+        for f in _FAILS:
+            print(f"  - {f}")
+        return 1
+    print("\nAll auto test suite UI selftests passed.")
+    del app
+    return 0
+
+
+if __name__ == "__main__":
+    # 页内可能有挂起的 QTimer.singleShot，用 os._exit 避免退出时挂住
+    code = main()
+    sys.stdout.flush()
+    os._exit(code)

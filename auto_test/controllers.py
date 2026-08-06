@@ -1743,6 +1743,7 @@ class ZProbeStressTestController(QObject):
     """Z 轴反复下探触探针（G38.2）与回退，做疲劳/重复性类测试。"""
 
     progress = Signal(str)
+    finished = Signal(dict)
 
     class State:
         IDLE = "IDLE"
@@ -1760,6 +1761,7 @@ class ZProbeStressTestController(QObject):
 
         self.total = 30
         self.current = 0
+        self.last_result = ""
 
     # =============================
     # 启动测试
@@ -1767,10 +1769,14 @@ class ZProbeStressTestController(QObject):
     def start(self, times=30):
         if self.running:
             return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("请先连接设备")
+            return
 
         self.running = True
-        self.total = times
+        self.total = max(1, int(times))
         self.current = 0
+        self.last_result = ""
 
         self.progress.emit("开始Z轴探针往复测试")
 
@@ -1837,10 +1843,31 @@ class ZProbeStressTestController(QObject):
     # =============================
     # 结束
     # =============================
-    def _finish(self):
+    def _finish(self, result: str | None = None):
+        if not self.running and self.last_result:
+            return
         self.running = False
         self.state = self.State.IDLE
-        self.progress.emit("Z轴探针测试完成")
+        done = self.current
+        if result is None:
+            result = "OK" if done >= self.total else f"NG:仅完成 {done}/{self.total}"
+        self.last_result = result
+        self.progress.emit(f"Z轴探针测试结束: {result}（{done}/{self.total} 次）")
+        self.finished.emit(
+            {
+                "result": result,
+                "total": self.total,
+                "done": done,
+                "detail": f"完成 {done}/{self.total} 次往复",
+            }
+        )
+
+    def stop(self):
+        if not self.running:
+            return
+        self.executor.clear()
+        self._finish("STOPPED")
+
 
 _grating_scale_reader = None
 

@@ -156,6 +156,9 @@ config/stability_ui_prefs.json
 *_backup.py
 main.exe
 
+# 自动化测试导出/自动保存产物（TXT/CSV/报告）
+output/
+
 # auto_test：仅保留源码包；固件 hex、打包产物、J-Link 临时脚本勿入库
 auto_test/auto_test3_app/
 auto_test/qfluentwidgets/
