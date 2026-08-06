@@ -430,13 +430,19 @@ def apply_app_style(
         border-top-left-radius: 4px;
         border-top-right-radius: 4px;
         background: #efefef;
+        color: #333333;
     }}
     QTabBar::tab:selected {{
-        background: {bg};
+        background: #d6e8fa;
+        color: {accent};
+        font-weight: 600;
+        border: 1px solid {accent};
+        border-bottom: 2px solid {accent};
         margin-bottom: -1px;
     }}
     QTabBar::tab:!selected:hover {{
         background: #e4e4e4;
+        color: #222222;
     }}
     QTreeWidget {{
         font-family: "{FONT_MONO}";
