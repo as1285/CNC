@@ -9,6 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from auto_test.common.state import get_ms_bit, machstate, update_machstate_from_parsed
+from core.cnc4_protocol import decode_ms_status_field_for_ui
 from core.machine_status_parse import parse_machine_status_text
 
 
@@ -32,6 +33,16 @@ def main() -> int:
     )
     update_machstate_from_parsed(parsed2)
     assert get_ms_bit(29) == 3
+
+    # 位37：主轴灯光状态（非旧版「激光器是否接入」）
+    ms37 = ["0"] * 40
+    ms37[36] = "1"
+    rows, _note = decode_ms_status_field_for_ui("".join(ms37))
+    bit37 = next(r for r in rows if r[0] == 37)
+    assert bit37[1] == "主轴灯光状态"
+    assert bit37[3] == "开"
+    parsed37 = parse_machine_status_text("<Ready|MS:" + "".join(ms37) + ">")
+    assert parsed37.get("LA2") == 1
 
     print("selftest_ms_bits_machstate: OK")
     return 0
