@@ -17,6 +17,10 @@ DEFAULT_HOMING_PULLOFF_MM = 5.0
 DEFAULT_TRAVEL = {"X": 240.0, "Y": 206.0, "Z": 127.0}
 NEW_PULLOFF_EXTRA_MM = 2.0
 
+# 撞限位后的退让：只脱离限位，不跑到行程中点（半行程回中曾在 Z 轴险撞刀库）
+SAFE_RETRACT_MM = 10.0
+SAFE_RETRACT_FEED = 300.0
+
 
 @dataclass
 class MachineProfile:
@@ -96,14 +100,29 @@ class MachineProfile:
     def axis_geometry(
         self, axis: str, *, expect_mm: float, tol_mm: float
     ) -> dict[str, float]:
-        """回抽逼近/回中几何：正向逼近略超过期望，回中取行程一半负向。"""
+        """回抽逼近/退让几何：正向逼近略超过期望，撞限位后只做小幅负向退让。
+
+        ``retract`` 取「刚好脱离限位」的小回退（默认 10mm），而非行程中点：
+        Z 轴半行程回中会从限位附近一路下移数十毫米，途中可能撞刀库/工件，
+        且这段距离与被测的回抽量无关，纯属多余行程。``mid`` 保留为半行程值
+        仅供参考，不应再用于发送运动指令。
+        """
         ax = (axis or "X").upper()
         travel = self.travel_mm(ax)
         probe = max(expect_mm + tol_mm + 5.0, 15.0, expect_mm * 2.0)
         # 不超过行程的 15%，避免冲过太远（正方向过零）
         probe = min(probe, max(15.0, travel * 0.15))
-        mid = -max(20.0, travel * 0.5)
-        return {"probe": probe, "mid": mid, "travel": travel}
+        # 退让优先取 SAFE_RETRACT_MM 并夹到行程 20% 以内；但下限是「必须真正脱离
+        # 限位」（回抽量 + 容差 + 余量），宁可超过 20% 也不能停在限位上。
+        need = expect_mm + tol_mm + 2.0
+        retract = -max(need, min(SAFE_RETRACT_MM, travel * 0.2))
+        return {
+            "probe": probe,
+            "retract": retract,
+            "retract_feed": SAFE_RETRACT_FEED,
+            "mid": -max(20.0, travel * 0.5),
+            "travel": travel,
+        }
 
     def summary(self) -> str:
         return (

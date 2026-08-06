@@ -1,4 +1,4 @@
-"""5.3 换刀分支（feature/5.3v-new-change-tool 等）关键路径回归。
+﻿"""5.3 换刀分支（feature/5.3v-new-change-tool 等）关键路径回归。
 
 覆盖其它分支近期 BUG：换刀中外设互锁、新回零回抽(+2mm)/$27、
 松刀门控 Alarm:23、刀库门与主轴停转等可自动化部分。
@@ -223,8 +223,12 @@ def run_pulloff_suite(
     except Exception:
         pass
     stop_wait(0.3)
-    mid = geom["mid"]
-    send_log(send, log, "回中", f"G53 G90 G21 G1 {axis}{mid:g} F1500")
+    # 只退让到脱离限位即可；勿回行程中点（Z 半行程下移途中可能撞刀库/工件）
+    retract = geom["retract"]
+    retract_feed = geom["retract_feed"]
+    send_log(
+        send, log, "退让脱离限位", f"G53 G90 G21 G1 {axis}{retract:g} F{retract_feed:g}"
+    )
     _wait_idle(query_status, stop_wait, timeout=60.0)
 
     if hit_pos is None:

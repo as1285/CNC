@@ -30,6 +30,8 @@ from ui.qt_style import (
 from core.wifi_wire import format_wifi_response_text
 from utils.grbl_errors import get_grbl_error_explanation
 from utils.machine_profile import (
+    SAFE_RETRACT_FEED,
+    SAFE_RETRACT_MM,
     MachineProfile,
     build_machine_profile,
     fallback_profile,
@@ -774,11 +776,11 @@ class HomingTestModule:
         else:
             self._thread = None
 
-    # 无 $$ 时的回抽逼近/回中兜底（与 fallback_profile 行程量级接近）
+    # 无 $$ 时的回抽逼近/退让兜底；退让统一取小回退，勿用行程中点
     _PULLOFF_SOFT = {
-        "X": {"probe": 25.0, "mid": -120.0},
-        "Y": {"probe": 25.0, "mid": -103.0},
-        "Z": {"probe": 25.0, "mid": -63.5},
+        "X": {"probe": 25.0, "retract": -SAFE_RETRACT_MM, "retract_feed": SAFE_RETRACT_FEED},
+        "Y": {"probe": 25.0, "retract": -SAFE_RETRACT_MM, "retract_feed": SAFE_RETRACT_FEED},
+        "Z": {"probe": 25.0, "retract": -SAFE_RETRACT_MM, "retract_feed": SAFE_RETRACT_FEED},
     }
 
     def _pulloff_selected_axes(self) -> list[str]:
@@ -878,7 +880,11 @@ class HomingTestModule:
         soft = self._pulloff_geom.get(axis) or self._PULLOFF_SOFT.get(axis)
         if soft:
             return soft
-        return {"probe": 25.0, "mid": -100.0}
+        return {
+            "probe": 25.0,
+            "retract": -SAFE_RETRACT_MM,
+            "retract_feed": SAFE_RETRACT_FEED,
+        }
 
     def _mpos_axis(self, axis: str, text: str) -> float | None:
         coords = self._parse_mpos(text)
@@ -970,23 +976,25 @@ class HomingTestModule:
         return True, abs(pos), f"Alarm:1 MPos.{axis}={pos:.4f} |MPos|={abs(pos):.4f}"
 
     def _unlock_and_retract(self, axis: str) -> None:
-        """解锁并回该轴中间安全位。"""
-        mid = float(self._axis_soft(axis)["mid"])
+        """解锁并小幅退让脱离限位（勿回行程中点，Z 下移可能撞刀库）。"""
+        soft = self._axis_soft(axis)
+        retract = float(soft.get("retract", -SAFE_RETRACT_MM))
+        feed = float(soft.get("retract_feed", SAFE_RETRACT_FEED))
         try:
             self.send_command("$X", quick_debug_ui=False, log_level="INFO")
         except Exception:
             pass
         time.sleep(0.3)
-        cmd = f"G53 G90 G21 G1 {axis}{mid:g} F1500"
-        self._append(f"  [{axis}] 解锁回中: {cmd}\n")
+        cmd = f"G53 G90 G21 G1 {axis}{retract:g} F{feed:g}"
+        self._append(f"  [{axis}] 解锁退让: {cmd}\n")
         try:
             self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
         except Exception as e:
-            self._append(f"  [{axis}] 回中发送失败: {e}\n")
+            self._append(f"  [{axis}] 退让发送失败: {e}\n")
             return
-        ok, detail = self._wait_idle(timeout_sec=60.0, label=f"{axis}回中")
+        ok, detail = self._wait_idle(timeout_sec=60.0, label=f"{axis}退让")
         if not ok:
-            self._append(f"  [{axis}] 回中异常: {detail}\n")
+            self._append(f"  [{axis}] 退让异常: {detail}\n")
             try:
                 self.send_command("$X", quick_debug_ui=False, log_level="INFO")
             except Exception:

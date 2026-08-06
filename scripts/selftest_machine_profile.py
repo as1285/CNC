@@ -72,6 +72,52 @@ def test_geometry() -> None:
     _ok("axis geometry from travel")
 
 
+def test_safe_retract_not_half_travel() -> None:
+    """撞限位后只小幅退让：曾用半行程回中，Z 下移 63.5mm 险撞刀库。"""
+    from utils.machine_profile import SAFE_RETRACT_FEED, SAFE_RETRACT_MM
+
+    p = fallback_profile()
+    for ax in ("X", "Y", "Z"):
+        g = p.axis_geometry(ax, expect_mm=2.0, tol_mm=1.0)
+        r = g["retract"]
+        assert r < 0, (ax, r)
+        # 必须远小于半行程；Z 应为 -10 而非 -63.5
+        assert abs(r) <= SAFE_RETRACT_MM + 1e-6, (ax, r)
+        assert abs(r) < abs(g["mid"]) / 2, (ax, r, g["mid"])
+        assert g["retract_feed"] == SAFE_RETRACT_FEED
+        assert g["retract_feed"] <= 500.0
+    z = p.axis_geometry("Z", expect_mm=2.0, tol_mm=1.0)
+    assert abs(z["retract"] - (-10.0)) < 1e-6, z["retract"]
+
+    # 退让必须真正脱离限位：始终大于 回抽期望+容差
+    for expect, tol in ((2.0, 1.0), (5.0, 1.0), (40.0, 5.0)):
+        g = p.axis_geometry("Z", expect_mm=expect, tol_mm=tol)
+        assert abs(g["retract"]) > expect + tol, (expect, tol, g["retract"])
+
+    # 短行程轴也不能停在限位上
+    short = build_machine_profile(dollar_text="$130=30.000\n$131=30.000\n$132=30.000\n$27=5.000")
+    g = short.axis_geometry("Z", expect_mm=2.0, tol_mm=1.0)
+    assert abs(g["retract"]) > 3.0, g["retract"]
+    assert abs(g["retract"]) <= 10.0, g["retract"]
+    _ok("safe retract replaces half-travel mid (Z -10 @ F300)")
+
+
+def test_no_half_travel_motion_left() -> None:
+    """两处调用点都不得再按 mid 发运动指令，且不得用 F1500 退让。"""
+    b53 = (ROOT / "utils" / "branch53_regression_auto.py").read_text(encoding="utf-8")
+    assert 'geom["retract"]' in b53
+    assert 'geom["mid"]' not in b53, "回抽验证不应再回行程中点"
+    assert "F1500" not in b53, "退让不应使用快速进给"
+    assert "退让脱离限位" in b53
+
+    homing = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
+    seg = homing.split("def _unlock_and_retract", 1)[1].split("def _verify_axis_pulloff", 1)[0]
+    assert '"retract"' in seg
+    assert '["mid"]' not in seg, "回零页退让不应再用行程中点"
+    assert "F1500" not in seg, "回零页退让不应使用快速进给"
+    _ok("no half-travel retract motion remains")
+
+
 def test_homing_ui_wire() -> None:
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
     assert "回零回抽验证" in src
@@ -86,6 +132,8 @@ def main() -> int:
     test_parse_version()
     test_pulloff_modes()
     test_geometry()
+    test_safe_retract_not_half_travel()
+    test_no_half_travel_motion_left()
     test_homing_ui_wire()
     print("all ok")
     return 0
