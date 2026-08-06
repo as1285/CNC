@@ -73,7 +73,8 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    assert len(SUITE_ITEMS) == 35, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) == 36, len(SUITE_ITEMS)
+    assert "RFID写入读回校验" in SUITE_BY_NAME
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
@@ -116,7 +117,7 @@ def test_suite_registry() -> None:
     assert branch[0] == HOME_ITEM_NAME
     assert "5.3换刀过程互锁" in branch and "新回零回抽验证" in branch
     assert PRESETS["固件原理回归"] == REGRESSION_ORDER
-    _ok("suite_registry 35 items + 回归 category + presets")
+    _ok("suite_registry 36 items + 回归 category + RFID verify")
 
 
 def test_registry_wiring_in_runner() -> None:
@@ -137,8 +138,10 @@ def test_registry_wiring_in_runner() -> None:
     assert "run_homing_principle_auto" in src
     assert "run_vise_principle" in src
     assert "run_tool_setting_principle" in src
+    assert "run_rfid_write_verify" in src
     assert "主轴原理回归" in src
     assert "回零原理回归" in src
+    assert "RFID写入读回校验" in src
     assert "ToolProbeTestController" not in src
     assert "_MagazineCoordsFromT1Runner" in src
     assert "刀库坐标按1号刀换算" in src
@@ -152,7 +155,8 @@ def test_registry_wiring_in_runner() -> None:
         encoding="utf-8"
     )
     assert "次/侧" in src
-    assert 'item.name == "装取刀RFID测试"' in src
+    assert "RFID写入读回校验" in src
+    assert 'item.name in ("装取刀RFID测试", "5.3换刀过程互锁", "RFID写入读回校验")' in src
     assert "M233" in src and "M234" in src
     assert 'build_chip_auger_steps("full_suite")' in src
     _ok("runner wiring: registry/presets/fail-fast/export/regression")

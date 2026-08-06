@@ -41,6 +41,13 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("magazine", "rfid"),
     ),
     SuiteItemSpec(
+        "RFID写入读回校验",
+        "刀库",
+        {"tool_no": 1, "rounds": 1, "reads_per_round": 3},
+        ("magazine", "rfid", "verify"),
+        tooltip="$200=N → 写标准刀参 → $A 读回比对字段（外设刀库页同款）",
+    ),
+    SuiteItemSpec(
         "刀库门循环",
         "刀库",
         {"pair_count": 3},
@@ -181,7 +188,13 @@ CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
 MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "RFID",
-        ("RFID读取测试", "RFID读写测试", "RFID擦除测试", "装取刀RFID测试"),
+        (
+            "RFID读取测试",
+            "RFID读写测试",
+            "RFID擦除测试",
+            "装取刀RFID测试",
+            "RFID写入读回校验",
+        ),
     ),
     ("门控", ("刀库门循环",)),
     ("坐标", ("刀库坐标按1号刀换算",)),
@@ -215,6 +228,7 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "刀库原理回归",
         "刀库门自动测试",
         "5.3换刀过程互锁",
+        "RFID写入读回校验",
         "装取刀RFID测试",
         "刀库坐标按1号刀换算",
         "对刀原理回归",
@@ -238,6 +252,7 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "RFID读取测试",
         "RFID读写测试",
         "RFID擦除测试",
+        "RFID写入读回校验",
         "装取刀RFID测试",
         "刀库门循环",
         "刀库坐标按1号刀换算",

@@ -217,6 +217,11 @@ class PeripheralTestModule:
         self._rfid_f = QLineEdit("3")
         self._rfid_u = QLineEdit("6000")
         self._rfid_write_line_edit = QLineEdit()
+        self._rfid_verify_rounds = QLineEdit("1")
+        self._rfid_verify_reads = QLineEdit("3")
+        self._rfid_verify_stop = threading.Event()
+        self._rfid_verify_stop.set()
+        self._rfid_verify_thread = None
         self._probe_auto_repeat_count = QLineEdit("0")
         self._spindle_auto_stop = threading.Event()
         self._spindle_auto_stop.set()
@@ -692,8 +697,28 @@ class PeripheralTestModule:
         rfid_btn_row.setSpacing(4)
         rfid_btn_row.addWidget(self._pbtn("从参数生成", self._sync_rfid_write_line_from_fields))
         rfid_btn_row.addWidget(self._pbtn("RFID数据写入", self._send_rfid_data_write))
+        rfid_btn_row.addSpacing(8)
+        rfid_btn_row.addWidget(QLabel("校验轮数:"))
+        self._rfid_verify_rounds.setMaximumWidth(40)
+        rfid_btn_row.addWidget(self._rfid_verify_rounds)
+        rfid_btn_row.addWidget(QLabel("每轮读:"))
+        self._rfid_verify_reads.setMaximumWidth(40)
+        rfid_btn_row.addWidget(self._rfid_verify_reads)
+        rfid_btn_row.addWidget(
+            self._pbtn("写入读回校验", self._start_rfid_write_verify, max_width=88)
+        )
+        rfid_btn_row.addWidget(
+            self._pbtn("停止校验", self._stop_rfid_write_verify, max_width=64)
+        )
         rfid_btn_row.addStretch(1)
         rfid_l.addLayout(rfid_btn_row)
+        tip_v = QLabel(
+            "写入读回校验：$200=N → 写当前指令行 → $A 读回，"
+            "按刀号比对 T/C/A/BD/HD/SD/P/BL/SL/O/F/U。"
+        )
+        tip_v.setFont(QFont(FONT_UI_SMALL, 9))
+        tip_v.setWordWrap(True)
+        rfid_l.addWidget(tip_v)
         lay.addWidget(rfid_frame)
         self._add_principle_bar(lay, "magazine")
         lay.addStretch()
@@ -1957,32 +1982,136 @@ class PeripheralTestModule:
         milli = int(round(p / 100.0 * 100))
         self.send_command(f"M{base_m}.{milli:03d}")
 
+    def _rfid_profile_from_fields(self) -> tuple[int, dict[str, str]]:
+        """从刀库页 RFID 输入框得到刀号与写入 profile。"""
+        g = lambda v, d: (v or "").strip() or d
+        try:
+            tool_no = int(g(self._rfid_n.text(), "1"))
+        except ValueError:
+            tool_no = 1
+        tool_no = max(1, min(tool_no, 5))
+        profile = {
+            "type": g(self._rfid_t.text(), "1"),
+            "coating": g(self._rfid_c.text(), "1"),
+            "angle": g(self._rfid_a.text(), "90"),
+            "blade_diameter": g(self._rfid_bd.text(), "3.175"),
+            "hilt_diameter": g(self._rfid_hd.text(), "3.175"),
+            "shoulder_diameter": g(self._rfid_sd.text(), "3.175"),
+            "pitch": g(self._rfid_p.text(), "0.5"),
+            "blade_length": g(self._rfid_bl.text(), "10"),
+            "shoulder_length": g(self._rfid_sl.text(), "20"),
+            "overall": g(self._rfid_o.text(), "50"),
+            "flutes": g(self._rfid_f.text(), "3"),
+            "use_time": g(self._rfid_u.text(), "6000"),
+        }
+        return tool_no, profile
+
     def _build_rfid_write_line(self) -> str:
         """组 RFID 数据写入行：$|N|…|T|…| 与协议表一致。"""
-        g = lambda v, d: (v or "").strip() or d
-        n = g(self._rfid_n.text(), "1")
-        t = g(self._rfid_t.text(), "1")
-        c = g(self._rfid_c.text(), "1")
-        a = g(self._rfid_a.text(), "90")
-        bd = g(self._rfid_bd.text(), "3.175")
-        hd = g(self._rfid_hd.text(), "3.175")
-        sd = g(self._rfid_sd.text(), "3.175")
-        p = g(self._rfid_p.text(), "0.5")
-        bl = g(self._rfid_bl.text(), "10")
-        sl = g(self._rfid_sl.text(), "20")
-        o = g(self._rfid_o.text(), "50")
-        f = g(self._rfid_f.text(), "3")
-        u = g(self._rfid_u.text(), "6000")
-        return f"$|N{n}|T{t}|C{c}|A{a}|BD{bd}|HD{hd}|SD{sd}|P{p}|BL{bl}|SL{sl}|O{o}|F{f}|U{u}|"
-    
+        from auto_test.controllers import build_rfid_write_command
+
+        tool_no, profile = self._rfid_profile_from_fields()
+        return build_rfid_write_command(tool_no, profile)
+
     def _sync_rfid_write_line_from_fields(self) -> None:
         """根据 RFID 字段输入同步生成写入命令行。"""
         self._rfid_write_line_edit.setText(self._build_rfid_write_line())
-    
+
     def _send_rfid_data_write(self) -> None:
-        """生成并发送当前 RFID 数据写入命令。"""
+        """生成并发送当前 RFID 数据写入命令（先 $200=刀号）。"""
         self._sync_rfid_write_line_from_fields()
+        tool_no, _profile = self._rfid_profile_from_fields()
+        self.send_command(f"$200={tool_no}")
         self.send_command(self._rfid_write_line_edit.text().strip())
+
+    def _stop_rfid_write_verify(self) -> None:
+        """停止 RFID 写入读回校验。"""
+        self._rfid_verify_stop.set()
+        self.log("RFID写入读回校验: 已请求停止", "INFO")
+
+    def _start_rfid_write_verify(self) -> None:
+        """按当前参数写入后 $A 读回并校验字段。"""
+        if (
+            self._rfid_verify_thread is not None
+            and self._rfid_verify_thread.is_alive()
+        ):
+            self.log("RFID写入读回校验已在运行中", "WARNING")
+            return
+        try:
+            rounds = max(1, int((self._rfid_verify_rounds.text() or "1").strip()))
+        except ValueError:
+            rounds = 1
+        try:
+            reads = max(1, int((self._rfid_verify_reads.text() or "3").strip()))
+        except ValueError:
+            reads = 3
+        tool_no, profile = self._rfid_profile_from_fields()
+        self._sync_rfid_write_line_from_fields()
+
+        ui_ctx = self._peripheral_result_ui_context()
+        tw = ui_ctx[0] if ui_ctx else None
+        if tw is not None:
+            self.parent._clear_text_widget_safe(tw)
+            self.parent.insert_test_result_block(
+                tw,
+                f"=== RFID写入读回校验 T{tool_no} "
+                f"轮数={rounds} 每轮读={reads} ===\n\n",
+            )
+
+        self._rfid_verify_stop.clear()
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=3)
+
+        def stop_wait(sec: float) -> bool:
+            return self._rfid_verify_stop.wait(sec)
+
+        def send(cmd: str | bytes) -> object:
+            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        def log_fn(msg: str) -> None:
+            self.log(msg, "INFO")
+            append_line(msg if msg.endswith("\n") else f"{msg}\n")
+
+        def worker() -> None:
+            from utils.rfid_write_verify_auto import run_rfid_write_verify
+
+            try:
+                report = run_rfid_write_verify(
+                    send=send,
+                    log=log_fn,
+                    stop_wait=stop_wait,
+                    tool_no=tool_no,
+                    profile=profile,
+                    rounds=rounds,
+                    reads_per_round=reads,
+                )
+                flush_lines()
+                summary = report.summary()
+                level = "INFO" if report.ok else "WARNING"
+                self.log(f"RFID写入读回校验结束: {summary}", level)
+                if tw is not None:
+                    lines = "\n".join(
+                        f"  {m:4}  {n}: {d}" for n, m, d in report.rows
+                    )
+                    self.parent.insert_test_result_block(
+                        tw, f"\n=== 结束: {summary} ===\n{lines}\n"
+                    )
+            except Exception as e:
+                flush_lines()
+                self.log(f"RFID写入读回校验异常: {e}", "ERROR")
+                if tw is not None:
+                    self.parent.insert_test_result_block(tw, f"异常: {e}\n")
+            finally:
+                self._rfid_verify_stop.set()
+                self._rfid_verify_thread = None
+
+        self._rfid_verify_thread = threading.Thread(
+            target=worker, daemon=True, name="RfidWriteVerify"
+        )
+        self._rfid_verify_thread.start()
+        self.log(
+            f"RFID写入读回校验已启动（T{tool_no} 轮={rounds} 读={reads}）",
+            "INFO",
+        )
 
     def _peripheral_result_ui_context(self):
         """外设测试右侧「测试结果」控件上下文（供后台自动测试固定写入）。"""

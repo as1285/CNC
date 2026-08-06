@@ -190,6 +190,36 @@ def _format_tool_row_lines(slot_label: str, row: Any) -> list[str]:
     return lines
 
 
+def parse_tool_data_matrix(data: bytes | str | None) -> list[Any] | None:
+    """从 ``$A`` 原始响应解析刀位矩阵 ``[row0, row1, ...]``；失败返回 None。"""
+    if data is None:
+        return None
+    texts: list[str] = []
+    if isinstance(data, (bytes, bytearray)):
+        raw = bytes(data)
+        texts.append(extract_ascii_via_fe_fe_payloads(raw))
+        try:
+            texts.append(raw.decode("utf-8", errors="replace"))
+        except Exception:
+            pass
+        try:
+            texts.append(raw.decode("latin-1", errors="replace"))
+        except Exception:
+            pass
+    else:
+        texts.append(str(data))
+    for text in texts:
+        if not text or "toolData" not in text:
+            continue
+        objects = _iter_tool_data_objects(text)
+        if not objects:
+            continue
+        merged = merge_tool_data_messages(objects)
+        if merged is not None:
+            return merged
+    return None
+
+
 def format_tool_data_from_rx(data: bytes | str | None) -> str | None:
     """从原始串口/WiFi 响应力求提取并释义 toolData（含 FE FE 拆帧拼接）。"""
     if data is None:

@@ -1308,6 +1308,9 @@ class AutoTestRunner(QObject):
         _wire_fn("松刀门控Alarm23", run_spindle_gate_alarm23, "Alarm23")
         _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
         _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
+        from utils.rfid_write_verify_auto import run_rfid_write_verify
+
+        _wire_fn("RFID写入读回校验", run_rfid_write_verify, "RFID校验")
         _wire_fn("对刀原理回归", run_tool_setting_principle, "对刀原理")
         _wire_fn("第四轴原理回归", run_fourth_axis_principle, "第四轴原理")
         _wire_fn("虎钳原理回归", run_vise_principle, "虎钳原理")
@@ -1401,7 +1404,7 @@ class AutoTestRunner(QObject):
             cb.setToolTip(tip.tooltip)
         item.enabled = False
         item.checkbox = cb
-        if item.name in ("装取刀RFID测试", "5.3换刀过程互锁"):
+        if item.name in ("装取刀RFID测试", "5.3换刀过程互锁", "RFID写入读回校验"):
             wrap = QWidget(parent)
             h = QHBoxLayout(wrap)
             h.setContentsMargins(0, 0, 0, 0)
@@ -1410,7 +1413,8 @@ class AutoTestRunner(QObject):
             h.addWidget(QLabel(wrap, text="T"), 0)
             sp = QSpinBox(wrap)
             sp.setRange(1, 5)
-            sp.setValue(item.start_kw.get("tool_no", 1 if item.name == "装取刀RFID测试" else 2))
+            default_t = 2 if item.name == "5.3换刀过程互锁" else 1
+            sp.setValue(item.start_kw.get("tool_no", default_t))
             tune_spin_box(sp, chars=2)
             sp.valueChanged.connect(lambda v, kw=item: kw.start_kw.update({"tool_no": v}))
             h.addWidget(sp, 0)
