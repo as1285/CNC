@@ -4624,7 +4624,6 @@ class MainWindow(QMainWindow):
             self._send_command_async,
             self.serial_comm.is_connected,
             self.log,
-            serial_comm=self.serial_comm,
         )
         self.auto_test_runner_module.create_tab(sub, tab_title="自动化测试")
 

@@ -65,7 +65,6 @@ class HomingTestModule:
         self._has_a_axis: bool | None = None
         self._home_times: list[float] = []
         self._stats_label: QLabel | None = None
-        self._pulloff_profile: MachineProfile | None = None
         self._pulloff_geom: dict[str, dict[str, float]] = {}
 
     def create_tab(self, notebook=None) -> None:
@@ -168,7 +167,7 @@ class HomingTestModule:
         tip_p = QLabel(
             "开始时读取 $$/$V：默认按 $27（复位返回行程）判定；"
             "可选「新逻辑(+2mm)」仅在非 OldVersion 时启用。"
-            "流程：回零 → 慢速压限位 → 用触发 |MPos| 校验期望；逼近/回中距离由 $130–$132 推算。"
+            "流程：回零 → 慢速压限位 → 用触发 |MPos| 校验期望；逼近/退让距离由 $130–$132 推算。"
         )
         tip_p.setFont(QFont(FONT_UI_SMALL, 9))
         tip_p.setWordWrap(True)
@@ -863,7 +862,6 @@ class HomingTestModule:
         geom: dict[str, dict[str, float]] = {}
         for ax in ("X", "Y", "Z"):
             geom[ax] = profile.axis_geometry(ax, expect_mm=expect, tol_mm=tol)
-        self._pulloff_profile = profile
         self._pulloff_geom = geom
         expect_txt = f"{expect:g}"
 
@@ -1047,7 +1045,6 @@ class HomingTestModule:
         gen = self._run_gen
         self._has_a_axis = False
         self._pulloff_geom = {}
-        self._pulloff_profile = None
         self._clear()
         self._reset_home_stats()
         self._append(
@@ -1072,7 +1069,7 @@ class HomingTestModule:
                     g = self._axis_soft(ax)
                     self._append(
                         f"  [{ax}] 行程≈{g.get('travel', 0):g} "
-                        f"逼近={g['probe']:g} 回中={g['mid']:g}\n"
+                        f"逼近={g['probe']:g} 退让={g['retract']:g}\n"
                     )
                 self._append("\n")
                 self.send_command("$X", quick_debug_ui=False, log_level="INFO")
@@ -1183,7 +1180,6 @@ class HomingTestModule:
         gen = self._run_gen
         self._has_a_axis = None
         self._pulloff_geom = {}
-        self._pulloff_profile = None
         self._clear()
         self._reset_home_stats()
         self._append(

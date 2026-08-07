@@ -62,15 +62,6 @@ class MachineProfile:
         )
         return any(h in blob for h in _OLD_VERSION_HINTS)
 
-    def supports_plus2_pulloff(self, *, mode: str) -> bool:
-        """``plus2`` 模式是否允许按 +2mm 判定（OldVersion 强制否）。"""
-        m = (mode or "auto").strip().lower()
-        if m in ("dollar27", "$27", "pulloff", "auto"):
-            return False
-        if m in ("plus2", "new", "+2", "2mm"):
-            return not self.is_old_version_hint
-        return False
-
     def pulloff_expect_mm(self, *, mode: str) -> tuple[float, str]:
         """按判定模式返回 (期望回抽 mm, 说明)。
 
@@ -104,8 +95,7 @@ class MachineProfile:
 
         ``retract`` 取「刚好脱离限位」的小回退（默认 10mm），而非行程中点：
         Z 轴半行程回中会从限位附近一路下移数十毫米，途中可能撞刀库/工件，
-        且这段距离与被测的回抽量无关，纯属多余行程。``mid`` 保留为半行程值
-        仅供参考，不应再用于发送运动指令。
+        且这段距离与被测的回抽量无关，纯属多余行程。
         """
         ax = (axis or "X").upper()
         travel = self.travel_mm(ax)
@@ -120,7 +110,6 @@ class MachineProfile:
             "probe": probe,
             "retract": retract,
             "retract_feed": SAFE_RETRACT_FEED,
-            "mid": -max(20.0, travel * 0.5),
             "travel": travel,
         }
 

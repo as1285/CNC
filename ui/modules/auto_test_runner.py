@@ -988,20 +988,18 @@ class AutoTestRunner(QObject):
     # 启动后若控制器既未置 running 也未回报结果，视为前置条件不满足
     _START_GRACE_MS = 2500
 
-    def __init__(self, parent, notebook, send_command_async, is_connected, log, serial_comm=None):
+    def __init__(self, parent, notebook, send_command_async, is_connected, log):
         super().__init__()
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
         self.is_connected = is_connected
         self.log = log
-        self.serial_comm = serial_comm
         self.result_text: QPlainTextEdit | None = None
         self._client: SerialCommandClient | None = None
         self._executor: CommandExecutor | None = None
         self._poll_timer: QTimer | None = None
         self._controllers: dict = {}
-        self._centering_controller: CenteringController | None = None
         self._dispatch = ProductionTestDispatch()
         self._shutdown = False
         self._running_index = -1
@@ -1279,7 +1277,7 @@ class AutoTestRunner(QObject):
         ctrl2.setParent(self._root_tab or self.parent)
         if hasattr(ctrl2, "progress"):
             ctrl2.progress.connect(lambda msg: self._append_log(f"[限位触发] {msg}"))
-        ctrl2.finished.connect(self._on_limit_trigger_finished)
+        ctrl2.finished.connect(self._on_ctrl_finished)
         self._controllers["限位触发-XYZ"] = ctrl2
 
         # 精度：X/Y/Z 各轴共用同一控制器，轴向由 start_kw["axis"] 决定
@@ -1315,8 +1313,6 @@ class AutoTestRunner(QObject):
                 else:
                     c.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = c
-            if isinstance(c, CenteringController):
-                self._centering_controller = c
 
         self._wire_dispatch_handlers()
 
@@ -1547,9 +1543,6 @@ class AutoTestRunner(QObject):
         if isinstance(result, tuple):
             return f"axis={result[0]}"
         return str(result)
-
-    def _on_limit_trigger_finished(self, result: dict):
-        self._on_ctrl_finished(result)
 
     def _on_xabs_finished(self, axis: str, full: list, stats: dict):
         self._on_ctrl_finished({"result": f"{axis} OK" if stats else f"{axis} NG", "axis": axis})

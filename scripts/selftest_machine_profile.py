@@ -59,7 +59,6 @@ def test_pulloff_modes() -> None:
     e_old, n_old = old.pulloff_expect_mm(mode="plus2")
     assert abs(e_old - 5.0) < 1e-6
     assert "OldVersion" in n_old
-    assert not old.supports_plus2_pulloff(mode="plus2")
     _ok("pulloff mode + OldVersion gate")
 
 
@@ -67,7 +66,8 @@ def test_geometry() -> None:
     p = fallback_profile()
     g = p.axis_geometry("X", expect_mm=5.0, tol_mm=1.0)
     assert g["probe"] >= 15.0
-    assert g["mid"] < 0
+    assert g["retract"] < 0
+    assert "mid" not in g
     assert g["travel"] > 0
     _ok("axis geometry from travel")
 
@@ -83,7 +83,8 @@ def test_safe_retract_not_half_travel() -> None:
         assert r < 0, (ax, r)
         # 必须远小于半行程；Z 应为 -10 而非 -63.5
         assert abs(r) <= SAFE_RETRACT_MM + 1e-6, (ax, r)
-        assert abs(r) < abs(g["mid"]) / 2, (ax, r, g["mid"])
+        half_travel = max(20.0, g["travel"] * 0.5)
+        assert abs(r) < half_travel / 2, (ax, r, half_travel)
         assert g["retract_feed"] == SAFE_RETRACT_FEED
         assert g["retract_feed"] <= 500.0
     z = p.axis_geometry("Z", expect_mm=2.0, tol_mm=1.0)
@@ -115,6 +116,7 @@ def test_no_half_travel_motion_left() -> None:
     assert '"retract"' in seg
     assert '["mid"]' not in seg, "回零页退让不应再用行程中点"
     assert "F1500" not in seg, "回零页退让不应使用快速进给"
+    assert "g['mid']" not in homing, "回零页日志不应再引用 mid"
     _ok("no half-travel retract motion remains")
 
 
