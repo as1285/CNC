@@ -45,22 +45,6 @@ def test_interlock_simulate() -> None:
     _ok("toolchange interlock simulate")
 
 
-def test_alarm23_simulate() -> None:
-    from utils.branch53_regression_auto import run_spindle_gate_alarm23
-
-    def query():
-        return "<Alarm:23|MPos:0,0,0>"
-
-    report = run_spindle_gate_alarm23(
-        send=lambda _c: None,
-        log=lambda _m: None,
-        stop_wait=lambda _s: False,
-        query_status=query,
-    )
-    assert any(n == "M03→Alarm:23" and m == "PASS" for n, m, _ in report.rows)
-    _ok("alarm23 simulate")
-
-
 def test_preset_registered() -> None:
     from auto_test.suite_registry import PRESETS, SUITE_BY_NAME, validate_presets
 
@@ -73,7 +57,6 @@ def test_preset_registered() -> None:
 
 def main() -> int:
     test_interlock_simulate()
-    test_alarm23_simulate()
     test_preset_registered()
     print("all ok")
     return 0

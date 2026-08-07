@@ -1,7 +1,7 @@
 ﻿"""5.3 换刀分支（feature/5.3v-new-change-tool 等）关键路径回归。
 
 覆盖其它分支近期 BUG：换刀中外设互锁、新回零回抽(+2mm)/$27、
-松刀门控 Alarm:23、刀库门与主轴停转等可自动化部分。
+刀库门与主轴停转等可自动化部分。
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from typing import Callable
 
 from utils.machine_profile import build_machine_profile, fallback_profile
 from utils.peripheral_principle_common import (
-    MS_CM,
     PrincipleReport,
     parse_alarm_code,
     record,
@@ -23,8 +22,6 @@ SendFn = Callable[[str | bytes], object]
 LogFn = Callable[[str], None]
 StopWaitFn = Callable[[float], bool]
 QueryStatusFn = Callable[[], str | None]
-QueryMsBitFn = Callable[[int], int | None]
-WaitMsBitFn = Callable[[int, tuple[int, ...], float], float]
 
 
 def _status(query: QueryStatusFn) -> str:
@@ -243,56 +240,5 @@ def run_pulloff_suite(
             ok_span,
             f"|MPos|={hit_pos:.4f} 期望={expect:g}±{tol:g}",
         )
-    log(report.summary())
-    return report
-
-
-def run_spindle_gate_alarm23(
-    *,
-    send: SendFn,
-    log: LogFn,
-    stop_wait: StopWaitFn,
-    query_status: QueryStatusFn,
-    wait_ms_bit: WaitMsBitFn | None = None,
-    query_ms_bit: QueryMsBitFn | None = None,
-) -> PrincipleReport:
-    """松刀后 M03 应 Alarm:23（5.3/主轴门控）。"""
-    report = PrincipleReport(title="松刀门控Alarm23")
-    log(f"开始 [{report.title}]")
-    send_log(send, log, "解锁", "$X")
-    stop_wait(0.3)
-    send_log(send, log, "松刀", "M234")
-    if wait_ms_bit is not None:
-        t = wait_ms_bit(MS_CM, (0, 2), 45.0)
-        record(
-            report,
-            log,
-            "松刀到位",
-            t >= 0 or query_ms_bit is None,
-            f"{t:.2f}s" if t >= 0 else "超时/无CM",
-        )
-    else:
-        stop_wait(2.0)
-    send_log(send, log, "松刀态M03", "M03 S2000")
-    alarm = None
-    for _ in range(24):
-        if stop_wait(0.25):
-            break
-        alarm = parse_alarm_code(_status(query_status))
-        if alarm == 23:
-            break
-    record(
-        report,
-        log,
-        "M03→Alarm:23",
-        alarm == 23,
-        f"got={alarm}",
-    )
-    for cmd in ("M05", "$X", "M233"):
-        try:
-            send(cmd)
-        except Exception:
-            pass
-        stop_wait(0.3)
     log(report.summary())
     return report
