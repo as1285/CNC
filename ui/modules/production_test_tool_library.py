@@ -301,7 +301,7 @@ class ToolLibraryPanel:
         erase_row.addStretch()
         lay.addLayout(erase_row)
         lay.addWidget(
-            QLabel("擦除：对选中刀位全字段写 0，再 $A 校验为空刀或全 0（用于空刀工装准备）。")
+            QLabel("擦除：先 $A 读 3 次探测有卡刀位，再对勾选候选中有 RFID 的刀位写 0 并校验。")
         )
         lay.addStretch()
 

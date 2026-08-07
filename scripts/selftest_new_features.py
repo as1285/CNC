@@ -16,6 +16,9 @@ from auto_test.controllers import (
     RFIDEraseController,
     ToolDoorCycleController,
     build_rfid_erase_command,
+    discover_rfid_slots,
+    rfid_slot_has_rfid,
+    rfid_slot_is_empty_tool,
     rfid_slot_is_erased,
 )
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
@@ -100,6 +103,20 @@ def test_rfid_slot_is_erased() -> None:
     print("[PASS] rfid_slot_is_erased")
 
 
+def test_rfid_discovery_helpers() -> None:
+    assert rfid_slot_is_empty_tool(None) is True
+    assert rfid_slot_is_empty_tool([None]) is True
+    assert rfid_slot_has_rfid([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is True
+    row = [1, 1, 90.0, 3.175, 3.175, 3.175, 0.5, 10.0, 20.0, 50.0, 3, 6000]
+    snapshots = [
+        [row, [None], [None], [None], [None]],
+        [[None], row, [None], [None], [None]],
+    ]
+    assert discover_rfid_slots(snapshots, [1, 2, 3]) == [1, 2]
+    assert discover_rfid_slots(snapshots, [2, 3]) == [2]
+    print("[PASS] rfid discovery helpers")
+
+
 def test_limit_trigger_result_ok_ng() -> None:
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
@@ -143,25 +160,29 @@ def test_rfid_erase_flow(app: QCoreApplication) -> None:
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
     ctrl = RFIDEraseController(exe)
+    ctrl.DISCOVERY_GAP_MS = 5
     ctrl.WRITE_GAP_MS = 5
     ctrl.WRITE_SETTLE_MS = 10
     ctrl.progress.connect(logs.append)
     ctrl.finished.connect(results.append)
 
+    row = [1, 1, 90.0, 3.175, 3.175, 3.175, 0.5, 10.0, 20.0, 50.0, 3, 6000]
     ctrl.start(tool_numbers=[1, 2])
 
     def _inject_ok():
-        # 等写入结束后再注入读回
-        if ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
+        if ctrl.phase == RFIDEraseController.Phase.DISCOVERY and ctrl.waiting:
+            tool_data = [row, row, [None], [None], [None]]
+            ctrl.on_rfid_result(True, tool_data)
+        elif ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
             tool_data = [
                 [None],
                 [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                [None],
                 [None],
                 [None],
             ]
             ctrl.on_rfid_result(True, tool_data)
-        elif ctrl.running:
+        if ctrl.running and not results:
             QTimer.singleShot(5, _inject_ok)
 
     QTimer.singleShot(5, _inject_ok)
@@ -198,18 +219,22 @@ def test_rfid_erase_ng(app: QCoreApplication) -> None:
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
     ctrl = RFIDEraseController(exe)
+    ctrl.DISCOVERY_GAP_MS = 5
     ctrl.WRITE_GAP_MS = 5
     ctrl.WRITE_SETTLE_MS = 10
     ctrl.finished.connect(results.append)
+    row = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     ctrl.start(tool_numbers=[1])
 
     def _inject_ng():
-        if ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
+        if ctrl.phase == RFIDEraseController.Phase.DISCOVERY and ctrl.waiting:
+            ctrl.on_rfid_result(True, [row, [None], [None], [None], [None]])
+        elif ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
             ctrl.on_rfid_result(
                 True,
-                [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [None], [None], [None], [None]],
+                [row, [None], [None], [None], [None]],
             )
-        elif ctrl.running:
+        if ctrl.running and not results:
             QTimer.singleShot(5, _inject_ng)
 
     QTimer.singleShot(5, _inject_ng)
@@ -287,6 +312,7 @@ def main() -> int:
     sync_tests = [
         test_rfid_erase_command,
         test_rfid_slot_is_erased,
+        test_rfid_discovery_helpers,
         test_limit_trigger_result_ok_ng,
         test_limit_trigger_reject_no_axis,
         test_ui_wiring_imports,

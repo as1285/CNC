@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import QObject, Signal, QTimer,QThread
 
 from auto_test.common.executor import CommandExecutor, executor_is_connected
@@ -829,9 +831,41 @@ def build_rfid_erase_command(tool_no: int) -> str:
     return build_rfid_write_command(tool_no, RFID_ERASE_PROFILE)
 
 
+def rfid_slot_is_empty_tool(actual) -> bool:
+    """空刀位（无标签或占位）。"""
+    if actual is None or actual == [None]:
+        return True
+    if not isinstance(actual, (list, tuple)) or not actual:
+        return True
+    if len(actual) == 1 and actual[0] is None:
+        return True
+    return False
+
+
+def rfid_slot_has_rfid(actual) -> bool:
+    """刀位存在可读 RFID（非空刀占位）。"""
+    return not rfid_slot_is_empty_tool(actual)
+
+
+def discover_rfid_slots(
+    snapshots: list[Any],
+    candidate_numbers: list[int],
+) -> list[int]:
+    """合并多次 ``$A`` 读回，取候选刀位中至少一次出现 RFID 的槽位。"""
+    found: set[int] = set()
+    for tool_data in snapshots:
+        if not isinstance(tool_data, list):
+            continue
+        for tool_no in candidate_numbers:
+            idx = tool_no - 1
+            if idx < len(tool_data) and rfid_slot_has_rfid(tool_data[idx]):
+                found.add(tool_no)
+    return sorted(found)
+
+
 def rfid_slot_is_erased(actual) -> bool:
     """空刀 [None] 或全 0 均视为已擦除。"""
-    if actual is None or actual == [None]:
+    if rfid_slot_is_empty_tool(actual):
         return True
     if not isinstance(actual, (list, tuple)) or not actual:
         return False
@@ -873,17 +907,20 @@ def rfid_rows_match(actual, expected) -> bool:
 
 
 class RFIDEraseController(QObject):
-    """对选中刀位写入全 0 擦除命令，再 $A 校验是否为空刀/全 0。"""
+    """先 ``$A`` 探测有 RFID 的刀位，再对探测到的刀位写 0 擦除并读回校验。"""
 
     progress = Signal(str)
     finished = Signal(dict)
 
+    DISCOVERY_READ_COUNT = 3
+    DISCOVERY_GAP_MS = 500
     WRITE_GAP_MS = 400
     WRITE_SETTLE_MS = 2000
     READ_TIMEOUT_MS = 10000
 
     class Phase:
         IDLE = "IDLE"
+        DISCOVERY = "DISCOVERY"
         WRITING = "WRITING"
         READING = "READING"
 
@@ -894,6 +931,9 @@ class RFIDEraseController(QObject):
         self.running = False
         self.waiting = False
         self.write_index = 0
+        self.discovery_index = 0
+        self.candidate_tool_numbers: list[int] = []
+        self.discovery_snapshots: list[Any] = []
         self.tool_numbers: list[int] = []
         self.ok_tools: list[int] = []
         self.fail_tools: list[int] = []
@@ -906,22 +946,28 @@ class RFIDEraseController(QObject):
             {int(n) for n in (tool_numbers or [1, 2, 3, 4, 5]) if 1 <= int(n) <= 5}
         )
         if not numbers:
-            self.progress.emit("RFID 擦除：请至少选择一把刀")
+            self.progress.emit("RFID 擦除：请至少选择一把候选刀位")
             return
         if not executor_is_connected(self.executor):
             self.progress.emit("RFID 擦除：请先连接设备")
             return
 
-        self.tool_numbers = numbers
+        self.candidate_tool_numbers = numbers
+        self.tool_numbers = []
+        self.discovery_snapshots = []
+        self.discovery_index = 0
         self.ok_tools = []
         self.fail_tools = []
         self.write_index = 0
         self.running = True
         self.waiting = False
-        self.phase = self.Phase.WRITING
+        self.phase = self.Phase.DISCOVERY
         names = ",".join(f"T{n}" for n in numbers)
-        self.progress.emit(f"开始 RFID 擦除：{names}（全字段写 0 后读回校验）")
-        self._write_next()
+        self.progress.emit(
+            f"开始 RFID 擦除：候选 {names}；先读取 $A "
+            f"{self.DISCOVERY_READ_COUNT} 次探测有卡刀位…"
+        )
+        self._discovery_read_next()
 
     def stop(self):
         if not self.running:
@@ -935,6 +981,52 @@ class RFIDEraseController(QObject):
     def _client(self):
         return None if self.executor is None else self.executor.client
 
+    def _arm_read_timeout(self) -> int:
+        token = self._read_timeout_token + 1
+        self._read_timeout_token = token
+        QTimer.singleShot(
+            self.READ_TIMEOUT_MS, lambda: self._on_read_timeout(token)
+        )
+        return token
+
+    def _discovery_read_next(self):
+        if not self.running:
+            return
+        if self.discovery_index >= self.DISCOVERY_READ_COUNT:
+            self._finish_discovery()
+            return
+        self.discovery_index += 1
+        self.waiting = True
+        self.progress.emit(
+            f"探测第 {self.discovery_index}/{self.DISCOVERY_READ_COUNT} 次读取 $A…"
+        )
+        self.executor.enqueue("$A")
+        self._arm_read_timeout()
+
+    def _finish_discovery(self):
+        self.tool_numbers = discover_rfid_slots(
+            self.discovery_snapshots, self.candidate_tool_numbers
+        )
+        if not self.tool_numbers:
+            names = ",".join(f"T{n}" for n in self.candidate_tool_numbers)
+            self._finish(
+                ok=True,
+                detail=f"候选 {names} 在 {self.DISCOVERY_READ_COUNT} 次探测中均未发现 RFID",
+                skip=True,
+            )
+            return
+        names = ",".join(f"T{n}" for n in self.tool_numbers)
+        skipped = sorted(
+            set(self.candidate_tool_numbers) - set(self.tool_numbers)
+        )
+        skip_msg = ""
+        if skipped:
+            skip_msg = f"；空刀跳过 {','.join(f'T{n}' for n in skipped)}"
+        self.progress.emit(f"探测到有卡刀位：{names}{skip_msg}，开始擦除写入…")
+        self.write_index = 0
+        self.phase = self.Phase.WRITING
+        self._write_next()
+
     def _write_next(self):
         if not self.running:
             return
@@ -943,11 +1035,7 @@ class RFIDEraseController(QObject):
             self.waiting = True
             self.progress.emit("擦除写入完成，读取 $A 校验…")
             self.executor.enqueue("$A")
-            token = self._read_timeout_token + 1
-            self._read_timeout_token = token
-            QTimer.singleShot(
-                self.READ_TIMEOUT_MS, lambda: self._on_read_timeout(token)
-            )
+            self._arm_read_timeout()
             return
 
         tool_no = self.tool_numbers[self.write_index]
@@ -965,13 +1053,44 @@ class RFIDEraseController(QObject):
     def _on_read_timeout(self, token: int):
         if not self.running or token != self._read_timeout_token:
             return
-        if self.phase != self.Phase.READING or not self.waiting:
+        if not self.waiting:
+            return
+        if self.phase == self.Phase.DISCOVERY:
+            self.waiting = False
+            self.progress.emit(
+                f"探测第 {self.discovery_index}/{self.DISCOVERY_READ_COUNT} 次超时，继续…"
+            )
+            QTimer.singleShot(self.DISCOVERY_GAP_MS, self._discovery_read_next)
+            return
+        if self.phase != self.Phase.READING:
             return
         self.waiting = False
-        self._finish(ok=False, detail="读取超时，未收到 toolData")
+        self._finish(ok=False, detail="擦除后读取超时，未收到 toolData")
 
     def on_rfid_result(self, ok: bool, tool_data=None):
-        if not self.running or self.phase != self.Phase.READING or not self.waiting:
+        if not self.running or not self.waiting:
+            return
+        if self.phase == self.Phase.DISCOVERY:
+            self.waiting = False
+            self._read_timeout_token += 1
+            if isinstance(tool_data, list):
+                self.discovery_snapshots.append(tool_data)
+                present = discover_rfid_slots([tool_data], self.candidate_tool_numbers)
+                present_msg = (
+                    ",".join(f"T{n}" for n in present) if present else "（本次无）"
+                )
+                self.progress.emit(
+                    f"探测第 {self.discovery_index}/{self.DISCOVERY_READ_COUNT} 次："
+                    f"有卡 {present_msg}"
+                )
+            else:
+                self.progress.emit(
+                    f"探测第 {self.discovery_index}/{self.DISCOVERY_READ_COUNT} 次："
+                    "未收到有效 toolData"
+                )
+            QTimer.singleShot(self.DISCOVERY_GAP_MS, self._discovery_read_next)
+            return
+        if self.phase != self.Phase.READING:
             return
         self.waiting = False
         self._read_timeout_token += 1
@@ -992,15 +1111,22 @@ class RFIDEraseController(QObject):
                 self.progress.emit(f"T{tool_no} 擦除校验 NG：仍有数据 {actual!r}")
         self._finish(ok=not self.fail_tools)
 
-    def _finish(self, ok: bool, detail: str = ""):
+    def _finish(self, ok: bool, detail: str = "", *, skip: bool = False):
         self.running = False
         self.waiting = False
         self.phase = self.Phase.IDLE
+        if skip:
+            result_code = "SKIP:未发现RFID"
+        elif ok and not self.fail_tools:
+            result_code = "OK"
+        else:
+            result_code = "NG"
         result = {
+            "candidate_tool_numbers": list(self.candidate_tool_numbers),
             "tool_numbers": list(self.tool_numbers),
             "ok_tools": list(self.ok_tools),
             "fail_tools": list(self.fail_tools),
-            "result": "OK" if ok and not self.fail_tools else "NG",
+            "result": result_code,
             "detail": detail,
         }
         self.progress.emit(

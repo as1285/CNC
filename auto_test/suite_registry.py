@@ -71,7 +71,13 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("magazine", "rfid"),
         tooltip="$200=N → 写入标准刀参 → $A 读回比对字段（写后读校验，与生产/外设页同款）",
     ),
-    SuiteItemSpec("RFID擦除测试", "刀库", {"tool_numbers": [1, 2]}, ("magazine", "rfid")),
+    SuiteItemSpec(
+        "RFID擦除测试",
+        "刀库",
+        {"tool_numbers": [1, 2, 3, 4, 5]},
+        ("magazine", "rfid"),
+        tooltip="先 $A 读 3 次探测有卡刀位，再对探测到的刀位全字段写 0 并读回校验",
+    ),
     SuiteItemSpec(
         "装取刀RFID测试",
         "刀库",
@@ -339,7 +345,7 @@ ITEM_EST_SEC: dict[str, float] = {
     "回程间隙-Y": 150.0,
     "回程间隙-Z": 150.0,
     "RFID读写测试": 40.0,
-    "RFID擦除测试": 40.0,
+    "RFID擦除测试": 55.0,
     "装取刀RFID测试": 300.0,
     "刀库坐标按1号刀换算": 25.0,
     "分中测试-50x50": 180.0,
