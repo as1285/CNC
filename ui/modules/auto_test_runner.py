@@ -948,6 +948,8 @@ class AutoTestRunner(QObject):
         self._suite_log_lock = threading.Lock()
         self._suite_log_path: str | None = None
         self._suite_log_file = None
+        self._pending_log_lines: list[str] = []
+        self._pending_log_flush_armed = False
 
     def _send_sync(self, cmd: str | bytes):
         """同步发令（外设 MS 位轮询 / 回零 / 排渣步骤用）。"""
@@ -2225,17 +2227,61 @@ class AutoTestRunner(QObject):
                     pass
         return path
 
-    def _append_log(self, message: str):
-        if self._shutdown:
-            return
-        self._write_suite_log_line(message)
-        if self.result_text is None:
-            self.log(message)
+    def _append_log_ui(self, message: str) -> None:
+        """仅主线程：追加右侧结果区文本。"""
+        if self._shutdown or self.result_text is None:
             return
         self.result_text.appendPlainText(message)
         cursor = self.result_text.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         self.result_text.setTextCursor(cursor)
+
+    def _flush_pending_log_ui(self) -> None:
+        """主线程：批量刷新后台线程累积的日志行。"""
+        with self._suite_log_lock:
+            lines = self._pending_log_lines
+            self._pending_log_lines = []
+            self._pending_log_flush_armed = False
+        if self._shutdown or self.result_text is None:
+            return
+        if not lines:
+            return
+        self.result_text.appendPlainText("\n".join(lines))
+        cursor = self.result_text.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.result_text.setTextCursor(cursor)
+        with self._suite_log_lock:
+            if self._pending_log_lines and not self._pending_log_flush_armed:
+                self._pending_log_flush_armed = True
+                run_on_ui = getattr(self.parent, "run_on_ui", None)
+                if callable(run_on_ui):
+                    run_on_ui(self._flush_pending_log_ui)
+
+    def _append_log(self, message: str):
+        if self._shutdown:
+            return
+        self._write_suite_log_line(message)
+        parent = self.parent
+        run_on_ui = getattr(parent, "run_on_ui", None)
+        if self.result_text is None:
+            if callable(run_on_ui):
+                run_on_ui(self.log, message)
+            else:
+                self.log(message)
+            return
+        if threading.current_thread() is threading.main_thread():
+            self._append_log_ui(message)
+            return
+        schedule = False
+        with self._suite_log_lock:
+            self._pending_log_lines.append(message)
+            if not self._pending_log_flush_armed:
+                self._pending_log_flush_armed = True
+                schedule = True
+        if schedule and callable(run_on_ui):
+            run_on_ui(self._flush_pending_log_ui)
+        elif schedule:
+            self._flush_pending_log_ui()
 
     def _start_poll(self):
         if self._shutdown:
@@ -2742,6 +2788,9 @@ class AutoTestRunner(QObject):
             return
         self._shutdown = True
         self._suite_active = False
+        with self._suite_log_lock:
+            self._pending_log_lines.clear()
+            self._pending_log_flush_armed = False
         self._close_suite_log_file()
         self._halt_all_controllers()
         self._dispatch.clear()

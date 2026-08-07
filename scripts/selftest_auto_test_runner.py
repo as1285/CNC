@@ -179,7 +179,8 @@ def test_registry_wiring_in_runner() -> None:
     assert "_fail_fast" in src
     assert "_apply_selected_preset" in src
     assert "_export_results" in src
-    assert "_on_client_exchange" in src
+    assert "_append_log_ui" in src
+    assert "run_on_ui" in src and "_flush_pending_log_ui" in src
     assert "_persist_settings" in src
     assert "default_run_order" in src
     assert '"max_cycles": 3' in (ROOT / "auto_test" / "suite_registry.py").read_text(
