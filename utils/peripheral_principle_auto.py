@@ -277,6 +277,58 @@ def run_magazine_principle(
     return report
 
 
+def _response_to_bytes(resp: object) -> bytes:
+    if isinstance(resp, (bytes, bytearray)):
+        return bytes(resp)
+    if resp is None:
+        return b""
+    text = str(resp)
+    try:
+        from core.wifi_wire import format_wifi_response_text
+
+        wifi = format_wifi_response_text(text.encode("utf-8", errors="replace"))
+        if wifi:
+            return wifi.encode("utf-8", errors="replace")
+    except Exception:
+        pass
+    return text.encode("utf-8", errors="replace")
+
+
+def fetch_t_dollar_map_from_device(
+    send: SendFn,
+    stop_wait: StopWaitFn,
+    *,
+    log: LogFn | None = None,
+    min_params: int = 3,
+    retries: int = 4,
+    interval_sec: float = 1.5,
+) -> dict[int, float]:
+    """发送 ``$T`` 并从同步回包解析 ``$N=value``；参数不足时重试。"""
+    from core.machine_param_settings import parse_dollar_settings_from_rx
+
+    out: dict[int, float] = {}
+    for attempt in range(max(1, retries)):
+        if attempt and stop_wait(interval_sec):
+            break
+        resp = send("$T")
+        mapping = parse_dollar_settings_from_rx(_response_to_bytes(resp))
+        for k, v in mapping.items():
+            try:
+                out[int(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+        if len(out) >= min_params:
+            if log and attempt:
+                log(f"  $T 第 {attempt + 1} 次读取成功，解析 {len(out)} 项")
+            return out
+        if log and attempt + 1 < retries:
+            log(
+                f"  $T 回显仅 {len(out)} 项，{interval_sec:.1f}s 后重试 "
+                f"({attempt + 1}/{retries})"
+            )
+    return out
+
+
 def run_tool_setting_principle(
     *,
     send: SendFn,
@@ -285,7 +337,7 @@ def run_tool_setting_principle(
     query_status: QueryStatusFn,
     fetch_dollar_map: Callable[[], dict[int, float]] | None = None,
 ) -> PrincipleReport:
-    """对刀：依赖 ``fetch_dollar_map`` 从设备取 $T 解析结果；无则 SKIP 写回。"""
+    """对刀：读 ``$T`` 解析 $210–$245 → 按 1 号刀换算 → 抽样写回再读校验。"""
     report = PrincipleReport(title="对刀原理回归")
     log(f"开始 [{report.title}]")
     send_log(send, log, "解锁", "$X")
@@ -293,26 +345,27 @@ def run_tool_setting_principle(
         record(report, log, "流程", None, "已停止")
         return report
 
-    values: dict[int, float] = {}
-    if fetch_dollar_map is not None:
-        try:
-            values = dict(fetch_dollar_map() or {})
-        except Exception as e:
-            record(report, log, "$T 读取", False, str(e))
-            log(report.summary())
-            return report
-    else:
-        send_log(send, log, "读$T", "$T")
-        stop_wait(1.2)
-        text = _status(query_status)
-        for a, b in re.findall(r"\$(\d+)\s*=\s*([-+]?\d+(?:\.\d+)?)", text):
-            try:
-                values[int(a)] = float(b)
-            except ValueError:
-                continue
+    def _read_map() -> dict[int, float]:
+        if fetch_dollar_map is not None:
+            return dict(fetch_dollar_map() or {})
+        log("  读$T: $T")
+        return fetch_t_dollar_map_from_device(send, stop_wait, log=log)
+
+    try:
+        values = _read_map()
+    except Exception as e:
+        record(report, log, "$T 读取", False, str(e))
+        log(report.summary())
+        return report
 
     if not values:
-        record(report, log, "$T 解析", None, "未拿到参数（请在对刀页先读 $T 或检查链路）")
+        record(
+            report,
+            log,
+            "$T 解析",
+            None,
+            "未拿到参数（请检查 $T 回包或延长等待后重试）",
+        )
         log(report.summary())
         return report
 
@@ -360,26 +413,23 @@ def run_tool_setting_principle(
     if stop_wait(0.4):
         record(report, log, "流程", None, "已停止")
         return report
-    if fetch_dollar_map is not None:
-        try:
-            again = dict(fetch_dollar_map() or {})
-        except Exception as e:
-            record(report, log, "写回再读", False, str(e))
-            log(report.summary())
-            return report
-        got = again.get(sample_n)
-        if got is None:
-            record(report, log, "写回再读", None, f"再读无 ${sample_n}")
-        else:
-            record(
-                report,
-                log,
-                "写回再读",
-                abs(float(got) - sample_v) < 0.05,
-                f"${sample_n}={got} 期望={sample_v}",
-            )
+    try:
+        again = _read_map()
+    except Exception as e:
+        record(report, log, "写回再读", False, str(e))
+        log(report.summary())
+        return report
+    got = again.get(sample_n)
+    if got is None:
+        record(report, log, "写回再读", None, f"再读无 ${sample_n}")
     else:
-        record(report, log, "写回再读", None, "无 fetch 回调，仅已发送")
+        record(
+            report,
+            log,
+            "写回再读",
+            abs(float(got) - sample_v) < 0.05,
+            f"${sample_n}={got} 期望={sample_v}",
+        )
     log(report.summary())
     return report
 

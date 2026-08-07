@@ -1147,21 +1147,16 @@ class PeripheralTestModule:
             )
 
         def fetch_dollar_map() -> dict[int, float]:
-            resp = self.parent.send_command(
-                "$T", quick_debug_ui=False, log_level="INFO"
+            from utils.peripheral_principle_auto import fetch_t_dollar_map_from_device
+
+            out = fetch_t_dollar_map_from_device(
+                lambda cmd: self.parent.send_command(
+                    cmd, quick_debug_ui=False, log_level="INFO"
+                ),
+                stop_wait,
+                retries=3,
+                interval_sec=1.2,
             )
-            raw = b""
-            if isinstance(resp, (bytes, bytearray)):
-                raw = bytes(resp)
-            else:
-                raw = str(resp or "").encode("utf-8", errors="replace")
-            mapping = parse_dollar_param_lines_from_controller_rx(raw)
-            out: dict[int, float] = {}
-            for k, v in mapping.items():
-                try:
-                    out[int(k)] = float(v)
-                except (TypeError, ValueError):
-                    continue
             # 回退：已填在对刀输入框的值
             if len(out) < 3:
                 for p, entry in self._tool_setting_entries.items():
