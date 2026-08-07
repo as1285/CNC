@@ -73,9 +73,12 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    # 不写死总数（会随补齐覆盖增长），只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 41, len(SUITE_ITEMS)
+    # 去重后约 39 项；不写死总数，只保证下限与关键项存在
+    assert len(SUITE_ITEMS) >= 39, len(SUITE_ITEMS)
     assert "RFID写入读回校验" in SUITE_BY_NAME
+    # 真子集/弱双胞胎已从套件移除（逻辑仍保留在工具函数 / 生产测试）
+    assert "松刀门控Alarm23" not in SUITE_BY_NAME
+    assert "刀库门循环" not in SUITE_BY_NAME
     # 精度三轴与新补齐的外设项
     for _n in (
         "G53重复精度-X",
@@ -128,6 +131,17 @@ def test_suite_registry() -> None:
     branch = PRESETS["5.3换刀分支回归"]
     assert branch[0] == HOME_ITEM_NAME
     assert "5.3换刀过程互锁" in branch and "新回零回抽验证" in branch
+    # 5.3 预设去重：原理已覆盖则不再叠同子系统自动项 / 对刀抽样
+    for redundant in (
+        "松刀门控Alarm23",
+        "主轴刀柄自动测试",
+        "刀库门自动测试",
+        "对刀原理回归",
+        "排渣螺杆自动测试",
+        "辅助设备自动测试",
+    ):
+        assert redundant not in branch, redundant
+    assert "刀库门循环" not in PRESETS["刀库全套"]
     assert PRESETS["固件原理回归"] == REGRESSION_ORDER
     # 整机一键预设：覆盖除精度（强依赖光栅尺）外的全部项
     whole = PRESETS["整机全项(除精度)"]

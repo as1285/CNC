@@ -325,7 +325,7 @@ def test_preset_and_filter_and_headers() -> None:
     _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
     # 分类标题显示 已选/总数
     gb = runner._category_groups["刀库"]
-    _check("（7/7）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    _check("（6/6）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
     # 预估标签
     _check("预估耗时: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）

@@ -32,7 +32,6 @@ from auto_test.controllers import (
     RFIDReadTestController,
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
-    ToolDoorCycleController,
     TravelSurveyController,
     XAbsG53RepeatController,
     ZProbeStressTestController,
@@ -1297,7 +1296,6 @@ class AutoTestRunner(QObject):
             ("RFID读取测试", RFIDReadTestController),
             ("RFID读写测试", RFIDWriteReadTestController),
             ("RFID擦除测试", RFIDEraseController),
-            ("刀库门循环", ToolDoorCycleController),
             ("装取刀RFID测试", ToolChangeRFIDTestController),
             ("Z轴探针往复", ZProbeStressTestController),
             ("分中测试-50x50", CenteringController),
@@ -1470,7 +1468,6 @@ class AutoTestRunner(QObject):
         # 回归分类：原理回归 / 5.3 换刀分支
         from utils.branch53_regression_auto import (
             run_pulloff_suite,
-            run_spindle_gate_alarm23,
             run_toolchange_interlock,
         )
         from utils.homing_principle_auto import run_homing_principle_auto
@@ -1498,7 +1495,6 @@ class AutoTestRunner(QObject):
         _wire_fn("回零原理回归", run_homing_principle_auto, "回零原理")
         _wire_fn("新回零回抽验证", run_pulloff_suite, "回抽")
         _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
-        _wire_fn("松刀门控Alarm23", run_spindle_gate_alarm23, "Alarm23")
         _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
         _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
         from utils.rfid_write_verify_auto import run_rfid_write_verify
