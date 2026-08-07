@@ -29,7 +29,6 @@ from auto_test.controllers import (
     BacklashGapController,
     CenteringController,
     RFIDEraseController,
-    RFIDReadTestController,
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
     TravelSurveyController,
@@ -68,6 +67,11 @@ from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QPushButton, QProgr
 _SETTINGS_ORG = "CNC4TestTool"
 _SETTINGS_APP = "AutoTestRunner"
 _QUIET_EXCHANGE_CMDS = frozenset({"?", "$X", "$x"})
+# 旧套件项名 → 合并后的 RFID 读写项（写后读回校验）
+_SUITE_ITEM_ALIASES: dict[str, str] = {
+    "RFID读取测试": "RFID读写测试",
+    "RFID写入读回校验": "RFID读写测试",
+}
 
 
 def _suite_result_is_pass(res: str | None) -> bool:
@@ -1295,7 +1299,6 @@ class AutoTestRunner(QObject):
             self._controllers[f"回程间隙-{axis}"] = ctrl4
 
         for name, cls in [
-            ("RFID读取测试", RFIDReadTestController),
             ("RFID读写测试", RFIDWriteReadTestController),
             ("RFID擦除测试", RFIDEraseController),
             ("装取刀RFID测试", ToolChangeRFIDTestController),
@@ -1502,9 +1505,6 @@ class AutoTestRunner(QObject):
         _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
         _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
         _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
-        from utils.rfid_write_verify_auto import run_rfid_write_verify
-
-        _wire_fn("RFID写入读回校验", run_rfid_write_verify, "RFID校验")
         _wire_fn("对刀原理回归", run_tool_setting_principle, "对刀原理")
         _wire_fn("第四轴原理回归", run_fourth_axis_principle, "第四轴原理")
         _wire_fn("虎钳原理回归", run_vise_principle, "虎钳原理")
@@ -1517,7 +1517,7 @@ class AutoTestRunner(QObject):
         centering = self._controllers.get("分中测试-50x50")
         if centering is not None and hasattr(centering, "on_probe"):
             self._dispatch.register_probe_xyz(centering.on_probe)
-        for name in ("RFID读取测试", "RFID读写测试", "RFID擦除测试"):
+        for name in ("RFID读写测试", "RFID擦除测试"):
             ctrl = self._controllers.get(name)
             if ctrl is not None and hasattr(ctrl, "on_rfid_result"):
                 self._dispatch.register_rfid(ctrl.on_rfid_result)
@@ -2021,6 +2021,8 @@ class AutoTestRunner(QObject):
             if not isinstance(selected, (list, tuple)):
                 selected = []
             wanted = set(str(x) for x in selected)
+            if wanted & set(_SUITE_ITEM_ALIASES):
+                wanted = {_SUITE_ITEM_ALIASES.get(n, n) for n in wanted}
             if wanted:
                 for item in self._test_items:
                     on = item.name in wanted
@@ -2046,6 +2048,9 @@ class AutoTestRunner(QObject):
                 continue
             name, rest = text.split("/", 1)
             key, _, val = rest.partition("=")
+            name = _SUITE_ITEM_ALIASES.get(name, name)
+            if name == "RFID读写测试" and key == "rounds":
+                key = "round_count"
             item = by_name.get(name)
             if item is None:
                 continue
@@ -2719,7 +2724,6 @@ class AutoTestRunner(QObject):
 
     def _any_dispatch_test_running(self) -> bool:
         names = (
-            "RFID读取测试",
             "RFID读写测试",
             "RFID擦除测试",
             "装取刀RFID测试",

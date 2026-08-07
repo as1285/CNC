@@ -63,12 +63,15 @@ def test_run_rfid_write_verify_match() -> None:
 def test_wires() -> None:
     from auto_test.suite_registry import SUITE_BY_NAME
 
-    assert SUITE_BY_NAME["RFID写入读回校验"].category == "刀库"
+    spec = SUITE_BY_NAME["RFID读写测试"]
+    assert spec.category == "刀库"
+    assert "tool_no" in spec.start_kw and "reads_per_round" in spec.start_kw
     src = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "写入读回校验" in src
     assert "_start_rfid_write_verify" in src
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "run_rfid_write_verify" in runner
+    assert "RFIDWriteReadTestController" in runner
+    assert "RFID写入读回校验" not in runner or "_SUITE_ITEM_ALIASES" in runner
     _ok("UI + suite wiring")
 
 

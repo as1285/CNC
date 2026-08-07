@@ -74,8 +74,10 @@ def test_suite_registry() -> None:
 
     validate_presets()
     # 去重后约 39 项；不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 39, len(SUITE_ITEMS)
-    assert "RFID写入读回校验" in SUITE_BY_NAME
+    assert len(SUITE_ITEMS) >= 37, len(SUITE_ITEMS)
+    assert "RFID读写测试" in SUITE_BY_NAME
+    assert "RFID读取测试" not in SUITE_BY_NAME
+    assert "RFID写入读回校验" not in SUITE_BY_NAME
     # 真子集/弱双胞胎已从套件移除（逻辑仍保留在工具函数 / 生产测试）
     assert "松刀门控Alarm23" not in SUITE_BY_NAME
     assert "刀库门循环" not in SUITE_BY_NAME
@@ -116,8 +118,7 @@ def test_suite_registry() -> None:
     mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
     flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
     assert set(flat) == set(mag_names)
-    assert mag_names[:4] == [
-        "RFID读取测试",
+    assert mag_names[:3] == [
         "RFID读写测试",
         "RFID擦除测试",
         "装取刀RFID测试",
@@ -167,10 +168,8 @@ def test_registry_wiring_in_runner() -> None:
     assert "run_homing_principle_auto" in src
     assert "run_vise_principle" in src
     assert "run_tool_setting_principle" in src
-    assert "run_rfid_write_verify" in src
-    assert "主轴原理回归" in src
-    assert "回零原理回归" in src
-    assert "RFID写入读回校验" in src
+    assert "_SUITE_ITEM_ALIASES" in src
+    assert "RFID读写测试" in src
     assert "ToolProbeTestController" not in src
     assert "_MagazineCoordsFromT1Runner" in src
     assert "刀库坐标按1号刀换算" in src
@@ -216,8 +215,8 @@ def test_registry_timeout_est_params() -> None:
         assert name in SUITE_ITEM_NAMES, name
         for ps in specs:
             assert ps.minimum <= ps.default <= ps.maximum
-    keys = [p.key for p in item_param_specs("RFID写入读回校验")]
-    assert keys == ["tool_no", "rounds", "reads_per_round"]
+    keys = [p.key for p in item_param_specs("RFID读写测试")]
+    assert keys == ["tool_no", "round_count", "reads_per_round"]
     assert [p.key for p in item_param_specs("限位触发-XYZ")] == ["repeat_count"]
     assert item_param_specs("刀库原理回归") == ()
     # 参数键必须是该项 start_kw 认识的（或本就用于该 runner）

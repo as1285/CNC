@@ -295,15 +295,15 @@ def test_real_runners_accept_registry_kw() -> None:
 
 def test_param_spin_writes_start_kw() -> None:
     runner, _p, _nb = _build_page()
-    item = next(i for i in runner._test_items if i.name == "RFID写入读回校验")
+    item = next(i for i in runner._test_items if i.name == "RFID读写测试")
     sp = item.param_spins["reads_per_round"]
     sp.setValue(7)
     _check(item.start_kw.get("reads_per_round") == 7, "SpinBox 改动应写回 start_kw")
     # 参数应真正传给控制器
     fakes = _replace_controllers(runner)
-    _select(runner, ["RFID写入读回校验"])
+    _select(runner, ["RFID读写测试"])
     runner._start_all()
-    got = fakes["RFID写入读回校验"].started_kw
+    got = fakes["RFID读写测试"].started_kw
     _check(got.get("reads_per_round") == 7, f"启动参数应含 reads_per_round=7，实际 {got}")
     runner._stop_all()
     _ok("逐项参数写回 start_kw 并传入控制器")
@@ -325,7 +325,7 @@ def test_preset_and_filter_and_headers() -> None:
     _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
     # 分类标题显示 已选/总数
     gb = runner._category_groups["刀库"]
-    _check("（6/6）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    _check("（4/4）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
     # 预估标签
     _check("预估耗时: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）

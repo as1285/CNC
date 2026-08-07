@@ -1119,7 +1119,7 @@ class ToolDoorCycleController(QObject):
 
 
 class RFIDWriteReadTestController(QObject):
-    """按测试轮数循环：每轮先写入选中刀位，再连续读取 10 次并判定 OK/NG。"""
+    """写入刀参 → ``$A`` 读回 → 字段比对（写后读校验，与套件/生产测试统一）。"""
 
     progress = Signal(str)
     finished = Signal(dict)
@@ -1170,6 +1170,7 @@ class RFIDWriteReadTestController(QObject):
         self.tool_numbers: list[int] = [1, 2, 3, 4, 5]
         self.expected_by_tool: dict[int, list[float | int]] = {}
         self.write_jobs: list[tuple[int, dict[str, str]]] = []
+        self.reads_per_round = self.READS_PER_ROUND
         self._read_timeout_token = 0
 
     @classmethod
@@ -1186,14 +1187,22 @@ class RFIDWriteReadTestController(QObject):
     def start(
         self,
         tool_numbers: list[int] | None = None,
+        tool_no: int | None = None,
         profiles: list[dict[str, str]] | None = None,
         round_count: int | None = None,
         read_count: int | None = None,
+        reads_per_round: int | None = None,
+        rounds: int | None = None,
     ):
         if self.running:
             return
 
-        numbers = sorted({int(n) for n in (tool_numbers or [1, 2, 3, 4, 5]) if 1 <= int(n) <= 5})
+        if tool_no is not None:
+            numbers = [max(1, min(5, int(tool_no)))]
+        else:
+            numbers = sorted(
+                {int(n) for n in (tool_numbers or [1, 2, 3, 4, 5]) if 1 <= int(n) <= 5}
+            )
         if not numbers:
             self.progress.emit("RFID 读写测试：请至少选择一把刀")
             return
@@ -1201,15 +1210,24 @@ class RFIDWriteReadTestController(QObject):
             self.progress.emit("RFID 读写测试：请先连接设备")
             return
 
-        # read_count 兼容旧参数名，语义为写入轮数
+        # read_count / rounds 兼容旧参数名，语义为写入轮数
         count = (
             self.DEFAULT_ROUND_COUNT
-            if round_count is None and read_count is None
-            else int(round_count if round_count is not None else read_count)
+            if round_count is None and read_count is None and rounds is None
+            else int(
+                round_count
+                if round_count is not None
+                else (rounds if rounds is not None else read_count)
+            )
         )
         if count < 1:
             self.progress.emit("RFID 读写测试：测试轮数至少为 1")
             return
+
+        if reads_per_round is not None:
+            self.reads_per_round = max(1, int(reads_per_round))
+        else:
+            self.reads_per_round = self.READS_PER_ROUND
 
         if profiles is not None:
             if len(profiles) != len(numbers):
@@ -1240,7 +1258,7 @@ class RFIDWriteReadTestController(QObject):
         names = ",".join(f"T{n}" for n in self.tool_numbers)
         self.progress.emit(
             f"开始 RFID 读写测试：共 {self.round_count} 轮，"
-            f"每轮先写入 {names}，再连续读取 {self.READS_PER_ROUND} 次"
+            f"每轮先写入 {names}，再连续读取 {self.reads_per_round} 次并校验字段"
         )
         self._start_next_round()
 
@@ -1293,7 +1311,7 @@ class RFIDWriteReadTestController(QObject):
             names = ",".join(f"T{n}" for n in self.tool_numbers)
             self.progress.emit(
                 f"第 {self.round_index} 轮 {names} 写入完成，"
-                f"开始连续读取 {self.READS_PER_ROUND} 次"
+                f"开始连续读取 {self.reads_per_round} 次并校验"
             )
             self.executor.clear()
             QTimer.singleShot(self.WRITE_INTERVAL_MS, self._start_reading)
@@ -1337,7 +1355,7 @@ class RFIDWriteReadTestController(QObject):
         if not self.running or self.phase != self.Phase.READING:
             return
 
-        if self.read_index >= self.READS_PER_ROUND:
+        if self.read_index >= self.reads_per_round:
             self._finish_round()
             return
 
@@ -1353,7 +1371,7 @@ class RFIDWriteReadTestController(QObject):
         token = self._read_timeout_token
         self.progress.emit(
             f"第 {self.round_index} 轮读取 "
-            f"{self.read_index}/{self.READS_PER_ROUND}：发送 $A"
+            f"{self.read_index}/{self.reads_per_round}：发送 $A"
         )
         client.send_text("$A")
         QTimer.singleShot(
@@ -1443,12 +1461,12 @@ class RFIDWriteReadTestController(QObject):
         return False, "；".join(fail_details), ok_tools, fail_tools
 
     def _finish_round(self):
-        round_ok = self.round_read_success == self.READS_PER_ROUND
+        round_ok = self.round_read_success == self.reads_per_round
         if round_ok:
             self.round_ok_count += 1
         self.progress.emit(
             f"第 {self.round_index} 轮完成：读取成功 "
-            f"{self.round_read_success}/{self.READS_PER_ROUND}，"
+            f"{self.round_read_success}/{self.reads_per_round}，"
             f"{'OK' if round_ok else 'NG'}"
         )
         QTimer.singleShot(self.READ_INTERVAL_MS, self._start_next_round)
@@ -1456,12 +1474,12 @@ class RFIDWriteReadTestController(QObject):
     def _finish(self):
         self.running = False
         self.phase = self.Phase.IDLE
-        read_total = self.round_count * self.READS_PER_ROUND
+        read_total = self.round_count * self.reads_per_round
         tool_total = max(self.tool_check_total, 1)
         tool_fail = self.tool_check_total - self.tool_check_success
         success_rate = self.tool_check_success / tool_total * 100.0
         failure_rate = tool_fail / tool_total * 100.0
-        reads_per_tool = self.round_count * self.READS_PER_ROUND
+        reads_per_tool = self.round_count * self.reads_per_round
         tool_stats = {
             f"T{n}": f"{self.tool_success_by_no.get(n, 0)}/{reads_per_tool}"
             for n in self.tool_numbers
