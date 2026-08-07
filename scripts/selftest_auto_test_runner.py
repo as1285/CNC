@@ -74,7 +74,7 @@ def test_suite_registry() -> None:
 
     validate_presets()
     # 去重后约 39 项；不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 37, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) >= 34, len(SUITE_ITEMS)
     assert "RFID读写测试" in SUITE_BY_NAME
     assert "RFID读取测试" not in SUITE_BY_NAME
     assert "RFID写入读回校验" not in SUITE_BY_NAME
@@ -105,8 +105,9 @@ def test_suite_registry() -> None:
     }
     assert "主轴原理回归" in SUITE_BY_NAME
     assert "5.3换刀过程互锁" in SUITE_BY_NAME
-    assert "新回零回抽验证" in SUITE_BY_NAME
-    assert "回零原理回归" in SUITE_BY_NAME
+    assert "新回零回抽验证" not in SUITE_BY_NAME
+    assert "回零原理回归" not in SUITE_BY_NAME
+    assert SUITE_BY_NAME[HOME_ITEM_NAME].category == "运动"
     assert "对刀原理回归" in SUITE_BY_NAME
     assert "虎钳原理回归" in SUITE_BY_NAME
     cats = {s.category for s in SUITE_ITEMS}
@@ -131,7 +132,9 @@ def test_suite_registry() -> None:
     assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
     branch = PRESETS["5.3换刀分支回归"]
     assert branch[0] == HOME_ITEM_NAME
-    assert "5.3换刀过程互锁" in branch and "新回零回抽验证" in branch
+    assert "5.3换刀过程互锁" in branch
+    assert "新回零回抽验证" not in branch
+    assert "回零原理回归" not in branch
     # 5.3 预设去重：原理已覆盖则不再叠同子系统自动项 / 对刀抽样
     for redundant in (
         "松刀门控Alarm23",

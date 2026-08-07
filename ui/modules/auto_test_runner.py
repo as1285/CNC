@@ -33,7 +33,6 @@ from auto_test.controllers import (
     ToolChangeRFIDTestController,
     TravelSurveyController,
     XAbsG53RepeatController,
-    ZProbeStressTestController,
 )
 from auto_test.dispatch import ProductionTestDispatch
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
@@ -816,87 +815,6 @@ class _MagazineCoordsFromT1Runner(QObject):
             self._stop.set()
 
 
-class _HomeAllRunner(QObject):
-    """一键自动化内嵌全轴回零：$H 后轮询直至 Idle/Ready。"""
-
-    finished = Signal(dict)
-
-    def __init__(self, send_sync, *, timeout_sec: float = 180.0, parent=None, on_log=None):
-        super().__init__(parent)
-        self._send_sync = send_sync
-        self._timeout_sec = timeout_sec
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self.running = False
-        self._on_log = on_log
-
-    def start(self):
-        if self.running:
-            return
-        self.running = True
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._worker, daemon=True, name="HomeAll")
-        self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-
-    def _log(self, msg: str) -> None:
-        if callable(self._on_log):
-            try:
-                self._on_log(msg)
-            except Exception:
-                pass
-
-    def _rx_text(self, response) -> str:
-        if response is None:
-            return ""
-        if isinstance(response, (bytes, bytearray)):
-            return bytes(response).decode("utf-8", errors="replace")
-        return str(response)
-
-    def _worker(self) -> None:
-        t0 = time.time()
-        try:
-            self._log("发送回零: $H")
-            self._send_sync("$H")
-            while time.time() - t0 < self._timeout_sec:
-                if self._stop.is_set():
-                    self.finished.emit({"result": "STOPPED"})
-                    return
-                try:
-                    resp = self._send_sync("?")
-                except Exception as e:
-                    self.finished.emit({"result": f"FAIL: {e}"})
-                    return
-                text = self._rx_text(resp).lower()
-                if "<alarm" in text:
-                    self.finished.emit({"result": "NG:Alarm"})
-                    return
-                if "<ready" in text or "<idle" in text:
-                    # 简单校验 MPos 接近 0
-                    m = re.search(r"mpos:([^|>\r\n]+)", text, re.IGNORECASE)
-                    if m:
-                        try:
-                            coords = [float(p) for p in m.group(1).split(",") if p.strip()]
-                            if coords and all(abs(c) <= 0.5 for c in coords[:3]):
-                                sec = time.time() - t0
-                                self.finished.emit({"result": "OK", "elapsed": sec})
-                                return
-                        except ValueError:
-                            pass
-                    elif time.time() - t0 > 2.0:
-                        self.finished.emit({"result": "OK", "elapsed": time.time() - t0})
-                        return
-                time.sleep(0.4)
-            self.finished.emit({"result": "TIMEOUT"})
-        except Exception as e:
-            self.finished.emit({"result": f"FAIL: {e}"})
-        finally:
-            self.running = False
-            self._stop.set()
-
-
 class _CollapsibleGroupBox(QWidget):
     def __init__(
         self,
@@ -1302,7 +1220,6 @@ class AutoTestRunner(QObject):
             ("RFID读写测试", RFIDWriteReadTestController),
             ("RFID擦除测试", RFIDEraseController),
             ("装取刀RFID测试", ToolChangeRFIDTestController),
-            ("Z轴探针往复", ZProbeStressTestController),
             ("分中测试-50x50", CenteringController),
             ("XY软限位撞击", SoftLimitXYHitController),
         ]:
@@ -1457,10 +1374,14 @@ class AutoTestRunner(QObject):
         stall.finished.connect(self._on_ctrl_finished)
         self._controllers["排渣螺杆堵转保护"] = stall
 
-        home = _HomeAllRunner(
+        from utils.homing_principle_auto import run_homing_suite
+
+        home = _FnReportRunner(
             self._send_sync,
+            run_fn=run_homing_suite,
             parent=parent_w,
             on_log=lambda m: self._append_log(f"[回零] {m}"),
+            name="HomingSuite",
         )
         home.finished.connect(self._on_ctrl_finished)
         self._controllers[HOME_ITEM_NAME] = home
@@ -1474,11 +1395,7 @@ class AutoTestRunner(QObject):
         self._controllers["刀库坐标按1号刀换算"] = mag
 
         # 回归分类：原理回归 / 5.3 换刀分支
-        from utils.branch53_regression_auto import (
-            run_pulloff_suite,
-            run_toolchange_interlock,
-        )
-        from utils.homing_principle_auto import run_homing_principle_auto
+        from utils.branch53_regression_auto import run_toolchange_interlock
         from utils.peripheral_principle_auto import (
             run_aux_principle,
             run_chip_auger_principle,
@@ -1500,8 +1417,6 @@ class AutoTestRunner(QObject):
             r.finished.connect(self._on_ctrl_finished)
             self._controllers[name] = r
 
-        _wire_fn("回零原理回归", run_homing_principle_auto, "回零原理")
-        _wire_fn("新回零回抽验证", run_pulloff_suite, "回抽")
         _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
         _wire_fn("刀库原理回归", run_magazine_principle, "刀库原理")
         _wire_fn("5.3换刀过程互锁", run_toolchange_interlock, "换刀互锁")
@@ -2404,7 +2319,7 @@ class AutoTestRunner(QObject):
                 f"（失败即停={'开' if self._fail_fast else '关'}）"
             )
         if ordered and ordered[0].name == HOME_ITEM_NAME:
-            self._append_log("执行顺序：全轴回零优先")
+            self._append_log("执行顺序：回零回归优先")
         order_preview = " → ".join(i.name for i in ordered[:8])
         if len(ordered) > 8:
             order_preview += f" → …（共 {len(ordered)} 项）"

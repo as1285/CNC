@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-HOME_ITEM_NAME = "全轴回零($H)"
+HOME_ITEM_NAME = "回零回归"
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,13 @@ class ChoiceSpec:
 
 SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     # 运动：回零优先展示，执行时若勾选也会排到队首
-    SuiteItemSpec(HOME_ITEM_NAME, "运动", {}, ("motion", "home")),
+    SuiteItemSpec(
+        HOME_ITEM_NAME,
+        "运动",
+        {"do_h": True, "do_axes": True, "do_a": True, "do_pulloff": True, "axis": "Z", "mode": "plus2"},
+        ("motion", "home", "homing", "regression"),
+        tooltip="$H+|H:1 → 分轴 $HX/Y/Z → 可选 $HA → 回抽撞限位校验（+2mm/$27）",
+    ),
     SuiteItemSpec("行程摸底-X", "运动", {"axes": ["X"]}, ("motion",)),
     SuiteItemSpec("行程摸底-Y", "运动", {"axes": ["Y"]}, ("motion",)),
     SuiteItemSpec("行程摸底-Z", "运动", {"axes": ["Z"]}, ("motion",)),
@@ -79,7 +85,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("magazine", "magazine_coords"),
         tooltip="读取 $T 后按 1 号刀相对偏置换算并写回 2–5 号与对刀仪（保留 1 号刀）",
     ),
-    SuiteItemSpec("Z轴探针往复", "探针", {"times": 10}, ("probe",)),
     SuiteItemSpec(
         "分中测试-50x50",
         "探针",
@@ -120,20 +125,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         tooltip="外设第四轴页同款：A± 快速往返，核对回位误差检测丢步",
     ),
     # —— 回归：原理回归 + 5.3 换刀分支相关路径（独立折叠区，便于一键勾选）——
-    SuiteItemSpec(
-        "回零原理回归",
-        "回归",
-        {},
-        ("regression", "homing", "principle"),
-        tooltip="$H+|H:1 → 分轴 → 可选 $HA（对照 limits_go_home）",
-    ),
-    SuiteItemSpec(
-        "新回零回抽验证",
-        "回归",
-        {"axis": "Z", "mode": "plus2"},
-        ("regression", "homing", "pulloff", "branch53"),
-        tooltip="5.3 新回零：脱离限位后再多移约 +2mm；也可改 mode=$27",
-    ),
     SuiteItemSpec(
         "主轴原理回归",
         "回归",
@@ -229,8 +220,6 @@ MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 # 「回归」区内展示顺序
 REGRESSION_ORDER: tuple[str, ...] = (
-    "回零原理回归",
-    "新回零回抽验证",
     "主轴原理回归",
     "刀库原理回归",
     "5.3换刀过程互锁",
@@ -246,8 +235,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
     # 对照 5.3 换刀分支：原理语义 + 分支专属路径；耐久循环留给「外设冒烟」
     "5.3换刀分支回归": (
         HOME_ITEM_NAME,
-        "回零原理回归",
-        "新回零回抽验证",
         "主轴原理回归",
         "刀库原理回归",
         "5.3换刀过程互锁",
@@ -302,7 +289,7 @@ DEFAULT_ITEM_TIMEOUT_SEC = 600.0
 DEFAULT_ITEM_EST_SEC = 60.0
 
 ITEM_TIMEOUT_SEC: dict[str, float] = {
-    HOME_ITEM_NAME: 300.0,
+    HOME_ITEM_NAME: 1200.0,
     "行程摸底-X": 600.0,
     "行程摸底-Y": 600.0,
     "行程摸底-Z": 600.0,
@@ -318,7 +305,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     "RFID擦除测试": 300.0,
     "装取刀RFID测试": 1800.0,
     "刀库坐标按1号刀换算": 180.0,
-    "Z轴探针往复": 900.0,
     "分中测试-50x50": 900.0,
     "主轴刀柄自动测试": 300.0,
     "主轴转速自动测试": 900.0,
@@ -329,8 +315,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     "排渣螺杆自动测试": 900.0,
     "排渣螺杆堵转保护": 600.0,
     "第四轴往返丢步检查": 1200.0,
-    "回零原理回归": 900.0,
-    "新回零回抽验证": 600.0,
     "主轴原理回归": 600.0,
     "刀库原理回归": 300.0,
     "5.3换刀过程互锁": 600.0,
@@ -342,7 +326,7 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
 }
 
 ITEM_EST_SEC: dict[str, float] = {
-    HOME_ITEM_NAME: 45.0,
+    HOME_ITEM_NAME: 330.0,
     "行程摸底-X": 90.0,
     "行程摸底-Y": 90.0,
     "行程摸底-Z": 70.0,
@@ -358,7 +342,6 @@ ITEM_EST_SEC: dict[str, float] = {
     "RFID擦除测试": 40.0,
     "装取刀RFID测试": 300.0,
     "刀库坐标按1号刀换算": 25.0,
-    "Z轴探针往复": 120.0,
     "分中测试-50x50": 180.0,
     "主轴刀柄自动测试": 40.0,
     "主轴转速自动测试": 180.0,
@@ -369,8 +352,6 @@ ITEM_EST_SEC: dict[str, float] = {
     "排渣螺杆自动测试": 150.0,
     "排渣螺杆堵转保护": 120.0,
     "第四轴往返丢步检查": 180.0,
-    "回零原理回归": 240.0,
-    "新回零回抽验证": 90.0,
     "主轴原理回归": 90.0,
     "刀库原理回归": 25.0,
     "5.3换刀过程互锁": 120.0,
@@ -413,6 +394,26 @@ ITEM_CHOICE_SPECS: dict[str, tuple[ChoiceSpec, ...]] = {
             "对齐外设副控页的排渣场景选择",
         ),
     ),
+    HOME_ITEM_NAME: (
+        ChoiceSpec(
+            "mode",
+            "回抽",
+            (
+                ("plus2", "+2mm"),
+                ("auto", "自动$27"),
+                ("dollar27", "强制$27"),
+            ),
+            "plus2",
+            "回抽撞限位期望：5.3 新逻辑 +2mm 或对照 $27",
+        ),
+        ChoiceSpec(
+            "axis",
+            "轴",
+            (("X", "X"), ("Y", "Y"), ("Z", "Z")),
+            "Z",
+            "回抽验证单轴",
+        ),
+    ),
 }
 
 
@@ -439,7 +440,6 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
         ParamSpec("round_count", "轮", 1, 100, 1, "写入-读回轮数"),
         ParamSpec("reads_per_round", "读", 1, 20, 3, "每轮 $A 读取次数"),
     ),
-    "Z轴探针往复": (ParamSpec("times", "次", 1, 200, 10, "探针往复次数"),),
     "分中测试-50x50": (
         ParamSpec("repeat_count", "次", 1, 50, 3, "分中重复次数"),
     ),
@@ -491,7 +491,7 @@ def format_duration_cn(seconds: float) -> str:
 
 
 def default_run_order(names: list[str] | tuple[str, ...]) -> list[str]:
-    """若勾选全轴回零则置队首，其余按注册表顺序。"""
+    """若勾选回零回归则置队首，其余按注册表顺序。"""
     selected = set(names)
     ordered = [n for n in SUITE_ITEM_NAMES if n in selected]
     if HOME_ITEM_NAME in selected:
