@@ -1219,7 +1219,7 @@ class AutoTestRunner(QObject):
 
         ctrl4 = BacklashGapController(self._executor)
         ctrl4.setParent(self._root_tab or self.parent)
-        ctrl4.finished.connect(self._on_backlash_finished)
+        ctrl4.finished.connect(self._on_backlash_finished, Qt.ConnectionType.QueuedConnection)
         for axis in ("X", "Y", "Z"):
             self._controllers[f"回程间隙-{axis}"] = ctrl4
 
@@ -1236,9 +1236,9 @@ class AutoTestRunner(QObject):
                 c.progress.connect(lambda msg, n=name: self._append_log(f"[{n}] {msg}"))
             if hasattr(c, "finished"):
                 if name == "XY软限位撞击":
-                    c.finished.connect(self._on_soft_limit_finished)
+                    c.finished.connect(self._on_soft_limit_finished, Qt.ConnectionType.QueuedConnection)
                 else:
-                    c.finished.connect(self._on_ctrl_finished)
+                    c.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
             self._controllers[name] = c
 
         self._wire_dispatch_handlers()
@@ -1259,7 +1259,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "主轴刀柄"),
         )
-        spindle.finished.connect(self._on_ctrl_finished)
+        spindle.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["主轴刀柄自动测试"] = spindle
 
         spindle_spd = _SpindleSpeedRunner(
@@ -1268,7 +1268,7 @@ class AutoTestRunner(QObject):
             on_log=lambda m: log_fn(m, "主轴转速"),
             base_rpm=3000,
         )
-        spindle_spd.finished.connect(self._on_ctrl_finished)
+        spindle_spd.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["主轴转速自动测试"] = spindle_spd
 
         probe = _MsBitCycleRunner(
@@ -1283,7 +1283,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "探针"),
         )
-        probe.finished.connect(self._on_ctrl_finished)
+        probe.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["探针自动测试"] = probe
 
         door = _MsBitCycleRunner(
@@ -1299,7 +1299,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "刀库门"),
         )
-        door.finished.connect(self._on_ctrl_finished)
+        door.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["刀库门自动测试"] = door
 
         vise = _MsBitCycleRunner(
@@ -1315,7 +1315,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "虎钳"),
         )
-        vise.finished.connect(self._on_ctrl_finished)
+        vise.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["虎钳自动测试"] = vise
 
         aux_steps = [
@@ -1346,7 +1346,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "辅助"),
         )
-        aux.finished.connect(self._on_ctrl_finished)
+        aux.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["辅助设备自动测试"] = aux
 
         from utils.chip_auger_auto_scenarios import build_chip_auger_steps
@@ -1362,7 +1362,7 @@ class AutoTestRunner(QObject):
             on_log=lambda m: log_fn(m, "排渣"),
             steps_factory=build_chip_auger_steps,
         )
-        chip.finished.connect(self._on_ctrl_finished)
+        chip.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["排渣螺杆自动测试"] = chip
 
         aging = _FourthAxisAgingRunner(
@@ -1370,7 +1370,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "第四轴往返"),
         )
-        aging.finished.connect(self._on_ctrl_finished)
+        aging.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["第四轴往返丢步检查"] = aging
 
         stall = _ChipStallRunner(
@@ -1378,7 +1378,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: log_fn(m, "堵转"),
         )
-        stall.finished.connect(self._on_ctrl_finished)
+        stall.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["排渣螺杆堵转保护"] = stall
 
         from utils.homing_principle_auto import run_homing_suite
@@ -1390,7 +1390,7 @@ class AutoTestRunner(QObject):
             on_log=lambda m: self._append_log(f"[回零] {m}"),
             name="HomingSuite",
         )
-        home.finished.connect(self._on_ctrl_finished)
+        home.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers[HOME_ITEM_NAME] = home
 
         mag = _MagazineCoordsFromT1Runner(
@@ -1398,7 +1398,7 @@ class AutoTestRunner(QObject):
             parent=parent_w,
             on_log=lambda m: self._append_log(f"[刀库坐标] {m}"),
         )
-        mag.finished.connect(self._on_ctrl_finished)
+        mag.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["刀库坐标按1号刀换算"] = mag
 
         # 回归分类：原理回归 / 5.3 换刀分支
@@ -1421,7 +1421,7 @@ class AutoTestRunner(QObject):
                 on_log=lambda m, t=log_tag: self._append_log(f"[{t}] {m}"),
                 name=name.replace(" ", ""),
             )
-            r.finished.connect(self._on_ctrl_finished)
+            r.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
             self._controllers[name] = r
 
         _wire_fn("主轴原理回归", run_spindle_principle_auto, "主轴原理")
@@ -2794,14 +2794,36 @@ class AutoTestRunner(QObject):
             except Exception:
                 pass
 
+    def _join_worker_threads(self, timeout: float = 5.0) -> None:
+        """停止后等待后台 runner 线程退出，避免关闭窗口时仍在写 UI。"""
+        seen: set[int] = set()
+        threads: list[threading.Thread] = []
+        for ctrl in self._controllers.values():
+            cid = id(ctrl)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            th = getattr(ctrl, "_thread", None)
+            if isinstance(th, threading.Thread) and th.is_alive():
+                threads.append(th)
+        deadline = time.monotonic() + timeout
+        for th in threads:
+            remain = max(0.0, deadline - time.monotonic())
+            if remain <= 0:
+                break
+            th.join(timeout=remain)
+
     def shutdown(self):
         if self._shutdown:
             return
         self._shutdown = True
         self._suite_active = False
+        self._halt_all_controllers()
+        self._join_worker_threads()
+        if threading.current_thread() is threading.main_thread():
+            self._flush_pending_log_ui()
         with self._suite_log_lock:
             self._pending_log_lines.clear()
             self._pending_log_flush_armed = False
         self._close_suite_log_file()
-        self._halt_all_controllers()
         self._dispatch.clear()
