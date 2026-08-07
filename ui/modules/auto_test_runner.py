@@ -1023,6 +1023,9 @@ class AutoTestRunner(QObject):
         self._skip_requested = False
         self._filter_edit = None
         self._est_label: QLabel | None = None
+        self._suite_log_lock = threading.Lock()
+        self._suite_log_path: str | None = None
+        self._suite_log_file = None
 
     def _send_sync(self, cmd: str | bytes):
         """同步发令（外设 MS 位轮询 / 回零 / 排渣步骤用）。"""
@@ -2258,9 +2261,54 @@ class AutoTestRunner(QObject):
         except Exception as e:
             QMessageBox.critical(self.parent, "错误", f"导出 Word 报告失败: {e}")
 
+    def _open_suite_log_file(self) -> None:
+        """一键自动化开始时创建实时日志文件（逐行 flush，闪退可保留已写内容）。"""
+        self._close_suite_log_file()
+        try:
+            log_dir = Path("log")
+            log_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path = log_dir / f"auto_test_suite_{stamp}.txt"
+            f = open(path, "w", encoding="utf-8", buffering=1)
+            f.write(
+                f"# 一键自动化实时日志 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            )
+            f.flush()
+            self._suite_log_file = f
+            self._suite_log_path = str(path)
+        except OSError:
+            self._suite_log_file = None
+            self._suite_log_path = None
+
+    def _write_suite_log_line(self, message: str) -> None:
+        if self._suite_log_file is None:
+            return
+        line = f"[{datetime.now().strftime('%H:%M:%S')}] {message}\n"
+        with self._suite_log_lock:
+            try:
+                self._suite_log_file.write(line)
+                self._suite_log_file.flush()
+            except OSError:
+                self._close_suite_log_file()
+
+    def _close_suite_log_file(self) -> str | None:
+        path = self._suite_log_path
+        with self._suite_log_lock:
+            f = self._suite_log_file
+            self._suite_log_file = None
+            self._suite_log_path = None
+            if f is not None:
+                try:
+                    f.flush()
+                    f.close()
+                except OSError:
+                    pass
+        return path
+
     def _append_log(self, message: str):
         if self._shutdown:
             return
+        self._write_suite_log_line(message)
         if self.result_text is None:
             self.log(message)
             return
@@ -2336,6 +2384,9 @@ class AutoTestRunner(QObject):
         if getattr(self, "skip_btn", None) is not None:
             self.skip_btn.setEnabled(True)
         self._set_suite_selection_enabled(False)
+        self._open_suite_log_file()
+        if self._suite_log_path:
+            self._append_log(f"实时日志: {self._suite_log_path}")
         self._append_log("=" * 60)
         if rounds > 1:
             self._append_log(
@@ -2635,6 +2686,10 @@ class AutoTestRunner(QObject):
         self._refresh_rerun_button()
         self._persist_settings()
         self._autosave_summary()
+        saved_log = self._suite_log_path
+        if saved_log:
+            _out(f"实时日志已保存: {saved_log}")
+        self._close_suite_log_file()
 
     def _failed_item_names(self) -> list[str]:
         """本次运行中未通过（含 FAIL/NG/TIMEOUT/SKIP）的项名，按队列顺序去重。"""
@@ -2768,5 +2823,6 @@ class AutoTestRunner(QObject):
             return
         self._shutdown = True
         self._suite_active = False
+        self._close_suite_log_file()
         self._halt_all_controllers()
         self._dispatch.clear()
