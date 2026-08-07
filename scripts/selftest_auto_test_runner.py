@@ -187,6 +187,9 @@ def test_registry_wiring_in_runner() -> None:
     assert "item_param_specs" in src
     assert "_on_item_param_changed" in src
     assert "M233" in src and "M234" in src
+    assert "ms_verify" in src
+    peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
+    assert "_log_ms_auto_fault" in peri and "_confirm_ms_bit" in peri
     assert 'build_chip_auger_steps("full_suite")' in src
     _ok("runner wiring: registry/presets/fail-fast/export/regression")
 

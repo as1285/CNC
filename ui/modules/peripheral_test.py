@@ -2181,6 +2181,7 @@ class PeripheralTestModule:
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
             try:
+                self._seed_ms_bits_if_empty()
                 counter = 0
                 while True:
                     if self._door_auto_stop.is_set():
@@ -2191,19 +2192,24 @@ class PeripheralTestModule:
                     if self._wait_for_ms_bit_in(
                         27, (0, 1), self._door_auto_stop, timeout_sec=15.0
                     ) < 0:
-                        self.log(
-                            f"刀库门自动测试: 第 {counter + 1} 轮等待 TD 稳定超时 "
-                            f"(TD={self._query_ms_bit(27)})",
-                            "WARNING",
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "刀库门自动测试",
+                            f"第 {counter + 1} 轮等待 TD 稳定超时 {ms_bit_label(27, self._query_ms_bit(27))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
                         if self._door_auto_stop.is_set():
                             break
                         continue
                     cur = self._query_ms_bit(27)
                     if cur is None:
-                        self.log(
-                            f"刀库门自动测试: 第 {counter + 1} 轮读 MS.TD 失败，重试",
-                            "WARNING",
+                        self._log_ms_auto_fault(
+                            "刀库门自动测试",
+                            f"第 {counter + 1} 轮读 MS.TD 失败（周期报文无 MS）",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
                         if self._door_auto_stop.wait(0.5):
                             break
@@ -2234,25 +2240,56 @@ class PeripheralTestModule:
                     self._send_sync_quiet(cmd1)
                     t1 = self._wait_for_ms_bit(27, tgt1, self._door_auto_stop, timeout_sec=45.0)
                     if t1 < 0:
-                        line = f"第 {counter + 1} 轮: {lbl1}超时/停止（TD={self._query_ms_bit(27)}）\n"
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"刀库门自动测试: {line.strip()}", "WARNING")
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        line = (
+                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
+                            f"{ms_bit_label(27, self._query_ms_bit(27))}\n"
+                        )
+                        self._log_ms_auto_fault(
+                            "刀库门自动测试",
+                            line.strip(),
+                            append_line=append_line,
+                            flush_lines=flush_lines,
+                        )
                         if self._door_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        27,
+                        tgt1,
+                        tag="刀库门自动测试",
+                        context=f"第{counter + 1}轮 {lbl1}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(27, tgt2, self._door_auto_stop, timeout_sec=45.0)
                     if t2 < 0:
+                        from auto_test.common.ms_verify import ms_bit_label
+
                         line = (
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, "
-                            f"{lbl2}超时/停止（TD={self._query_ms_bit(27)}）\n"
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
+                            f"{ms_bit_label(27, self._query_ms_bit(27))}\n"
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"刀库门自动测试: {line.strip()}", "WARNING")
+                        self._log_ms_auto_fault(
+                            "刀库门自动测试",
+                            line.strip(),
+                            append_line=append_line,
+                            flush_lines=flush_lines,
+                        )
                         if self._door_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        27,
+                        tgt2,
+                        tag="刀库门自动测试",
+                        context=f"第{counter + 1}轮 {lbl2}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     total_a += t1
                     total_b += t2
@@ -2482,58 +2519,124 @@ class PeripheralTestModule:
         self._vise_auto_stop.clear()
         total_a = total_b = 0.0
         ok_rounds = 0
+        tw = ui_ctx[0] if ui_ctx else None
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
+        vcs_bit = 37
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
             try:
+                self._seed_ms_bits_if_empty()
                 counter = 0
                 while True:
                     if self._vise_auto_stop.is_set():
                         break
                     if n > 0 and counter >= n:
                         break
-                    cur = self._query_ms_bit(37)
+                    if (
+                        self._wait_for_ms_bit_in(
+                            vcs_bit, (0, 1), self._vise_auto_stop, timeout_sec=30.0
+                        )
+                        < 0
+                    ):
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "虎钳自动测试",
+                            f"第 {counter + 1} 轮等待 VCS 稳定超时 "
+                            f"{ms_bit_label(vcs_bit, self._query_ms_bit(vcs_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
+                        )
+                        if self._vise_auto_stop.is_set():
+                            break
+                        continue
+                    cur = self._query_ms_bit(vcs_bit)
+                    if cur is None:
+                        self._log_ms_auto_fault(
+                            "虎钳自动测试",
+                            f"第 {counter + 1} 轮读 MS.VCS 失败（周期报文无 MS）",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
+                        )
+                        if self._vise_auto_stop.wait(0.5):
+                            break
+                        continue
                     if cur == 0:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M242", "夹紧", 1, "M241", "松开", 0
                     else:
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M241", "松开", 0, "M242", "夹紧", 1
+                    self.log(
+                        f"虎钳自动测试: 第 {counter + 1} 轮 VCS={cur} → {lbl1}({cmd1})",
+                        "INFO",
+                    )
                     self._send_sync_quiet(cmd1)
-                    t1 = self._wait_for_ms_bit(37, tgt1, self._vise_auto_stop)
+                    t1 = self._wait_for_ms_bit(vcs_bit, tgt1, self._vise_auto_stop)
                     if t1 < 0:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0], f"第 {counter + 1} 轮: {lbl1}超时/停止\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "虎钳自动测试",
+                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
+                            f"{ms_bit_label(vcs_bit, self._query_ms_bit(vcs_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
                         if self._vise_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        vcs_bit,
+                        tgt1,
+                        tag="虎钳自动测试",
+                        context=f"第{counter + 1}轮 {lbl1}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     if self._vise_auto_stop.wait(interval_sec):
                         break
                     self._send_sync_quiet(cmd2)
-                    t2 = self._wait_for_ms_bit(37, tgt2, self._vise_auto_stop)
+                    t2 = self._wait_for_ms_bit(vcs_bit, tgt2, self._vise_auto_stop)
                     if t2 < 0:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0],
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止\n",
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "虎钳自动测试",
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
+                            f"{ms_bit_label(vcs_bit, self._query_ms_bit(vcs_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
                         if self._vise_auto_stop.is_set():
                             break
                         continue
+                    if not self._confirm_ms_bit(
+                        vcs_bit,
+                        tgt2,
+                        tag="虎钳自动测试",
+                        context=f"第{counter + 1}轮 {lbl2}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
+                        continue
                     total_a += t1
                     total_b += t2
                     ok_rounds += 1
-                    self.parent.insert_test_result_block(
-                        ui_ctx[0],
-                        f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n",
-                    )
+                    line = f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n"
+                    append_line(line)
+                    flush_lines()
+                    self.log(f"虎钳自动测试: {line.strip()}", "INFO")
                     counter += 1
                     if n == 0 or counter < n:
                         if self._vise_auto_stop.wait(interval_sec):
                             break
+                flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
                 n_str = f"{'∞ 无限' if n == 0 else str(n)}"
                 self.parent.insert_test_result_block(
-                    ui_ctx[0],
+                    tw,
                     f"\n=== 虎钳自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n"
                     f"平均松开: {avg_a:.2f}s | 平均夹紧: {avg_b:.2f}s\n",
                 )
@@ -3282,22 +3385,49 @@ class PeripheralTestModule:
 
     def _seed_ms_bits_if_empty(self) -> None:
         """周期 MS 缓存为空时补一次 ?，把结果写入 machstate（仅唤醒用）。"""
-        from auto_test.common.state import machstate
+        from auto_test.common.ms_verify import seed_ms_bits_from_query
 
-        if machstate.ms_bits:
-            return
-        try:
-            resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
-        except Exception:
-            return
-        text = (
-            resp.decode("utf-8", errors="replace")
-            if isinstance(resp, (bytes, bytearray))
-            else (str(resp) if resp is not None else "")
+        seed_ms_bits_from_query(
+            lambda cmd="?": self.parent.send_command(
+                cmd, quick_debug_ui=False, log_level="DEBUG"
+            )
         )
-        m = re.search(r"<[^>]*MS:([0-9]+)", text) or re.search(r"MS:([0-9]+)", text)
-        if m:
-            machstate.ms_bits = m.group(1)
+
+    def _log_ms_auto_fault(
+        self,
+        tag: str,
+        msg: str,
+        *,
+        append_line=None,
+        flush_lines=None,
+    ) -> None:
+        """MS 状态异常：写 ERROR 日志与测试结果。"""
+        line = f"[ERROR] {tag}: MS状态异常 — {msg}"
+        self.log(line, "ERROR")
+        if append_line is not None:
+            append_line(f"{line}\n")
+            if flush_lines is not None:
+                flush_lines()
+
+    def _confirm_ms_bit(
+        self,
+        bit_index: int,
+        expected: int,
+        *,
+        tag: str,
+        context: str,
+        append_line=None,
+        flush_lines=None,
+    ) -> bool:
+        """动作完成后再次核对周期 MS；不符则 ERROR。"""
+        from auto_test.common.ms_verify import verify_ms_bit
+
+        ok, detail = verify_ms_bit(bit_index, expected, context=context)
+        if not ok:
+            self._log_ms_auto_fault(
+                tag, detail, append_line=append_line, flush_lines=flush_lines
+            )
+        return ok
 
     def _query_ms_bit(self, bit_index: int) -> int | None:
         """读取周期上报缓存的 MS 指定位（支持 0～9 多值位，如 TD/CM/PM）。"""
@@ -3317,25 +3447,18 @@ class PeripheralTestModule:
         timeout_sec: float = 30.0,
     ) -> float:
         """根据自动上报的周期报文等待 MS 位落入 targets；超时/停止返回 -1。"""
-        from auto_test.common.state import get_ms_bit
+        from auto_test.common.ms_verify import wait_ms_bit_in
 
-        want = set(targets)
-        t0 = time.time()
-        last_seed = 0.0
-        while time.time() - t0 < timeout_sec:
-            if stop.is_set():
-                return -1.0
-            val = get_ms_bit(bit_index)
-            if val is not None and val in want:
-                return time.time() - t0
-            # 尚无周期 MS（如串口未推送）时偶尔补一次 ?，避免干等
-            now = time.time()
-            if val is None and now - last_seed >= 1.0:
-                self._seed_ms_bits_if_empty()
-                last_seed = now
-            if stop.wait(0.05):
-                return -1.0
-        return -1.0
+        elapsed, _val = wait_ms_bit_in(
+            bit_index,
+            targets,
+            stop,
+            timeout_sec=timeout_sec,
+            send_fn=lambda cmd="?": self.parent.send_command(
+                cmd, quick_debug_ui=False, log_level="DEBUG"
+            ),
+        )
+        return elapsed
 
     def _send_sync_quiet(self, cmd: str | bytes) -> object:
         """工作线程同步静默发令（不刷测试结果框）。"""
@@ -3387,21 +3510,25 @@ class PeripheralTestModule:
                         )
                         < 0
                     ):
-                        line = (
-                            f"第 {counter + 1} 轮: 等待 CM 稳定超时"
-                            f"（CM={self._query_ms_bit(cm_bit)}）\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "刀柄紧松刀自动测试",
+                            f"第 {counter + 1} 轮等待 CM 稳定超时 "
+                            f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"刀柄紧松刀自动测试: {line.strip()}", "WARNING")
                         if self._spindle_auto_stop.is_set():
                             break
                         continue
                     cur = self._query_ms_bit(cm_bit)
                     if cur is None:
-                        self.log(
-                            f"刀柄紧松刀自动测试: 第 {counter + 1} 轮读 MS.CM 失败，重试",
-                            "WARNING",
+                        self._log_ms_auto_fault(
+                            "刀柄紧松刀自动测试",
+                            f"第 {counter + 1} 轮读 MS.CM 失败（周期报文无 MS）",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
                         if self._spindle_auto_stop.wait(0.5):
                             break
@@ -3435,30 +3562,52 @@ class PeripheralTestModule:
                         cm_bit, tgt1, self._spindle_auto_stop, timeout_sec=45.0
                     )
                     if t1 < 0:
-                        line = (
-                            f"第 {counter + 1} 轮: {lbl1}超时/停止"
-                            f"（CM={self._query_ms_bit(cm_bit)}）\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "刀柄紧松刀自动测试",
+                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
+                            f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"刀柄紧松刀自动测试: {line.strip()}", "WARNING")
                         if self._spindle_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        cm_bit,
+                        tgt1,
+                        tag="刀柄紧松刀自动测试",
+                        context=f"第{counter + 1}轮 {lbl1}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(
                         cm_bit, tgt2, self._spindle_auto_stop, timeout_sec=45.0
                     )
                     if t2 < 0:
-                        line = (
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止"
-                            f"（CM={self._query_ms_bit(cm_bit)}）\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "刀柄紧松刀自动测试",
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
+                            f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"刀柄紧松刀自动测试: {line.strip()}", "WARNING")
                         if self._spindle_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        cm_bit,
+                        tgt2,
+                        tag="刀柄紧松刀自动测试",
+                        context=f"第{counter + 1}轮 {lbl2}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     total_a += t1
                     total_b += t2
@@ -3548,21 +3697,25 @@ class PeripheralTestModule:
                         )
                         < 0
                     ):
-                        line = (
-                            f"第 {counter + 1} 轮: 等待 PM 稳定超时"
-                            f"（PM={self._query_ms_bit(pm_bit)}）\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "探针自动测试",
+                            f"第 {counter + 1} 轮等待 PM 稳定超时 "
+                            f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"探针自动测试: {line.strip()}", "WARNING")
                         if self._probe_auto_stop.is_set():
                             break
                         continue
                     cur = self._query_ms_bit(pm_bit)
                     if cur is None:
-                        self.log(
-                            f"探针自动测试: 第 {counter + 1} 轮读 MS.PM 失败，重试",
-                            "WARNING",
+                        self._log_ms_auto_fault(
+                            "探针自动测试",
+                            f"第 {counter + 1} 轮读 MS.PM 失败（周期报文无 MS）",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
                         if self._probe_auto_stop.wait(0.5):
                             break
@@ -3594,30 +3747,52 @@ class PeripheralTestModule:
                         pm_bit, tgt1, self._probe_auto_stop, timeout_sec=45.0
                     )
                     if t1 < 0:
-                        line = (
-                            f"第 {counter + 1} 轮: {lbl1}超时/停止"
-                            f"（PM={self._query_ms_bit(pm_bit)}）\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "探针自动测试",
+                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
+                            f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"探针自动测试: {line.strip()}", "WARNING")
                         if self._probe_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        pm_bit,
+                        tgt1,
+                        tag="探针自动测试",
+                        context=f"第{counter + 1}轮 {lbl1}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(
                         pm_bit, tgt2, self._probe_auto_stop, timeout_sec=45.0
                     )
                     if t2 < 0:
-                        line = (
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止"
-                            f"（PM={self._query_ms_bit(pm_bit)}）\n"
+                        from auto_test.common.ms_verify import ms_bit_label
+
+                        self._log_ms_auto_fault(
+                            "探针自动测试",
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
+                            f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
+                            append_line=append_line,
+                            flush_lines=flush_lines,
                         )
-                        append_line(line)
-                        flush_lines()
-                        self.log(f"探针自动测试: {line.strip()}", "WARNING")
                         if self._probe_auto_stop.is_set():
                             break
+                        continue
+                    if not self._confirm_ms_bit(
+                        pm_bit,
+                        tgt2,
+                        tag="探针自动测试",
+                        context=f"第{counter + 1}轮 {lbl2}后",
+                        append_line=append_line,
+                        flush_lines=flush_lines,
+                    ):
                         continue
                     total_a += t1
                     total_b += t2

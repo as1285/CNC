@@ -44,6 +44,24 @@ def main() -> int:
     parsed37 = parse_machine_status_text("<Ready|MS:" + "".join(ms37) + ">")
     assert parsed37.get("LA2") == 1
 
+    # ms_verify：等待/校验周期 MS
+    from auto_test.common.ms_verify import (
+        ingest_ms_bits_from_text,
+        ms_bit_label,
+        verify_ms_bit,
+        wait_ms_bit_in,
+    )
+
+    machstate.ms_bits = ""
+    ms_chk = ["0"] * 40
+    ms_chk[29] = "1"
+    ingest_ms_bits_from_text("<Ready|MS:" + "".join(ms_chk) + ">")
+    assert verify_ms_bit(29, 1)[0]
+    assert ms_bit_label(28, 1) == "MS.CM=1(紧)"
+    elapsed, val = wait_ms_bit_in(29, (1,), None, timeout_sec=0.2)
+    assert elapsed >= 0 and val == 1
+    assert not verify_ms_bit(29, 0)[0]
+
     print("selftest_ms_bits_machstate: OK")
     return 0
 

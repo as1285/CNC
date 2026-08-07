@@ -155,40 +155,35 @@ class _MsBitCycleRunner(QObject):
             except Exception:
                 pass
 
-    def _rx_text(self, response) -> str:
-        if response is None:
-            return ""
-        if isinstance(response, (bytes, bytearray)):
-            return bytes(response).decode("utf-8", errors="replace")
-        return str(response)
+    def _log_error(self, msg: str) -> None:
+        self._log(f"[ERROR] {msg}")
 
     def _query_ms_bit(self) -> int | None:
-        try:
-            resp = self._send_sync("?")
-        except Exception:
-            return None
-        text = self._rx_text(resp)
-        m = re.search(r"<[^>]*MS:([0-9]+)", text)
-        if not m:
-            m = re.search(r"MS:([0-9]+)", text)
-        if m and len(m.group(1)) > self._bit_index:
-            return int(m.group(1)[self._bit_index])
-        return None
+        from auto_test.common.state import get_ms_bit
+
+        return get_ms_bit(self._bit_index)
 
     def _wait_bit_in(self, targets: tuple[int, ...], timeout_sec: float | None = None) -> float:
-        want = set(targets)
+        from auto_test.common.ms_verify import ms_bit_label, verify_ms_bit, wait_ms_bit_in
+
         limit = self._timeout_sec if timeout_sec is None else timeout_sec
-        t0 = time.time()
-        fail = 0
-        while time.time() - t0 < limit:
-            if self._stop.is_set():
-                return -1.0
-            val = self._query_ms_bit()
-            if val is not None and val in want:
-                return time.time() - t0
-            fail = fail + 1 if val is None else 0
-            time.sleep(min(0.2 + fail * 0.1, 0.5))
-        return -1.0
+        elapsed, val = wait_ms_bit_in(
+            self._bit_index,
+            targets,
+            self._stop,
+            timeout_sec=limit,
+            send_fn=self._send_sync,
+        )
+        if elapsed < 0:
+            self._log_error(
+                f"等待 {ms_bit_label(self._bit_index, val)} 超时，目标={targets}"
+            )
+            return -1.0
+        ok, detail = verify_ms_bit(self._bit_index, targets)
+        if not ok:
+            self._log_error(f"周期 MS 校验失败: {detail}")
+            return -1.0
+        return elapsed
 
     def _wait_bit(self, target: int) -> float:
         return self._wait_bit_in((target,))
@@ -196,18 +191,24 @@ class _MsBitCycleRunner(QObject):
     def _worker(self) -> None:
         ok_rounds = 0
         try:
+            from auto_test.common.ms_verify import seed_ms_bits_from_query
+
+            seed_ms_bits_from_query(self._send_sync)
             for i in range(self._cycles):
                 if self._stop.is_set():
                     break
                 if self._settle_values is not None:
                     if self._wait_bit_in(self._settle_values, timeout_sec=15.0) < 0:
-                        self._log(f"第 {i + 1} 轮: 等待位稳定超时/停止")
+                        self._log_error(f"第 {i + 1} 轮: 等待位稳定超时/停止")
                         if self._stop.is_set():
                             break
                         continue
                 cur = self._query_ms_bit()
                 if cur is None:
-                    cur = 0
+                    self._log_error(f"第 {i + 1} 轮: 周期 MS 无数据")
+                    if self._stop.is_set():
+                        break
+                    continue
                 if cur == 0:
                     cmd1, lbl1, tgt1 = self._cmd_set_1, self._label_1, 1
                     cmd2, lbl2, tgt2 = self._cmd_set_0, self._label_0, 0
@@ -218,7 +219,6 @@ class _MsBitCycleRunner(QObject):
                 self._send_sync(cmd1)
                 t1 = self._wait_bit(tgt1)
                 if t1 < 0:
-                    self._log(f"第 {i + 1} 轮: {lbl1}超时/停止")
                     if self._stop.is_set():
                         break
                     continue
@@ -227,7 +227,6 @@ class _MsBitCycleRunner(QObject):
                 self._send_sync(cmd2)
                 t2 = self._wait_bit(tgt2)
                 if t2 < 0:
-                    self._log(f"第 {i + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止")
                     if self._stop.is_set():
                         break
                     continue
@@ -1326,6 +1325,7 @@ class AutoTestRunner(QObject):
             label_1="松刀",
             label_0="紧刀",
             cycles=3,
+            settle_values=(0, 1),
             parent=parent_w,
             on_log=lambda m: log_fn(m, "主轴刀柄"),
         )
@@ -1349,6 +1349,7 @@ class AutoTestRunner(QObject):
             label_1="下移",
             label_0="上移",
             cycles=3,
+            settle_values=(0, 1),
             parent=parent_w,
             on_log=lambda m: log_fn(m, "探针"),
         )
@@ -1380,6 +1381,7 @@ class AutoTestRunner(QObject):
             label_0="松开",
             cycles=3,
             interval_ms=3000,
+            settle_values=(0, 1),
             parent=parent_w,
             on_log=lambda m: log_fn(m, "虎钳"),
         )
