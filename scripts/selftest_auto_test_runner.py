@@ -54,6 +54,20 @@ def test_dispatch_rfid_and_probe() -> None:
     payload = '{"toolData":[[1,2,3]]}'
     d.handle_text(payload)
     assert "rfid" in seen and "tool" in seen
+
+    seen.clear()
+    js = (
+        "{'toolData':[[1,1,90.0,3.175,3.175,3.175,0.5,10.0,20.0,50.0,3,6000],"
+        "[null],[null],[null],[null]]}"
+    )
+    d.handle_text(js)
+    assert seen.get("rfid", (None, None))[1] is not None
+    assert seen["rfid"][1][0][0] == 1
+
+    seen.clear()
+    d.clear_tool_data_buffer()
+    d.handle_rx(js.encode("utf-8"))
+    assert seen.get("rfid", (None, None))[1] is not None
     _ok("ProductionTestDispatch PROBE/toolData")
 
 

@@ -272,12 +272,19 @@ class ProductionTestModule:
             return True
         if not self._any_test_running():
             return False
-        return b"[PROBE:" in rx or b"toolData" in rx
+        if b"[PROBE:" in rx or b"toolData" in rx or b"tooldata" in rx.lower():
+            return True
+        return b"\xfe\xfe" in rx.lower()
 
     def handle_serial_rx(self, rx: bytes) -> None:
         if self._shutdown or not rx:
             return
-        if self._any_test_running() and (b"[PROBE:" in rx or b"toolData" in rx):
+        if self._any_test_running() and (
+            b"[PROBE:" in rx
+            or b"toolData" in rx
+            or b"tooldata" in rx.lower()
+            or b"\xfe\xfe" in rx.lower()
+        ):
             production_test_dispatch.handle_rx(rx)
         soft = self._controllers.get("soft_limit_xy")
         if soft is not None and getattr(soft, "running", False):

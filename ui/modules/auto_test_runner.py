@@ -907,9 +907,14 @@ class AutoTestRunner(QObject):
     _TEST_TIMEOUT_MS = 600000
     # 启动后若控制器既未置 running 也未回报结果，视为前置条件不满足
     _START_GRACE_MS = 2500
+    # 后台线程请求刷新结果区日志（QueuedConnection → 主线程）
+    _request_log_flush = Signal()
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log):
         super().__init__()
+        self._request_log_flush.connect(
+            self._flush_pending_log_ui, Qt.ConnectionType.QueuedConnection
+        )
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
@@ -1194,7 +1199,7 @@ class AutoTestRunner(QObject):
         ctrl = TravelSurveyController(self._executor)
         ctrl.setParent(self._root_tab or self.parent)
         ctrl.progress.connect(lambda msg: self._append_log(f"[行程摸底] {msg}"))
-        ctrl.finished.connect(self._on_ctrl_finished)
+        ctrl.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         for k in ("行程摸底-X", "行程摸底-Y", "行程摸底-Z"):
             self._controllers[k] = ctrl
 
@@ -1202,13 +1207,13 @@ class AutoTestRunner(QObject):
         ctrl2.setParent(self._root_tab or self.parent)
         if hasattr(ctrl2, "progress"):
             ctrl2.progress.connect(lambda msg: self._append_log(f"[限位触发] {msg}"))
-        ctrl2.finished.connect(self._on_ctrl_finished)
+        ctrl2.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["限位触发-XYZ"] = ctrl2
 
         # 精度：X/Y/Z 各轴共用同一控制器，轴向由 start_kw["axis"] 决定
         ctrl3 = XAbsG53RepeatController(self._executor)
         ctrl3.setParent(self._root_tab or self.parent)
-        ctrl3.finished.connect(self._on_xabs_finished)
+        ctrl3.finished.connect(self._on_xabs_finished, Qt.ConnectionType.QueuedConnection)
         for axis in ("X", "Y", "Z"):
             self._controllers[f"G53重复精度-{axis}"] = ctrl3
 
@@ -2253,9 +2258,7 @@ class AutoTestRunner(QObject):
         with self._suite_log_lock:
             if self._pending_log_lines and not self._pending_log_flush_armed:
                 self._pending_log_flush_armed = True
-                run_on_ui = getattr(self.parent, "run_on_ui", None)
-                if callable(run_on_ui):
-                    run_on_ui(self._flush_pending_log_ui)
+                self._request_log_flush.emit()
 
     def _append_log(self, message: str):
         if self._shutdown:
@@ -2278,10 +2281,12 @@ class AutoTestRunner(QObject):
             if not self._pending_log_flush_armed:
                 self._pending_log_flush_armed = True
                 schedule = True
-        if schedule and callable(run_on_ui):
-            run_on_ui(self._flush_pending_log_ui)
-        elif schedule:
-            self._flush_pending_log_ui()
+        if schedule:
+            self._request_log_flush.emit()
+
+    def _connect_finished(self, ctrl, slot) -> None:
+        """后台 runner 的 finished 一律 QueuedConnection，避免跨线程直接调 UI。"""
+        ctrl.finished.connect(slot, Qt.ConnectionType.QueuedConnection)
 
     def _start_poll(self):
         if self._shutdown:
@@ -2430,6 +2435,12 @@ class AutoTestRunner(QObject):
         self._set_item_badge(item, "RUNNING")
         self._arm_timeout(item.name)
         self._update_progress_ui()
+        if item.name in (
+            "RFID读写测试",
+            "RFID擦除测试",
+            "装取刀RFID测试",
+        ):
+            self._dispatch.clear_tool_data_buffer()
 
         try:
             if item.category == "精度":
@@ -2702,14 +2713,14 @@ class AutoTestRunner(QObject):
         soft = self._controllers.get("XY软限位撞击")
         if soft is not None and getattr(soft, "running", False) and b"$" in rx:
             return True
-        if not self._any_dispatch_test_running():
-            return False
-        return b"[PROBE:" in rx or b"toolData" in rx
+        if self._any_dispatch_test_running():
+            return True
+        return False
 
     def handle_serial_rx(self, rx: bytes) -> None:
         if not rx or self._shutdown:
             return
-        if self._any_dispatch_test_running() and (b"[PROBE:" in rx or b"toolData" in rx):
+        if self._any_dispatch_test_running():
             self._dispatch.handle_rx(rx)
         soft = self._controllers.get("XY软限位撞击")
         if soft is not None and getattr(soft, "running", False):
