@@ -168,7 +168,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "_set_suite_selection_enabled" in src
     assert "_FnReportRunner" in src
     assert "run_toolchange_interlock" in src
-    assert "run_homing_principle_auto" in src
+    assert "run_homing_suite" in src
     assert "run_vise_principle" in src
     assert "run_tool_setting_principle" in src
     assert "_SUITE_ITEM_ALIASES" in src
@@ -331,7 +331,6 @@ def test_grating_gate_in_runner() -> None:
 def test_ms_bit_runner_api() -> None:
     from ui.modules.auto_test_runner import (
         _ChipStallRunner,
-        _HomeAllRunner,
         _MagazineCoordsFromT1Runner,
         _MsBitCycleRunner,
         _SpindleSpeedRunner,
@@ -341,7 +340,9 @@ def test_ms_bit_runner_api() -> None:
 
     assert "bit_index" in inspect.signature(_MsBitCycleRunner.__init__).parameters
     assert "steps" in inspect.signature(_StepListRunner.__init__).parameters
-    assert hasattr(_HomeAllRunner, "start")
+    assert "_HomeAllRunner" not in (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(
+        encoding="utf-8"
+    )
     assert hasattr(_ChipStallRunner, "start")
     assert hasattr(_SpindleSpeedRunner, "start")
     assert hasattr(_MagazineCoordsFromT1Runner, "start")

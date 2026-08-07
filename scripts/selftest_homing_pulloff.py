@@ -23,7 +23,7 @@ def test_homing_pulloff_wire() -> None:
     assert "_pulloff_mode" in src
     assert "plus2" in src
     assert "machine_profile" in src
-    assert "回零原理回归" in src
+    assert "回零回归" in src
     assert "_start_principle_regression" in src
     assert "_parse_is_homed" in src
     assert "|H:" in src

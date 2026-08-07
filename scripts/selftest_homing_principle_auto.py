@@ -48,18 +48,46 @@ def test_run_homing_principle_smoke() -> None:
     _ok("run_homing_principle_auto smoke ($H+|H)")
 
 
-def test_suite_wires_homing_principle() -> None:
-    from auto_test.suite_registry import SUITE_BY_NAME
+def test_suite_wires_homing_suite() -> None:
+    from auto_test.suite_registry import HOME_ITEM_NAME, SUITE_BY_NAME
 
-    assert SUITE_BY_NAME["回零原理回归"].category == "回归"
+    assert SUITE_BY_NAME[HOME_ITEM_NAME].category == "运动"
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "run_homing_principle_auto" in src
-    _ok("suite wires 回零原理回归")
+    assert "run_homing_suite" in src
+    _ok("suite wires 回零回归")
+
+
+def test_run_homing_suite_smoke() -> None:
+    from utils.homing_principle_auto import run_homing_suite
+
+    phase = {"n": 0}
+
+    def query_status():
+        phase["n"] += 1
+        n = phase["n"]
+        if n < 5:
+            return "<Idle|MPos:0.0,0.0,0.0|H:1>"
+        return "<Idle|MPos:0.0,0.0,0.0|H:1>"
+
+    report = run_homing_suite(
+        send=lambda _c: "ok",
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        query_status=query_status,
+        do_h=True,
+        do_axes=False,
+        do_a=False,
+        do_pulloff=False,
+    )
+    assert report.title == "回零回归"
+    assert any(m == "PASS" for _, m, _ in report.rows), report.rows
+    _ok("run_homing_suite smoke")
 
 
 def main() -> int:
     test_run_homing_principle_smoke()
-    test_suite_wires_homing_principle()
+    test_run_homing_suite_smoke()
+    test_suite_wires_homing_suite()
     print("\nAll homing_principle_auto selftests passed.")
     return 0
 

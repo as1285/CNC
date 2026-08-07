@@ -99,7 +99,7 @@ def run_homing_principle_auto(
 ) -> PrincipleReport:
     """$H+|H:1 → 分轴 $HX/$HY/$HZ → 可选 $HA（A 在线时）。
 
-    回抽数值校验请另跑「新回零回抽验证」；本项聚焦流程与 isHomed 语义。
+    一键自动化请用 ``run_homing_suite``（含回抽撞限位校验）。
     """
     report = PrincipleReport(title="回零原理回归")
     if isinstance(axes, str):
@@ -208,5 +208,71 @@ def run_homing_principle_auto(
                 f"{detail}；A 回抽固定≈5°，勿用 $27 卡",
             )
 
+    log(report.summary())
+    return report
+
+
+def _merge_principle_report(dst: PrincipleReport, src: PrincipleReport, *, prefix: str = "") -> None:
+    for name, mark, detail in src.rows:
+        ok = True if mark == "PASS" else (False if mark == "FAIL" else None)
+        dst.add(f"{prefix}{name}" if prefix else name, ok, detail)
+
+
+def run_homing_suite(
+    *,
+    send: SendFn,
+    log: LogFn,
+    stop_wait: StopWaitFn,
+    query_status: QueryStatusFn,
+    do_h: bool = True,
+    do_axes: bool = True,
+    do_a: bool = True,
+    do_pulloff: bool = True,
+    axes: str | list[str] | None = None,
+    axis: str = "Z",
+    mode: str = "plus2",
+    tol: float = 1.0,
+    feed: float = 50.0,
+) -> PrincipleReport:
+    """一键自动化统一回零：$H/分轴/A 轴流程 + 可选回抽撞限位校验。"""
+    from utils.branch53_regression_auto import run_pulloff_suite
+
+    report = PrincipleReport(title="回零回归")
+    log(
+        f"开始 [回零回归] $H={do_h} 分轴={do_axes} A={do_a} "
+        f"回抽={do_pulloff} 轴={axis} 模式={mode}"
+    )
+    principle = run_homing_principle_auto(
+        send=send,
+        log=log,
+        stop_wait=stop_wait,
+        query_status=query_status,
+        do_h=do_h,
+        do_axes=do_axes,
+        do_a=do_a,
+        axes=axes,
+    )
+    _merge_principle_report(report, principle, prefix="[流程] " if do_pulloff else "")
+
+    if not do_pulloff:
+        log(report.summary())
+        return report
+    if stop_wait(0):
+        record(report, log, "流程", None, "已停止")
+        log(report.summary())
+        return report
+
+    log("—— [回抽] 撞限位校验 ——")
+    pulloff = run_pulloff_suite(
+        send=send,
+        log=log,
+        stop_wait=stop_wait,
+        query_status=query_status,
+        axis=axis,
+        mode=mode,
+        tol=tol,
+        feed=feed,
+    )
+    _merge_principle_report(report, pulloff, prefix="[回抽] ")
     log(report.summary())
     return report
