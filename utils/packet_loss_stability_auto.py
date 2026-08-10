@@ -1,0 +1,152 @@
+"""$PL 子模块通信丢包率：多次采样并检查稳定性。"""
+
+from __future__ import annotations
+
+from core.packet_loss_pl import (
+    PL_EXPECTED_MODULES,
+    PacketLossModuleStat,
+    format_pl_table,
+    parse_pl_from_response,
+)
+from utils.peripheral_principle_common import (
+    LogFn,
+    PrincipleReport,
+    SendFn,
+    StopWaitFn,
+    record,
+    send_log,
+)
+
+
+def _fetch_pl(send: SendFn) -> list[PacketLossModuleStat]:
+    return parse_pl_from_response(send("$PL"))
+
+
+def run_packet_loss_stability(
+    *,
+    send: SendFn,
+    log: LogFn,
+    stop_wait: StopWaitFn,
+    sample_count: int = 5,
+    interval_sec: float = 2.0,
+    max_loss_rate: float = 0.0,
+    max_rate_span: float = 0.0001,
+    min_send_count: int = 1,
+) -> PrincipleReport:
+    """
+    多次读取 ``$PL``，对活跃子模块检查：
+    - 丢包率 ≤ ``max_loss_rate``
+    - 多次采样极差 ≤ ``max_rate_span``（稳定性）
+    """
+    report = PrincipleReport(title="子模块通信丢包率")
+    samples_n = max(2, int(sample_count))
+    interval = max(0.5, float(interval_sec))
+    log(
+        f"开始 [{report.title}] 采样 {samples_n} 次，间隔 {interval:g}s，"
+        f"丢包上限 {max_loss_rate:.4%}，波动上限 {max_rate_span:.4%}"
+    )
+    send_log(send, log, "解锁", "$X")
+    if stop_wait(0.3):
+        record(report, log, "流程", None, "已停止")
+        return report
+
+    snapshots: list[list[PacketLossModuleStat]] = []
+    for n in range(samples_n):
+        if stop_wait(0):
+            record(report, log, "流程", None, "已停止")
+            return report
+        try:
+            stats = _fetch_pl(send)
+        except Exception as e:
+            record(report, log, f"采样{n + 1}", False, str(e))
+            log(report.summary())
+            return report
+        if not stats:
+            record(report, log, f"采样{n + 1}", False, "$PL 无有效数据行")
+            log(report.summary())
+            return report
+        snapshots.append(stats)
+        log(f"  采样 {n + 1}/{samples_n}：解析 {len(stats)} 路")
+        if n + 1 < samples_n and stop_wait(interval):
+            record(report, log, "流程", None, "已停止")
+            return report
+
+    last = snapshots[-1]
+    if len(last) < PL_EXPECTED_MODULES:
+        record(
+            report,
+            log,
+            "模块数量",
+            None,
+            f"期望 {PL_EXPECTED_MODULES} 路，实际 {len(last)} 路",
+        )
+
+    # 按索引汇总多次采样的丢包率序列
+    by_index: dict[int, list[float]] = {}
+    send_by_index: dict[int, list[int]] = {}
+    for snap in snapshots:
+        for s in snap:
+            by_index.setdefault(s.index, []).append(s.loss_probability)
+            send_by_index.setdefault(s.index, []).append(s.send_count)
+
+    active_any = False
+    for idx in range(max((s.index for snap in snapshots for s in snap), default=-1) + 1):
+        rates = by_index.get(idx, [])
+        sends = send_by_index.get(idx, [])
+        name = last[idx].name if idx < len(last) else f"子模块{idx}"
+        max_send = max(sends) if sends else 0
+        if max_send < min_send_count:
+            record(report, log, name, None, f"无通信 send_max={max_send}")
+            continue
+        active_any = True
+        r_min, r_max = min(rates), max(rates)
+        span = r_max - r_min
+        last_rate = rates[-1]
+        stat = last[idx] if idx < len(last) else None
+        prob_ok = stat.probability_ok() if stat else True
+
+        if last_rate > max_loss_rate:
+            record(
+                report,
+                log,
+                name,
+                False,
+                f"丢包率 {last_rate:.6f} > {max_loss_rate:.6f} "
+                f"(send={stat.send_count if stat else '?'} loss={stat.loss_count if stat else '?'})",
+            )
+        elif span > max_rate_span:
+            record(
+                report,
+                log,
+                name,
+                False,
+                f"不稳定 min={r_min:.6f} max={r_max:.6f} span={span:.6f}",
+            )
+        elif not prob_ok:
+            record(
+                report,
+                log,
+                name,
+                False,
+                f"概率字段不一致 上报={stat.loss_probability:.6f} "
+                f"计算={stat.computed_probability:.6f}",
+            )
+        else:
+            record(
+                report,
+                log,
+                name,
+                True,
+                f"丢包率={last_rate:.6f} span={span:.6f} send={stat.send_count if stat else '?'}",
+            )
+
+    if not active_any:
+        record(report, log, "活跃通道", False, "所有子模块 send_count 均为 0")
+    else:
+        log("  末次采样明细：")
+        for line in format_pl_table(last).splitlines():
+            if line.strip():
+                log(f"    {line}")
+
+    log(report.summary())
+    return report

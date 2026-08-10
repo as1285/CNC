@@ -187,6 +187,13 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("regression", "chip", "principle"),
         tooltip="三路螺杆单路正/反转、两路并发、三路并发，每段≥10s 对照 MS",
     ),
+    SuiteItemSpec(
+        "子模块通信丢包率",
+        "回归",
+        {"sample_count": 5, "interval_sec": 2},
+        ("regression", "comm", "packet_loss"),
+        tooltip="$PL 多次采样：检查各子模块丢包率与波动稳定性",
+    ),
 )
 
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
@@ -234,6 +241,7 @@ REGRESSION_ORDER: tuple[str, ...] = (
     "虎钳原理回归",
     "辅助设备原理回归",
     "排渣螺杆原理回归",
+    "子模块通信丢包率",
 )
 
 PRESETS: dict[str, tuple[str, ...]] = {
@@ -329,6 +337,7 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     "虎钳原理回归": 300.0,
     "辅助设备原理回归": 300.0,
     "排渣螺杆原理回归": 600.0,
+    "子模块通信丢包率": 120.0,
 }
 
 ITEM_EST_SEC: dict[str, float] = {
@@ -366,6 +375,7 @@ ITEM_EST_SEC: dict[str, float] = {
     "虎钳原理回归": 30.0,
     "辅助设备原理回归": 30.0,
     "排渣螺杆原理回归": 150.0,
+    "子模块通信丢包率": 35.0,
 }
 
 def _spindle_speed_choices() -> tuple[tuple[str, str], ...]:
@@ -457,6 +467,10 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
     "排渣螺杆自动测试": (ParamSpec("cycles", "轮", 1, 50, 1, "排渣套件轮数"),),
     "排渣螺杆原理回归": (
         ParamSpec("run_sec", "秒", 5, 60, 10, "每段正/反转或并发运行时长"),
+    ),
+    "子模块通信丢包率": (
+        ParamSpec("sample_count", "次", 2, 20, 5, "$PL 采样次数"),
+        ParamSpec("interval_sec", "秒", 1, 30, 2, "采样间隔"),
     ),
     "5.3换刀过程互锁": (ParamSpec("tool_no", "T", 1, 5, 2, "换刀目标刀号"),),
     "主轴转速自动测试": (ParamSpec("rounds", "轮", 1, 100, 1, "场景重复轮数"),),

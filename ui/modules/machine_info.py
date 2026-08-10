@@ -21,6 +21,7 @@ from core.cnc4_protocol import (
     extract_ms_digit_run_from_rx,
     format_cnc4_status_full,
 )
+from core.packet_loss_pl import format_pl_table, parse_pl_from_response
 from ui.qt_style import apply_compact_layout, FONT_UI_SMALL, PAD_PAGE, make_scroll_text
 from utils.crc_utils import calculate_crc
 
@@ -46,6 +47,8 @@ class MachineInfoModule:
         self._ms_tree = None
         self._ms_raw_label = None
         self._ms_note_label = None
+        self._pl_tree = None
+        self._pl_note_label = None
         self._body_splitter = None
         self._top_splitter = None
 
@@ -62,8 +65,10 @@ class MachineInfoModule:
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         btn_get = QPushButton(tab, text="获取机器信息", command=self._on_get_machine_info, primary=True)
+        btn_pl = QPushButton(tab, text="获取丢包率 ($PL)", command=self._on_get_packet_loss, compact=True)
         btn_clear = QPushButton(tab, text="清空结果", command=self._clear_result, compact=True)
         btn_row.addWidget(btn_get)
+        btn_row.addWidget(btn_pl)
         btn_row.addWidget(btn_clear)
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
@@ -112,8 +117,35 @@ class MachineInfoModule:
         ms_layout.addWidget(self._ms_note_label)
         self._top_splitter.addWidget(ms_lf)
 
+        pl_lf = QGroupBox("子模块通信丢包率 ($PL)")
+        pl_layout = QVBoxLayout(pl_lf)
+        apply_compact_layout(pl_layout, margins=(8, 14, 8, 8), spacing=4)
+        self._pl_tree = QTreeWidget()
+        self._pl_tree.setColumnCount(6)
+        self._pl_tree.setHeaderLabels(
+            ["索引", "名称", "统计时长", "发送", "丢失", "丢包率"]
+        )
+        self._pl_tree.setAlternatingRowColors(False)
+        self._pl_tree.setRootIsDecorated(False)
+        pl_hdr = self._pl_tree.header()
+        pl_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        pl_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        pl_hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        self._pl_tree.setColumnWidth(0, 40)
+        pl_layout.addWidget(self._pl_tree, 1)
+        self._pl_note_label = QLabel(
+            "字段：[loss_time, send_count, loss_count, loss_probability]；"
+            "与固件 packet_record_obj 下标 0..6 对应。"
+        )
+        self._pl_note_label.setFont(QFont(FONT_UI_SMALL, 9))
+        self._pl_note_label.setStyleSheet("color: #555555;")
+        self._pl_note_label.setWordWrap(True)
+        pl_layout.addWidget(self._pl_note_label)
+        self._top_splitter.addWidget(pl_lf)
+
         self._top_splitter.setStretchFactor(0, 2)
         self._top_splitter.setStretchFactor(1, 3)
+        self._top_splitter.setStretchFactor(2, 3)
 
         proto_lf = QGroupBox("协议解析 / 收发")
         proto_layout = QVBoxLayout(proto_lf)
@@ -141,7 +173,7 @@ class MachineInfoModule:
         body.setSizes([int(total_h * 0.58), int(total_h * 0.42)])
         if top is not None and top.width() > 80:
             total_w = top.width()
-            top.setSizes([int(total_w * 0.36), int(total_w * 0.64)])
+            top.setSizes([int(total_w * 0.28), int(total_w * 0.36), int(total_w * 0.36)])
 
     def schedule_ms_update_from_rx(self, rx: bytes) -> None:
         """可在串口工作线程调用；内部经 UI 线程刷新状态行文案与 MS 表。"""
@@ -204,6 +236,62 @@ class MachineInfoModule:
             self._ms_raw_label.setText("原始 MS: —")
         if self._ms_note_label is not None:
             self._ms_note_label.setText("")
+        if self._pl_tree is not None:
+            self._pl_tree.clear()
+        if self._pl_note_label is not None:
+            self._pl_note_label.setText(
+                "字段：[loss_time, send_count, loss_count, loss_probability]；"
+                "与固件 packet_record_obj 下标 0..6 对应。"
+            )
+
+    def _apply_pl_table(self, stats) -> None:
+        if self._pl_tree is None:
+            return
+        self._pl_tree.clear()
+        for s in stats:
+            QTreeWidgetItem(
+                self._pl_tree,
+                [
+                    str(s.index),
+                    s.name,
+                    str(s.loss_time),
+                    str(s.send_count),
+                    str(s.loss_count),
+                    f"{s.loss_probability:.6f}",
+                ],
+            )
+        if self._pl_note_label is not None:
+            bad = [s for s in stats if s.active and s.loss_probability > 0]
+            if not stats:
+                self._pl_note_label.setText("未解析到 $PL 数据行")
+            elif bad:
+                names = ", ".join(f"{s.name}({s.loss_probability:.4f})" for s in bad)
+                self._pl_note_label.setText(f"存在丢包：{names}")
+            else:
+                active = sum(1 for s in stats if s.active)
+                self._pl_note_label.setText(
+                    f"已读取 {len(stats)} 路，活跃 {active} 路，当前采样无丢包"
+                )
+
+    def _on_get_packet_loss(self) -> None:
+        """同步发送 $PL 并刷新丢包率表。"""
+        send = getattr(self.parent, "send_command", None)
+        if not callable(send):
+            self.log("机器信息页: 请先连接设备", level="WARNING")
+            return
+        try:
+            resp = send("$PL", quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            self.log(f"机器信息页: $PL 失败: {e}", level="ERROR")
+            return
+        stats = parse_pl_from_response(resp)
+        self._apply_pl_table(stats)
+        if self.result_text is not None:
+            self.result_text.appendPlainText(format_pl_table(stats))
+            cursor = self.result_text.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            self.result_text.setTextCursor(cursor)
+        self.log(f"机器信息页: $PL 已解析 {len(stats)} 路子模块统计", level="INFO")
 
     def _on_get_machine_info(self) -> None:
         """按当前通信模式发送获取机器信息指令。"""

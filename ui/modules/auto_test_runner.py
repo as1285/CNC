@@ -1411,6 +1411,7 @@ class AutoTestRunner(QObject):
             run_tool_setting_principle,
             run_vise_principle,
         )
+        from utils.packet_loss_stability_auto import run_packet_loss_stability
         from utils.spindle_principle_auto import run_spindle_principle_auto
 
         def _wire_fn(name: str, fn, log_tag: str) -> None:
@@ -1432,6 +1433,7 @@ class AutoTestRunner(QObject):
         _wire_fn("虎钳原理回归", run_vise_principle, "虎钳原理")
         _wire_fn("辅助设备原理回归", run_aux_principle, "辅助原理")
         _wire_fn("排渣螺杆原理回归", run_chip_auger_principle, "排渣原理")
+        _wire_fn("子模块通信丢包率", run_packet_loss_stability, "丢包率")
 
     def _wire_dispatch_handlers(self) -> None:
         """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""

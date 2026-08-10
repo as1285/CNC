@@ -1,0 +1,80 @@
+"""离线自测：$PL 丢包率解析与稳定性检测。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+_SAMPLE = """[[4,498053,0,0.000000]
+[4,0,0,0.000000]
+[4,498042,0,0.000000]
+[5063728,3986,3986,1.000000]
+[5051681,3985,3984,1.000000]
+[4,910437,0,0.000000]
+[4,6703,0,0.000000]"""
+
+
+def _ok(msg: str) -> None:
+    print(f"[PASS] {msg}")
+
+
+def test_parse_sample() -> None:
+    from core.packet_loss_pl import parse_pl_response
+
+    stats = parse_pl_response(_SAMPLE)
+    assert len(stats) == 7
+    assert stats[0].send_count == 498053
+    assert stats[0].loss_count == 0
+    assert stats[3].loss_probability == 1.0
+    assert stats[3].computed_probability == 1.0
+    assert stats[0].probability_ok()
+    _ok("parse $PL sample")
+
+
+def test_stability_pass() -> None:
+    from utils.packet_loss_stability_auto import run_packet_loss_stability
+
+    calls = 0
+
+    def send(cmd):
+        nonlocal calls
+        if str(cmd) == "$PL":
+            calls += 1
+            return _SAMPLE.encode()
+        return b"ok"
+
+    report = run_packet_loss_stability(
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        sample_count=3,
+        interval_sec=0.01,
+    )
+    assert calls == 3
+    assert any(r[1] == "PASS" for r in report.rows), report.rows
+    assert any(r[1] == "FAIL" for r in report.rows), report.rows
+    _ok("stability mixed pass/fail")
+
+
+def test_suite_registered() -> None:
+    from auto_test.suite_registry import SUITE_BY_NAME, validate_presets
+
+    validate_presets()
+    assert "子模块通信丢包率" in SUITE_BY_NAME
+    _ok("suite item registered")
+
+
+def main() -> int:
+    test_parse_sample()
+    test_stability_pass()
+    test_suite_registered()
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
