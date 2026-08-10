@@ -7,6 +7,7 @@ from core.packet_loss_pl import (
     PacketLossModuleStat,
     format_pl_table,
     parse_pl_from_response,
+    preview_pl_raw,
 )
 from utils.peripheral_principle_common import (
     LogFn,
@@ -18,8 +19,34 @@ from utils.peripheral_principle_common import (
 )
 
 
-def _fetch_pl(send: SendFn) -> list[PacketLossModuleStat]:
-    return parse_pl_from_response(send("$PL"))
+def _fetch_pl(
+    send: SendFn,
+    stop_wait: StopWaitFn,
+    *,
+    log: LogFn | None = None,
+    retries: int = 4,
+    interval_sec: float = 1.2,
+) -> tuple[list[PacketLossModuleStat], object]:
+    """发送 ``$PL`` 并解析；不足则重试。返回 (stats, last_raw)。"""
+    last_raw: object = None
+    best: list[PacketLossModuleStat] = []
+    for attempt in range(max(1, retries)):
+        if attempt and stop_wait(interval_sec):
+            break
+        last_raw = send("$PL")
+        stats = parse_pl_from_response(last_raw)
+        if len(stats) > len(best):
+            best = stats
+        if len(stats) >= PL_EXPECTED_MODULES:
+            if log and attempt:
+                log(f"  $PL 第 {attempt + 1} 次读取成功，解析 {len(stats)} 路")
+            return stats, last_raw
+        if log and attempt + 1 < retries:
+            log(
+                f"  $PL 仅解析到 {len(stats)} 路，{interval_sec:.1f}s 后重试 "
+                f"({attempt + 1}/{retries})"
+            )
+    return best, last_raw
 
 
 def run_packet_loss_stability(
@@ -55,14 +82,21 @@ def run_packet_loss_stability(
         if stop_wait(0):
             record(report, log, "流程", None, "已停止")
             return report
+        log(f"  读$PL: 采样 {n + 1}/{samples_n}")
         try:
-            stats = _fetch_pl(send)
+            stats, raw = _fetch_pl(send, stop_wait, log=log)
         except Exception as e:
             record(report, log, f"采样{n + 1}", False, str(e))
             log(report.summary())
             return report
         if not stats:
-            record(report, log, f"采样{n + 1}", False, "$PL 无有效数据行")
+            record(
+                report,
+                log,
+                f"采样{n + 1}",
+                False,
+                f"$PL 无有效数据行；回包预览={preview_pl_raw(raw)}",
+            )
             log(report.summary())
             return report
         snapshots.append(stats)
@@ -81,7 +115,6 @@ def run_packet_loss_stability(
             f"期望 {PL_EXPECTED_MODULES} 路，实际 {len(last)} 路",
         )
 
-    # 按索引汇总多次采样的丢包率序列
     by_index: dict[int, list[float]] = {}
     send_by_index: dict[int, list[int]] = {}
     for snap in snapshots:

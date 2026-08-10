@@ -35,6 +35,28 @@ def test_parse_sample() -> None:
     _ok("parse $PL sample")
 
 
+def test_parse_fe_fe_payload() -> None:
+    from core.packet_loss_pl import parse_pl_response
+    from utils.crc_utils import calculate_crc
+
+    payload = _SAMPLE.encode("utf-8")
+    # 拆成两帧：前 3 行 + 后 4 行
+    lines = _SAMPLE.strip().splitlines()
+    p1 = ("\n".join(lines[:3]) + "\n").encode("utf-8")
+    p2 = ("\n".join(lines[3:]) + "\n").encode("utf-8")
+
+    def _frame(pl: bytes) -> bytes:
+        body = bytes([0xFE, 0xFE, 0x01, 0x01, len(pl)]) + pl
+        crc = calculate_crc(body)
+        return body + crc.to_bytes(2, "big") + b"\xFA"
+
+    raw = _frame(p1) + _frame(p2)
+    stats = parse_pl_response(raw)
+    assert len(stats) == 7, stats
+    assert stats[3].loss_count == 3986
+    _ok("parse $PL from FE FE frames")
+
+
 def test_stability_pass() -> None:
     from utils.packet_loss_stability_auto import run_packet_loss_stability
 
@@ -70,6 +92,7 @@ def test_suite_registered() -> None:
 
 def main() -> int:
     test_parse_sample()
+    test_parse_fe_fe_payload()
     test_stability_pass()
     test_suite_registered()
     print("all ok")

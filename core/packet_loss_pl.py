@@ -50,36 +50,59 @@ class PacketLossModuleStat:
         return abs(self.loss_probability - self.computed_probability) <= epsilon
 
 
-def _response_to_text(data: bytes | str | None) -> str:
-    if data is None:
-        return ""
-    if isinstance(data, (bytes, bytearray)):
-        return bytes(data).decode("utf-8", errors="replace")
-    return str(data)
-
-
 def _response_to_bytes(resp: object) -> bytes:
     if isinstance(resp, (bytes, bytearray)):
         return bytes(resp)
     if resp is None:
         return b""
-    text = str(resp)
+    if isinstance(resp, tuple) and len(resp) >= 2:
+        # serial_comm.send_command 风格 (ok, info)
+        return _response_to_bytes(resp[1])
+    if isinstance(resp, dict):
+        for key in ("raw", "response", "payload", "data", "text"):
+            if key in resp and resp[key] is not None:
+                return _response_to_bytes(resp[key])
+        return str(resp).encode("utf-8", errors="replace")
+    return str(resp).encode("utf-8", errors="replace")
+
+
+def _candidate_texts(data: bytes) -> list[str]:
+    """多层解码：明文 / FE FE 载荷 / ASCII-HEX / WiFi 展示文本。"""
+    texts: list[str] = []
+    if not data:
+        return texts
+
+    def _add(s: str) -> None:
+        s = (s or "").strip()
+        if s and s not in texts:
+            texts.append(s)
+
+    try:
+        _add(data.decode("utf-8", errors="replace"))
+    except Exception:
+        pass
+
+    try:
+        from core.machine_param_settings import _iter_candidate_text_lines
+
+        joined = "\n".join(_iter_candidate_text_lines(data))
+        _add(joined)
+    except Exception:
+        pass
+
     try:
         from core.wifi_wire import format_wifi_response_text
 
-        wifi = format_wifi_response_text(text.encode("utf-8", errors="replace"))
-        if wifi:
-            return wifi.encode("utf-8", errors="replace")
+        _add(format_wifi_response_text(data, max_chars=8000))
     except Exception:
         pass
-    return text.encode("utf-8", errors="replace")
+
+    return texts
 
 
-def parse_pl_response(data: bytes | str | None) -> list[PacketLossModuleStat]:
-    """从 ``$PL`` 原始回包解析各子模块统计；不足 7 行则按实际行数返回。"""
-    text = _response_to_text(data)
+def _parse_stats_from_text(text: str) -> list[PacketLossModuleStat]:
     stats: list[PacketLossModuleStat] = []
-    for i, m in enumerate(_PL_ROW_RE.finditer(text)):
+    for i, m in enumerate(_PL_ROW_RE.finditer(text or "")):
         name = (
             PL_MODULE_LABELS[i]
             if i < len(PL_MODULE_LABELS)
@@ -98,6 +121,26 @@ def parse_pl_response(data: bytes | str | None) -> list[PacketLossModuleStat]:
     return stats
 
 
+def parse_pl_response(data: bytes | str | None) -> list[PacketLossModuleStat]:
+    """从 ``$PL`` 原始回包解析各子模块统计；不足 7 行则按实际行数返回。"""
+    if data is None:
+        return []
+    if isinstance(data, str):
+        stats = _parse_stats_from_text(data)
+        if stats:
+            return stats
+        data = data.encode("utf-8", errors="replace")
+    raw = bytes(data) if isinstance(data, (bytes, bytearray)) else _response_to_bytes(data)
+    best: list[PacketLossModuleStat] = []
+    for text in _candidate_texts(raw):
+        stats = _parse_stats_from_text(text)
+        if len(stats) > len(best):
+            best = stats
+        if len(best) >= PL_EXPECTED_MODULES:
+            break
+    return best
+
+
 def format_pl_table(stats: list[PacketLossModuleStat]) -> str:
     """人类可读表格文本。"""
     if not stats:
@@ -113,6 +156,19 @@ def format_pl_table(stats: list[PacketLossModuleStat]) -> str:
             f"{s.send_count:>10} {s.loss_count:>8} {s.loss_probability:>10.6f}"
         )
     return "\n".join(lines) + "\n"
+
+
+def preview_pl_raw(resp: object, *, max_chars: int = 240) -> str:
+    """失败诊断：截取回包预览。"""
+    raw = _response_to_bytes(resp)
+    if not raw:
+        return "(空响应)"
+    texts = _candidate_texts(raw)
+    text = texts[0] if texts else raw.decode("utf-8", errors="replace")
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    if len(text) > max_chars:
+        return text[:max_chars] + "…"
+    return text
 
 
 def parse_pl_from_response(resp: object) -> list[PacketLossModuleStat]:

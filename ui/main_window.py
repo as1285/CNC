@@ -7771,8 +7771,8 @@ class MainWindow(QMainWindow):
         read_kw: dict = {}
         if isinstance(command, str):
             cmd_u = command.strip().upper()
-            if cmd_u == "$A":
-                # `$A` toolData 多帧、间歇较长：拉长收包静默与总超时，避免截断后续刀信息
+            if cmd_u == "$A" or cmd_u == "$PL":
+                # `$A` toolData / `$PL` 多路丢包统计：多帧、间歇较长
                 read_kw = {
                     "total_timeout": RESPONSE_LONG_TOTAL_TIMEOUT_SEC,
                     "idle_sec": RESPONSE_LONG_RX_IDLE_SEC,
