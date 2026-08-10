@@ -294,11 +294,15 @@ def test_real_runners_accept_registry_kw() -> None:
 
 
 def test_param_spin_writes_start_kw() -> None:
+    from auto_test.suite_registry import item_param_specs
+
     runner, _p, _nb = _build_page()
     item = next(i for i in runner._test_items if i.name == "RFID读写测试")
     sp = item.param_spins["reads_per_round"]
-    sp.setValue(7)
-    _check(item.start_kw.get("reads_per_round") == 7, "SpinBox 改动应写回 start_kw")
+    sp.setText("7")
+    spec = next(p for p in item_param_specs("RFID读写测试") if p.key == "reads_per_round")
+    runner._on_item_param_edited(item, "reads_per_round", sp, spec)
+    _check(item.start_kw.get("reads_per_round") == 7, "输入框改动应写回 start_kw")
     # 参数应真正传给控制器
     fakes = _replace_controllers(runner)
     _select(runner, ["RFID读写测试"])

@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -1555,22 +1556,59 @@ class AutoTestRunner(QObject):
 
         for ps in item_param_specs(item.name):
             h.addWidget(QLabel(wrap, text=ps.label), 0)
-            sp = QSpinBox(wrap)
-            sp.setRange(ps.minimum, ps.maximum)
-            sp.setValue(int(item.start_kw.get(ps.key, ps.default)))
-            if ps.tooltip:
-                sp.setToolTip(f"{ps.tooltip}（默认 {ps.default}）")
-            tune_spin_box(sp, chars=max(4, len(str(ps.maximum))))
-            sp.valueChanged.connect(
-                lambda v, it=item, key=ps.key: self._on_item_param_changed(it, key, v)
+            edit = QLineEdit(wrap)
+            cur = int(item.start_kw.get(ps.key, ps.default))
+            edit.setText(str(cur))
+            edit.setValidator(QIntValidator(ps.minimum, ps.maximum, edit))
+            edit.setFixedWidth(max(48, 12 + 10 * max(3, len(str(ps.maximum)))))
+            edit.setFixedHeight(22)
+            edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+            tip = ps.tooltip or f"参数 {ps.key}"
+            edit.setToolTip(
+                f"{tip}（范围 {ps.minimum}–{ps.maximum}，默认 {ps.default}；可直接键盘输入）"
             )
-            item.param_spins[ps.key] = sp
-            h.addWidget(sp, 0)
+            edit.editingFinished.connect(
+                lambda it=item, key=ps.key, ed=edit, spec=ps: self._on_item_param_edited(
+                    it, key, ed, spec
+                )
+            )
+            item.param_spins[ps.key] = edit
+            h.addWidget(edit, 0)
         h.addStretch(1)
         return wrap
 
+    def _on_item_param_edited(
+        self, item: _TestItem, key: str, edit: QLineEdit, spec
+    ) -> None:
+        """参数输入框失焦后校验并写回 start_kw。"""
+        raw = (edit.text() or "").strip()
+        try:
+            num = int(raw)
+        except ValueError:
+            num = int(item.start_kw.get(key, spec.default))
+        num = max(spec.minimum, min(spec.maximum, num))
+        edit.setText(str(num))
+        item.start_kw[key] = num
+        self._persist_settings()
+
+    def _sync_item_params_from_edits(self) -> None:
+        """开始前从输入框同步参数（避免未失焦时仍用旧值）。"""
+        for item in self._test_items:
+            for ps in item_param_specs(item.name):
+                edit = (getattr(item, "param_spins", {}) or {}).get(ps.key)
+                if edit is None:
+                    continue
+                raw = (edit.text() or "").strip()
+                try:
+                    num = int(raw)
+                except ValueError:
+                    num = int(item.start_kw.get(ps.key, ps.default))
+                num = max(ps.minimum, min(ps.maximum, num))
+                edit.setText(str(num))
+                item.start_kw[ps.key] = num
+
     def _on_item_param_changed(self, item: _TestItem, key: str, value) -> None:
-        """参数 SpinBox 改动写回 start_kw 并持久化。"""
+        """兼容旧调用：参数改动写回 start_kw 并持久化。"""
         item.start_kw[key] = int(value)
         self._persist_settings()
 
@@ -2001,7 +2039,7 @@ class AutoTestRunner(QObject):
             item.start_kw[key] = num
             sp = (getattr(item, "param_spins", {}) or {}).get(key)
             if sp is not None:
-                sp.setValue(num)
+                sp.setText(str(num))
 
     def _reset_stats_ui(self) -> None:
         """开始测试前清空统计显示。"""
@@ -2319,6 +2357,7 @@ class AutoTestRunner(QObject):
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
+        self._sync_item_params_from_edits()
         selected = [item for item in self._test_items if item.enabled]
         if not selected:
             QMessageBox.warning(self.parent, "提示", "请至少勾选一个测试项")
