@@ -1560,7 +1560,7 @@ class AutoTestRunner(QObject):
             sp.setValue(int(item.start_kw.get(ps.key, ps.default)))
             if ps.tooltip:
                 sp.setToolTip(f"{ps.tooltip}（默认 {ps.default}）")
-            tune_spin_box(sp, chars=max(2, len(str(ps.maximum))))
+            tune_spin_box(sp, chars=max(4, len(str(ps.maximum))))
             sp.valueChanged.connect(
                 lambda v, it=item, key=ps.key: self._on_item_param_changed(it, key, v)
             )

@@ -162,9 +162,9 @@ def tune_form_control(
 
 
 def tune_spin_box(spin: QSpinBox, *, chars: int = 5) -> QSpinBox:
-    """收紧 QSpinBox 宽度（含步进按钮区域）。"""
-    extra = 26
-    w = max(44, int(chars) * FORM_CHAR_PX + extra)
+    """收紧 QSpinBox 宽度（含步进按钮区域）；至少容纳 ``chars`` 位数字。"""
+    extra = 28
+    w = max(56, int(chars) * FORM_CHAR_PX + extra)
     spin.setFixedWidth(w)
     spin.setFixedHeight(22)
     return spin
