@@ -117,12 +117,55 @@ def test_suite_registered() -> None:
     _ok("suite item registered")
 
 
+def test_packet_loss_monitor_summary(tmp_path: Path | None = None) -> None:
+    from utils.packet_loss_monitor import PacketLossMonitor
+
+    root = tmp_path if tmp_path is not None else ROOT / "log"
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    logs: list[str] = []
+
+    def send(cmd):
+        assert str(cmd) == "$PL"
+        return _SAMPLE.encode()
+
+    mon = PacketLossMonitor(
+        send=send,
+        log=lambda m, *a, **k: logs.append(str(m)),
+        log_dir=root,
+        interval_sec=5.0,
+    )
+    mon.start()
+    time.sleep(0.3)
+    path = mon.stop()
+    assert path and Path(path).is_file(), path
+    text = Path(path).read_text(encoding="utf-8")
+    assert "总结" in text
+    assert "采样" in text
+    assert any("丢包率监控已开启" in x for x in logs)
+    assert any("丢包率监控已关闭" in x for x in logs)
+    _ok("packet loss monitor summary file")
+
+
+def test_main_window_has_pl_button() -> None:
+    src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "_toggle_packet_loss_monitor" in src
+    assert "丢包率:关" in src
+    _ok("main_window packet-loss toggle wired")
+
+
 def main() -> int:
+    import time as _time
+
+    global time
+    time = _time
     test_parse_sample()
     test_parse_fe_fe_payload()
     test_stability_pass()
     test_stability_continues_after_empty_sample()
     test_suite_registered()
+    test_packet_loss_monitor_summary()
+    test_main_window_has_pl_button()
     print("all ok")
     return 0
 

@@ -579,6 +579,15 @@ class MainWindow(QMainWindow):
         self._safety_btn = QPushButton(top_frame, text="安全模式:关", command=self._toggle_safety_mode, toolbar=True)
         top_row.addWidget(self._safety_btn)
 
+        self._pl_monitor = None
+        self._pl_monitor_btn = QPushButton(
+            top_frame, text="丢包率:关", command=self._toggle_packet_loss_monitor, toolbar=True
+        )
+        self._pl_monitor_btn.setToolTip(
+            "开启后每 30 秒查询 $PL 并写入主日志；关闭时生成汇总文件到 log/"
+        )
+        top_row.addWidget(self._pl_monitor_btn)
+
         for label, handler in (
             ("解锁", self.unlock_machine),
             ("急停", self.send_main_control_emergency_stop),
@@ -3452,6 +3461,38 @@ class MainWindow(QMainWindow):
         val = "1" if self._safety_mode_on else "0"
         self._safety_btn.setText(f"安全模式:{'开' if self._safety_mode_on else '关'}")
         self._send_command_async(f"$49={val}")
+
+    def _toggle_packet_loss_monitor(self) -> None:
+        """顶部「丢包率」开关：开=每30s查$PL写日志；关=停监控并写汇总。"""
+        from utils.packet_loss_monitor import PacketLossMonitor
+
+        mon = getattr(self, "_pl_monitor", None)
+        if mon is not None and mon.running:
+            path = mon.stop()
+            self._pl_monitor = None
+            self._pl_monitor_btn.setText("丢包率:关")
+            if path:
+                QMessageBox.information(
+                    self,
+                    "丢包率监控",
+                    f"监控已关闭，汇总已保存：\n{path}",
+                )
+            return
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接设备再开启丢包率监控")
+            return
+
+        def _send_pl(cmd: str):
+            return self.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        self._pl_monitor = PacketLossMonitor(
+            send=_send_pl,
+            log=self.log,
+            log_dir=self._log_realtime_save_dir,
+            interval_sec=30.0,
+        )
+        self._pl_monitor.start()
+        self._pl_monitor_btn.setText("丢包率:开")
 
     def send_main_control_emergency_stop(self):
         """急停：实时消息 0x04，载荷 0x18（后台线程发令，避免阻塞 UI）。"""
@@ -8102,6 +8143,13 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         self._closing = True
+        mon = getattr(self, "_pl_monitor", None)
+        if mon is not None and mon.running:
+            try:
+                mon.stop()
+            except Exception:
+                pass
+            self._pl_monitor = None
         watchdog = getattr(self, "_ui_watchdog", None)
         if watchdog is not None:
             watchdog.stop()
