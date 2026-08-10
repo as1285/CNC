@@ -810,6 +810,45 @@ def build_rfid_write_command(tool_no: int, profile: dict[str, str]) -> str:
     )
 
 
+def parse_rfid_write_command(cmd: str) -> tuple[int | None, dict[str, str]]:
+    """解析 ``$|N…|T…|…|`` 指令行，返回 (刀号, profile)；缺字段则省略。"""
+    import re
+
+    text = (cmd or "").strip()
+    profile: dict[str, str] = {}
+    tool_no: int | None = None
+    key_map = {
+        "T": "type",
+        "C": "coating",
+        "A": "angle",
+        "BD": "blade_diameter",
+        "HD": "hilt_diameter",
+        "SD": "shoulder_diameter",
+        "P": "pitch",
+        "BL": "blade_length",
+        "SL": "shoulder_length",
+        "O": "overall",
+        "F": "flutes",
+        "U": "use_time",
+    }
+    # 按标签长度降序匹配，避免 B 误吃 BD
+    tags = sorted(list(key_map.keys()) + ["N"], key=len, reverse=True)
+    tag_alt = "|".join(re.escape(t) for t in tags)
+    for m in re.finditer(rf"\|({tag_alt})([^|]*)", text, re.IGNORECASE):
+        tag = m.group(1).upper()
+        val = (m.group(2) or "").strip()
+        if tag == "N":
+            try:
+                tool_no = int(float(val))
+            except ValueError:
+                tool_no = None
+            continue
+        field = key_map.get(tag)
+        if field is not None:
+            profile[field] = val
+    return tool_no, profile
+
+
 # 擦除：全字段写 0，读回为空刀或全 0 即视为擦除成功（固件无独立擦除指令时的约定）
 RFID_ERASE_PROFILE: dict[str, str] = {
     "type": "0",

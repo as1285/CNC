@@ -691,6 +691,13 @@ class PeripheralTestModule:
 
         rfid_l.addWidget(QLabel("当前指令行:"))
         self._rfid_write_line_edit.setFont(QFont(FONT_MONO, 9))
+        self._rfid_write_line_edit.setReadOnly(False)
+        self._rfid_write_line_edit.setPlaceholderText(
+            "可直接手动修改；点「从参数生成」才用上方参数覆盖"
+        )
+        self._rfid_write_line_edit.setToolTip(
+            "写入/校验默认使用本行原文；仅点「从参数生成」时才会用上方参数重写。"
+        )
         rfid_l.addWidget(self._rfid_write_line_edit)
 
         rfid_btn_row = QHBoxLayout()
@@ -713,8 +720,9 @@ class PeripheralTestModule:
         rfid_btn_row.addStretch(1)
         rfid_l.addLayout(rfid_btn_row)
         tip_v = QLabel(
-            "写入读回校验：$200=N → 写当前指令行 → $A 读回，"
-            "按刀号比对 T/C/A/BD/HD/SD/P/BL/SL/O/F/U。"
+            "当前指令行可直接改；写入/校验用本行原文。"
+            "「从参数生成」才会用上方参数覆盖。"
+            "写入读回校验：$200=N → 写指令行 → $A 读回比对。"
         )
         tip_v.setFont(QFont(FONT_UI_SMALL, 9))
         tip_v.setWordWrap(True)
@@ -2008,16 +2016,37 @@ class PeripheralTestModule:
         tool_no, profile = self._rfid_profile_from_fields()
         return build_rfid_write_command(tool_no, profile)
 
+    def _rfid_write_line_text(self) -> str:
+        """当前指令行原文（手动修改优先，空则按参数生成）。"""
+        text = (self._rfid_write_line_edit.text() or "").strip()
+        if text:
+            return text
+        return self._build_rfid_write_line()
+
+    def _rfid_tool_and_profile_for_write(self) -> tuple[int, dict[str, str], str]:
+        """结合指令行与参数框，得到刀号、校验用 profile、实际写入命令。"""
+        from auto_test.controllers import parse_rfid_write_command
+
+        line = self._rfid_write_line_text()
+        parsed_no, parsed_prof = parse_rfid_write_command(line)
+        field_no, field_prof = self._rfid_profile_from_fields()
+        tool_no = parsed_no if parsed_no is not None else field_no
+        profile = dict(field_prof)
+        profile.update(parsed_prof)
+        return tool_no, profile, line
+
     def _sync_rfid_write_line_from_fields(self) -> None:
         """根据 RFID 字段输入同步生成写入命令行。"""
         self._rfid_write_line_edit.setText(self._build_rfid_write_line())
 
     def _send_rfid_data_write(self) -> None:
-        """生成并发送当前 RFID 数据写入命令（先 $200=刀号）。"""
-        self._sync_rfid_write_line_from_fields()
-        tool_no, _profile = self._rfid_profile_from_fields()
+        """发送当前指令行（保留手动修改；不自动从参数覆盖）。"""
+        tool_no, _profile, write_cmd = self._rfid_tool_and_profile_for_write()
+        if not write_cmd:
+            self.log("RFID数据写入: 指令行为空", "WARNING")
+            return
         self.send_command(f"$200={tool_no}")
-        self.send_command(self._rfid_write_line_edit.text().strip())
+        self.send_command(write_cmd)
 
     def _stop_rfid_write_verify(self) -> None:
         """停止 RFID 写入读回校验。"""
@@ -2025,7 +2054,7 @@ class PeripheralTestModule:
         self.log("RFID写入读回校验: 已请求停止", "INFO")
 
     def _start_rfid_write_verify(self) -> None:
-        """按当前参数写入后 $A 读回并校验字段。"""
+        """按当前指令行写入后 $A 读回并校验字段。"""
         if (
             self._rfid_verify_thread is not None
             and self._rfid_verify_thread.is_alive()
@@ -2040,8 +2069,9 @@ class PeripheralTestModule:
             reads = max(1, int((self._rfid_verify_reads.text() or "3").strip()))
         except ValueError:
             reads = 3
-        tool_no, profile = self._rfid_profile_from_fields()
-        self._sync_rfid_write_line_from_fields()
+        tool_no, profile, write_cmd = self._rfid_tool_and_profile_for_write()
+        if write_cmd != (self._rfid_write_line_edit.text() or "").strip():
+            self._rfid_write_line_edit.setText(write_cmd)
 
         ui_ctx = self._peripheral_result_ui_context()
         tw = ui_ctx[0] if ui_ctx else None
@@ -2050,7 +2080,8 @@ class PeripheralTestModule:
             self.parent.insert_test_result_block(
                 tw,
                 f"=== RFID写入读回校验 T{tool_no} "
-                f"轮数={rounds} 每轮读={reads} ===\n\n",
+                f"轮数={rounds} 每轮读={reads} ===\n"
+                f"指令: {write_cmd}\n\n",
             )
 
         self._rfid_verify_stop.clear()
@@ -2076,6 +2107,7 @@ class PeripheralTestModule:
                     stop_wait=stop_wait,
                     tool_no=tool_no,
                     profile=profile,
+                    write_command=write_cmd,
                     rounds=rounds,
                     reads_per_round=reads,
                 )

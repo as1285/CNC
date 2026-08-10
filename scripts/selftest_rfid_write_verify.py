@@ -28,6 +28,26 @@ def test_parse_tool_data_matrix() -> None:
     _ok("parse_tool_data_matrix legacy")
 
 
+def test_parse_rfid_write_command() -> None:
+    from auto_test.controllers import (
+        build_rfid_write_command,
+        parse_rfid_write_command,
+    )
+
+    cmd = (
+        "$|N2|T1|C1|A90|BD3.175|HD3.175|SD3.175|P0.5|"
+        "BL10|SL20|O50|F3|U6000|"
+    )
+    tool_no, profile = parse_rfid_write_command(cmd)
+    assert tool_no == 2
+    assert profile["type"] == "1"
+    assert profile["blade_diameter"] == "3.175"
+    assert profile["use_time"] == "6000"
+    rebuilt = build_rfid_write_command(tool_no, profile)
+    assert "N2" in rebuilt and "BD3.175" in rebuilt
+    _ok("parse_rfid_write_command")
+
+
 def test_run_rfid_write_verify_match() -> None:
     from utils.rfid_write_verify_auto import run_rfid_write_verify
 
@@ -60,6 +80,53 @@ def test_run_rfid_write_verify_match() -> None:
     _ok("run_rfid_write_verify match")
 
 
+def test_run_rfid_write_verify_manual_command() -> None:
+    from utils.rfid_write_verify_auto import run_rfid_write_verify
+
+    sent: list[str] = []
+    manual = "$|N2|T9|C8|A45|BD1|HD2|SD3|P0.1|BL4|SL5|O6|F7|U8|"
+    payload = (
+        "{'toolData':[[null],"
+        "[9,8,45.0,1.0,2.0,3.0,0.1,4.0,5.0,6.0,7,8],"
+        "[null],[null],[null]]}"
+    )
+
+    def send(cmd):
+        sent.append(str(cmd))
+        if str(cmd).strip().upper() == "$A":
+            return payload
+        return "ok"
+
+    report = run_rfid_write_verify(
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        tool_no=2,
+        profile={
+            "type": "9",
+            "coating": "8",
+            "angle": "45",
+            "blade_diameter": "1",
+            "hilt_diameter": "2",
+            "shoulder_diameter": "3",
+            "pitch": "0.1",
+            "blade_length": "4",
+            "shoulder_length": "5",
+            "overall": "6",
+            "flutes": "7",
+            "use_time": "8",
+        },
+        write_command=manual,
+        rounds=1,
+        reads_per_round=1,
+        write_settle_sec=0.0,
+        read_gap_sec=0.0,
+    )
+    assert manual in sent, sent
+    assert report.ok, report.rows
+    _ok("run_rfid_write_verify manual write_command")
+
+
 def test_wires() -> None:
     from auto_test.suite_registry import SUITE_BY_NAME
 
@@ -69,6 +136,11 @@ def test_wires() -> None:
     src = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "写入读回校验" in src
     assert "_start_rfid_write_verify" in src
+    assert "_rfid_write_line_text" in src
+    assert "write_command=write_cmd" in src
+    assert "setReadOnly(False)" in src
+    send_src = src.split("def _send_rfid_data_write", 1)[1].split("def ", 1)[0]
+    assert "_sync_rfid_write_line_from_fields" not in send_src
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "RFIDWriteReadTestController" in runner
     assert "RFID写入读回校验" not in runner or "_SUITE_ITEM_ALIASES" in runner
@@ -77,7 +149,9 @@ def test_wires() -> None:
 
 def main() -> int:
     test_parse_tool_data_matrix()
+    test_parse_rfid_write_command()
     test_run_rfid_write_verify_match()
+    test_run_rfid_write_verify_manual_command()
     test_wires()
     print("\nAll rfid_write_verify selftests passed.")
     return 0

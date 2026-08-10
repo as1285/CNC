@@ -60,6 +60,7 @@ def run_rfid_write_verify(
     stop_wait: StopWaitFn,
     tool_no: int = 1,
     profile: dict[str, str] | None = None,
+    write_command: str | None = None,
     rounds: int = 1,
     reads_per_round: int = 3,
     write_settle_sec: float = 2.0,
@@ -72,7 +73,7 @@ def run_rfid_write_verify(
     reads_per_round = max(1, int(reads_per_round))
     prof = dict(profile or _default_profile())
     expected = rfid_profile_to_read_row(prof)
-    write_cmd = build_rfid_write_command(tool_no, prof)
+    write_cmd = (write_command or "").strip() or build_rfid_write_command(tool_no, prof)
 
     log(
         f"开始 [{report.title}] T{tool_no} 轮数={rounds} "
