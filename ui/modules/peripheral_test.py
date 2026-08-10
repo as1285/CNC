@@ -615,6 +615,7 @@ class PeripheralTestModule:
         self.tool_number_entry.setMaximumWidth(80)
         row1.addWidget(self.tool_number_entry)
         row1.addWidget(self._pbtn("换刀", self.change_tool))
+        row1.addWidget(self._pbtn("还刀", self.return_tool))
         row1.addWidget(self._pbtn("对刀", lambda: self.send_command("M124")))
         row1.addStretch()
         tc_l.addLayout(row1)
@@ -2177,6 +2178,10 @@ class PeripheralTestModule:
         tool_number = self.tool_number_entry.text()
         if tool_number:
             self.send_command(f"T{tool_number}")
+
+    def return_tool(self):
+        """还刀：发送 T0（主轴刀具归还刀库）。"""
+        self.send_command("T0")
 
     def _stop_door_open_close_auto_test(self) -> None:
         """停止开门关门自动测试（后台线程内会尽快退出）。"""
