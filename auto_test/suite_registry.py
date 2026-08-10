@@ -185,7 +185,7 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         "回归",
         {},
         ("regression", "chip", "principle"),
-        tooltip="前螺杆 M128/M129 对照 MS.FSW",
+        tooltip="三路螺杆单路正/反转、两路并发、三路并发，每段≥10s 对照 MS",
     ),
 )
 
@@ -328,7 +328,7 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     "第四轴原理回归": 300.0,
     "虎钳原理回归": 300.0,
     "辅助设备原理回归": 300.0,
-    "排渣螺杆原理回归": 300.0,
+    "排渣螺杆原理回归": 600.0,
 }
 
 ITEM_EST_SEC: dict[str, float] = {
@@ -365,7 +365,7 @@ ITEM_EST_SEC: dict[str, float] = {
     "第四轴原理回归": 40.0,
     "虎钳原理回归": 30.0,
     "辅助设备原理回归": 30.0,
-    "排渣螺杆原理回归": 30.0,
+    "排渣螺杆原理回归": 150.0,
 }
 
 def _spindle_speed_choices() -> tuple[tuple[str, str], ...]:
@@ -455,6 +455,9 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
     "虎钳自动测试": (ParamSpec("cycles", "轮", 1, 200, 3, "夹松循环轮数"),),
     "辅助设备自动测试": (ParamSpec("cycles", "轮", 1, 100, 2, "辅助序列轮数"),),
     "排渣螺杆自动测试": (ParamSpec("cycles", "轮", 1, 50, 1, "排渣套件轮数"),),
+    "排渣螺杆原理回归": (
+        ParamSpec("run_sec", "秒", 5, 60, 10, "每段正/反转或并发运行时长"),
+    ),
     "5.3换刀过程互锁": (ParamSpec("tool_no", "T", 1, 5, 2, "换刀目标刀号"),),
     "主轴转速自动测试": (ParamSpec("rounds", "轮", 1, 100, 1, "场景重复轮数"),),
     "第四轴往返丢步检查": (

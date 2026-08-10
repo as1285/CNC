@@ -18,6 +18,8 @@ from utils.peripheral_principle_common import (
     MS_FA,
     MS_FSW,
     MS_L,
+    MS_LSW,
+    MS_RSW,
     MS_TD,
     MS_TK,
     MS_VCS,
@@ -59,7 +61,7 @@ MODULE_META: dict[str, tuple[str, str]] = {
     ),
     "chip_auger": (
         "排渣螺杆原理回归",
-        "前螺杆 M128/M129 对照 MS.FSW；结束强制停止。",
+        "三路螺杆单路正/反转≥10s、两路并发、三路并发，对照 MS.FSW/LSW/RSW。",
     ),
 }
 
@@ -575,32 +577,125 @@ def run_chip_auger_principle(
     query_status: QueryStatusFn,
     query_ms_bit: QueryMsBitFn | None = None,
     hold_sec: float = 1.0,
+    run_sec: float = 10.0,
 ) -> PrincipleReport:
+    """三路排渣螺杆：单路正/反转、两路并发、三路并发，每段运行 ``run_sec`` 秒并核对 MS。"""
+    from utils.chip_auger_auto_scenarios import SCREW_DEFS, open_cmd
+
     report = PrincipleReport(title="排渣螺杆原理回归")
-    log(f"开始 [{report.title}]")
+    run_sec = max(5.0, float(run_sec))
+    ms_by_key = {"front": MS_FSW, "left": MS_LSW, "right": MS_RSW}
+    screws = list(SCREW_DEFS)
+    log(f"开始 [{report.title}] 每段≥{run_sec:g}s（单路正反转+双路并发+三路并发）")
     send_log(send, log, "解锁", "$X")
     if stop_wait(0.3):
         record(report, log, "流程", None, "已停止")
         return report
-    send_log(send, log, "前螺杆开", "M128")
-    if stop_wait(hold_sec):
+
+    def _ms_vals(keys: list[str]) -> dict[str, int | None]:
+        out: dict[str, int | None] = {}
+        for key in keys:
+            bit = ms_by_key.get(key)
+            out[key] = query_ms_bit(bit) if query_ms_bit and bit is not None else None
+        return out
+
+    def _fmt_ms(vals: dict[str, int | None]) -> str:
+        parts = []
+        for s in screws:
+            if s["key"] in vals:
+                parts.append(f"{s['name']}={vals[s['key']]}")
+        return " ".join(parts) if parts else "?"
+
+    def _check_ms(
+        keys: list[str], want: int, label: str, *, off_ok: bool = False
+    ) -> bool | None:
+        vals = _ms_vals(keys)
+        if all(v is None for v in vals.values()):
+            record(report, log, label, None, "无 MS 位反馈，已发令")
+            return None
+        if off_ok:
+            ok = all(v == 0 for v in vals.values() if v is not None)
+            detail = f"关后 {_fmt_ms(vals)} 期望=0"
+        else:
+            ok = all(v == want for v in vals.values() if v is not None)
+            detail = f"运行后 {_fmt_ms(vals)} 期望={want}"
+        record(report, log, label, ok, detail)
+        return ok
+
+    def _set_dir(screw_list: list[dict], rev: bool, tag: str) -> bool:
+        for s in screw_list:
+            cmd = s["rev"] if rev else s["fwd"]
+            send_log(send, log, f"{tag}-{s['name']}{'反转' if rev else '正转'}", cmd)
+            if stop_wait(0.15):
+                record(report, log, "流程", None, "已停止")
+                return False
+        return True
+
+    def _open_close(
+        screw_list: list[dict], open_: bool, tag: str
+    ) -> bool:
+        for s in screw_list:
+            if open_:
+                send_log(send, log, f"{tag}-{s['name']}开", open_cmd(s["open"], 100.0))
+            else:
+                send_log(send, log, f"{tag}-{s['name']}关", f"M{s['close']}")
+            if stop_wait(0.15):
+                record(report, log, "流程", None, "已停止")
+                return False
+        return True
+
+    def _segment(
+        screw_list: list[dict],
+        *,
+        rev: bool,
+        label: str,
+    ) -> bool:
+        keys = [s["key"] for s in screw_list]
+        want = 2 if rev else 1
+        if not _set_dir(screw_list, rev, label):
+            return False
+        if not _open_close(screw_list, True, label):
+            return False
+        if stop_wait(run_sec):
+            record(report, log, label, None, "已停止")
+            return False
+        _check_ms(keys, want, label)
+        if not _open_close(screw_list, False, label):
+            return False
+        stop_wait(max(0.5, hold_sec * 0.5))
+        _check_ms(keys, 0, f"{label}关停", off_ok=True)
+        return True
+
+    # 1) 单路：正转 → 反转
+    for s in screws:
+        if stop_wait(0):
+            record(report, log, "流程", None, "已停止")
+            return report
+        if not _segment([s], rev=False, label=f"单路{s['name']}正转"):
+            return report
+        if not _segment([s], rev=True, label=f"单路{s['name']}反转"):
+            return report
+
+    # 2) 两路并发
+    pairs = (
+        ("前+左", [screws[0], screws[1]]),
+        ("前+右", [screws[0], screws[2]]),
+        ("左+右", [screws[1], screws[2]]),
+    )
+    for pair_name, pair in pairs:
+        if stop_wait(0):
+            record(report, log, "流程", None, "已停止")
+            return report
+        if not _segment(pair, rev=False, label=f"双路{pair_name}正转"):
+            return report
+
+    # 3) 三路并发
+    if stop_wait(0):
         record(report, log, "流程", None, "已停止")
         return report
-    fsw = query_ms_bit(MS_FSW) if query_ms_bit else None
-    if fsw is None:
-        record(report, log, "M128→FSW", None, "无 FSW 位，已发令")
-    else:
-        record(report, log, "M128→FSW=1", fsw == 1, f"FSW={fsw}")
-    send_log(send, log, "前螺杆关", "M129")
-    if stop_wait(hold_sec):
-        record(report, log, "流程", None, "已停止")
+    if not _segment(screws, rev=False, label="三路并发正转"):
         return report
-    fsw2 = query_ms_bit(MS_FSW) if query_ms_bit else None
-    if fsw2 is None:
-        record(report, log, "M129→FSW", None, "无 FSW 位")
-    else:
-        record(report, log, "M129→FSW=0", fsw2 == 0, f"FSW={fsw2}")
-    # 安全停
+
     for cmd in ("M129", "M131", "M133"):
         try:
             send(cmd)

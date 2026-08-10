@@ -107,6 +107,71 @@ def test_tool_setting_reads_t_response() -> None:
     _ok("tool_setting $T parse + convert")
 
 
+def test_chip_auger_principle_simulate() -> None:
+    from utils.peripheral_principle_auto import run_chip_auger_principle
+
+    # MS: FSW LSW RSW at index 20-22 (0-based in string)
+    ms = ["0"] * 40
+    state: dict[str, int] = {"front": 0, "left": 0, "right": 0}
+    bit = {"front": 20, "left": 21, "right": 22}
+    sent: list[str] = []
+
+    def _sync_ms() -> None:
+        for key, idx in bit.items():
+            ms[idx] = str(state[key])
+
+    def send(cmd):
+        c = str(cmd) if not isinstance(cmd, (bytes, bytearray)) else ""
+        if isinstance(cmd, (bytes, bytearray)):
+            sent.append("bytes")
+            return None
+        sent.append(c)
+        if c.startswith("M235"):
+            state["front"] = 1
+        elif c.startswith("M236"):
+            state["front"] = 2
+        elif c.startswith("M237"):
+            state["left"] = 1
+        elif c.startswith("M238"):
+            state["left"] = 2
+        elif c.startswith("M239"):
+            state["right"] = 1
+        elif c.startswith("M240"):
+            state["right"] = 2
+        elif c.startswith("M128."):
+            state["front"] = state["front"] or 1
+        elif c == "M129":
+            state["front"] = 0
+        elif c.startswith("M130."):
+            state["left"] = state["left"] or 1
+        elif c == "M131":
+            state["left"] = 0
+        elif c.startswith("M132."):
+            state["right"] = state["right"] or 1
+        elif c == "M133":
+            state["right"] = 0
+        _sync_ms()
+        return None
+
+    def query_ms(i: int) -> int | None:
+        _sync_ms()
+        if i < 0 or i >= len(ms):
+            return None
+        return int(ms[i])
+
+    report = run_chip_auger_principle(
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        query_status=lambda: "<Ready|MS:" + "".join(ms) + ">",
+        query_ms_bit=query_ms,
+        run_sec=0.01,
+    )
+    assert any(r[1] == "PASS" for r in report.rows), report.rows
+    assert "M235" in sent and "M237" in sent and "M239" in sent
+    _ok("chip auger principle multi-screw simulate")
+
+
 def test_ui_wire() -> None:
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "_add_principle_bar" in peri
@@ -128,6 +193,7 @@ def main() -> int:
     test_aux_simulate()
     test_magazine_offline_skip()
     test_tool_setting_reads_t_response()
+    test_chip_auger_principle_simulate()
     test_ui_wire()
     print("all ok")
     return 0
