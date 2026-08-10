@@ -72,6 +72,13 @@ _SUITE_ITEM_ALIASES: dict[str, str] = {
     "RFID读取测试": "RFID读写测试",
     "RFID写入读回校验": "RFID读写测试",
 }
+# 这些项用同步 send 读长回包，套件 200ms ? 轮询会抢 gRPC/串口应答
+_PAUSE_STATUS_POLL_ITEMS = frozenset(
+    {
+        "子模块通信丢包率",
+        "对刀原理回归",
+    }
+)
 
 
 def _suite_result_is_pass(res: str | None) -> bool:
@@ -1497,6 +1504,8 @@ class AutoTestRunner(QObject):
             )
         self.progress_bar.setValue(self._running_index + 1)
         self._update_progress_ui()
+        if name in _PAUSE_STATUS_POLL_ITEMS and self._suite_active:
+            self._start_poll()
         # 用户主动跳过不触发失败即停
         skipped_by_user = self._skip_requested
         self._skip_requested = False
@@ -2476,6 +2485,9 @@ class AutoTestRunner(QObject):
         self._set_item_badge(item, "RUNNING")
         self._arm_timeout(item.name)
         self._update_progress_ui()
+        if item.name in _PAUSE_STATUS_POLL_ITEMS:
+            self._stop_poll()
+            self._append_log("   （已暂停状态轮询，避免与 $PL/$T 抢应答）")
         if item.name in (
             "RFID读写测试",
             "RFID擦除测试",

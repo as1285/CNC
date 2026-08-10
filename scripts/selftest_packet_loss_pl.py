@@ -82,6 +82,33 @@ def test_stability_pass() -> None:
     _ok("stability mixed pass/fail")
 
 
+def test_stability_continues_after_empty_sample() -> None:
+    from utils.packet_loss_stability_auto import run_packet_loss_stability
+
+    calls = {"n": 0}
+
+    def send(cmd):
+        if str(cmd) != "$PL":
+            return b"ok"
+        calls["n"] += 1
+        # 第 2 次采样整段重试都返回空（约 5 次），其余返回完整样例
+        if 2 <= calls["n"] <= 6:
+            return b""
+        return _SAMPLE.encode()
+
+    report = run_packet_loss_stability(
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        sample_count=3,
+        interval_sec=0.01,
+    )
+    assert calls["n"] >= 7, calls["n"]
+    assert any(n == "采样完成度" and m == "PASS" for n, m, _ in report.rows), report.rows
+    assert any(n.startswith("采样2") and m == "FAIL" for n, m, _ in report.rows), report.rows
+    _ok("empty sample continues to finish count")
+
+
 def test_suite_registered() -> None:
     from auto_test.suite_registry import SUITE_BY_NAME, validate_presets
 
@@ -94,6 +121,7 @@ def main() -> int:
     test_parse_sample()
     test_parse_fe_fe_payload()
     test_stability_pass()
+    test_stability_continues_after_empty_sample()
     test_suite_registered()
     print("all ok")
     return 0

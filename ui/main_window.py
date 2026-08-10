@@ -7774,8 +7774,8 @@ class MainWindow(QMainWindow):
             if cmd_u == "$A" or cmd_u == "$PL":
                 # `$A` toolData / `$PL` 多路丢包统计：多帧、间歇较长
                 read_kw = {
-                    "total_timeout": RESPONSE_LONG_TOTAL_TIMEOUT_SEC,
-                    "idle_sec": RESPONSE_LONG_RX_IDLE_SEC,
+                    "total_timeout": max(RESPONSE_LONG_TOTAL_TIMEOUT_SEC, 8.0),
+                    "idle_sec": max(RESPONSE_LONG_RX_IDLE_SEC, 0.8),
                 }
             elif cmd_u == "$H" or cmd_u.startswith("$H"):
                 if self.serial_comm.is_wifi_mode:
