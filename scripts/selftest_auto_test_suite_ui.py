@@ -192,45 +192,31 @@ def test_select_all_respects_filter() -> None:
 
 
 def test_new_coverage_items_wired() -> None:
-    """新补齐项都有控制器，且轴向/场景参数会传下去。"""
+    """新补齐外设项有控制器，且场景参数会传下去。"""
     runner, _p, _nb = _build_page()
+    _check(
+        "第四轴往返丢步检查" in runner._controllers,
+        "第四轴往返丢步检查 应已接线",
+    )
     for name in (
         "G53重复精度-Y",
         "G53重复精度-Z",
         "回程间隙-Y",
         "回程间隙-Z",
-        "第四轴往返丢步检查",
     ):
-        _check(name in runner._controllers, f"{name} 应已接线")
-    # 无光栅尺时精度项应被前置跳过，而不是硬跑
+        _check(name not in runner._controllers, f"{name} 应从套件移除")
     fakes = _replace_controllers(runner)
-    import auto_test.controllers as _ac
-
-    _ac.set_grating_scale_reader(None)
-    _select(runner, ["G53重复精度-Z"])
+    _select(runner, ["第四轴往返丢步检查"])
     runner._fail_fast_cb.setChecked(False)
     runner._fail_fast = False
     runner._start_all()
-    hist = runner._round_history
+    got = fakes["第四轴往返丢步检查"].started_kw
     _check(
-        hist and hist[-1]["result"] == "SKIP:无光栅尺",
-        f"无光栅尺应跳过精度项，实际 {hist}",
+        got.get("rounds") == 5 and got.get("check_lost_steps") is True,
+        f"第四轴往返应传注册表默认参数，实际 {got}",
     )
-    _check(fakes["G53重复精度-Z"].started_kw == {}, "跳过时不应启动控制器")
-    # 注入光栅尺后应真正启动，并按 start_kw 传轴向
-    _ac.set_grating_scale_reader(lambda _axis: 0.0)
-    try:
-        runner._round_history = []
-        _select(runner, ["G53重复精度-Z"])
-        runner._start_all()
-        _check(
-            fakes["G53重复精度-Z"].started_kw.get("axis") == "Z",
-            f"精度项应传 axis=Z，实际 {fakes['G53重复精度-Z'].started_kw}",
-        )
-        runner._stop_all()
-    finally:
-        _ac.set_grating_scale_reader(None)
-    _ok("新补齐项接线：精度 Y/Z（含光栅尺门禁） + 第四轴往返")
+    runner._stop_all()
+    _ok("新补齐项接线：第四轴往返（精度模块已从套件移除）")
 
 
 def test_choice_param_scenario() -> None:
@@ -329,7 +315,7 @@ def test_preset_and_filter_and_headers() -> None:
     _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
     # 分类标题显示 已选/总数
     gb = runner._category_groups["刀库"]
-    _check("（4/4）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    _check("（3/3）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
     # 预估标签
     _check("预估耗时: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）
@@ -343,12 +329,12 @@ def test_preset_and_filter_and_headers() -> None:
     shown2 = [i for i in runner._test_items if not i.row_widget.isHidden()]
     _check(len(shown2) == len(SUITE_ITEMS), f"清空筛选应还原全部项，实际 {len(shown2)}")
     # 按标签筛选也应生效
-    runner._apply_item_filter("grating")
+    runner._apply_item_filter("spindle")
     tagged = {i.name for i in runner._test_items if not i.row_widget.isHidden()}
-    want_tagged = {i.name for i in SUITE_ITEMS if "grating" in i.tags}
+    want_tagged = {i.name for i in SUITE_ITEMS if "spindle" in i.tags}
     _check(
-        tagged == want_tagged and len(tagged) >= 2,
-        f"按标签 grating 筛选应命中精度项，实际 {sorted(tagged)}",
+        tagged == want_tagged and len(tagged) >= 1,
+        f"按标签 spindle 筛选应命中主轴相关项，实际 {sorted(tagged)}",
     )
     runner._apply_item_filter("")
     _ok("预设即选即用 + 筛选 + 分类标题计数")

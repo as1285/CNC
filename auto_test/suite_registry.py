@@ -54,13 +54,7 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     ),
     SuiteItemSpec("限位触发-XYZ", "运动", {"repeat_count": 10}, ("motion",)),
     SuiteItemSpec("XY软限位撞击", "运动", {"max_cycles": 3}, ("motion",)),
-    SuiteItemSpec("G53重复精度-X", "精度", {"axis": "X"}, ("precision", "grating")),
-    SuiteItemSpec("G53重复精度-Y", "精度", {"axis": "Y"}, ("precision", "grating")),
-    SuiteItemSpec("G53重复精度-Z", "精度", {"axis": "Z"}, ("precision", "grating")),
-    SuiteItemSpec("回程间隙-X", "精度", {"axis": "X"}, ("precision", "grating")),
-    SuiteItemSpec("回程间隙-Y", "精度", {"axis": "Y"}, ("precision", "grating")),
-    SuiteItemSpec("回程间隙-Z", "精度", {"axis": "Z"}, ("precision", "grating")),
-    # 刀库：RFID（写后读回校验）→ 坐标
+    # 刀库：RFID（写后读回校验）
     SuiteItemSpec(
         "RFID读写测试",
         "刀库",
@@ -196,13 +190,11 @@ CATEGORY_ORDER: tuple[str, ...] = (
     "刀库",
     "外设",
     "探针",
-    "精度",
 )
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
     "回归": True,
     "运动": True,
-    "精度": False,
     "刀库": True,
     "探针": False,
     "外设": True,
@@ -262,22 +254,12 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "RFID擦除测试",
         "装取刀RFID测试",
     ),
-    "精度相关": (
-        "G53重复精度-X",
-        "G53重复精度-Y",
-        "G53重复精度-Z",
-        "回程间隙-X",
-        "回程间隙-Y",
-        "回程间隙-Z",
-    ),
     "运动安全": (
         HOME_ITEM_NAME,
         "限位触发-XYZ",
     ),
-    # 整机一键：除强依赖光栅尺的精度项外全跑一遍
-    "整机全项(除精度)": tuple(
-        n for n in SUITE_ITEM_NAMES if SUITE_BY_NAME[n].category != "精度"
-    ),
+    # 整机一键：全部套件项
+    "整机全项": tuple(SUITE_ITEM_NAMES),
 }
 
 
@@ -290,12 +272,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     HOME_ITEM_NAME: 1200.0,
     "限位触发-XYZ": 1800.0,
     "XY软限位撞击": 900.0,
-    "G53重复精度-X": 900.0,
-    "G53重复精度-Y": 900.0,
-    "G53重复精度-Z": 900.0,
-    "回程间隙-X": 900.0,
-    "回程间隙-Y": 900.0,
-    "回程间隙-Z": 900.0,
     "RFID读写测试": 600.0,
     "RFID擦除测试": 300.0,
     "装取刀RFID测试": 1800.0,
@@ -324,12 +300,6 @@ ITEM_EST_SEC: dict[str, float] = {
     HOME_ITEM_NAME: 330.0,
     "限位触发-XYZ": 240.0,
     "XY软限位撞击": 120.0,
-    "G53重复精度-X": 150.0,
-    "G53重复精度-Y": 150.0,
-    "G53重复精度-Z": 150.0,
-    "回程间隙-X": 150.0,
-    "回程间隙-Y": 150.0,
-    "回程间隙-Z": 150.0,
     "RFID读写测试": 40.0,
     "RFID擦除测试": 55.0,
     "装取刀RFID测试": 300.0,

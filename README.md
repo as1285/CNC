@@ -34,7 +34,7 @@ py -3 main.py
 ### 一键自动化（专项测试 → 自动化测试）
 
 - 勾选测试项后串行执行；支持预设、筛选、逐项参数、失败即停、跳过当前、重跑失败项。
-- 典型分类：**回归**（主轴/刀库/回零/对刀等原理）、**运动**（回零回归、行程、限位）、**外设**、**刀库**（RFID 读写等）、**精度**（需先开光栅尺）。
+- 典型分类：**回归**（主轴/刀库/回零/对刀等原理）、**运动**（回零回归、行程、限位）、**外设**、**刀库**（RFID 读写等）、**探针**。G53/回程间隙等精度项在生产测试「XYZ精度」页。
 - 运行日志实时写入 `log/auto_test_suite_*.txt`；汇总可导出 TXT/CSV/Word。
 - 离线自测：`py -3 scripts/run_all_selftests.py`
 
@@ -72,7 +72,7 @@ cnc4_test_tool/
 1. **主控协议**（`core/serial_communication.py`）与**单板协议**（`single_board_protocol.py`）CRC/帧格式不同，勿混用。
 2. **后台线程不得直接操作 Qt 控件**；日志/UI 更新走 `run_on_ui` 或 Signal + `QueuedConnection`。
 3. 交互发令优先 `_send_command_async` / `SerialCommandWorker`（快/慢双车道 + 串口锁）。
-4. 精度类测试需先在生产测试打开光栅尺串口；固件烧录放本地 `hex/<分区>/`。
+4. 生产测试「XYZ精度」需先打开光栅尺串口；固件烧录放本地 `hex/<分区>/`。
 5. 崩溃/卡死诊断：`log/native_crash.log`、`gui_diagnostics.db`。
 
 ---

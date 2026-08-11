@@ -27,12 +27,10 @@ from PySide6.QtWidgets import (
 from auto_test.common.executor import CommandExecutor
 from auto_test.common.port import SerialCommandClient
 from auto_test.controllers import (
-    BacklashGapController,
     CenteringController,
     RFIDEraseController,
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
-    XAbsG53RepeatController,
 )
 from auto_test.dispatch import ProductionTestDispatch
 from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
@@ -1118,21 +1116,6 @@ class AutoTestRunner(QObject):
         ctrl2.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["限位触发-XYZ"] = ctrl2
 
-        # 精度：X/Y/Z 各轴共用同一控制器，轴向由 start_kw["axis"] 决定
-        ctrl3 = XAbsG53RepeatController(self._executor)
-        ctrl3.setParent(self._root_tab or self.parent)
-        ctrl3.progress.connect(lambda msg: self._append_log(f"[G53精度] {msg}"))
-        ctrl3.finished.connect(self._on_xabs_finished, Qt.ConnectionType.QueuedConnection)
-        for axis in ("X", "Y", "Z"):
-            self._controllers[f"G53重复精度-{axis}"] = ctrl3
-
-        ctrl4 = BacklashGapController(self._executor)
-        ctrl4.setParent(self._root_tab or self.parent)
-        ctrl4.progress.connect(lambda msg: self._append_log(f"[回程间隙] {msg}"))
-        ctrl4.finished.connect(self._on_backlash_finished, Qt.ConnectionType.QueuedConnection)
-        for axis in ("X", "Y", "Z"):
-            self._controllers[f"回程间隙-{axis}"] = ctrl4
-
         for name, cls in [
             ("RFID读写测试", RFIDWriteReadTestController),
             ("RFID擦除测试", RFIDEraseController),
@@ -1370,13 +1353,6 @@ class AutoTestRunner(QObject):
         if isinstance(result, tuple):
             return f"axis={result[0]}"
         return str(result)
-
-    def _on_xabs_finished(self, axis: str, full: list, stats: dict):
-        ok = bool(full) and bool(stats)
-        self._on_ctrl_finished({"result": f"{axis} OK" if ok else f"{axis} NG", "axis": axis})
-
-    def _on_backlash_finished(self, axis: str, full: list, stats: dict):
-        self._on_ctrl_finished({"result": f"{axis} OK" if full else f"{axis} NG", "axis": axis})
 
     def _on_ctrl_finished(self, result):
         if self._shutdown:
@@ -2391,17 +2367,6 @@ class AutoTestRunner(QObject):
             self._dispatch.clear_tool_data_buffer()
 
         try:
-            if item.category == "精度":
-                import auto_test.controllers as _ac
-
-                if not _ac.grating_scale_is_ready():
-                    self._cancel_timeout()
-                    self._append_log(
-                        "   跳过: 请先在生产测试「光栅尺」页打开光栅尺串口"
-                    )
-                    self._record_step(round_no, item, "SKIP:无光栅尺", 0.0)
-                    self._schedule_next(100)
-                    return
             kw = dict(item.start_kw)
             if hasattr(ctrl, "start_test"):
                 ctrl.start_test(**kw)

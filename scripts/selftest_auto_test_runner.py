@@ -87,15 +87,15 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    # 去重后约 39 项；不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 30, len(SUITE_ITEMS)
+    # 去重后约 25 项；不写死总数，只保证下限与关键项存在
+    assert len(SUITE_ITEMS) >= 20, len(SUITE_ITEMS)
     assert "RFID读写测试" in SUITE_BY_NAME
     assert "RFID读取测试" not in SUITE_BY_NAME
     assert "RFID写入读回校验" not in SUITE_BY_NAME
     # 真子集/弱双胞胎已从套件移除（逻辑仍保留在工具函数 / 生产测试）
     assert "松刀门控Alarm23" not in SUITE_BY_NAME
     assert "刀库门循环" not in SUITE_BY_NAME
-    # 精度三轴与新补齐的外设项
+    # 精度模块已从自动化套件移除（仍保留在生产测试「XYZ精度」）
     for _n in (
         "G53重复精度-X",
         "G53重复精度-Y",
@@ -103,20 +103,22 @@ def test_suite_registry() -> None:
         "回程间隙-X",
         "回程间隙-Y",
         "回程间隙-Z",
-        "第四轴往返丢步检查",
     ):
-        assert _n in SUITE_BY_NAME, _n
+        assert _n not in SUITE_BY_NAME, _n
+    assert "第四轴往返丢步检查" in SUITE_BY_NAME
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
     assert set(PRESETS) >= {
         "外设冒烟",
         "刀库全套",
-        "精度相关",
         "运动安全",
         "5.3换刀分支回归",
         "固件原理回归",
+        "整机全项",
     }
+    assert "精度相关" not in PRESETS
+    assert "整机全项(除精度)" not in PRESETS
     assert "主轴原理回归" in SUITE_BY_NAME
     assert "5.3换刀过程互锁" in SUITE_BY_NAME
     assert "新回零回抽验证" not in SUITE_BY_NAME
@@ -125,9 +127,10 @@ def test_suite_registry() -> None:
     assert "对刀原理回归" in SUITE_BY_NAME
     assert "虎钳原理回归" in SUITE_BY_NAME
     cats = {s.category for s in SUITE_ITEMS}
-    assert cats == {"回归", "运动", "精度", "刀库", "探针", "外设"}, cats
+    assert cats == {"回归", "运动", "刀库", "探针", "外设"}, cats
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
     assert CATEGORY_ORDER[0] == "回归"
+    assert "精度" not in CATEGORY_ORDER
     assert set(REGRESSION_ORDER) == {s.name for s in SUITE_ITEMS if s.category == "回归"}
     assert SUITE_BY_NAME["主轴原理回归"].category == "回归"
     mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
@@ -161,9 +164,9 @@ def test_suite_registry() -> None:
         assert redundant not in branch, redundant
     assert "刀库门循环" not in PRESETS["刀库全套"]
     assert PRESETS["固件原理回归"] == REGRESSION_ORDER
-    # 整机一键预设：覆盖除精度（强依赖光栅尺）外的全部项
-    whole = PRESETS["整机全项(除精度)"]
-    assert set(whole) == {s.name for s in SUITE_ITEMS if s.category != "精度"}
+    # 整机一键预设：覆盖全部套件项
+    whole = PRESETS["整机全项"]
+    assert set(whole) == {s.name for s in SUITE_ITEMS}
     _ok(f"suite_registry {len(SUITE_ITEMS)} items + 回归 category + RFID verify")
 
 
@@ -334,15 +337,14 @@ def test_aggregate_selftest_runner_exists() -> None:
     _ok(f"run_all_selftests discovers {len(found)} scripts, all exit-coded")
 
 
-def test_grating_gate_in_runner() -> None:
+def test_precision_module_removed_from_runner() -> None:
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    # 门禁按分类判定，覆盖 X/Y/Z 三轴的 G53 与回程间隙
-    assert 'item.category == "精度"' in src
-    assert "grating_scale_is_ready" in src
-    assert "无光栅尺" in src
-    assert "[G53精度]" in src
-    assert "[回程间隙]" in src
-    _ok("G53/回程间隙 grating gate")
+    assert "XAbsG53RepeatController" not in src
+    assert "BacklashGapController" not in src
+    assert 'item.category == "精度"' not in src
+    assert "[G53精度]" not in src
+    assert "[回程间隙]" not in src
+    _ok("精度模块已从自动化套件 runner 移除")
 
 
 def test_ms_bit_runner_api() -> None:
@@ -395,7 +397,7 @@ def main() -> int:
     test_zprobe_controller_reports_result()
     test_limit_trigger_stop_emits_finished()
     test_aggregate_selftest_runner_exists()
-    test_grating_gate_in_runner()
+    test_precision_module_removed_from_runner()
     test_ms_bit_runner_api()
     test_fail_fast_logic()
     print("\nAll auto_test_runner selftests passed.")
