@@ -2262,6 +2262,10 @@ class XAbsG53RepeatController(QObject):
         if self.running:
             self.progress.emit("G53 行程重复测试已在运行中")
             return
+        if not grating_scale_is_ready():
+            self.progress.emit("请先在生产测试「光栅尺」页打开光栅尺串口")
+            self.finished.emit((axis or "X").strip().upper() or "X", [], {})
+            return
         ax = (axis or "X").strip().upper()
         if ax not in ("X", "Y", "Z"):
             self.progress.emit(f"无效轴 {axis!r}，已使用 X")
@@ -2577,6 +2581,10 @@ class BacklashGapController(QObject):
             return
         if self.running:
             self.progress.emit("回程间隙测试已在运行中")
+            return
+        if not grating_scale_is_ready():
+            self.progress.emit("请先在生产测试「光栅尺」页打开光栅尺串口")
+            self.finished.emit((axis or "X").strip().upper() or "X", [], {})
             return
         ax = (axis or "X").strip().upper()
         if ax not in ("X", "Y", "Z"):
@@ -2903,7 +2911,13 @@ class HomingAccuracyController(QObject):
         QTimer.singleShot(50, self._wait_idle)
 
     def _read_and_finish_point(self):
-        v = read_linear_scale_mm(self._axis)
+        try:
+            v = read_linear_scale_mm(self._axis)
+        except Exception as e:
+            self.progress.emit(f"光栅尺读取失败: {e}")
+            self.phase = "idle"
+            self._set_running(False)
+            return
         self.cell_measured.emit(self.ROW_VALUE, self._col, v)
         self.progress.emit(
             f"刻度 {self._step_mm[self._col]} mm 回零后光栅: {v:.6f} mm"
