@@ -317,7 +317,7 @@ class PeripheralTestModule:
         self._fa_aging_xy_step = QLineEdit("5")
         self._fa_aging_xy_feed = QLineEdit("2000")
         self._tool_change_auto_checks: list[QCheckBox] = []
-        for i in range(1, 6):
+        for i in range(0, 6):
             cb = QCheckBox(f"T{i}")
             cb.setChecked(i == 1)
             self._tool_change_auto_checks.append(cb)
@@ -2360,10 +2360,10 @@ class PeripheralTestModule:
         )
 
     def _selected_tool_change_auto_tools(self) -> tuple[str, ...]:
-        """返回勾选的刀号列表（1–5），按刀号升序。"""
+        """返回勾选的刀号列表（0–5，含还刀 T0），按刀号升序。"""
         return tuple(
             str(i)
-            for i, cb in enumerate(self._tool_change_auto_checks, start=1)
+            for i, cb in enumerate(self._tool_change_auto_checks, start=0)
             if cb.isChecked()
         )
 
@@ -2379,7 +2379,7 @@ class PeripheralTestModule:
             return
         tools = self._selected_tool_change_auto_tools()
         if not tools:
-            self.log("反复换刀自动测试: 请至少勾选一把刀（T1–T5）", "WARNING")
+            self.log("反复换刀自动测试: 请至少勾选一把刀（T0–T5）", "WARNING")
             return
         tools_text = ",".join(tools)
         try:
