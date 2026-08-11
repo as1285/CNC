@@ -88,7 +88,7 @@ def test_suite_registry() -> None:
 
     validate_presets()
     # 去重后约 39 项；不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 31, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) >= 30, len(SUITE_ITEMS)
     assert "RFID读写测试" in SUITE_BY_NAME
     assert "RFID读取测试" not in SUITE_BY_NAME
     assert "RFID写入读回校验" not in SUITE_BY_NAME
@@ -107,7 +107,7 @@ def test_suite_registry() -> None:
     ):
         assert _n in SUITE_BY_NAME, _n
     assert "对刀重复测试" not in SUITE_BY_NAME
-    assert "刀库坐标按1号刀换算" in SUITE_BY_NAME
+    assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
     assert HOME_ITEM_NAME in SUITE_BY_NAME
     assert set(PRESETS) >= {
         "外设冒烟",
@@ -133,7 +133,7 @@ def test_suite_registry() -> None:
     mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
     flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
     assert set(flat) == set(mag_names)
-    assert mag_names[:3] == [
+    assert mag_names == [
         "RFID读写测试",
         "RFID擦除测试",
         "装取刀RFID测试",
@@ -188,8 +188,8 @@ def test_registry_wiring_in_runner() -> None:
     assert "_SUITE_ITEM_ALIASES" in src
     assert "RFID读写测试" in src
     assert "ToolProbeTestController" not in src
-    assert "_MagazineCoordsFromT1Runner" in src
-    assert "刀库坐标按1号刀换算" in src
+    assert "_MagazineCoordsFromT1Runner" not in src
+    assert "刀库坐标按1号刀换算" not in src
     assert "_fail_fast" in src
     assert "_apply_selected_preset" in src
     assert "_export_results" in src
@@ -346,7 +346,6 @@ def test_grating_gate_in_runner() -> None:
 def test_ms_bit_runner_api() -> None:
     from ui.modules.auto_test_runner import (
         _ChipStallRunner,
-        _MagazineCoordsFromT1Runner,
         _MsBitCycleRunner,
         _SpindleSpeedRunner,
         _StepListRunner,
@@ -360,11 +359,10 @@ def test_ms_bit_runner_api() -> None:
     )
     assert hasattr(_ChipStallRunner, "start")
     assert hasattr(_SpindleSpeedRunner, "start")
-    assert hasattr(_MagazineCoordsFromT1Runner, "start")
     assert _suite_result_is_pass("OK")
     assert not _suite_result_is_pass("NG")
     assert not _suite_result_is_pass("TIMEOUT")
-    _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall / magazine runners API")
+    _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall runners API")
 
 
 def test_fail_fast_logic() -> None:

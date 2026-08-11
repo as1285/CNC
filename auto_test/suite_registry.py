@@ -82,13 +82,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("magazine", "rfid"),
     ),
     SuiteItemSpec(
-        "刀库坐标按1号刀换算",
-        "刀库",
-        {},
-        ("magazine", "magazine_coords"),
-        tooltip="读取 $T 后按 1 号刀相对偏置换算并写回 2–5 号与对刀仪（保留 1 号刀）",
-    ),
-    SuiteItemSpec(
         "分中测试-50x50",
         "探针",
         {"width": 50, "height": 50, "repeat_count": 3},
@@ -225,7 +218,6 @@ MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "装取刀RFID测试",
         ),
     ),
-    ("坐标", ("刀库坐标按1号刀换算",)),
 )
 
 # 「回归」区内展示顺序
@@ -251,7 +243,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "5.3换刀过程互锁",
         "RFID读写测试",
         "装取刀RFID测试",
-        "刀库坐标按1号刀换算",
         "探针自动测试",
         "排渣螺杆原理回归",
         "XY软限位撞击",
@@ -270,7 +261,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "RFID读写测试",
         "RFID擦除测试",
         "装取刀RFID测试",
-        "刀库坐标按1号刀换算",
     ),
     "精度相关": (
         "G53重复精度-X",
@@ -309,7 +299,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     "RFID读写测试": 600.0,
     "RFID擦除测试": 300.0,
     "装取刀RFID测试": 1800.0,
-    "刀库坐标按1号刀换算": 180.0,
     "分中测试-50x50": 900.0,
     "主轴刀柄自动测试": 300.0,
     "主轴转速自动测试": 900.0,
@@ -344,7 +333,6 @@ ITEM_EST_SEC: dict[str, float] = {
     "RFID读写测试": 40.0,
     "RFID擦除测试": 55.0,
     "装取刀RFID测试": 300.0,
-    "刀库坐标按1号刀换算": 25.0,
     "分中测试-50x50": 180.0,
     "主轴刀柄自动测试": 40.0,
     "主轴转速自动测试": 180.0,

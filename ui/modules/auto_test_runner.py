@@ -55,11 +55,6 @@ from auto_test.suite_registry import (
     item_timeout_sec,
     validate_presets,
 )
-from utils.magazine_coords import (
-    NON_T1_PARAMS,
-    compute_magazine_coords_from_tool1,
-    parse_magazine_coords_from_rx,
-)
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button, tune_spin_box
 from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QPushButton, QProgressBar
 
@@ -735,93 +730,6 @@ class _FourthAxisAgingRunner(QObject):
             self._stop.set()
 
 
-class _MagazineCoordsFromT1Runner(QObject):
-    """读取 $T，按 1 号刀偏置换算并写回其余刀位坐标。"""
-
-    finished = Signal(dict)
-
-    def __init__(self, send_sync, *, parent=None, on_log=None):
-        super().__init__(parent)
-        self._send_sync = send_sync
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self.running = False
-        self._on_log = on_log
-
-    def start(self, **_kw):
-        if self.running:
-            return
-        self.running = True
-        self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._worker, daemon=True, name="MagazineCoordsFromT1"
-        )
-        self._thread.start()
-
-    def stop(self):
-        self._stop.set()
-
-    def _log(self, msg: str) -> None:
-        if callable(self._on_log):
-            try:
-                self._on_log(msg)
-            except Exception:
-                pass
-
-    def _rx_text(self, response) -> str:
-        if response is None:
-            return ""
-        if isinstance(response, (bytes, bytearray)):
-            return bytes(response).decode("utf-8", errors="replace")
-        return str(response)
-
-    def _read_coords(self) -> dict[int, float]:
-        resp = self._send_sync("$T")
-        return parse_magazine_coords_from_rx(self._rx_text(resp))
-
-    def _worker(self) -> None:
-        try:
-            if self._stop.is_set():
-                self.finished.emit({"result": "STOPPED"})
-                return
-            self._log("读取 $T …")
-            coords = self._read_coords()
-            need = (210, 211, 212, 228, 229, 230)
-            if any(p not in coords for p in need):
-                self.finished.emit({"result": "NG: $T 缺少 1 号刀坐标"})
-                return
-            t1_v = (coords[210], coords[211], coords[212])
-            t1_h = (coords[228], coords[229], coords[230])
-            self._log(
-                f"T1 竖={t1_v[0]:.3f},{t1_v[1]:.3f},{t1_v[2]:.3f} "
-                f"横={t1_h[0]:.3f},{t1_h[1]:.3f},{t1_h[2]:.3f}"
-            )
-            computed = compute_magazine_coords_from_tool1(t1_v, t1_h)
-            wrote = 0
-            for p in NON_T1_PARAMS:
-                if self._stop.is_set():
-                    self.finished.emit({"result": "STOPPED"})
-                    return
-                val = f"{computed[p]:.3f}"
-                self._send_sync(f"${p}={val}")
-                wrote += 1
-            self._log(f"已写回 {wrote} 条非 1 号刀坐标，复核 $T …")
-            after = self._read_coords()
-            bad: list[str] = []
-            for p in (213, 214, 215, 231, 232, 233):
-                if p not in after or abs(after[p] - computed[p]) > 0.02:
-                    bad.append(f"${p}")
-            if bad:
-                self.finished.emit({"result": f"NG: 复核不符 {','.join(bad)}"})
-                return
-            self.finished.emit({"result": "OK", "wrote": wrote})
-        except Exception as e:
-            self.finished.emit({"result": f"FAIL: {e}"})
-        finally:
-            self.running = False
-            self._stop.set()
-
-
 class _CollapsibleGroupBox(QWidget):
     def __init__(
         self,
@@ -1392,14 +1300,6 @@ class AutoTestRunner(QObject):
         )
         home.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers[HOME_ITEM_NAME] = home
-
-        mag = _MagazineCoordsFromT1Runner(
-            self._send_sync,
-            parent=parent_w,
-            on_log=lambda m: self._append_log(f"[刀库坐标] {m}"),
-        )
-        mag.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
-        self._controllers["刀库坐标按1号刀换算"] = mag
 
         # 回归分类：原理回归 / 5.3 换刀分支
         from utils.branch53_regression_auto import run_toolchange_interlock
