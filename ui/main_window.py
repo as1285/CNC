@@ -566,6 +566,9 @@ class MainWindow(QMainWindow):
         top_row.addWidget(
             QPushButton(top_frame, text="设置", command=self._set_top_tool_number, toolbar=True)
         )
+        top_row.addWidget(
+            QPushButton(top_frame, text="还刀 T0", command=self._return_top_tool, toolbar=True)
+        )
         top_row.addSpacing(12)
 
         self._top_cmd_var = QtStringVar(value="")
