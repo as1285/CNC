@@ -3852,6 +3852,13 @@ class MainWindow(QMainWindow):
             return
         self._send_command_async(f"$200={n}")
 
+    def _return_top_tool(self) -> None:
+        """顶部「还刀」：发送 T0。"""
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接串口或小屏 gRPC")
+            return
+        self._send_command_async("T0")
+
     def _send_top_toolbar_command(self) -> None:
         """顶部指令框：直接发送 M/$/G 等指令（小屏 gRPC 模式不经 FE FE 封装）。"""
         cmd = self._top_cmd_var.get().strip()
