@@ -6,6 +6,7 @@ import re
 import threading
 import time
 
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -66,6 +67,14 @@ class HomingTestModule:
         self._home_times: list[float] = []
         self._stats_label: QLabel | None = None
         self._pulloff_geom: dict[str, dict[str, float]] = {}
+        self._travel_ctrl = None
+        self._travel_poll: QTimer | None = None
+        self._travel_rx_held = False
+        self._travel_tip: QLabel | None = None
+        self._travel_start_btn: QPushButton | None = None
+        self._travel_stop_btn: QPushButton | None = None
+        self._travel_checks: dict[str, QCheckBox] = {}
+        self._travel_repeat: QLineEdit | None = None
 
     def create_tab(self, notebook=None) -> None:
         """创建回零测试页；notebook 可挂到「专项测试」子页。"""
@@ -75,7 +84,10 @@ class HomingTestModule:
         root = QVBoxLayout(tab)
         apply_compact_layout(root, spacing=6)
 
-        hint = QLabel("单轴 $HX…$HA / 全轴 $H；可先反向预移再回零，完成后要求 MPos≈0。")
+        hint = QLabel(
+            "单轴 $HX…$HA / 全轴 $H；可先反向预移再回零，完成后要求 MPos≈0。"
+            "行程摸底：回零后以 F50 撞两侧硬限位测行程。"
+        )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
         hint.setToolTip(
@@ -217,6 +229,43 @@ class HomingTestModule:
         prow.addStretch(1)
         pulloff_l.addLayout(prow)
         root.addWidget(pulloff)
+
+        travel = QGroupBox("行程摸底")
+        travel_l = QVBoxLayout(travel)
+        apply_compact_layout(travel_l, margins=(8, 14, 8, 8), spacing=4)
+        self._travel_tip = QLabel("")
+        self._travel_tip.setFont(QFont(FONT_UI_SMALL, 9))
+        self._travel_tip.setWordWrap(True)
+        travel_l.addWidget(self._travel_tip)
+        trow = QHBoxLayout()
+        trow.setSpacing(6)
+        trow.addWidget(QLabel("轴:"))
+        self._travel_checks = {}
+        for axis in ("X", "Y", "Z"):
+            cb = QCheckBox(axis)
+            cb.setChecked(True)
+            cb.toggled.connect(self._update_travel_tip)
+            self._travel_checks[axis] = cb
+            trow.addWidget(cb)
+        trow.addWidget(QLabel("次数:"))
+        self._travel_repeat = QLineEdit("1")
+        tune_form_control(self._travel_repeat, chars=4, fixed=True)
+        self._travel_repeat.setToolTip("重复摸底次数；每次先 $H 再测选中轴两侧限位")
+        self._travel_repeat.textChanged.connect(self._update_travel_tip)
+        trow.addWidget(self._travel_repeat)
+        self._travel_start_btn = QPushButton("开始摸底")
+        tune_push_button(self._travel_start_btn, role="primary")
+        self._travel_start_btn.clicked.connect(self._start_travel_survey)
+        trow.addWidget(self._travel_start_btn)
+        self._travel_stop_btn = QPushButton("停止")
+        tune_push_button(self._travel_stop_btn, role="compact")
+        self._travel_stop_btn.setEnabled(False)
+        self._travel_stop_btn.clicked.connect(self._stop_travel_survey)
+        trow.addWidget(self._travel_stop_btn)
+        trow.addStretch(1)
+        travel_l.addLayout(trow)
+        root.addWidget(travel)
+        self._update_travel_tip()
 
         principle = QGroupBox("回零原理回归")
         principle_l = QVBoxLayout(principle)
@@ -767,6 +816,7 @@ class HomingTestModule:
     def _stop_auto(self) -> None:
         self._stop.set()
         self._run_gen += 1
+        self._stop_travel_survey()
         self._append("回零测试: 已请求停止\n")
         self.log("回零测试: 已请求停止", "INFO")
         t = self._thread
@@ -774,6 +824,155 @@ class HomingTestModule:
             self._append("回零测试: 停止已生效（后台通信若未返回会自行结束）\n")
         else:
             self._thread = None
+
+    def _travel_selected_axes(self) -> list[str]:
+        return [a for a, cb in self._travel_checks.items() if cb.isChecked()]
+
+    def _parse_travel_repeat(self) -> int | None:
+        raw = (self._travel_repeat.text() if self._travel_repeat else "1").strip()
+        if not raw:
+            return 1
+        try:
+            n = int(raw)
+        except ValueError:
+            return None
+        return n if n >= 1 else None
+
+    def _update_travel_tip(self, *_args) -> None:
+        if self._travel_tip is None:
+            return
+        from auto_test.controllers import TravelSurveyController
+
+        axes = self._travel_selected_axes()
+        if not axes:
+            self._travel_tip.setText("请至少勾选一根轴。")
+            return
+        repeat = self._parse_travel_repeat()
+        if repeat is None:
+            self._travel_tip.setText("测试次数须为不小于 1 的整数。")
+            return
+        rules = []
+        for axis in axes:
+            op, limit = TravelSurveyController.CRITERIA[axis]
+            rules.append(f"{axis}≥{limit:g}mm" if op == "ge" else f"{axis}>{limit:g}mm")
+        self._travel_tip.setText(
+            f"共 {repeat} 次；每次回零后以 F50 测 {'/'.join(axes)} 行程；要求 {'，'.join(rules)}。"
+        )
+
+    def _ensure_travel_controller(self):
+        if self._travel_ctrl is not None:
+            return self._travel_ctrl
+        from auto_test.common.executor import CommandExecutor
+        from auto_test.common.port import SerialCommandClient
+        from auto_test.controllers import TravelSurveyController
+
+        send_async = getattr(self.parent, "_send_command_async", None)
+        if not callable(send_async):
+            raise RuntimeError("主窗口无 _send_command_async")
+
+        def on_exchange(cmd: str) -> None:
+            self._append(f"行程摸底 发送: {cmd}")
+
+        client = SerialCommandClient(send_async, on_exchange=on_exchange)
+        executor = CommandExecutor(client)
+        executor.auto_unlock_enabled = True
+        ctrl = TravelSurveyController(executor)
+        # 挂到 parent，避免模块对象非 QObject 导致无事件循环父级
+        ctrl.setParent(self.parent)
+        ctrl.progress.connect(
+            lambda msg: self._append(f"[行程摸底] {msg}"),
+            Qt.ConnectionType.QueuedConnection,
+        )
+        ctrl.finished.connect(
+            self._on_travel_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._travel_ctrl = ctrl
+        return ctrl
+
+    def _start_travel_poll(self) -> None:
+        if self._travel_poll is None:
+            timer = QTimer(self.parent)
+            timer.setInterval(200)
+            timer.timeout.connect(self._poll_travel_status)
+            self._travel_poll = timer
+        if not self._travel_rx_held:
+            acquire = getattr(self.parent, "acquire_rx_interest", None)
+            if callable(acquire):
+                acquire()
+                self._travel_rx_held = True
+        self._travel_poll.start()
+
+    def _stop_travel_poll(self) -> None:
+        if self._travel_poll is not None:
+            self._travel_poll.stop()
+        if self._travel_rx_held:
+            release = getattr(self.parent, "release_rx_interest", None)
+            if callable(release):
+                release()
+            self._travel_rx_held = False
+
+    def _poll_travel_status(self) -> None:
+        ctrl = self._travel_ctrl
+        if ctrl is None or not getattr(ctrl, "running", False):
+            self._stop_travel_poll()
+            return
+        send_async = getattr(self.parent, "_send_command_async", None)
+        if callable(send_async):
+            send_async("?", log_level="INFO", quick_debug_ui=False, clear_result=False)
+
+    def _start_travel_survey(self) -> None:
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        if self._thread is not None and self._thread.is_alive():
+            QMessageBox.warning(self.parent, "提示", "回零测试正在进行中，请先停止")
+            return
+        axes = self._travel_selected_axes()
+        repeat = self._parse_travel_repeat()
+        if not axes or repeat is None:
+            QMessageBox.warning(self.parent, "提示", "请检查轴选择与测试次数")
+            return
+        try:
+            ctrl = self._ensure_travel_controller()
+        except Exception as e:
+            QMessageBox.critical(self.parent, "错误", f"行程摸底初始化失败: {e}")
+            return
+        if getattr(ctrl, "running", False):
+            QMessageBox.warning(self.parent, "提示", "行程摸底已在运行中")
+            return
+        if self._travel_start_btn is not None:
+            self._travel_start_btn.setEnabled(False)
+        if self._travel_stop_btn is not None:
+            self._travel_stop_btn.setEnabled(True)
+        self._append(
+            f"=== 行程摸底 开始 轴={'/'.join(axes)} 次数={repeat} ===\n"
+        )
+        self.log(f"回零测试: 开始行程摸底 轴={axes} 次数={repeat}", "INFO")
+        self._start_travel_poll()
+        ctrl.start(axes=axes, repeat_count=repeat)
+
+    def _stop_travel_survey(self) -> None:
+        ctrl = self._travel_ctrl
+        if ctrl is not None and getattr(ctrl, "running", False):
+            ctrl.stop()
+            self._append("行程摸底: 已请求停止\n")
+            self.log("回零测试: 行程摸底已停止", "INFO")
+        self._stop_travel_poll()
+        if self._travel_start_btn is not None:
+            self._travel_start_btn.setEnabled(True)
+        if self._travel_stop_btn is not None:
+            self._travel_stop_btn.setEnabled(False)
+
+    def _on_travel_finished(self, result: dict) -> None:
+        self._stop_travel_poll()
+        if self._travel_start_btn is not None:
+            self._travel_start_btn.setEnabled(True)
+        if self._travel_stop_btn is not None:
+            self._travel_stop_btn.setEnabled(False)
+        summary = result.get("result") if isinstance(result, dict) else result
+        self._append(f"行程摸底结果: {summary}\n")
+        self.log(f"回零测试: 行程摸底结果 {summary}", "INFO")
 
     # 无 $$ 时的回抽逼近/退让兜底；退让统一取小回退，勿用行程中点
     _PULLOFF_SOFT = {

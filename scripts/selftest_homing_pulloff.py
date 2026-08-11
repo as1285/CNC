@@ -27,7 +27,10 @@ def test_homing_pulloff_wire() -> None:
     assert "_start_principle_regression" in src
     assert "_parse_is_homed" in src
     assert "|H:" in src
-    _ok("homing_test pulloff + principle regression")
+    assert "行程摸底" in src
+    assert "_start_travel_survey" in src
+    assert "TravelSurveyController" in src
+    _ok("homing_test pulloff + principle regression + travel survey")
 
 
 def test_parse_is_homed() -> None:

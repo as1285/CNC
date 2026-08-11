@@ -88,7 +88,7 @@ def test_suite_registry() -> None:
 
     validate_presets()
     # 去重后约 39 项；不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 34, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) >= 31, len(SUITE_ITEMS)
     assert "RFID读写测试" in SUITE_BY_NAME
     assert "RFID读取测试" not in SUITE_BY_NAME
     assert "RFID写入读回校验" not in SUITE_BY_NAME
@@ -139,10 +139,10 @@ def test_suite_registry() -> None:
         "装取刀RFID测试",
     ]
     ordered = default_run_order(
-        ["行程摸底-X", HOME_ITEM_NAME, "虎钳自动测试"]
+        ["限位触发-XYZ", HOME_ITEM_NAME, "虎钳自动测试"]
     )
     assert ordered[0] == HOME_ITEM_NAME
-    assert ordered[1:] == ["行程摸底-X", "虎钳自动测试"]
+    assert ordered[1:] == ["限位触发-XYZ", "虎钳自动测试"]
     assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
     branch = PRESETS["5.3换刀分支回归"]
     assert branch[0] == HOME_ITEM_NAME

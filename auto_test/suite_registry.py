@@ -52,9 +52,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("motion", "home", "homing", "regression"),
         tooltip="$H+|H:1 → 分轴 $HX/Y/Z → 可选 $HA → 回抽撞限位校验（+2mm/$27）",
     ),
-    SuiteItemSpec("行程摸底-X", "运动", {"axes": ["X"]}, ("motion",)),
-    SuiteItemSpec("行程摸底-Y", "运动", {"axes": ["Y"]}, ("motion",)),
-    SuiteItemSpec("行程摸底-Z", "运动", {"axes": ["Z"]}, ("motion",)),
     SuiteItemSpec("限位触发-XYZ", "运动", {"repeat_count": 10}, ("motion",)),
     SuiteItemSpec("XY软限位撞击", "运动", {"max_cycles": 3}, ("motion",)),
     SuiteItemSpec("G53重复精度-X", "精度", {"axis": "X"}, ("precision", "grating")),
@@ -285,9 +282,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
     ),
     "运动安全": (
         HOME_ITEM_NAME,
-        "行程摸底-X",
-        "行程摸底-Y",
-        "行程摸底-Z",
         "限位触发-XYZ",
     ),
     # 整机一键：除强依赖光栅尺的精度项外全跑一遍
@@ -304,9 +298,6 @@ DEFAULT_ITEM_EST_SEC = 60.0
 
 ITEM_TIMEOUT_SEC: dict[str, float] = {
     HOME_ITEM_NAME: 1200.0,
-    "行程摸底-X": 600.0,
-    "行程摸底-Y": 600.0,
-    "行程摸底-Z": 600.0,
     "限位触发-XYZ": 1800.0,
     "XY软限位撞击": 900.0,
     "G53重复精度-X": 900.0,
@@ -342,9 +333,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
 
 ITEM_EST_SEC: dict[str, float] = {
     HOME_ITEM_NAME: 330.0,
-    "行程摸底-X": 90.0,
-    "行程摸底-Y": 90.0,
-    "行程摸底-Z": 70.0,
     "限位触发-XYZ": 240.0,
     "XY软限位撞击": 120.0,
     "G53重复精度-X": 150.0,
@@ -444,9 +432,6 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
         ParamSpec("repeat_count", "次/侧", 1, 500, 10, "每侧限位触发重复次数"),
     ),
     "XY软限位撞击": (ParamSpec("max_cycles", "轮", 1, 200, 3, "撞击循环轮数"),),
-    "行程摸底-X": (ParamSpec("repeat_count", "次", 1, 50, 1, "重复摸底次数"),),
-    "行程摸底-Y": (ParamSpec("repeat_count", "次", 1, 50, 1, "重复摸底次数"),),
-    "行程摸底-Z": (ParamSpec("repeat_count", "次", 1, 50, 1, "重复摸底次数"),),
     "装取刀RFID测试": (
         ParamSpec("tool_no", "T", 1, 5, 1, "起始刀号"),
         ParamSpec("total_count", "次", 1, 100, 5, "装取刀往复次数"),

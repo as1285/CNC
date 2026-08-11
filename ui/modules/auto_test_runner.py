@@ -32,7 +32,6 @@ from auto_test.controllers import (
     RFIDEraseController,
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
-    TravelSurveyController,
     XAbsG53RepeatController,
 )
 from auto_test.dispatch import ProductionTestDispatch
@@ -1204,13 +1203,6 @@ class AutoTestRunner(QObject):
         self._init_default_controllers()
 
     def _init_default_controllers(self):
-        ctrl = TravelSurveyController(self._executor)
-        ctrl.setParent(self._root_tab or self.parent)
-        ctrl.progress.connect(lambda msg: self._append_log(f"[行程摸底] {msg}"))
-        ctrl.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
-        for k in ("行程摸底-X", "行程摸底-Y", "行程摸底-Z"):
-            self._controllers[k] = ctrl
-
         ctrl2 = LimitTriggerRepeatController(self._executor)
         ctrl2.setParent(self._root_tab or self.parent)
         if hasattr(ctrl2, "progress"):
