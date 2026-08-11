@@ -2061,6 +2061,20 @@ def set_grating_scale_reader(reader):
     _grating_scale_reader = reader
 
 
+def grating_scale_is_ready() -> bool:
+    """光栅尺读回调已注入且串口已打开（若可读到 is_open）。"""
+    if _grating_scale_reader is None:
+        return False
+    owner = getattr(_grating_scale_reader, "__self__", None)
+    is_open = getattr(owner, "is_open", None)
+    if callable(is_open):
+        try:
+            return bool(is_open())
+        except Exception:
+            return False
+    return True
+
+
 def read_linear_scale_mm(axis: str) -> float:
     """
     光栅尺读数（mm）。axis 为 X / Y / Z，与 G53 机械坐标同向时可与目标点比对。
@@ -2320,6 +2334,59 @@ class XAbsG53RepeatController(QObject):
             return col > 0
         return col < self._num_cols - 1
 
+    def _abort(self, reason: str) -> None:
+        """中止测试并回报失败，避免异常后一直停在「运行中」。"""
+        self.progress.emit(reason)
+        self.running = False
+        self.phase = "idle"
+        self._settle_phase = None
+        try:
+            self.executor.clear()
+        except Exception:
+            pass
+        self.finished.emit(self._axis, [], {})
+
+    def _sample_pending_cell(self, row: int, col: int) -> bool:
+        """读光栅写入 raw；失败则 abort 并返回 False。"""
+        try:
+            v = read_linear_scale_mm(self._axis)
+        except Exception as e:
+            self._abort(f"光栅尺读取失败: {e}")
+            return False
+        self.raw[row][col] = v
+        self.cell_measured.emit(row, col, v)
+        self.progress.emit(
+            f"{self.ROW_LABELS[row]} 列 {self._step_mm[col]} mm 光栅: {v:.6f} mm"
+        )
+        return True
+
+    def _begin_minus_leg(self) -> None:
+        """开始负向腿：已在 G53 0，跳过原地空走，直接去 −25。"""
+        self._leg_minus = True
+        self._step = 0
+        self._pending_col = 0
+        row = self._round
+        self.progress.emit(
+            f"{self.ROW_LABELS[row]} 负向起点 "
+            f"{self._step_mm[0]} mm（G53 {self._axis}=0）已到位，不读光栅、不重复移动"
+        )
+        self._step = 1
+        self._issue_move_to_current_target()
+
+    def _begin_plus_leg(self) -> None:
+        """开始正向腿：已在最远端，跳过原地空走，直接回退一档。"""
+        self._leg_minus = False
+        self._step = 0
+        self._pending_col = self._num_cols - 1
+        row = self.NUM_ROUND_TRIPS + self._round
+        far = self._step_mm[self._pending_col]
+        self.progress.emit(
+            f"{self.ROW_LABELS[row]} 正向末端 "
+            f"{far} mm（G53 {self._axis}={-float(far):.2f}）已到位，不读光栅、不重复移动"
+        )
+        self._step = 1
+        self._issue_move_to_current_target()
+
     def _advance(self):
         """状态推进：先完成回零阶段，再在 cycle 里读数、切步、切腿或结束。"""
         if not self.running:
@@ -2328,7 +2395,7 @@ class XAbsG53RepeatController(QObject):
         if self.phase == "g53_zero":
             self.progress.emit(f"已到 G53 {self._axis}0，开始第 1 来回负向逐点定位")
             self.phase = "cycle"
-            self._issue_move_to_current_target()
+            self._begin_minus_leg()
             return
 
         if self.phase == "cycle":
@@ -2351,12 +2418,8 @@ class XAbsG53RepeatController(QObject):
             col = self._pending_col
             row = self._round if self._leg_minus else self.NUM_ROUND_TRIPS + self._round
             if self._should_read_at_pending():
-                v = read_linear_scale_mm(self._axis)
-                self.raw[row][col] = v
-                self.cell_measured.emit(row, col, v)
-                self.progress.emit(
-                    f"{self.ROW_LABELS[row]} 列 {self._step_mm[col]} mm 光栅: {v:.6f} mm"
-                )
+                if not self._sample_pending_cell(row, col):
+                    return
             else:
                 if self._leg_minus:
                     self.progress.emit(
@@ -2375,9 +2438,7 @@ class XAbsG53RepeatController(QObject):
                     self._step += 1
                     self._issue_move_to_current_target()
                     return
-                self._leg_minus = False
-                self._step = 0
-                self._issue_move_to_current_target()
+                self._begin_plus_leg()
                 return
 
             if self._step < self._num_cols - 1:
@@ -2389,10 +2450,8 @@ class XAbsG53RepeatController(QObject):
             if self._round >= self.NUM_ROUND_TRIPS:
                 self._finish()
                 return
-            self._leg_minus = True
-            self._step = 0
             self.progress.emit(f"开始第 {self._round + 1}/{self.NUM_ROUND_TRIPS} 来回")
-            self._issue_move_to_current_target()
+            self._begin_minus_leg()
             return
 
     def _finish(self):
@@ -2572,7 +2631,6 @@ class BacklashGapController(QObject):
     def _issue_nominal_move(self):
         """下发单段 G53 主定位到当前列表头刻度；微动在 G1 idle → G4 idle 后由 _advance 执行。"""
         coord = -float(self._step_mm[self._col])
-        print(2897,coord)
         self.progress.emit(
             f"{self._leg_label()} 列 {self._step_mm[self._col]} mm "
             f"→ G53 {self._axis}={coord:.2f} mm F={self._feed_mm_min:.0f}"
@@ -2590,6 +2648,25 @@ class BacklashGapController(QObject):
         self._settle_phase = "await_motion"
         self.executor.enqueue(self._cmd_micro_axis(delta_mm))
         QTimer.singleShot(50, self._wait_idle)
+
+    def _abort(self, reason: str) -> None:
+        """中止测试并回报失败，避免异常后一直停在「运行中」。"""
+        self.progress.emit(reason)
+        self.running = False
+        self.phase = "idle"
+        self._settle_phase = None
+        try:
+            self.executor.clear()
+        except Exception:
+            pass
+        self.finished.emit(self._axis, [], {})
+
+    def _read_scale(self, label: str) -> float | None:
+        try:
+            return read_linear_scale_mm(self._axis)
+        except Exception as e:
+            self._abort(f"光栅尺读取失败（{label}）: {e}")
+            return None
 
     def _advance(self):
         """状态推进：先完成回 G53 0，再在 cycle 里主定位→微动→读 R1/R2→填表→切列/切行或结束。"""
@@ -2633,7 +2710,9 @@ class BacklashGapController(QObject):
                 return
 
             if self._probe_phase == "micro1":
-                r1 = read_linear_scale_mm(self._axis)
+                r1 = self._read_scale("R1")
+                if r1 is None:
+                    return
                 self._pending_r1 = r1
                 self.progress.emit(
                     f"{self._leg_label()} 列 {self._step_mm[self._col]} mm "
@@ -2649,10 +2728,11 @@ class BacklashGapController(QObject):
                 return
 
             if self._probe_phase == "micro3":
-                r2 = read_linear_scale_mm(self._axis)
+                r2 = self._read_scale("R2")
+                if r2 is None:
+                    return
                 err = abs(self._pending_r1 - r2)
                 self.raw[self._row][self._col] = err
-                print(2977,err)
                 self.cell_measured.emit(self._row, self._col, err)
                 self.progress.emit(
                     f"{self._leg_label()} 列 {self._step_mm[self._col]} mm "

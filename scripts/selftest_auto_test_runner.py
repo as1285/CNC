@@ -338,8 +338,10 @@ def test_grating_gate_in_runner() -> None:
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     # 门禁按分类判定，覆盖 X/Y/Z 三轴的 G53 与回程间隙
     assert 'item.category == "精度"' in src
-    assert "_grating_scale_reader" in src
+    assert "grating_scale_is_ready" in src
     assert "无光栅尺" in src
+    assert "[G53精度]" in src
+    assert "[回程间隙]" in src
     _ok("G53/回程间隙 grating gate")
 
 
