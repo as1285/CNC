@@ -456,7 +456,6 @@ class ToolChangeSpecialTestModule:
         self._filter_untested: QCheckBox | None = None
         self._summary_label: QLabel | None = None
         self._tool_edit: QLineEdit | None = None
-        self._current_tool_edit: QLineEdit | None = None
 
     def create_tab(self, notebook=None) -> None:
         """创建换刀专项页；notebook 可挂到「专项测试」子页。"""
@@ -552,15 +551,6 @@ class ToolChangeSpecialTestModule:
 
         row1 = QHBoxLayout()
         row1.setSpacing(6)
-        row1.addWidget(QLabel("$200="))
-        self._current_tool_edit = QLineEdit("0")
-        self._current_tool_edit.setFixedWidth(40)
-        tune_form_control(self._current_tool_edit)
-        row1.addWidget(self._current_tool_edit)
-        b_set = QPushButton("设置")
-        tune_push_button(b_set, role="compact")
-        b_set.clicked.connect(self._set_current_tool)
-        row1.addWidget(b_set)
         row1.addWidget(QLabel("Tn:"))
         self._tool_edit = QLineEdit("1")
         self._tool_edit.setFixedWidth(40)
@@ -731,16 +721,6 @@ class ToolChangeSpecialTestModule:
             return
         n = max(0, min(n, 99))
         self._send(f"T{n}")
-
-    def _set_current_tool(self) -> None:
-        raw = (self._current_tool_edit.text() if self._current_tool_edit else "0").strip()
-        try:
-            n = int(raw)
-        except ValueError:
-            QMessageBox.warning(self.parent, "提示", "当前刀号须为整数")
-            return
-        n = max(0, min(n, 99))
-        self._send(f"$200={n}")
 
     def _run_scenario_trigger(self, sc: _Scenario, cmd: str) -> None:
         self._append(f"—— {sc.sid} {sc.title} ——")

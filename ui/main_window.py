@@ -553,6 +553,21 @@ class MainWindow(QMainWindow):
         top_row.setContentsMargins(0, 2, 0, 2)
         top_row.setSpacing(4)
 
+        top_row.addWidget(QLabel(top_frame, text="设置刀号"))
+        top_row.addWidget(QLabel(top_frame, text="$200="))
+        self._top_tool_no_var = QtStringVar(value="0")
+        self._top_tool_no_edit = QLineEdit(
+            top_frame, textvariable=self._top_tool_no_var, width=4
+        )
+        tune_form_control(self._top_tool_no_edit, chars=3, fixed=True)
+        self._top_tool_no_edit.setToolTip("设置当前刀号（发送 $200=N）")
+        self._top_tool_no_edit.returnPressed.connect(self._set_top_tool_number)
+        top_row.addWidget(self._top_tool_no_edit)
+        top_row.addWidget(
+            QPushButton(top_frame, text="设置", command=self._set_top_tool_number, toolbar=True)
+        )
+        top_row.addSpacing(12)
+
         self._top_cmd_var = QtStringVar(value="")
         self._top_cmd_edit = QLineEdit(top_frame, textvariable=self._top_cmd_var, width=28)
         self._top_cmd_edit.setPlaceholderText("输入指令")
@@ -3818,6 +3833,21 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log(f"机器参数查询失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"机器参数查询失败: {str(e)}")
+
+    def _set_top_tool_number(self) -> None:
+        """顶部「设置刀号」：发送 $200=N。"""
+        raw = (self._top_tool_no_var.get() or "").strip()
+        try:
+            n = int(raw)
+        except ValueError:
+            QMessageBox.warning(self, "提示", "刀号须为整数")
+            return
+        n = max(0, min(n, 99))
+        self._top_tool_no_var.set(str(n))
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接串口或小屏 gRPC")
+            return
+        self._send_command_async(f"$200={n}")
 
     def _send_top_toolbar_command(self) -> None:
         """顶部指令框：直接发送 M/$/G 等指令（小屏 gRPC 模式不经 FE FE 封装）。"""
