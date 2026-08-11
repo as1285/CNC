@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -436,98 +437,95 @@ class PeripheralTestModule:
     def create_auxiliary_tab(self):
         """创建喷淋、吹渣和其他辅助设备控制页。"""
         _inner, tab_layout = self._scroll_tab("辅助设备")
+        tab_layout.setSpacing(4)
+        tab_layout.setContentsMargins(4, 4, 4, 4)
 
-        sections = (
-            (
-                "喷淋控制",
+        def _compact_group(title: str, items, cols: int, max_width: int) -> QGroupBox:
+            group = QGroupBox(title)
+            group.setSizePolicy(
+                QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+            )
+            group_l = QVBoxLayout(group)
+            group_l.setContentsMargins(4, 8, 4, 4)
+            group_l.setSpacing(2)
+            group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
+            return group
+
+        # 一行排满：喷淋 / 吹渣 / 其它 / 状态灯 / 主轴灯，避免竖向被最高组撑开留白
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        row.setAlignment(Qt.AlignmentFlag.AlignTop)
+        row.addWidget(
+            _compact_group(
+                "喷淋",
                 (("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关", "M9")),
-                2,
+                3,
                 72,
-            ),
-            (
-                "吹渣控制",
+            )
+        )
+        row.addWidget(
+            _compact_group(
+                "吹渣",
                 (
                     ("前吹渣开", "M104"),
                     ("中吹渣开", "M105"),
                     ("后吹渣开", "M106"),
                     ("吹渣关", "M107"),
                 ),
+                4,
+                72,
+            )
+        )
+        row.addWidget(
+            _compact_group(
+                "其他",
+                (
+                    ("风扇开", "M102"),
+                    ("风扇关", "M103"),
+                    ("吸盘开", "M125"),
+                    ("吸盘关", "M126"),
+                    ("照明开", "M138"),
+                    ("照明关", "M139"),
+                ),
+                3,
+                64,
+            )
+        )
+        row.addWidget(
+            _compact_group(
+                "状态灯",
+                (
+                    ("红 M244", "M244"),
+                    ("蓝 M245", "M245"),
+                    ("绿 M246", "M246"),
+                ),
+                3,
+                72,
+            )
+        )
+        row.addWidget(
+            _compact_group(
+                "主轴灯",
+                (("开 M247", "M247"), ("关 M248", "M248")),
                 2,
                 72,
-            ),
-            (
-                "其他设备",
-                (
-                    ("空气净化风扇开", "M102"),
-                    ("空气净化风扇关", "M103"),
-                    ("真空吸盘开", "M125"),
-                    ("真空吸盘关", "M126"),
-                    ("照明灯开", "M138"),
-                    ("照明灯关", "M139"),
-                ),
-                2,
-                96,
-            ),
+            )
         )
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        for title, items, cols, max_width in sections:
-            group = QGroupBox(title)
-            group_l = QVBoxLayout(group)
-            group_l.setContentsMargins(6, 10, 6, 6)
-            group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
-            row.addWidget(group)
         tab_layout.addLayout(row)
 
-        # 状态灯 / 主轴灯光单独一行，避免与上面三组并排被挤掉
-        lamp_row = QHBoxLayout()
-        lamp_row.setSpacing(8)
-        lamp = QGroupBox("状态灯")
-        lamp_l = QVBoxLayout(lamp)
-        lamp_l.setContentsMargins(6, 10, 6, 6)
-        lamp_l.addLayout(
-            self._btn_grid(
-                (
-                    ("红色 (M244)", "M244"),
-                    ("蓝色 (M245)", "M245"),
-                    ("绿色 (M246)", "M246"),
-                ),
-                cols=3,
-                max_width=110,
-            )
-        )
-        lamp_row.addWidget(lamp)
-        spindle_led = QGroupBox("主轴灯光")
-        spindle_led_l = QVBoxLayout(spindle_led)
-        spindle_led_l.setContentsMargins(6, 10, 6, 6)
-        spindle_led_l.addLayout(
-            self._btn_grid(
-                (
-                    ("开 (M247)", "M247"),
-                    ("关 (M248)", "M248"),
-                ),
-                cols=2,
-                max_width=96,
-            )
-        )
-        lamp_row.addWidget(spindle_led)
-        lamp_row.addStretch(1)
-        tab_layout.addLayout(lamp_row)
-
         auto_gb = QGroupBox("自动测试")
+        auto_gb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         auto_l = QVBoxLayout(auto_gb)
-        auto_l.setContentsMargins(6, 10, 6, 6)
-        auto_l.setSpacing(4)
+        auto_l.setContentsMargins(4, 8, 4, 4)
+        auto_l.setSpacing(2)
         auto_hint = QLabel(
-            "每轮依次：喷淋开→关、吹渣开→关、风扇开→关、吸盘开→关、照明开→关、"
-            "状态灯红→蓝→绿、主轴灯光开→关。"
+            "每轮：喷淋开→关、吹渣开→关、风扇/吸盘/照明开→关、状态灯红→蓝→绿、主轴灯开→关。"
         )
-        auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
+        auto_hint.setFont(QFont(FONT_UI_SMALL, 8))
         auto_hint.setWordWrap(True)
         auto_l.addWidget(auto_hint)
         auto_row = QHBoxLayout()
-        auto_row.setSpacing(6)
+        auto_row.setSpacing(4)
         auto_row.addWidget(QLabel("间隔(ms):"))
         self._aux_auto_interval_ms.setMaximumWidth(72)
         auto_row.addWidget(self._aux_auto_interval_ms)
@@ -539,7 +537,8 @@ class PeripheralTestModule:
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
         tab_layout.addWidget(auto_gb)
-        self._add_principle_bar(tab_layout, "aux")
+        self._add_principle_bar(tab_layout, "aux", compact=True)
+        tab_layout.addStretch(1)
 
     def create_vise_tab(self):
         """创建虎钳队列指令和实时指令测试页。"""
@@ -1072,17 +1071,24 @@ class PeripheralTestModule:
         self._add_principle_bar(lay, "fourth_axis")
         lay.addStretch(1)
 
-    def _add_principle_bar(self, lay: QVBoxLayout, module_id: str) -> None:
+    def _add_principle_bar(
+        self, lay: QVBoxLayout, module_id: str, *, compact: bool = False
+    ) -> None:
         """各外设子页统一「原理回归」条。"""
         title, hint = PERI_PRINCIPLE_META.get(
             module_id, (f"{module_id}原理回归", "对照固件关键路径做 PASS/FAIL 汇总。")
         )
         gb = QGroupBox(title)
+        gb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         gl = QVBoxLayout(gb)
-        gl.setContentsMargins(8, 14, 8, 8)
-        gl.setSpacing(4)
+        if compact:
+            gl.setContentsMargins(4, 8, 4, 4)
+            gl.setSpacing(2)
+        else:
+            gl.setContentsMargins(8, 14, 8, 8)
+            gl.setSpacing(4)
         tip = QLabel(hint)
-        tip.setFont(QFont(FONT_UI_SMALL, 9))
+        tip.setFont(QFont(FONT_UI_SMALL, 8 if compact else 9))
         tip.setWordWrap(True)
         gl.addWidget(tip)
         row = QHBoxLayout()
