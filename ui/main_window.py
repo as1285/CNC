@@ -4811,7 +4811,7 @@ class MainWindow(QMainWindow):
         left.setMinimumWidth(520)
         main_row.addWidget(left, stretch=3)
 
-        # —— 点动子页：快捷指令 / 主轴 / 方向 ——
+        # —— 点动子页：快捷指令 / 运动 / 主轴 ——
         control_tab = QWidget()
         sub_notebook.addTab(control_tab, "点动")
         control_l = QVBoxLayout(control_tab)
@@ -4891,68 +4891,7 @@ class MainWindow(QMainWindow):
         )
         spindle_g.setColumnStretch(4, 1)
         control_l.addWidget(spindle_gb)
-
-        param_gb = QGroupBox(control_tab, text="点动参数")
-        param_g = compact_group_grid(QGridLayout(param_gb))
-        param_g.addWidget(QLabel("步距(mm):"), 0, 0)
-        self.feed_rate_var = QtStringVar(value="10")
-        step_edit = QLineEdit(control_tab, textvariable=self.feed_rate_var, width=10)
-        tune_form_control(step_edit, chars=6, fixed=True)
-        param_g.addWidget(step_edit, 0, 1)
-        param_g.addWidget(QLabel("F(mm/min):"), 0, 2)
-        self.speed_var = QtStringVar(value="5000")
-        feed_edit = QLineEdit(control_tab, textvariable=self.speed_var, width=10)
-        tune_form_control(feed_edit, chars=6, fixed=True)
-        param_g.addWidget(feed_edit, 0, 3)
-        param_g.setColumnStretch(4, 1)
-        control_l.addWidget(param_gb)
-
-        _step = lambda: self.feed_rate_var.get()
-        _f = lambda: self.speed_var.get()
-        jog_gb = QGroupBox(control_tab, text="方向控制")
-        jog_outer = QVBoxLayout(jog_gb)
-        jog_outer.setContentsMargins(8, 14, 8, 8)
-        jog_outer.setSpacing(6)
-        jog_host = QWidget()
-        jog_grid = QGridLayout(jog_host)
-        jog_grid.setContentsMargins(0, 0, 0, 0)
-        jog_grid.setHorizontalSpacing(6)
-        jog_grid.setVerticalSpacing(6)
-        jog_btns = [
-            ("Y+", 0, 1, lambda: self._send_command_async(f"G21 G91 G1 Y{_step()} F{_f()}")),
-            ("Z+", 0, 2, lambda: self._send_command_async(f"G21 G91 G1 Z{_step()} F{_f()}")),
-            ("A+", 0, 3, lambda: self._send_command_async(f"G21 G91 G1 A{_step()} F{_f()}")),
-            ("X-", 1, 0, lambda: self._send_command_async(f"G21 G91 G1 X-{_step()} F{_f()}")),
-            ("||", 1, 1, self.on_gcode_pause_during_machining),
-            ("X+", 1, 2, lambda: self._send_command_async(f"G21 G91 G1 X{_step()} F{_f()}")),
-            ("Y-", 2, 1, lambda: self._send_command_async(f"G21 G91 G1 Y-{_step()} F{_f()}")),
-            ("Z-", 2, 2, lambda: self._send_command_async(f"G21 G91 G1 Z-{_step()} F{_f()}")),
-            ("A-", 2, 3, lambda: self._send_command_async(f"G21 G91 G1 A-{_step()} F{_f()}")),
-        ]
-        for text, row, col, cmd in jog_btns:
-            accent = text == "||"
-            btn = QPushButton(
-                jog_host,
-                text=text,
-                command=cmd,
-                style="Accent.TButton" if accent else "",
-                jog=True,
-            )
-            jog_grid.addWidget(btn, row, col)
-        jog_outer.addWidget(jog_host, alignment=Qt.AlignmentFlag.AlignHCenter)
-        close_row = QHBoxLayout()
-        close_row.addStretch(1)
-        close_row.addWidget(
-            QPushButton(
-                control_tab,
-                text="关闭",
-                command=lambda: self._send_command_async("M05"),
-                compact=True,
-            )
-        )
-        close_row.addStretch(1)
-        jog_outer.addLayout(close_row)
-        control_l.addWidget(jog_gb)
+        control_l.addStretch(1)
 
         # —— Gcode 子页 ——
         gcode_tab = QWidget()
