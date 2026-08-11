@@ -4821,7 +4821,7 @@ class MainWindow(QMainWindow):
         left.setMinimumWidth(520)
         main_row.addWidget(left, stretch=3)
 
-        # —— 点动子页：快捷指令 / 运动 / 主轴 ——
+        # —— 点动子页：快捷指令 / 运动 ——
         control_tab = QWidget()
         sub_notebook.addTab(control_tab, "点动")
         control_l = QVBoxLayout(control_tab)
@@ -4871,36 +4871,6 @@ class MainWindow(QMainWindow):
             )
         motion_row.addStretch(1)
         control_l.addWidget(motion_gb)
-
-        spindle_gb = QGroupBox(control_tab, text="主轴")
-        spindle_g = compact_group_grid(QGridLayout(spindle_gb))
-        spindle_g.addWidget(QLabel("转速:"), 0, 0)
-        self.spindle_speed_var = QtStringVar(value="100")
-        spindle_edit = QLineEdit(control_tab, textvariable=self.spindle_speed_var, width=10)
-        tune_form_control(spindle_edit, chars=6, fixed=True)
-        spindle_g.addWidget(spindle_edit, 0, 1)
-        spindle_g.addWidget(
-            QPushButton(
-                control_tab,
-                text="启动主轴",
-                command=lambda: self._send_command_async(f"M03 S{self.spindle_speed_var.get()}"),
-                compact=True,
-            ),
-            0,
-            2,
-        )
-        spindle_g.addWidget(
-            QPushButton(
-                control_tab,
-                text="停止主轴",
-                command=lambda: self._send_command_async("M05"),
-                compact=True,
-            ),
-            0,
-            3,
-        )
-        spindle_g.setColumnStretch(4, 1)
-        control_l.addWidget(spindle_gb)
         control_l.addStretch(1)
 
         # —— Gcode 子页 ——
