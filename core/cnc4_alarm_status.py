@@ -35,18 +35,33 @@ ALARM_CODE_DESCRIPTION: dict[int, str] = {
     20: "RFID 翻转超时",
     21: "探针升降超时",
     22: "防护门打开报警（固件亦定义：松刀状态下禁止启动主轴）",
-    23: "松刀/紧刀失败（超时）请检查当前夹紧电机是否有问题",
-    24: "主轴电机过载/堵转",
+    23: "松刀/紧刀失败（超时）请检查当前加紧电机是否有问题",
+    24: "主轴变频器故障（两级子故障码，格式 Alarm:24-xx-yy）",
     25: "探针移动过程中异常触发",
-    26: "换刀时刀库开门失败",
-    27: "换刀时刀库关门失败",
-    28: "换刀时紧刀失败",
-    29: "换刀时松刀失败",
-    30: "换刀时主轴停止失败",
-    31: "换刀时探针电机抬起失败",
-    32: "换刀对刀时对刀仪已触发",
-    33: "换刀刀具状态错误：记录 T0 但对刀/检测发现有刀",
-    34: "换刀开门期间喷气/喷淋未关",
+    26: "换刀/还刀时 刀库开门失败",
+    27: "换刀/还刀时 刀库关门失败",
+    28: "换刀/还刀时 紧刀失败",
+    29: "换刀/还刀时 松刀失败",
+    30: "换刀/还刀时 主轴停转失败",
+    31: "换刀/还刀时 探针电机抬起失败",
+    32: "换刀/还刀时 对刀时对刀仪已触发",
+    33: "换刀/还刀时 刀具状态错误：记录T0但对刀发现有刀",
+    34: "换刀/还刀时 换刀开门期间喷气/喷淋未关",
+}
+
+# Alarm:24-xx-yy：一级子码 xx → 说明（对照产品故障码表；未收录则仅显示编号）
+ALARM_24_SUBCODE_L1: dict[int, str] = {
+    # 待对照故障码表 G 列补全，例如变频器类型/故障大类
+}
+
+# Alarm:24-xx-yy：二级子码 yy → 说明（可与一级组合；优先用 (xx,yy) 精确表）
+ALARM_24_SUBCODE_L2: dict[int, str] = {
+    # 待对照故障码表补全，例如过流/过压/过载等
+}
+
+# 精确组合优先：(xx, yy) → 说明
+ALARM_24_SUBCODE_PAIR: dict[tuple[int, int], str] = {
+    # 例：(1, 8): "汇腾过流保护"
 }
 
 # 固件侧触发摘要（对照 main / feature/5.3v-new-change-tool 源码）
@@ -75,14 +90,14 @@ ALARM_CODE_TRIGGER: dict[int, str] = {
     21: "spindle_end_control：探针升降到位超时 → PROBE_MOVE_TIMEOUT",
     22: "system.h EXEC_ALARM_TOOL_UNCLAMP_SPINDLE：松刀态 M03；status_check 门控路径常注释",
     23: "spindle_control/spindle_end：紧刀未确认启主轴或夹紧/松刀超时 → TOOL_CLAMP_UNCONFIRMED",
-    24: "uart4 HT_Inverter_Protect / CheckSpindleOverload：VFD 过流 0x08 → SPINDLE_OVERLOAD",
+    24: "uart4 HT_Inverter_Protect / INVT_Protect 等：变频器故障上报 → SPINDLE_OVERLOAD（串口常带 Alarm:24-xx-yy）",
     25: "spindle_end_probe_collision_poll：探针保持触发 → PROBE_COLLISION",
-    26: "new_change_tool _open_magazine_tool：M117/翻盖重试后仍未开 → MAGAZINE_OPEN_ERROR",
-    27: "new_change_tool _close_magazine_tool：关门重试后仍未关 → MAGAZINE_CLOSE_ERROR",
-    28: "new_change_tool _clamp_tool_motor / tc_cycle_check：未到紧刀态 → CLAMP_TOOL_MOTOR_ERROR",
-    29: "new_change_tool _release_tool_motor / tc_cycle_check：未到松刀态 → RELEASE_TOOL_MOTOR_ERROR",
-    30: "new_change_tool _stop_spindle / tc_cycle_check：停转后仍运转 → SPINDLE_STOP_ERROR",
-    31: "new_change_tool _up_probe_motor：探针电机未抬起到位 → PROBE_MOTOR_UP_ERROR",
+    26: "new_change_tool _open_magazine_tool：换刀/还刀开门重试后仍未开 → MAGAZINE_OPEN_ERROR",
+    27: "new_change_tool _close_magazine_tool：换刀/还刀关门重试后仍未关 → MAGAZINE_CLOSE_ERROR",
+    28: "new_change_tool _clamp_tool_motor / tc_cycle_check：换刀/还刀未到紧刀态 → CLAMP_TOOL_MOTOR_ERROR",
+    29: "new_change_tool _release_tool_motor / tc_cycle_check：换刀/还刀未到松刀态 → RELEASE_TOOL_MOTOR_ERROR",
+    30: "new_change_tool _stop_spindle / tc_cycle_check：换刀/还刀停转后仍运转 → SPINDLE_STOP_ERROR",
+    31: "new_change_tool _up_probe_motor：换刀/还刀探针电机未抬起到位 → PROBE_MOTOR_UP_ERROR",
     32: "new_change_tool 对刀前 probe 已触发 → PROBE_TRIGGERED",
     33: "new_change_tool：settings.tool==0 但碰刀/RFID 检测有刀 → TOOL_STATUS_ERROR",
     34: "new_change_tool tc_cycle_check：开门巡检时喷淋/喷气仍开 → AIR_JET_DURING_ATC",
@@ -96,8 +111,13 @@ STATUS_WORD_DESCRIPTION: dict[str, str] = {
     "ATC": "换刀中",
 }
 
-_RE_ALARM = re.compile(r"^Alarm:\s*(\d+)\s*$", re.IGNORECASE)
-_RE_ALARM_ANYWHERE = re.compile(r"Alarm:\s*(\d+)", re.IGNORECASE)
+# Alarm:N 或 Alarm:24-xx-yy（主轴变频器两级子码）
+_RE_ALARM = re.compile(
+    r"^Alarm:\s*(\d+)(?:-(\d+)-(\d+))?\s*$", re.IGNORECASE
+)
+_RE_ALARM_ANYWHERE = re.compile(
+    r"Alarm:\s*(\d+)(?:-(\d+)-(\d+))?", re.IGNORECASE
+)
 _RE_GRBL_HOLD = re.compile(r"<\s*Hold(?:\||:)", re.IGNORECASE)
 _RE_GRBL_ALARM_STATE = re.compile(r"<\s*Alarm(?:\||:)", re.IGNORECASE)
 _RE_HEX_RUN = re.compile(r"[0-9A-Fa-f]{20,}")
@@ -118,25 +138,67 @@ def describe_alarm_trigger(code: int) -> Optional[str]:
     return ALARM_CODE_TRIGGER.get(int(code) & 0xFF)
 
 
-def format_alarm_code_line(code: int) -> str:
-    """单行展示：Alarm:N — 说明。"""
+def describe_alarm_24_subcodes(xx: int, yy: int) -> str:
+    """解析 Alarm:24-xx-yy 两级子故障码说明。"""
+    pair = ALARM_24_SUBCODE_PAIR.get((int(xx), int(yy)))
+    if pair:
+        return f"主轴变频器故障：{pair}（子码 {xx}-{yy}）"
+    l1 = ALARM_24_SUBCODE_L1.get(int(xx))
+    l2 = ALARM_24_SUBCODE_L2.get(int(yy))
+    parts: list[str] = ["主轴变频器故障"]
+    if l1 or l2:
+        if l1:
+            parts.append(f"一级[{xx}]{l1}")
+        else:
+            parts.append(f"一级子码 {xx}")
+        if l2:
+            parts.append(f"二级[{yy}]{l2}")
+        else:
+            parts.append(f"二级子码 {yy}")
+        return "；".join(parts)
+    return f"主轴变频器故障（一级子码 {xx}，二级子码 {yy}；子码释义待对照故障码表补全）"
+
+
+def format_alarm_code_line(
+    code: int, *, sub_xx: int | None = None, sub_yy: int | None = None
+) -> str:
+    """单行展示：Alarm:N — 说明（24 可带 -xx-yy）。"""
     n = int(code) & 0xFF
+    if n == 24 and sub_xx is not None and sub_yy is not None:
+        desc = describe_alarm_24_subcodes(sub_xx, sub_yy)
+        return f"Alarm:24-{sub_xx}-{sub_yy} — {desc}"
     desc = describe_alarm_code(n) or "（未收录编号，请对照固件 system.h）"
     return f"Alarm:{n} — {desc}"
 
 
-def format_alarm_code_detail(code: int) -> str:
+def format_alarm_code_detail(
+    code: int, *, sub_xx: int | None = None, sub_yy: int | None = None
+) -> str:
     """说明 + 固件触发（供日志/弹窗详情）。"""
     n = int(code) & 0xFF
-    desc = describe_alarm_code(n) or "（未收录）"
+    if n == 24 and sub_xx is not None and sub_yy is not None:
+        desc = describe_alarm_24_subcodes(sub_xx, sub_yy)
+    else:
+        desc = describe_alarm_code(n) or "（未收录）"
     trig = describe_alarm_trigger(n)
     if trig:
         return f"{desc}\n  触发: {trig}"
     return desc
 
 
+def _alarm_match_parts(
+    m: re.Match[str],
+) -> tuple[int, int | None, int | None]:
+    """从正则匹配提取 (主码, 可选 xx, 可选 yy)。"""
+    code = int(m.group(1), 10)
+    g2, g3 = m.group(2), m.group(3)
+    if g2 is not None and g3 is not None:
+        return code, int(g2, 10), int(g3, 10)
+    return code, None, None
+
+
 def explain_cnc4_alarm_status_payload(text: str) -> Optional[str]:
-    """从载荷解析首条 Alarm:N 或状态词说明。"""
+    """从载荷解析首条 Alarm:N / Alarm:24-xx-yy 或状态词说明。"""
     if not text or not str(text).strip():
         return None
     s = str(text)
@@ -144,23 +206,22 @@ def explain_cnc4_alarm_status_payload(text: str) -> Optional[str]:
         line = line.strip()
         if not line:
             continue
-        m = _RE_ALARM.match(line)
+        m = _RE_ALARM.match(line) or _RE_ALARM_ANYWHERE.search(line)
         if m:
-            return format_alarm_code_detail(int(m.group(1), 10))
-        m2 = _RE_ALARM_ANYWHERE.search(line)
-        if m2:
-            return format_alarm_code_detail(int(m2.group(1), 10))
+            code, xx, yy = _alarm_match_parts(m)
+            return format_alarm_code_detail(code, sub_xx=xx, sub_yy=yy)
     whole = s.strip()
     if whole in STATUS_WORD_DESCRIPTION:
         return STATUS_WORD_DESCRIPTION[whole]
     m3 = _RE_ALARM_ANYWHERE.search(whole)
     if m3:
-        return format_alarm_code_detail(int(m3.group(1), 10))
+        code, xx, yy = _alarm_match_parts(m3)
+        return format_alarm_code_detail(code, sub_xx=xx, sub_yy=yy)
     return None
 
 
 def enrich_cnc4_alarm_lines(text: str) -> str:
-    """在含 ``Alarm:N`` 的行末追加中文说明（与 enrich_grbl_error_lines 对称）。"""
+    """在含 ``Alarm:N`` / ``Alarm:24-xx-yy`` 的行末追加中文说明。"""
     if not text:
         return text
     had_trailing_nl = text.endswith("\n") or text.endswith("\r\n")
@@ -171,7 +232,11 @@ def enrich_cnc4_alarm_lines(text: str) -> str:
     for line in norm.split("\n"):
         m = _RE_ALARM_ANYWHERE.search(line)
         if m:
-            expl = describe_alarm_code(int(m.group(1), 10))
+            code, xx, yy = _alarm_match_parts(m)
+            if code == 24 and xx is not None and yy is not None:
+                expl = describe_alarm_24_subcodes(xx, yy)
+            else:
+                expl = describe_alarm_code(code)
             if expl and "—" not in line and expl not in line:
                 out_lines.append(f"{line.rstrip()}    — {expl}")
                 continue
@@ -198,10 +263,15 @@ def iter_alarm_code_table() -> list[tuple[int, str, str]]:
 def format_alarm_code_table_text() -> str:
     """纯文本故障码表（菜单导出/复制用）。"""
     lines = ["Alarm 故障码表（对照 stm32Grbl system.h / 5.3 换刀分支）", ""]
-    lines.append(f"{'码':>4}  {'说明':<42}  固件触发")
-    lines.append("-" * 100)
+    lines.append(f"{'码':>4}  {'说明':<48}  固件触发")
+    lines.append("-" * 110)
     for code, desc, trig in iter_alarm_code_table():
-        lines.append(f"{code:4d}  {desc:<42}  {trig}")
+        lines.append(f"{code:4d}  {desc:<48}  {trig}")
+    lines.append("")
+    lines.append(
+        "Alarm:24 扩展：串口可能上报 Alarm:24-xx-yy（两级变频器子故障码）；"
+        "子码释义见 ALARM_24_SUBCODE_*。"
+    )
     return "\n".join(lines) + "\n"
 
 

@@ -24,8 +24,11 @@ def test_alarm_table_complete() -> None:
 
     assert len(ALARM_CODE_DESCRIPTION) == 35
     assert ALARM_CODE_DESCRIPTION[23].startswith("松刀")
-    assert ALARM_CODE_DESCRIPTION[26].startswith("换刀时刀库开门")
-    assert ALARM_CODE_TRIGGER[24].startswith("uart4")
+    assert "加紧电机" in ALARM_CODE_DESCRIPTION[23]
+    assert ALARM_CODE_DESCRIPTION[24].startswith("主轴变频器故障")
+    assert "换刀/还刀时" in ALARM_CODE_DESCRIPTION[26]
+    assert "换刀/还刀时" in ALARM_CODE_DESCRIPTION[34]
+    assert "Alarm:24-xx-yy" in ALARM_CODE_TRIGGER[24] or "24-xx-yy" in ALARM_CODE_TRIGGER[24]
     rows = iter_alarm_code_table()
     assert rows[0][0] == 0 and rows[-1][0] == 34
     _ok("alarm table 0-34")
@@ -33,6 +36,7 @@ def test_alarm_table_complete() -> None:
 
 def test_enrich_and_explain() -> None:
     from core.cnc4_alarm_status import (
+        describe_alarm_24_subcodes,
         enrich_cnc4_alarm_lines,
         explain_cnc4_alarm_status_payload,
         format_alarm_code_line,
@@ -44,7 +48,12 @@ def test_enrich_and_explain() -> None:
     expl = explain_cnc4_alarm_status_payload("Alarm:10")
     assert expl and "急停" in expl and "触发:" in expl
     assert "Alarm:10" in format_alarm_code_line(10)
-    _ok("enrich + explain")
+    sub = enrich_cnc4_alarm_lines("Alarm:24-1-8")
+    assert "变频器" in sub and "1" in sub and "8" in sub
+    detail = explain_cnc4_alarm_status_payload("Alarm:24-1-8")
+    assert detail and "变频器" in detail and "触发:" in detail
+    assert "一级子码 1" in describe_alarm_24_subcodes(1, 8)
+    _ok("enrich + explain + Alarm:24-xx-yy")
 
 
 def test_menu_wiring() -> None:
