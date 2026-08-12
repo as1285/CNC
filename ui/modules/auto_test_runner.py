@@ -2164,8 +2164,6 @@ class AutoTestRunner(QObject):
         if self._shutdown or self.result_text is None:
             return
         self.result_text.appendPlainText(message)
-        from ui.qt_style import scroll_text_to_end
-
         scroll_text_to_end(self.result_text)
 
     def _flush_pending_log_ui(self) -> None:
@@ -2179,8 +2177,6 @@ class AutoTestRunner(QObject):
         if not lines:
             return
         self.result_text.appendPlainText("\n".join(lines))
-        from ui.qt_style import scroll_text_to_end
-
         scroll_text_to_end(self.result_text)
         with self._suite_log_lock:
             if self._pending_log_lines and not self._pending_log_flush_armed:

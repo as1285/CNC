@@ -2195,7 +2195,7 @@ class PeripheralTestModule:
         self.log("刀库门自动测试: 已请求停止", "INFO")
 
     def _start_door_open_close_auto_test(self) -> None:
-        """按 MS.TD 位状态发反向指令并计时（M117 开门/M118 关门）；次数=0 为无限循环。"""
+        """按 MS.TD 校验开关门是否到位（M117/M118）；失败写日志并继续下一轮；次数=0 无限。"""
         if self._door_auto_thread is not None and self._door_auto_thread.is_alive():
             self.log("刀库门自动测试已在运行中", "WARNING")
             return
@@ -2203,21 +2203,78 @@ class PeripheralTestModule:
             n = int(float((self._door_auto_repeat_count.text() or "0").strip()))
         except ValueError:
             n = 0
-        if n < 0: n = 0
+        if n < 0:
+            n = 0
 
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
-            label = f"=== 刀库门自动测试（按 MS.TD 位反向{'无限' if n==0 else str(n)+' 轮'}）===\n\n"
+            label = (
+                f"=== 刀库门自动测试（MS.TD 校验开/关；失败记日志并继续；"
+                f"{'无限' if n == 0 else str(n) + ' 轮'}）===\n\n"
+            )
             self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._door_auto_stop.clear()
-        total_a = total_b = 0.0; ok_rounds = 0
+        total_a = total_b = 0.0
+        ok_rounds = 0
+        fail_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def worker() -> None:
-            nonlocal total_a, total_b, ok_rounds
+            nonlocal total_a, total_b, ok_rounds, fail_rounds
+            from auto_test.common.ms_verify import ms_bit_label
+
+            def _fail_round(round_no: int, reason: str) -> None:
+                nonlocal fail_rounds
+                fail_rounds += 1
+                self._log_ms_auto_fault(
+                    "刀库门自动测试",
+                    f"第 {round_no} 轮失败 — {reason}（继续下一轮）",
+                    append_line=append_line,
+                    flush_lines=flush_lines,
+                )
+
+            def _door_action_ok(
+                round_no: int, cmd: str, label: str, expect_td: int
+            ) -> float:
+                """发开关门指令，等待并复核 MS.TD；成功返回耗时，失败返回 -1。"""
+                self.log(
+                    f"刀库门自动测试: 第 {round_no} 轮 {label}({cmd}) 期望TD={expect_td}",
+                    "INFO",
+                )
+                self._send_sync_quiet(cmd)
+                elapsed = self._wait_for_ms_bit(
+                    27, expect_td, self._door_auto_stop, timeout_sec=45.0
+                )
+                got = self._query_ms_bit(27)
+                if elapsed < 0:
+                    if self._door_auto_stop.is_set():
+                        return -1.0
+                    _fail_round(
+                        round_no,
+                        f"{label}超时未到位 {ms_bit_label(27, got)} 期望={expect_td}",
+                    )
+                    return -1.0
+                if not self._confirm_ms_bit(
+                    27,
+                    expect_td,
+                    tag="刀库门自动测试",
+                    context=f"第{round_no}轮 {label}后",
+                    append_line=append_line,
+                    flush_lines=flush_lines,
+                ):
+                    # _confirm_ms_bit 已写 ERROR；计数后由外层 continue 下一轮
+                    fail_rounds += 1
+                    return -1.0
+                append_line(
+                    f"第 {round_no} 轮: {label}成功 {elapsed:.2f}s "
+                    f"{ms_bit_label(27, got)}\n"
+                )
+                flush_lines()
+                return elapsed
+
             try:
                 self._seed_ms_bits_if_empty()
                 counter = 0
@@ -2226,33 +2283,28 @@ class PeripheralTestModule:
                         break
                     if n > 0 and counter >= n:
                         break
+                    round_no = counter + 1
                     # TD: 0关 1开 2中间 3运动中 — 先等到非运动态再决策
                     if self._wait_for_ms_bit_in(
                         27, (0, 1), self._door_auto_stop, timeout_sec=15.0
                     ) < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
-
-                        self._log_ms_auto_fault(
-                            "刀库门自动测试",
-                            f"第 {counter + 1} 轮等待 TD 稳定超时 {ms_bit_label(27, self._query_ms_bit(27))}",
-                            append_line=append_line,
-                            flush_lines=flush_lines,
-                        )
                         if self._door_auto_stop.is_set():
                             break
+                        _fail_round(
+                            round_no,
+                            f"等待门状态稳定超时 {ms_bit_label(27, self._query_ms_bit(27))}",
+                        )
+                        counter += 1
                         continue
                     cur = self._query_ms_bit(27)
                     if cur is None:
-                        self._log_ms_auto_fault(
-                            "刀库门自动测试",
-                            f"第 {counter + 1} 轮读 MS.TD 失败（周期报文无 MS）",
-                            append_line=append_line,
-                            flush_lines=flush_lines,
-                        )
+                        _fail_round(round_no, "读 MS.TD 失败（周期报文无 MS）")
                         if self._door_auto_stop.wait(0.5):
                             break
+                        counter += 1
                         continue
                     if cur == 0:
+                        # 当前关 → 先开再关
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
                             "M117",
                             "开门",
@@ -2262,7 +2314,7 @@ class PeripheralTestModule:
                             0,
                         )
                     else:
-                        # 开/中间：先关门再开门
+                        # 当前开/中间 → 先关再开
                         cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = (
                             "M118",
                             "关门",
@@ -2272,67 +2324,28 @@ class PeripheralTestModule:
                             1,
                         )
                     self.log(
-                        f"刀库门自动测试: 第 {counter + 1} 轮 TD={cur} → {lbl1}({cmd1})",
+                        f"刀库门自动测试: 第 {round_no} 轮 当前{ms_bit_label(27, cur)} → 先{lbl1}",
                         "INFO",
                     )
-                    self._send_sync_quiet(cmd1)
-                    t1 = self._wait_for_ms_bit(27, tgt1, self._door_auto_stop, timeout_sec=45.0)
+                    t1 = _door_action_ok(round_no, cmd1, lbl1, tgt1)
                     if t1 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
-
-                        line = (
-                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
-                            f"{ms_bit_label(27, self._query_ms_bit(27))}\n"
-                        )
-                        self._log_ms_auto_fault(
-                            "刀库门自动测试",
-                            line.strip(),
-                            append_line=append_line,
-                            flush_lines=flush_lines,
-                        )
                         if self._door_auto_stop.is_set():
                             break
+                        counter += 1
                         continue
-                    if not self._confirm_ms_bit(
-                        27,
-                        tgt1,
-                        tag="刀库门自动测试",
-                        context=f"第{counter + 1}轮 {lbl1}后",
-                        append_line=append_line,
-                        flush_lines=flush_lines,
-                    ):
-                        continue
-                    self._send_sync_quiet(cmd2)
-                    t2 = self._wait_for_ms_bit(27, tgt2, self._door_auto_stop, timeout_sec=45.0)
+                    t2 = _door_action_ok(round_no, cmd2, lbl2, tgt2)
                     if t2 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
-
-                        line = (
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
-                            f"{ms_bit_label(27, self._query_ms_bit(27))}\n"
-                        )
-                        self._log_ms_auto_fault(
-                            "刀库门自动测试",
-                            line.strip(),
-                            append_line=append_line,
-                            flush_lines=flush_lines,
-                        )
                         if self._door_auto_stop.is_set():
                             break
-                        continue
-                    if not self._confirm_ms_bit(
-                        27,
-                        tgt2,
-                        tag="刀库门自动测试",
-                        context=f"第{counter + 1}轮 {lbl2}后",
-                        append_line=append_line,
-                        flush_lines=flush_lines,
-                    ):
+                        counter += 1
                         continue
                     total_a += t1
                     total_b += t2
                     ok_rounds += 1
-                    line = f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s\n"
+                    line = (
+                        f"第 {round_no} 轮通过: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s "
+                        f"（门状态校验 OK）\n"
+                    )
                     append_line(line)
                     flush_lines()
                     self.log(f"刀库门自动测试: {line.strip()}", "INFO")
@@ -2340,14 +2353,16 @@ class PeripheralTestModule:
                 flush_lines()
                 avg_a = total_a / ok_rounds if ok_rounds else 0
                 avg_b = total_b / ok_rounds if ok_rounds else 0
-                n_str = f"{'∞ 无限' if n == 0 else str(n)}"
+                n_str = "∞ 无限" if n == 0 else str(n)
                 self.parent.insert_test_result_block(
                     tw,
-                    f"\n=== 刀库门自动测试结束：完成 {ok_rounds}/{n_str} 轮 ===\n"
+                    f"\n=== 刀库门自动测试结束：通过 {ok_rounds}/{counter} 轮"
+                    f"（失败 {fail_rounds}，目标 {n_str}）===\n"
                     f"平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n",
                 )
                 self.log(
-                    f"刀库门自动测试结束: {ok_rounds}/{n_str} 轮, 均值 {avg_a:.2f}s / {avg_b:.2f}s",
+                    f"刀库门自动测试结束: 通过 {ok_rounds}/{counter}，失败 {fail_rounds}，"
+                    f"均值 {avg_a:.2f}s / {avg_b:.2f}s",
                     "INFO",
                 )
             except Exception as e:
@@ -2361,7 +2376,8 @@ class PeripheralTestModule:
         )
         self._door_auto_thread.start()
         self.log(
-            f"刀库门自动测试: 已启动（{'无限' if n == 0 else str(n) + ' 轮'}，MS.TD 位反向）",
+            f"刀库门自动测试: 已启动（{'无限' if n == 0 else str(n) + ' 轮'}，"
+            f"MS.TD 校验开/关，失败记日志并继续）",
             "INFO",
         )
 
