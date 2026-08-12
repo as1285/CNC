@@ -53,7 +53,14 @@ from auto_test.suite_registry import (
     item_timeout_sec,
     validate_presets,
 )
-from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button, tune_spin_box
+from ui.qt_style import (
+    PAD_PAGE,
+    apply_compact_layout,
+    make_scroll_text,
+    scroll_text_to_end,
+    tune_push_button,
+    tune_spin_box,
+)
 from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QPushButton, QProgressBar
 
 _SETTINGS_ORG = "CNC4TestTool"
@@ -2157,9 +2164,9 @@ class AutoTestRunner(QObject):
         if self._shutdown or self.result_text is None:
             return
         self.result_text.appendPlainText(message)
-        cursor = self.result_text.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-        self.result_text.setTextCursor(cursor)
+        from ui.qt_style import scroll_text_to_end
+
+        scroll_text_to_end(self.result_text)
 
     def _flush_pending_log_ui(self) -> None:
         """主线程：批量刷新后台线程累积的日志行。"""
@@ -2172,9 +2179,9 @@ class AutoTestRunner(QObject):
         if not lines:
             return
         self.result_text.appendPlainText("\n".join(lines))
-        cursor = self.result_text.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-        self.result_text.setTextCursor(cursor)
+        from ui.qt_style import scroll_text_to_end
+
+        scroll_text_to_end(self.result_text)
         with self._suite_log_lock:
             if self._pending_log_lines and not self._pending_log_flush_armed:
                 self._pending_log_flush_armed = True

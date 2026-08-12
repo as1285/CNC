@@ -33,7 +33,7 @@ from ui.qt_style import (
     apply_compact_layout,
     make_scroll_page,
     make_scroll_text,
-    scroll_text_to_top,
+    scroll_text_to_end,
     tune_form_control,
     tune_push_button,
     ui_font,
@@ -221,9 +221,9 @@ class SingleBoardTestModule:
         return row
 
     def _end_result(self) -> None:
-        """解析结果写入后把结果文本框滚动到顶部。"""
+        """解析结果写入后滚到最新日志。"""
         if self.result_text is not None:
-            scroll_text_to_top(self.result_text)
+            scroll_text_to_end(self.result_text)
 
     def _tc_write_tool_mode_value(self) -> str:
         """读取刀库自动写刀模式的单选按钮取值。"""

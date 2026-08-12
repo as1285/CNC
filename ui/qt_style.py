@@ -187,7 +187,7 @@ def ui_font(size: int = 10, *, bold: bool = False) -> QFont:
 
 
 def scroll_text_to_end(edit: QPlainTextEdit) -> None:
-    """滚到底部；优先走滚动条，避免大文档上 moveCursor+ensureCursorVisible 阻塞主线程。"""
+    """滚到底部（最新日志）；优先走滚动条，避免大文档上 moveCursor 阻塞主线程。"""
     sb = edit.verticalScrollBar()
     if sb is not None:
         sb.setValue(sb.maximum())
@@ -205,17 +205,21 @@ def scroll_text_to_top(edit: QPlainTextEdit) -> None:
 
 
 def is_pin_top_text_edit(edit: QPlainTextEdit) -> bool:
-    """是否为「追加后保持滚动条在顶部」的测试结果文本框。"""
-    return isinstance(edit, _PinTopPlainTextEdit)
+    """是否为「追加后自动滚到最新」的测试结果文本框（历史名 pin_top，现跟底部）。"""
+    return isinstance(edit, _FollowLatestPlainTextEdit)
 
 
-class _PinTopPlainTextEdit(QPlainTextEdit):
-    """追加文本后保持滚动条在顶部，便于从块首阅读测试结果。"""
+class _FollowLatestPlainTextEdit(QPlainTextEdit):
+    """追加文本后自动滚到最新行，便于盯实时日志。"""
 
     def appendPlainText(self, text: str) -> None:
-        """追加文本后保持结果文本框滚动到顶部。"""
+        """追加文本后滚动到最新。"""
         super().appendPlainText(text)
-        scroll_text_to_top(self)
+        scroll_text_to_end(self)
+
+
+# 兼容旧名（历史 pin_scroll_top 控件类）
+_PinTopPlainTextEdit = _FollowLatestPlainTextEdit
 
 
 def make_scroll_text(
@@ -226,14 +230,20 @@ def make_scroll_text(
     mono_size: int = 10,
     max_width: int = 0,
     pin_scroll_top: bool = False,
+    follow_latest: bool | None = None,
 ) -> tuple[QWidget, QPlainTextEdit]:
-    """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。"""
+    """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。
+
+    ``follow_latest=True``（或历史参数 ``pin_scroll_top=True``）：追加后自动滚到最新。
+    """
     wrap = QWidget(parent)
     if max_width > 0:
         wrap.setMaximumWidth(int(max_width))
     layout = QVBoxLayout(wrap)
     layout.setContentsMargins(0, 0, 0, 0)
-    txt_cls = _PinTopPlainTextEdit if pin_scroll_top else QPlainTextEdit
+    if follow_latest is None:
+        follow_latest = bool(pin_scroll_top)
+    txt_cls = _FollowLatestPlainTextEdit if follow_latest else QPlainTextEdit
     txt = txt_cls(wrap)
     txt.setFont(mono_font(mono_size))
     txt.setReadOnly(read_only)

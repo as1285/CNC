@@ -100,7 +100,6 @@ from ui.qt_style import (
     compact_group_grid,
     make_scroll_text,
     mono_font,
-    is_pin_top_text_edit,
     scroll_text_to_end,
     scroll_text_to_top,
     test_result_timestamp_line,
@@ -3826,13 +3825,7 @@ class MainWindow(QMainWindow):
                         def apply_ok():
                             self.main_control_result_text.clear()
                             self.main_control_result_text.appendPlainText("".join(parts))
-                            self._yview_text_top_safe(self.main_control_result_text)
-                            self.schedule_ui(
-                                1,
-                                lambda: self._yview_text_top_safe(
-                                    self.main_control_result_text
-                                ),
-                            )
+                            scroll_text_to_end(self.main_control_result_text)
 
                         self._mc_ui(apply_ok)
                         return
@@ -3843,7 +3836,7 @@ class MainWindow(QMainWindow):
                     def apply_fail():
                         self.main_control_result_text.clear()
                         self.main_control_result_text.appendPlainText("".join(parts))
-                        self._yview_text_top_safe(self.main_control_result_text)
+                        scroll_text_to_end(self.main_control_result_text)
 
                     self._mc_ui(apply_fail)
                 except Exception as e:
@@ -4105,8 +4098,8 @@ class MainWindow(QMainWindow):
                 if not body:
                     return
             text_widget.appendPlainText(test_result_timestamp_line() + body)
-            if not is_pin_top_text_edit(text_widget):
-                scroll_text_to_end(text_widget)
+            # 始终跟到最新；FollowLatest 控件在 append 内已滚一次，再设一次无害
+            scroll_text_to_end(text_widget)
         except RuntimeError:
             pass
 
