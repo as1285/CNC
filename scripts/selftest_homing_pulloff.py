@@ -30,7 +30,10 @@ def test_homing_pulloff_wire() -> None:
     assert "行程摸底" in src
     assert "_start_travel_survey" in src
     assert "TravelSurveyController" in src
-    _ok("homing_test pulloff + principle regression + travel survey")
+    assert "最远行程" in src
+    assert '_rev_mode.addItem("最远行程", "far")' in src or 'addItem("最远行程"' in src
+    assert "_far_axis_dist" in src
+    _ok("homing_test pulloff + principle regression + travel survey + far prep")
 
 
 def test_parse_is_homed() -> None:
@@ -58,10 +61,28 @@ def test_pulloff_span_logic() -> None:
     _ok("pulloff tolerance window")
 
 
+def test_far_axis_dist() -> None:
+    from utils.machine_profile import build_machine_profile
+    from ui.modules.homing_test import HomingTestModule, _FAR_TRAVEL_MARGIN_MM
+
+    class _Dummy:
+        pass
+
+    mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
+    profile = build_machine_profile(
+        dollar_text="$130=240.000\n$131=206.000\n$132=127.000\n$27=5\n"
+    )
+    assert abs(mod._far_axis_dist(profile, "X") - (240.0 - _FAR_TRAVEL_MARGIN_MM)) < 1e-6
+    assert abs(mod._far_axis_dist(profile, "Y") - (206.0 - _FAR_TRAVEL_MARGIN_MM)) < 1e-6
+    assert abs(mod._far_axis_dist(profile, "Z") - (127.0 - _FAR_TRAVEL_MARGIN_MM)) < 1e-6
+    _ok("far axis dist from $130–$132")
+
+
 def main() -> int:
     test_homing_pulloff_wire()
     test_parse_is_homed()
     test_pulloff_span_logic()
+    test_far_axis_dist()
     print("all ok")
     return 0
 

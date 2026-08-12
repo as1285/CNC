@@ -47,10 +47,12 @@ _HOMING_CMDS = {
 }
 _XYZ = ("X", "Y", "Z")
 _XYZA = ("X", "Y", "Z", "A")
+# 最远行程预移：相对 $130–$132 留边，避免踩软限位
+_FAR_TRAVEL_MARGIN_MM = 5.0
 
 
 class HomingTestModule:
-    """回零专项测试：可先反向移动一小段再执行 $H / $HX…$HA。"""
+    """回零专项测试：可先反向移动一小段（或移至最远行程）再执行 $H / $HX…$HA。"""
 
     def __init__(self, parent, notebook, send_command, is_connected, log):
         self.parent = parent
@@ -85,15 +87,15 @@ class HomingTestModule:
         apply_compact_layout(root, spacing=6)
 
         hint = QLabel(
-            "单轴 $HX…$HA / 全轴 $H；可先反向预移再回零，完成后要求 MPos≈0。"
+            "单轴 $HX…$HA / 全轴 $H；可先反向预移（短距或最远行程）再回零，完成后要求 MPos≈0。"
             "行程摸底：回零后以 F50 撞两侧硬限位测行程。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
         hint.setToolTip(
             "勾选「回零前反向移动」时，先确认 MPos 是否在零位（不在则先回零），"
-            "再按各轴距离离开限位，最后正式回零；开始前会探测是否接受 A 轴指令；"
-            "反复测试会等待结束并检测 Alarm。"
+            "再离开限位（短距或按 $130–$132 移到最远），最后正式回零；"
+            "开始前会探测是否接受 A 轴指令；反复测试会等待结束并检测 Alarm。"
         )
         root.addWidget(hint)
 
@@ -104,6 +106,18 @@ class HomingTestModule:
         self._rev_enable.setChecked(True)
         self._rev_enable.setToolTip("回零前先沿反向移动，避免限位上直接 $H 失败")
         prep_l.addWidget(self._rev_enable)
+        prep_l.addWidget(QLabel("模式:"))
+        self._rev_mode = QComboBox()
+        self._rev_mode.addItem("短距", "short")
+        self._rev_mode.addItem("最远行程", "far")
+        self._rev_mode.setCurrentIndex(0)
+        tune_form_control(self._rev_mode, chars=10, fixed=True)
+        self._rev_mode.setToolTip(
+            "短距：按下方 X/Y/Z 距离预移；"
+            f"最远行程：读 $$ 的 $130–$132，各轴移到行程−{_FAR_TRAVEL_MARGIN_MM:g}mm 后再回零"
+        )
+        self._rev_mode.currentIndexChanged.connect(self._sync_rev_dist_edits)
+        prep_l.addWidget(self._rev_mode)
         prep_l.addWidget(QLabel("方向:"))
         self._rev_dir = QComboBox()
         self._rev_dir.addItems(["负向(-)", "正向(+)"])
@@ -117,14 +131,16 @@ class HomingTestModule:
         for ax, edit in (("X", self._rev_dist_x), ("Y", self._rev_dist_y), ("Z", self._rev_dist_z)):
             prep_l.addWidget(QLabel(f"{ax}:"))
             tune_form_control(edit, chars=5, fixed=True)
-            edit.setToolTip(f"{ax} 轴反向预移距离(mm)，填 0 则该轴不预移")
+            edit.setToolTip(f"{ax} 轴短距预移距离(mm)，填 0 则该轴不预移；最远行程模式忽略此项")
             prep_l.addWidget(edit)
         prep_l.addWidget(QLabel("进给F:"))
         self._rev_feed = QLineEdit("1000")
         tune_form_control(self._rev_feed, chars=6, fixed=True)
+        self._rev_feed.setToolTip("预移进给；最远行程建议 1000～3000")
         prep_l.addWidget(self._rev_feed)
         prep_l.addStretch(1)
         root.addWidget(prep)
+        self._sync_rev_dist_edits()
 
         oneshot = QGroupBox("单次回零")
         oneshot_l = QHBoxLayout(oneshot)
@@ -477,9 +493,37 @@ class HomingTestModule:
             dist = default
         return max(0.0, min(dist, 50.0))
 
-    def _rev_params(self) -> tuple[bool, str, dict[str, float], float]:
-        """返回 (启用, 符号+/- , 各轴距离mm, 进给)。A 轴无单独框时沿用 Z 距离。"""
+    def _rev_mode_id(self) -> str:
+        """预移模式：short=短距 / far=最远行程。"""
+        try:
+            mid = self._rev_mode.currentData()
+            if mid in ("short", "far"):
+                return str(mid)
+        except Exception:
+            pass
+        return "short"
+
+    def _sync_rev_dist_edits(self, *_args) -> None:
+        """最远行程模式禁用短距输入框。"""
+        far = self._rev_mode_id() == "far"
+        for edit in (self._rev_dist_x, self._rev_dist_y, self._rev_dist_z):
+            edit.setEnabled(not far)
+
+    def _far_axis_dist(self, profile: MachineProfile, axis: str) -> float:
+        """按 $130–$132 计算最远预移距离（留边避免软限位）。"""
+        travel = float(profile.travel_mm(axis))
+        d = travel - _FAR_TRAVEL_MARGIN_MM
+        if d < 1.0:
+            d = max(1.0, travel * 0.9)
+        return max(0.0, min(d, travel))
+
+    def _rev_params(self) -> tuple[bool, str, dict[str, float], float, str]:
+        """返回 (启用, 符号+/-, 各轴距离mm, 进给, 模式)。
+
+        短距：A 轴沿用 Z 距离；最远行程：距离占位为 0，真正数值在预移时按 $$ 计算。
+        """
         enabled = bool(self._rev_enable.isChecked())
+        mode = self._rev_mode_id()
         sign = "+"
         try:
             if "负" in (self._rev_dir.currentText() or ""):
@@ -495,7 +539,7 @@ class HomingTestModule:
         except ValueError:
             feed = 1000.0
         feed = max(1.0, min(feed, 10000.0))
-        return enabled, sign, dists, feed
+        return enabled, sign, dists, feed, mode
 
     def _probe_has_a_axis(self) -> bool:
         """通过 $V 中 extended-axis-version 字段检测是否有第四轴。"""
@@ -698,48 +742,93 @@ class HomingTestModule:
         )
         return ok, detail, sec
 
-    def _reverse_move_before_home(self, key: str) -> tuple[bool, str]:
-        """回零前反向小段移动；未启用则直接成功。"""
-        enabled, sign, dists, feed = self._rev_params()
-        if not enabled:
-            return True, "未启用反向移动"
-        axes = self._motion_axes(key)
-        if not axes:
-            return False, "无 A 轴，跳过 A 向预移"
-        words: list[str] = []
-        for ax in axes:
-            d = float(dists.get(ax, 0.0) or 0.0)
-            if d <= 0:
-                continue
-            words.append(f"{ax}{sign}{d:g}")
-        if not words:
-            return True, "各轴距离为 0，跳过反向预移"
-        f = f"{feed:g}"
-        cmd = f"G21 G91 G1 {' '.join(words)} F{f}"
+    def _send_rev_move_cmd(self, cmd: str, *, wait_sec: float) -> tuple[bool, str]:
+        """发送一条预移 G1 并等待 Idle；error:1 视为跳过。"""
         self._append(f"反向预移: {cmd}\n")
         try:
             resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
         except Exception as e:
             return False, f"反向移动发送失败: {e}"
         text = self._rx_text(resp)
-        # 有状态行时忽略夹杂的 error:1 噪声
         fault = self._fault_from_text(text, status_poll=bool(self._status_name(text)))
         if fault:
             if "error:1" in fault:
                 self._append(f"  反向预移被主控拒绝（{fault}），跳过预移直接回零\n")
                 return True, "已跳过（主控拒绝预移指令）"
             return False, fault
-        ok, detail = self._wait_idle(timeout_sec=60.0, label="反向移动")
+        ok, detail = self._wait_idle(timeout_sec=wait_sec, label="反向移动")
         if not ok:
             if "error:1" in detail:
                 self._append(f"  反向预移被主控拒绝（{detail}），跳过预移直接回零\n")
                 return True, "已跳过（主控拒绝预移指令）"
             return False, detail
+        return True, detail
+
+    def _reverse_move_before_home(self, key: str) -> tuple[bool, str]:
+        """回零前反向预移（短距或最远行程）；未启用则直接成功。"""
+        enabled, sign, dists, feed, mode = self._rev_params()
+        if not enabled:
+            return True, "未启用反向移动"
+        axes = self._motion_axes(key)
+        if not axes:
+            return False, "无 A 轴，跳过 A 向预移"
+
+        if mode == "far":
+            # 最远行程只动 XYZ；A 不按角度扫满行程
+            profile = self._fetch_machine_profile()
+            dists = {ax: 0.0 for ax in _XYZA}
+            for ax in _XYZ:
+                if ax in axes:
+                    dists[ax] = self._far_axis_dist(profile, ax)
+            self._append(
+                f"最远行程预移: {profile.summary()} "
+                f"（留边 {_FAR_TRAVEL_MARGIN_MM:g}mm）\n"
+            )
+
+        moves: list[tuple[str, float]] = []
+        for ax in axes:
+            if mode == "far" and ax not in _XYZ:
+                continue
+            d = float(dists.get(ax, 0.0) or 0.0)
+            if d > 0:
+                moves.append((ax, d))
+        if not moves:
+            return True, "各轴距离为 0，跳过反向预移"
+
+        f = f"{feed:g}"
+        last_detail = "预移完成"
+        # 最远行程：分轴走，避免三轴斜线触软限位；短距仍可合成一条
+        if mode == "far":
+            for ax, d in moves:
+                if self._stop.is_set():
+                    return False, "已停止"
+                wait_sec = max(60.0, min(600.0, (d / max(feed, 1.0)) * 60.0 + 45.0))
+                ok, detail = self._send_rev_move_cmd(
+                    f"G21 G91 G1 {ax}{sign}{d:g} F{f}", wait_sec=wait_sec
+                )
+                if not ok:
+                    return False, detail
+                if "已跳过" in detail:
+                    return True, detail
+                last_detail = detail
+        else:
+            words = [f"{ax}{sign}{d:g}" for ax, d in moves]
+            max_d = max(d for _, d in moves)
+            wait_sec = max(60.0, min(180.0, (max_d / max(feed, 1.0)) * 60.0 + 30.0))
+            ok, detail = self._send_rev_move_cmd(
+                f"G21 G91 G1 {' '.join(words)} F{f}", wait_sec=wait_sec
+            )
+            if not ok:
+                return False, detail
+            if "已跳过" in detail:
+                return True, detail
+            last_detail = detail
+
         try:
             self.send_command("G90", quick_debug_ui=False, log_level="INFO")
         except Exception:
             pass
-        return True, detail
+        return True, last_detail
 
     def _execute_homing_once(
         self, key: str, cmd: str, *, timeout_sec: float = 180.0
@@ -757,12 +846,12 @@ class HomingTestModule:
         if not ok:
             return False, f"预回零失败: {detail}", pre_sec
 
-        enabled, _, _, _ = self._rev_params()
+        enabled, _, _, _, mode = self._rev_params()
         # 未启用反向预移：已在零位即可（若刚做了预回零，记入耗时）
         if not enabled:
             return True, detail, pre_sec
 
-        # 2) 从零位反向离开
+        # 2) 从零位反向离开（短距或最远行程）
         ok, detail = self._reverse_move_before_home(key)
         if not ok:
             return False, f"反向预移失败: {detail}", None
@@ -771,8 +860,11 @@ class HomingTestModule:
         if "跳过反向预移" in detail or "已跳过" in detail:
             return True, detail if "MPos" in detail else "已在零位（预移跳过）", None
 
-        # 3) 正式回零并校验（此项计入统计）
-        return self._run_home_command(key, cmd, timeout_sec=timeout_sec, label="回零")
+        # 3) 正式回零并校验（最远行程后回零可能更久）
+        home_timeout = timeout_sec
+        if mode == "far":
+            home_timeout = max(timeout_sec, 300.0)
+        return self._run_home_command(key, cmd, timeout_sec=home_timeout, label="回零")
 
     def _round_steps(self, *, has_a: bool) -> list[tuple[str, str, str]]:
         """(显示标签, 轴键, 指令)。"""
@@ -1656,7 +1748,7 @@ class HomingTestModule:
             n = 1
         n = max(1, min(n, 10_000))
         interval_sec = interval_ms / 1000.0
-        enabled, sign, dists, feed = self._rev_params()
+        enabled, sign, dists, feed, mode = self._rev_params()
 
         self._stop.clear()
         self._run_gen += 1
@@ -1668,10 +1760,16 @@ class HomingTestModule:
             f"=== 回零反复测试（共 {n} 轮，间隔 {interval_ms} ms）===\n"
         )
         if enabled:
-            self._append(
-                f"反向预移: 方向{sign} "
-                f"X={dists['X']:g} Y={dists['Y']:g} Z={dists['Z']:g}mm F{feed:g}\n"
-            )
+            if mode == "far":
+                self._append(
+                    f"反向预移: 最远行程($130–$132) 方向{sign} "
+                    f"留边{_FAR_TRAVEL_MARGIN_MM:g}mm F{feed:g}\n"
+                )
+            else:
+                self._append(
+                    f"反向预移: 短距 方向{sign} "
+                    f"X={dists['X']:g} Y={dists['Y']:g} Z={dists['Z']:g}mm F{feed:g}\n"
+                )
         else:
             self._append("反向预移: 关闭\n")
 
