@@ -11,6 +11,7 @@ _REALTIME_SINGLE_CHARS = frozenset(
     for c in (
         0x85,
         0x18,
+        0x19,
         0xE4,
         0xE5,
         0xE6,

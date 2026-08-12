@@ -221,7 +221,7 @@ def _is_realtime_control_command(command) -> bool:
     if isinstance(command, bytes):
         return len(command) == 1
     if isinstance(command, str):
-        if command in (chr(0x85), chr(0x18), chr(0xE4), chr(0xE5), chr(0xE6), "!", "~", "?"):
+        if command in (chr(0x85), chr(0x18), chr(0x19), chr(0xE4), chr(0xE5), chr(0xE6), "!", "~", "?"):
             return True
         if len(command) == 1:
             o = ord(command)
@@ -609,9 +609,13 @@ class MainWindow(QMainWindow):
         for label, handler in (
             ("解锁", self.unlock_machine),
             ("急停", self.send_main_control_emergency_stop),
+            ("缓停", self.send_main_control_soft_stop),
             ("回零", lambda: self._send_command_async("$H")),
         ):
-            top_row.addWidget(QPushButton(top_frame, text=label, command=handler, toolbar=True))
+            btn = QPushButton(top_frame, text=label, command=handler, toolbar=True)
+            if label == "缓停":
+                btn.setToolTip("实时 0x19：缓停，不报警")
+            top_row.addWidget(btn)
 
         # 连接配置常驻顶部（原「串口配置」页），置于指令栏之上
         self.create_connection_bar()
@@ -1078,6 +1082,7 @@ class MainWindow(QMainWindow):
             ("T+刀号", "换刀", ""),
             ("M124", "对刀", "beforeTool:换刀前刀号    nowTool：换刀后刀号"),
             ("(0x18)", "急停", "[MSG:Please unlock]"),
+            ("(0x19)", "缓停，不报警", ""),
             ("$X", "解锁", "[MSG:Caution: Unlocked]"),
             ("$H", "全轴回零", ""),
             ("$HX", "X轴回零", ""),
@@ -3514,34 +3519,52 @@ class MainWindow(QMainWindow):
 
     def send_main_control_emergency_stop(self):
         """急停：实时消息 0x04，载荷 0x18（后台线程发令，避免阻塞 UI）。"""
-        if getattr(self, "_estop_busy", False):
+        self._send_main_control_realtime_stop_async(
+            0x18, title="急停", busy_attr="_estop_busy", thread_name="MainCtrlEstop"
+        )
+
+    def send_main_control_soft_stop(self):
+        """缓停：实时消息 0x04，载荷 0x19（不报警；后台线程发令）。"""
+        self._send_main_control_realtime_stop_async(
+            0x19, title="缓停", busy_attr="_soft_stop_busy", thread_name="MainCtrlSoftStop"
+        )
+
+    def _send_main_control_realtime_stop_async(
+        self, payload: int, *, title: str, busy_attr: str, thread_name: str
+    ) -> None:
+        """后台发送单字节实时停机类指令（急停 0x18 / 缓停 0x19）。"""
+        if getattr(self, busy_attr, False):
             return
         if threading.current_thread() is not threading.main_thread():
-            self._send_main_control_emergency_stop_worker()
+            self._send_main_control_realtime_stop_worker(payload, title=title)
             return
-        self._estop_busy = True
+        setattr(self, busy_attr, True)
 
         def worker():
-            """后台发送急停指令，避免主线程等待串口响应。"""
             try:
-                self._send_main_control_emergency_stop_worker()
+                self._send_main_control_realtime_stop_worker(payload, title=title)
             finally:
-                self._estop_busy = False
+                setattr(self, busy_attr, False)
 
-        threading.Thread(target=worker, daemon=True, name="MainCtrlEstop").start()
+        threading.Thread(target=worker, daemon=True, name=thread_name).start()
 
     def _send_main_control_emergency_stop_worker(self):
-        """急停工作线程：序号与「实时消息序号」一致，CRC 按帧重算。"""
+        """兼容旧调用：急停 0x18。"""
+        self._send_main_control_realtime_stop_worker(0x18, title="急停")
+
+    def _send_main_control_realtime_stop_worker(self, payload: int, *, title: str):
+        """实时停机工作线程：序号与「实时消息序号」一致，CRC 按帧重算。"""
+        payload = int(payload) & 0xFF
         try:
-            # 急停不能排在 $H/$A 等长响应等待之后。
+            # 停机类指令不能排在 $H/$A 等长响应等待之后。
             self.serial_comm.interrupt_pending_response()
             self._mc_set_var(self.estop_status_var, "")
             self._mc_set_var(self.unlock_status_var, "")
 
-            def build_estop_frame(seq_byte):
-                """按实时序号构建急停协议帧并重算 CRC。"""
+            def build_frame(seq_byte):
+                """按实时序号构建停机协议帧并重算 CRC。"""
                 seq_byte &= 0xFF
-                head = bytes([0xFE, 0xFE, 0x04, seq_byte, 0x01, 0x18])
+                head = bytes([0xFE, 0xFE, 0x04, seq_byte, 0x01, payload])
                 crc = calculate_crc(head)
                 return head + bytes([(crc >> 8) & 0xFF, crc & 0xFF, 0xFA])
 
@@ -3551,11 +3574,13 @@ class MainWindow(QMainWindow):
             except ValueError:
                 seq = 0
             self.serial_comm.realtime_sequence = seq
-            self._mc_append(f"急停：实时消息，载荷 0x18；当前实时序号 0x{seq:02X}\n\n")
+            self._mc_append(
+                f"{title}：实时消息，载荷 0x{payload:02X}；当前实时序号 0x{seq:02X}\n\n"
+            )
             max_attempts = 5
 
             for attempt in range(1, max_attempts + 1):
-                frame = build_estop_frame(seq)
+                frame = build_frame(seq)
                 hex_frame = " ".join(f"{b:02X}" for b in frame)
                 self._mc_append(f"第 {attempt} 次发送: {hex_frame}\n")
 
@@ -3569,7 +3594,7 @@ class MainWindow(QMainWindow):
 
                 if not response:
                     self._mc_append("未收到响应\n")
-                    self._mc_set_var(self.estop_status_var, "急停失败（无响应）")
+                    self._mc_set_var(self.estop_status_var, f"{title}失败（无响应）")
                     break
 
                 hex_response = " ".join(f"{b:02X}" for b in response)
@@ -3587,28 +3612,28 @@ class MainWindow(QMainWindow):
 
                 if err == 0x03:
                     self._mc_append("设备仍报告消息序号错误，无法解析期望序号\n")
-                    self._mc_set_var(self.estop_status_var, "急停失败（序号错误）")
+                    self._mc_set_var(self.estop_status_var, f"{title}失败（序号错误）")
                     break
 
                 self._mc_append("\n")
-                self._parse_frame(response, "急停响应")
+                self._parse_frame(response, f"{title}响应")
                 next_seq = (seq + 1) % 256
                 self._mc_set_var(self.real_time_sequence_var, f"{next_seq:X}")
                 self.serial_comm.realtime_sequence = next_seq
-                self._mc_set_var(self.estop_status_var, "急停成功")
+                self._mc_set_var(self.estop_status_var, f"{title}成功")
                 break
             else:
                 self._mc_append(
                     f"\n已达最大重试次数 ({max_attempts})，请检查设备或先「校验序列号」\n"
                 )
-                self._mc_set_var(self.estop_status_var, "急停失败（重试超限）")
+                self._mc_set_var(self.estop_status_var, f"{title}失败（重试超限）")
 
         except Exception as e:
-            self.log(f"急停发送失败: {str(e)}")
+            self.log(f"{title}发送失败: {str(e)}")
 
             def show_err():
-                """主线程弹出急停发送失败提示。"""
-                QMessageBox.critical(self, "错误", f"急停发送失败: {str(e)}")
+                """主线程弹出停机发送失败提示。"""
+                QMessageBox.critical(self, "错误", f"{title}发送失败: {str(e)}")
 
             self._mc_ui(show_err)
 
