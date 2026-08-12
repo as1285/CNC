@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
@@ -15,6 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.machine_param_settings import (
+    DEFAULT_MACHINE_PARAM_VALUES,
+    iter_default_machine_param_commands,
     iter_machine_param_spec_rows,
     parse_dollar_settings_from_rx,
 )
@@ -55,9 +58,19 @@ class MachineParamsModule:
         btn_row.setSpacing(6)
         btn_query = QPushButton(tab, text="查询机器参数 ($$)", command=self._on_query, primary=True)
         btn_write = QPushButton(tab, text="写入选中项", command=self._on_write_selected, compact=True)
+        btn_fill_def = QPushButton(
+            tab, text="填入默认值", command=self._on_fill_defaults, compact=True
+        )
+        btn_fill_def.setToolTip("仅填充表格为出厂默认值，不发送到固件")
+        btn_write_def = QPushButton(
+            tab, text="写入全部默认值", command=self._on_write_defaults, compact=True
+        )
+        btn_write_def.setToolTip("确认后按顺序发送全部默认 $N=值（含刀库坐标模板）")
         btn_clear = QPushButton(tab, text="清空", command=self._clear_result, compact=True)
         btn_row.addWidget(btn_query)
         btn_row.addWidget(btn_write)
+        btn_row.addWidget(btn_fill_def)
+        btn_row.addWidget(btn_write_def)
         btn_row.addWidget(btn_clear)
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
@@ -69,7 +82,8 @@ class MachineParamsModule:
         left_layout = QVBoxLayout(left)
         apply_compact_layout(left_layout, margins=(8, 14, 8, 8), spacing=4)
         self._param_status_label = QLabel(
-            "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值"
+            "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值；"
+            "「填入默认值」只改表格，「写入全部默认值」会下发固件。"
         )
         self._param_status_label.setFont(QFont("", 9))
         self._param_status_label.setWordWrap(True)
@@ -188,6 +202,56 @@ class MachineParamsModule:
             self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
         self.send_command_async(cmd, ui_context=self.get_ui_context())
 
+    def _fill_defaults_into_tree(self) -> int:
+        """将默认参数填入表格（不发送）。返回填入项数。"""
+        if self._param_tree is None:
+            return 0
+        n = 0
+        self._applying_params = True
+        try:
+            for num, val in DEFAULT_MACHINE_PARAM_VALUES.items():
+                item = self._param_tree_items.get(num)
+                if item is None:
+                    continue
+                desc = item.text(2)
+                item.setText(1, val)
+                item.setText(2, desc)
+                self._param_values[num] = val
+                n += 1
+        finally:
+            self._applying_params = False
+        return n
+
+    def _on_fill_defaults(self) -> None:
+        """仅把出厂默认值填入表格，不下发固件。"""
+        n = self._fill_defaults_into_tree()
+        msg = f"已填入默认值 {n} 项（未发送）；可逐项双击修改，或点「写入全部默认值」下发"
+        if self._param_status_label is not None:
+            self._param_status_label.setText(msg)
+        self.log(f"机器参数: {msg}")
+
+    def _on_write_defaults(self) -> None:
+        """确认后依次下发全部默认 $N=值。"""
+        cmds = iter_default_machine_param_commands()
+        reply = QMessageBox.question(
+            self.parent,
+            "写入全部默认值",
+            f"将向固件依次发送 {len(cmds)} 条默认参数（含刀库坐标模板，$49/$50=0 等）。\n"
+            "会覆盖机台上当前对应参数，是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        n = self._fill_defaults_into_tree()
+        ctx = self.get_ui_context()
+        for cmd in cmds:
+            self.send_command_async(cmd, ui_context=ctx)
+        msg = f"已排队发送默认参数 {len(cmds)} 条（表格已同步 {n} 项），请查看右侧协议解析"
+        if self._param_status_label is not None:
+            self._param_status_label.setText(msg)
+        self.log(f"机器参数: {msg}")
+
     def _reset_machine_param_values(self) -> None:
         """重置参数树中的已读数值和提示文案。"""
         if self._param_tree is None:
@@ -205,7 +269,8 @@ class MachineParamsModule:
             self._applying_params = False
         if self._param_status_label is not None:
             self._param_status_label.setText(
-                "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值"
+                "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值；"
+                "「填入默认值」只改表格，「写入全部默认值」会下发固件。"
             )
 
     def schedule_params_update_from_rx(self, rx: bytes) -> None:
