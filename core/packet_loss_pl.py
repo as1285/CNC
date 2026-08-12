@@ -1,20 +1,49 @@
-"""解析主控 ``$PL`` 回显：各子模块通信丢包统计（固件 ``packet_record_obj``）。"""
+"""解析主控 ``$PL`` 回显：各子模块通信丢包统计（固件 ``packet_record_obj``）。
+
+固件结构（``poll_deal.h`` / ``packetRecord``）每路 4 个字段::
+
+    [loss_time, send_count, loss_count, loss_probability]
+
+- ``loss_time``：最近一次丢包时刻相对统计起点的 tick（ms）
+- ``send_count``：发送次数（含重发计数）
+- ``loss_count``：丢包/超时次数
+- ``loss_probability``：``loss_count / send_count``（固件 float，6 位小数）
+
+查询：串口发送 ``$PL``；固件 ``system.c`` case ``'L'`` 按数组下标 0..6 逐行输出。
+
+数组下标与通信对象（与固件 ``poll_deal.c`` / ``poll_deal_vice.c`` / ``spindle_control.c`` 一致）::
+
+    下标  RS485 ID   对象
+    ----  ---------  ------------------
+    0     1          刀库
+    1     2          预留（未使用）
+    2     3          主轴末端板
+    3     4          第四轴
+    4     5          电动虎钳
+    5     —          副控制器（USART 虎钳/副控通道，``VICE_PKT_STAT_IDX``）
+    6     —          变频器（UART4 Modbus，英威腾/汇腾主轴）
+
+说明：RS485 统计下标 = 从机 ID − 1（ID 仅 1..5）；下标 5、6 非 RS485 总线。
+"""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 
-# 与固件 case 'L' 循环 0..6 一致；名称可按现场协议表修订
+# $PL 回包行序 = packet_record_obj 数组下标 0..6
 PL_MODULE_LABELS: tuple[str, ...] = (
-    "子模块0",
-    "子模块1",
-    "子模块2",
-    "子模块3",
-    "子模块4",
-    "子模块5",
-    "子模块6",
+    "刀库",           # 0  RS485 id=1
+    "预留",           # 1  RS485 id=2（固件未接）
+    "主轴末端板",     # 2  RS485 id=3
+    "第四轴",         # 3  RS485 id=4
+    "电动虎钳",       # 4  RS485 id=5
+    "副控制器",       # 5  vice USART
+    "变频器",         # 6  主轴变频器 UART4
 )
+
+# RS485 从机 ID → $PL 数组下标（与固件 rs485_stat_index 一致）
+PL_RS485_ID_TO_INDEX: dict[int, int] = {i: i - 1 for i in range(1, 6)}
 
 PL_EXPECTED_MODULES = 7
 

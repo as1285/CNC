@@ -154,6 +154,17 @@ def test_main_window_has_pl_button() -> None:
     _ok("main_window packet-loss toggle wired")
 
 
+def test_module_labels() -> None:
+    from core.packet_loss_pl import PL_MODULE_LABELS
+
+    assert PL_MODULE_LABELS[0] == "刀库"
+    assert PL_MODULE_LABELS[2] == "主轴末端板"
+    assert PL_MODULE_LABELS[3] == "第四轴"
+    assert PL_MODULE_LABELS[5] == "副控制器"
+    assert PL_MODULE_LABELS[6] == "变频器"
+    _ok("PL module index labels")
+
+
 def main() -> int:
     import time as _time
 
@@ -164,6 +175,7 @@ def main() -> int:
     test_stability_pass()
     test_stability_continues_after_empty_sample()
     test_suite_registered()
+    test_module_labels()
     test_packet_loss_monitor_summary()
     test_main_window_has_pl_button()
     print("all ok")
