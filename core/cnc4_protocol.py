@@ -95,7 +95,7 @@ CNC4_STATUS_FIELD_LABELS: dict[str, str] = {
     "Bf": "规划与串口缓存区剩余 Bf (规划块,串口字符)",
     "FS": "实际进给与主轴速度 FS (两值逗号)",
     "Ln": "当前执行行数 Ln",
-    "MS": "机器状态位 MS (二进制位串, 位1→位40)",
+    "MS": "机器状态位 MS (二进制位串, 位1→位42)",
     # 以下为旧版/兼容字段
     "LW": "左部状态 LW(依固件)",
     "RW": "右部状态 RW(依固件)",
@@ -176,6 +176,9 @@ _MS_STATUS_DECODE_SPEC: list[tuple[str, dict[int, str]]] = [
     ),
     ("虎钳电机报警", {0: "未报警", 1: "报警"}),
     ("变频器通信正常", {0: "正常", 1: "异常"}),
+    # 位 41–42
+    ("主轴喷气状态", {0: "未开启", 1: "开启"}),
+    ("刀库舵机校准状态", {0: "未校准", 1: "已校准", 2: "未知"}),
 ]
 
 
@@ -249,7 +252,9 @@ def _format_ms_status_decode(ms_raw: str) -> str:
         return "    （MS含非数字字符，无法按状态位表解码）\n"
 
     lines: list[str] = []
-    lines.append("    —— MS 状态位分解（位1→位40，按原串左到右）——")
+    lines.append(
+        f"    —— MS 状态位分解（位1→位{len(_MS_STATUS_DECODE_SPEC)}，按原串左到右）——"
+    )
     rows, footers = _decode_ms_rows_and_footer(compact)
     for bit_no, state_name, val, meaning in rows:
         lines.append(f"    · [{bit_no:02d}] {state_name}: {val} ({meaning})")

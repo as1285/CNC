@@ -44,6 +44,20 @@ def main() -> int:
     parsed37 = parse_machine_status_text("<Ready|MS:" + "".join(ms37) + ">")
     assert parsed37.get("LA2") == 1
 
+    # 位41/42：主轴喷气、刀库舵机校准
+    ms42 = ["0"] * 42
+    ms42[40] = "1"
+    ms42[41] = "2"
+    rows42, note42 = decode_ms_status_field_for_ui("".join(ms42))
+    bit41 = next(r for r in rows42 if r[0] == 41)
+    bit42 = next(r for r in rows42 if r[0] == 42)
+    assert bit41[1] == "主轴喷气状态" and bit41[3] == "开启"
+    assert bit42[1] == "刀库舵机校准状态" and bit42[3] == "未知"
+    assert note42 is None
+    parsed42 = parse_machine_status_text("<Ready|MS:" + "".join(ms42) + ">")
+    assert parsed42.get("SJ") == 1
+    assert parsed42.get("TDC") == 2
+
     # ms_verify：等待/校验周期 MS
     from auto_test.common.ms_verify import (
         ingest_ms_bits_from_text,

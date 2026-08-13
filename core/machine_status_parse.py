@@ -11,7 +11,7 @@ _MS_FIELDS = (
     "WL", "WR", "R", "LR", "D", "L", "AF", "H", "SF", "VC", "TP", "BR", "HW", "SC",
     "FA", "EV", "SE", "RF", "LA", "TK", "FSW", "LSW", "RSW", "FSS", "LSS", "RSS",
     "CR", "TD", "CM", "PM", "C", "B", "SA", "CO", "CP", "EEPROM", "LA2", "VCS",
-    "VCA", "VFD",
+    "VCA", "VFD", "SJ", "TDC",
 )
 
 _MS_FIELD_LABELS: dict[str, str] = {
@@ -55,6 +55,8 @@ _MS_FIELD_LABELS: dict[str, str] = {
     "VCS": "虎钳加紧状态",
     "VCA": "虎钳电机报警",
     "VFD": "变频器通信正常",
+    "SJ": "主轴喷气状态",
+    "TDC": "刀库舵机校准状态",
 }
 
 _SPINDLE_STATUS = {"3": "正转", "4": "反转", "5": "停止"}
