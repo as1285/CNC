@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all
+"""PyInstaller spec：避免 collect_all 扫入 pandas/numpy/matplotlib 全套 tests，显著缩短 Analysis。"""
 
 datas = []
 binaries = []
@@ -20,6 +20,13 @@ hiddenimports = [
     'pygcode',
     'gscrib',
     'grpc',
+    # numpy / matplotlib / pandas：仅收录运行期实际用到的子模块（勿 collect_all）
+    'numpy',
+    'pandas',
+    'pandas._libs.tslibs.base',
+    'matplotlib',
+    'matplotlib.backends.backend_qtagg',
+    'matplotlib.figure',
     # 主窗口内惰性 import，需显式收录
     'ui.modules.single_board_test',
     'ui.modules.single_board_fields_qt',
@@ -52,13 +59,27 @@ hiddenimports = [
     'auto_test.config_loader',
     'auto_test.tool_library_t_info',
 ]
-tmp_ret = collect_all('matplotlib')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('numpy')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('pandas')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
+# 排除测试包与可选重型依赖，避免 Analysis 扫入数万行无用模块
+excludes = [
+    'pandas.tests',
+    'numpy.tests',
+    'numpy.f2py.tests',
+    'matplotlib.tests',
+    'scipy',
+    'pytest',
+    'IPython',
+    'jupyter',
+    'notebook',
+    'tkinter',
+    'test',
+    'unittest',
+    'sphinx',
+    'setuptools.tests',
+    # esptool 可选依赖，烧录走外部工具时不打进包，可缩短 Analysis
+    'cv2',
+    'skimage',
+]
 
 a = Analysis(
     ['main.py'],
@@ -69,7 +90,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     noarchive=False,
     optimize=0,
 )

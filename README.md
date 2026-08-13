@@ -59,11 +59,27 @@ cnc4_test_tool/
 
 ## 打包 EXE（Windows）
 
+**全量干净构建**（改依赖 / 首次 / spec 大改后）：
+
 ```powershell
 .\build_exe.ps1
 ```
 
+**快速增量打包**（日常改代码后，约 3~6 分钟；保留 `build/` 缓存、不跑 pip）：
+
+```powershell
+.\build_exe_fast.ps1
+```
+
+**开发调试**（秒级启动，不必每次打 EXE）：
+
+```powershell
+py -3 main.py
+```
+
 产物：`dist\CNC4TestTool\CNC4TestTool.exe`（请整体拷贝 `dist\CNC4TestTool` 文件夹分发）。
+
+慢在哪：PySide6 + pandas + matplotlib + grpc 体积大；旧版 spec 曾 `collect_all` 扫入全套测试包（已优化）。定时任务请用 `build_exe_fast.ps1`。
 
 ---
 
