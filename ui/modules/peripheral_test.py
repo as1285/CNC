@@ -2755,53 +2755,87 @@ class PeripheralTestModule:
         )
 
         ui_ctx = self._peripheral_result_ui_context()
-        if ui_ctx and ui_ctx[0] is not None:
-            self.parent._clear_text_widget_safe(ui_ctx[0])
+        tw = ui_ctx[0] if ui_ctx else None
+        total_steps = len(steps)
+        if tw is not None:
+            self.parent._clear_text_widget_safe(tw)
             self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 辅助设备自动测试（共 {n} 轮，间隔 {interval_ms} ms）===\n\n",
+                tw,
+                f"=== 辅助设备自动测试（共 {n} 轮，间隔 {interval_ms} ms，"
+                f"每轮 {total_steps} 步）===\n\n",
             )
 
         self._aux_auto_stop.clear()
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
+
+        def result_log(msg: str, *, flush: bool = False) -> None:
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"辅助设备自动测试: {text}", "INFO")
+            append_line(f"{text}\n")
+            if flush:
+                flush_lines()
 
         def worker() -> None:
             """后台循环执行辅助设备开/关自动测试。"""
+            rounds_done = 0
+            steps_done = 0
             try:
                 for i in range(n):
                     if self._aux_auto_stop.is_set():
-                        self.log(f"辅助设备自动测试: 在第 {i + 1}/{n} 轮前已停止", "INFO")
+                        result_log(f"在第 {i + 1}/{n} 轮前已停止", flush=True)
                         break
-                    self.log(f"辅助设备自动测试: 第 {i + 1}/{n} 轮开始", "INFO")
+                    result_log(f"—— 第 {i + 1}/{n} 轮开始 ——", flush=True)
                     stopped = False
                     for step_idx, (label, cmd) in enumerate(steps):
                         if self._aux_auto_stop.is_set():
                             stopped = True
                             break
-                        self.log(
-                            f"辅助设备自动测试: 第 {i + 1}/{n} 轮 — {label} ({cmd})",
-                            "INFO",
+                        step_no = step_idx + 1
+                        result_log(
+                            f"第 {i + 1}/{n} 轮 步骤 {step_no}/{total_steps}: "
+                            f"{label} → {format_cmd_for_log(cmd)}"
                         )
-                        self.send_command(cmd, ui_context=ui_ctx, clear_result=False)
+                        # 同步静默发令：步骤详情由 result_log 写入测试结果
+                        self.parent.send_command(
+                            cmd, quick_debug_ui=False, log_level="DEBUG"
+                        )
+                        steps_done += 1
                         is_last = i == n - 1 and step_idx == len(steps) - 1
                         if not is_last and self._aux_auto_stop.wait(interval_sec):
                             stopped = True
                             break
                     if stopped:
-                        self.log(
-                            f"辅助设备自动测试: 在第 {i + 1}/{n} 轮中已停止",
-                            "INFO",
+                        result_log(
+                            f"在第 {i + 1}/{n} 轮中已停止"
+                            f"（本轮已执行到步骤 {step_idx + 1}/{total_steps}）",
+                            flush=True,
                         )
                         break
+                    rounds_done += 1
+                    result_log(
+                        f"第 {i + 1}/{n} 轮完成（{total_steps} 步）",
+                        flush=True,
+                    )
                 else:
-                    self.log("辅助设备自动测试: 全部轮次已完成", "INFO")
-                    if ui_ctx and ui_ctx[0] is not None:
-                        self.parent.insert_test_result_block(
-                            ui_ctx[0],
-                            f"\n=== 辅助设备自动测试结束：共完成 {n} 轮 ===\n",
-                        )
+                    result_log(
+                        f"全部轮次已完成：{rounds_done} 轮 / 共执行 {steps_done} 步",
+                        flush=True,
+                    )
+                flush_lines()
+                if tw is not None:
+                    self.parent.insert_test_result_block(
+                        tw,
+                        f"\n=== 辅助设备自动测试结束：完成 {rounds_done}/{n} 轮，"
+                        f"步骤累计 {steps_done} ===\n",
+                    )
             except Exception as e:
                 self.log(f"辅助设备自动测试异常: {e}", "ERROR")
+                append_line(f"异常: {e}\n")
+                flush_lines()
             finally:
+                flush_lines()
                 self._aux_auto_stop.set()
 
         self._aux_auto_thread = threading.Thread(

@@ -59,6 +59,9 @@ def test_peripheral_and_runner_wire() -> None:
     assert "_chip_screw_auto_scenario" in peri
     assert "堵转保护自动测试" in peri
     assert "_start_chip_stall_auto_test" in peri
+    aux_fn = peri.split("def _start_aux_auto_test", 1)[1].split("def _stop_chip_screw_auto_test", 1)[0]
+    assert "result_log" in aux_fn
+    assert "quick_debug_ui=False" in aux_fn
 
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     registry = (ROOT / "auto_test" / "suite_registry.py").read_text(encoding="utf-8")
