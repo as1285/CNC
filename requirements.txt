@@ -1,6 +1,5 @@
 pyserial==3.5
 ymodem>=1.5.1
-numpy>=1.21.0
 pygcode>=0.2.1
 gscrib>=1.0.0
 matplotlib>=3.5.0

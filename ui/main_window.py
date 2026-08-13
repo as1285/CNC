@@ -6533,7 +6533,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="GcodeStrip").start()
 
     def generate_simple_gcode(self):
-        """使用 NumPy/gscrib 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。
+        """使用 gscrib/标准库 random 生成简单 G 代码（不显式 G90，运动为 G91 无 G0；XY 见 utils.random_gcode_gen）；行数由输入框指定。
 
         生成在后台线程执行，避免 gscrib 循环阻塞 Tk 主线程导致界面「未响应」。"""
         if getattr(self, "_simple_gcode_gen_busy", False):
@@ -6584,7 +6584,7 @@ class MainWindow(QMainWindow):
                 except RuntimeError:
                     return
                 self.log(
-                    f"生成简单GCODE成功（gscrib 优先，否则 NumPy；共 {count} 行）",
+                    f"生成简单GCODE成功（gscrib 优先，否则标准库 random；共 {count} 行）",
                     level="GCODE",
                 )
 

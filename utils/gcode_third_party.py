@@ -3,18 +3,17 @@ G-code 第三方库封装：
 
 - **校验**：`pygcode.Line` 按行解析，语法错误收集为列表。
 - **检测/分析**：统计行数、可解析行、指令类型分布、粗略行程范围（从解析成功的 G1/G0 中取 XYZ）。
-- **生成**：`gscrib.GCodeBuilder` + NumPy 随机参数；若未安装 gscrib 则回退到 `random_gcode_gen`；输出行首直线 `G1` 会统一替换为 `G91` 以与简单生成约定一致。
+- **生成**：`gscrib.GCodeBuilder` + 标准库 random；若未安装 gscrib 则回退到 `random_gcode_gen`；输出行首直线 `G1` 会统一替换为 `G91` 以与简单生成约定一致。
 """
 from __future__ import annotations
 
 import io
+import random
 import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
-
-import numpy as np
 
 # ---- pygcode：校验 / 分析 ----
 try:
@@ -324,7 +323,7 @@ def _simple_linear_g1_to_g91(s: str) -> str:
     return re.sub(r"^G1(\s)", r"G91\1", _normalize_newlines(s), flags=re.MULTILINE)
 
 
-def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
+def _generate_with_gscrib(total_lines: int, rng: random.Random) -> str:
     """使用 gscrib 按目标行数生成简易 G-code 程序。"""
     from utils.random_gcode_gen import (
         FEED_BODY_MAX,
@@ -356,8 +355,8 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
             if safety >= max_iter:
                 break
             safety += 1
-            mode = int(rng.integers(0, 8))
-            f = float(rng.integers(FEED_BODY_MIN, FEED_BODY_MAX + 1))
+            mode = rng.randrange(8)
+            f = float(rng.randint(FEED_BODY_MIN, FEED_BODY_MAX))
             if mode <= 2:
                 g.move(x=float(rng.uniform(XY_LO, XY_HI)), f=f)
             elif mode <= 4:
@@ -392,7 +391,7 @@ def _generate_with_gscrib(total_lines: int, rng: np.random.Generator) -> str:
 
 def generate_gcode_program(total_lines: int, seed: int | None = None) -> str:
     """
-    优先用 **gscrib** 生成；否则回退 **utils.random_gcode_gen**（NumPy）。
+    优先用 **gscrib** 生成；否则回退 **utils.random_gcode_gen**（标准库 random）。
     """
     n = int(total_lines)
     if n < 1:
@@ -401,8 +400,8 @@ def generate_gcode_program(total_lines: int, seed: int | None = None) -> str:
         n = 100_000
 
     if seed is None:
-        seed = int(time.time_ns() & 0xFFFFFFFFFFFFFFFF)
-    rng = np.random.default_rng(seed)
+        seed = time.time_ns()
+    rng = random.Random(seed)
 
     if _HAS_GSCRIB:
         return _generate_with_gscrib(n, rng)

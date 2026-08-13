@@ -1,5 +1,5 @@
 """
-使用 NumPy 随机数生成器生成用于测试的简易 G 代码（Grbl/Marlin 风格）。
+使用标准库 random 生成用于测试的简易 G 代码（Grbl/Marlin 风格）。
 每次调用可用不同 seed，得到不同随机轨迹；行数由调用方指定。
 
 默认假定 **XY 移动范围约 48mm×48mm 可用区（以原点为中心，含正负坐标）**，**不显式输出 G90**（沿用控制器当前距离模式），
@@ -8,9 +8,8 @@
 """
 from __future__ import annotations
 
+import random
 import time
-
-import numpy as np
 
 # 简易生成工作区（mm）：较大 XY 行程便于压测；四周留小边；XY 以原点为中心
 WORK_XY_MM = 50.0
@@ -53,15 +52,15 @@ def _clamp_delta(cur: float, delta: float, lo: float, hi: float) -> float:
 
 
 def _random_body_line(
-    rng: np.random.Generator,
+    rng: random.Random,
     pos: dict[str, float],
 ) -> str:
     """单条随机进给运动（G91）；按当前累计位置限制增量，避免软限位/行程超限。"""
-    f = int(rng.integers(FEED_BODY_MIN, FEED_BODY_MAX + 1))
+    f = rng.randint(FEED_BODY_MIN, FEED_BODY_MAX)
     z_hi = min(Z_MAX, Z_CLEARANCE)
 
     for _ in range(24):
-        mode = int(rng.integers(0, 12))
+        mode = rng.randrange(12)
         if mode <= 3:
             dx = float(rng.uniform(XY_LO, XY_HI))
             dx = _clamp_delta(pos["x"], dx, XY_LO, XY_HI)
@@ -124,8 +123,8 @@ def generate_random_gcode_program(total_lines: int, seed: int | None = None) -> 
         n = 100_000
 
     if seed is None:
-        seed = time.time_ns() & 0xFFFFFFFFFFFFFFFF
-    rng = np.random.default_rng(seed)
+        seed = time.time_ns()
+    rng = random.Random(seed)
 
     h, t = len(HEADER), len(FOOTER)
     if n <= h:
