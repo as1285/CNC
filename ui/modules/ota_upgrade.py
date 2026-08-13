@@ -476,13 +476,12 @@ class OTAUpgradeModule:
         test_grid.addWidget(_ota_btn("执行测试", self.execute_test, role="primary"), 1, 0, align_l)
         test_grid.addWidget(self.stop_test_btn, 1, 1, align_l)
         test_grid.addWidget(_ota_btn("历史记录", self.show_history), 1, 2, align_l)
-        test_grid.addWidget(_ota_btn("导出 Excel", self.export_excel), 1, 3, align_l)
         self.mode_label = QLabel("当前模式: APP")
         self.mode_label.setFont(ui_font(8))
-        test_grid.addWidget(self.mode_label, 1, 4, align_l)
+        test_grid.addWidget(self.mode_label, 1, 3, align_l)
         self.stats_label = QLabel("平均时间: --秒 | 成功次数: 0")
         self.stats_label.setFont(QFont(FONT_OTA_HEADING, 8, QFont.Weight.Bold))
-        test_grid.addWidget(self.stats_label, 1, 5, 1, 2, align_l)
+        test_grid.addWidget(self.stats_label, 1, 4, 1, 2, align_l)
         test_grid.setColumnStretch(7, 1)
         inner_layout.addWidget(test_frame)
 
@@ -1067,23 +1066,6 @@ class OTAUpgradeModule:
         """停止测试"""
         self.stop_test_flag = True
         self.log_callback("正在停止测试...")
-    
-    def export_excel(self):
-        """导出Excel"""
-        file_path, _ = QFileDialog.getSaveFileName(
-            self.parent,
-            "导出Excel",
-            "",
-            "Excel文件 (*.xlsx);;所有文件 (*.*)",
-        )
-        if file_path:
-            success, message = self.db_manager.export_to_excel(file_path)
-            if success:
-                QMessageBox.information(self.parent, "成功", "导出成功")
-                self.log_callback(f"导出Excel成功: {file_path}")
-            else:
-                QMessageBox.critical(self.parent, "错误", f"导出失败: {message}")
-                self.log_callback(f"导出Excel失败: {message}", "ERROR")
     
     def load_config(self):
         """加载配置（统计区仅反映最近一次执行结果，不用历史库汇总覆盖）"""

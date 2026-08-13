@@ -132,14 +132,3 @@ class DatabaseManager:
                 'average_time': record[9] if len(record) > 9 else None
             })
         return result
-    
-    def export_to_excel(self, file_path):
-        """导出测试记录到Excel"""
-        try:
-            import pandas as pd
-            records = self.get_test_records(limit=10000)  # 导出更多记录
-            df = pd.DataFrame(records)
-            df.to_excel(file_path, index=False)
-            return True, "导出成功"
-        except Exception as e:
-            return False, f"导出失败: {str(e)}"

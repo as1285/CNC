@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec：避免 collect_all 扫入 pandas/numpy/matplotlib 全套 tests，显著缩短 Analysis。"""
+"""PyInstaller spec：避免 collect_all 扫入 numpy/matplotlib 全套 tests，显著缩短 Analysis。"""
 
 datas = []
 binaries = []
@@ -20,10 +20,8 @@ hiddenimports = [
     'pygcode',
     'gscrib',
     'grpc',
-    # numpy / matplotlib / pandas：仅收录运行期实际用到的子模块（勿 collect_all）
+    # numpy / matplotlib：仅收录运行期实际用到的子模块（勿 collect_all）
     'numpy',
-    'pandas',
-    'pandas._libs.tslibs.base',
     'matplotlib',
     'matplotlib.backends.backend_qtagg',
     'matplotlib.figure',
@@ -62,6 +60,7 @@ hiddenimports = [
 
 # 排除测试包与可选重型依赖，避免 Analysis 扫入数万行无用模块
 excludes = [
+    'pandas',
     'pandas.tests',
     'numpy.tests',
     'numpy.f2py.tests',

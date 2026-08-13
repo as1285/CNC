@@ -79,7 +79,7 @@ py -3 main.py
 
 产物：`dist\CNC4TestTool\CNC4TestTool.exe`（请整体拷贝 `dist\CNC4TestTool` 文件夹分发）。
 
-慢在哪：PySide6 + pandas + matplotlib + grpc 体积大；旧版 spec 曾 `collect_all` 扫入全套测试包（已优化）。定时任务请用 `build_exe_fast.ps1`。
+慢在哪：PySide6 + matplotlib + grpc 体积大；旧版 spec 曾 `collect_all` 扫入全套测试包（已优化）。定时任务请用 `build_exe_fast.ps1`。
 
 ---
 
