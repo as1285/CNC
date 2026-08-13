@@ -61,6 +61,7 @@ from core.cnc4_protocol import (
     main_ctrl_message_id_brief,
     main_ctrl_frame_error_string_for_test_result,
     format_cnc4_status_full,
+    format_non_fefe_as_ascii,
     format_hex_payload_as_section34,
     strip_cnc_status_reports_from_rx,
 )
@@ -4677,6 +4678,23 @@ class MainWindow(QMainWindow):
             if tail_after_response:
                 ui_updates.append(tail_after_response)
 
+            if total_fc == 0:
+                ascii_block = format_non_fefe_as_ascii(fd) or format_non_fefe_as_ascii(prep)
+                if ascii_block:
+                    preview = " ".join(
+                        line[8:].strip()
+                        for line in ascii_block.splitlines()
+                        if line.startswith("  ASCII:")
+                    )
+                    if len(preview) > 800:
+                        preview = preview[:800] + "…"
+                    self.log(f"协议解析: 未找到FE FE帧头，按ASCII解释: {preview}")
+                    ui_updates.append("=== ASCII 解释（无 FE FE 帧头）===\n" + ascii_block)
+                else:
+                    self.log("协议解析: 未找到FE FE开头的指令")
+            else:
+                self.log(f"协议解析: 完成解析，共找到{total_fc}个帧")
+
             if ui_updates:
                 def update_ui():
                     """主线程追加协议解析结果并限制结果框长度。"""
@@ -4689,11 +4707,6 @@ class MainWindow(QMainWindow):
                         pass
 
                 self.run_on_ui(update_ui)
-
-            if total_fc == 0:
-                self.log("协议解析: 未找到FE FE开头的指令")
-            else:
-                self.log(f"协议解析: 完成解析，共找到{total_fc}个帧")
 
         import threading
 

@@ -325,6 +325,41 @@ def format_cnc4_status_full(text: str, *, omit_ms_bit_decode: bool = False) -> s
     return format_cnc4_status_bracket_body(inner, omit_ms_bit_decode=omit_ms_bit_decode)
 
 
+def _looks_like_ascii_text(data: bytes) -> str | None:
+    """缓冲以可打印文本为主时返回解码字符串，否则 None。"""
+    if not data:
+        return None
+    text = data.decode("utf-8", errors="replace")
+    if not text.strip():
+        return None
+    n = len(text)
+    ok = sum(1 for c in text if c.isprintable() or c in "\r\n\t")
+    if ok / n < 0.7:
+        return None
+    return text
+
+
+def format_non_fefe_as_ascii(data: bytes, *, omit_ms_bit_decode: bool = False) -> str | None:
+    """无 ``FE FE`` 帧头时，把原始缓冲当 ASCII 解释（含 ``<Ready|…>`` 字段分解）。"""
+    text = _looks_like_ascii_text(data)
+    if text is None:
+        return None
+    out: list[str] = ["未找到 FE FE 帧头，按 ASCII 解释:"]
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        s = raw_line.strip()
+        if not s:
+            continue
+        # 前缀避免结果框把整行当周期性状态上报剥离
+        out.append(f"  ASCII: {s}")
+        if len(s) >= 2 and s[0] == "<" and s[-1] == ">":
+            decomp = format_cnc4_status_full(s, omit_ms_bit_decode=omit_ms_bit_decode)
+            if decomp:
+                out.append(decomp.rstrip())
+    if len(out) <= 1:
+        return None
+    return "\n".join(out) + "\n"
+
+
 def is_cnc_status_report_text(text: str) -> bool:
     """是否为 Grbl/主控周期性状态行（如 ``<Ready|MPos:...>``）。"""
     s = (text or "").strip()

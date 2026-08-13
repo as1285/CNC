@@ -83,7 +83,7 @@ def main() -> int:
     text, kind = format_periodic_status_badge({"status": "Pause"})
     assert "暂停" in text and kind == "hold"
 
-    from core.cnc4_protocol import is_cnc_status_report_text
+    from core.cnc4_protocol import format_non_fefe_as_ascii, is_cnc_status_report_text
     from core.machine_status_parse import build_machine_status_table_rows
 
     assert is_cnc_status_report_text("<Pause|MPos:0,0,0,0>")
@@ -100,6 +100,16 @@ def main() -> int:
     assert "探针电机电流" in labels
     assert "夹紧电机电流" in labels
     assert "夹紧电机状态码" in labels
+
+    raw = b"<Ready|MPos:1,2,3,0|Pc:0|Cc:0|MS:01>\n"
+    ascii_block = format_non_fefe_as_ascii(raw, omit_ms_bit_decode=True)
+    assert ascii_block is not None
+    assert "按 ASCII 解释" in ascii_block
+    assert "ASCII: <Ready|MPos:1,2,3,0|Pc:0|Cc:0|MS:01>" in ascii_block
+    assert "探针电机电流" in ascii_block
+    assert format_non_fefe_as_ascii(b"\xFE\xFE\x01\x00") is None
+    src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "format_non_fefe_as_ascii" in src
     print("selftest_ms_bits_machstate: OK")
     return 0
 
