@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
 
 from auto_test.common.state import get_ms_bit, machstate, update_machstate_from_parsed
 from core.cnc4_protocol import decode_ms_status_field_for_ui
-from core.machine_status_parse import parse_machine_status_text
+from core.machine_status_parse import format_periodic_status_badge, parse_machine_status_text
 
 
 def main() -> int:
@@ -76,6 +76,10 @@ def main() -> int:
     assert elapsed >= 0 and val == 1
     assert not verify_ms_bit(29, 0)[0]
 
+    text, kind = format_periodic_status_badge({"status": "Idle", "T": 3, "S": "0"})
+    assert "空闲" in text and kind == "ok"
+    text, kind = format_periodic_status_badge({"status": "Alarm:23"})
+    assert kind == "alarm"
     print("selftest_ms_bits_machstate: OK")
     return 0
 

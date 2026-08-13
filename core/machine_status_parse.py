@@ -61,6 +61,56 @@ _MS_FIELD_LABELS: dict[str, str] = {
 
 _SPINDLE_STATUS = {"3": "正转", "4": "反转", "5": "停止"}
 
+# 周期上报首字段 → 工具栏中文；未列出的保持原文
+_PERIODIC_STATUS_ZH: dict[str, str] = {
+    "Idle": "空闲",
+    "Ready": "就绪",
+    "Moving": "运动",
+    "Run": "运行",
+    "Hold": "暂停",
+    "Alarm": "报警",
+    "Home": "回零",
+    "Homing": "回零",
+    "Jog": "点动",
+    "Check": "检查",
+    "Door": "防护门",
+    "Sleep": "休眠",
+}
+
+
+def format_periodic_status_badge(data: dict[str, Any]) -> tuple[str, str]:
+    """把周期上报解析结果压成工具栏短文案与配色种类。
+
+    返回 ``(显示文本, kind)``，kind 为 ``off/ok/run/hold/alarm``。
+    """
+    raw = str(data.get("status") or "").strip()
+    if not raw:
+        return "周期: —", "off"
+    head, _, rest = raw.partition(":")
+    head = head.strip() or raw
+    zh = _PERIODIC_STATUS_ZH.get(head, head)
+    if head.lower() == "alarm":
+        return f"周期: {zh} {raw}", "alarm"
+    bits = [f"周期: {zh}"]
+    if zh != head:
+        bits[0] = f"周期: {zh}({head})"
+    t = data.get("T")
+    if t is not None and str(t) != "":
+        bits.append(f"T{t}")
+    s = data.get("S")
+    if s not in (None, "", "0"):
+        bits.append(f"S{s}")
+    kind = {
+        "Hold": "hold",
+        "Door": "hold",
+        "Moving": "run",
+        "Run": "run",
+        "Jog": "run",
+        "Home": "run",
+        "Homing": "run",
+    }.get(head, "ok")
+    return "  ".join(bits), kind
+
 
 def _is_spindle_override_sf(val: Any) -> bool:
     """状态行 ``SF`` 为倍率百分比；MS 位里的 SF 仅为 0/1 风扇开关。"""

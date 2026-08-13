@@ -683,6 +683,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, "status_var"):
             self.status_bar.showMessage("未连接")
         self.log(log_message)
+        self._last_machine_status_rows_key = None
+        self._last_periodic_status_badge = None
+        self._apply_periodic_status_badge("周期: —", "off")
         self._halt_stability_test_for_serial_disconnect()
         self._halt_production_test_for_serial_disconnect()
         self._halt_auto_test_runner_for_serial_disconnect()
@@ -830,6 +833,7 @@ class MainWindow(QMainWindow):
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
                     self._start_machine_status_popup_auto_refresh()
+                    self._apply_periodic_status_badge("周期: 等待上报…", "off")
                     self._refresh_screen_file_transfer_state()
                 else:
                     if button is not None:
@@ -908,6 +912,7 @@ class MainWindow(QMainWindow):
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
                     self._start_machine_status_popup_auto_refresh()
+                    self._apply_periodic_status_badge("周期: 等待上报…", "off")
                     self._refresh_screen_file_transfer_state()
                 else:
                     if hasattr(self, "connect_button"):
@@ -1293,6 +1298,12 @@ class MainWindow(QMainWindow):
         )
         row.addWidget(self._serial_advanced_btn)
         row.addStretch(1)
+        self._periodic_status_label = QLabel(bar, text="周期: —", font=FONT_STATUS)
+        self._periodic_status_label.setToolTip(
+            "周期上报设备状态（<Idle|Moving|Alarm:…>），随 gRPC/串口实时刷新"
+        )
+        self._apply_periodic_status_badge("周期: —", "off")
+        row.addWidget(self._periodic_status_label)
         self.connect_button = QPushButton(
             bar, text="连接", command=self.toggle_connection, primary=True, width=8
         )
@@ -2941,6 +2952,7 @@ class MainWindow(QMainWindow):
             update_machstate_from_parsed(parsed)
         except Exception:
             pass
+        self._queue_periodic_status_badge(parsed)
         rows = build_machine_status_table_rows(parsed)
         if not rows:
             return
@@ -2952,6 +2964,33 @@ class MainWindow(QMainWindow):
         self._pending_machine_status_rows = rows
         self._schedule_machine_status_popup_ui_refresh()
 
+    def _queue_periodic_status_badge(self, parsed: dict) -> None:
+        """周期上报有变化时排队刷新连接栏徽章。"""
+        from core.machine_status_parse import format_periodic_status_badge
+
+        badge = format_periodic_status_badge(parsed)
+        if badge == getattr(self, "_last_periodic_status_badge", None):
+            return
+        if badge == getattr(self, "_pending_periodic_status_badge", None):
+            return
+        self._pending_periodic_status_badge = badge
+        self._schedule_machine_status_popup_ui_refresh()
+
+    def _apply_periodic_status_badge(self, text: str, kind: str) -> None:
+        """更新连接栏周期状态文案与配色。"""
+        label = getattr(self, "_periodic_status_label", None)
+        if label is None:
+            return
+        label.setText(text)
+        qss = {
+            "off": "color: #666666; background: #eeeeee; padding: 2px 8px; border-radius: 3px;",
+            "ok": "color: #1b5e20; background: #c8e6c9; padding: 2px 8px; border-radius: 3px;",
+            "run": "color: #0d47a1; background: #bbdefb; padding: 2px 8px; border-radius: 3px;",
+            "hold": "color: #e65100; background: #ffe0b2; padding: 2px 8px; border-radius: 3px;",
+            "alarm": "color: #b71c1c; background: #ffcdd2; padding: 2px 8px; border-radius: 3px;",
+        }.get(kind, "color: #666666; background: #eeeeee; padding: 2px 8px; border-radius: 3px;")
+        label.setStyleSheet(qss)
+
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
         """合并机器状态/控制台坐标刷新请求，延迟回到 UI 线程更新。"""
         if getattr(self, "_machine_status_popup_ui_scheduled", False):
@@ -2959,8 +2998,13 @@ class MainWindow(QMainWindow):
         self._machine_status_popup_ui_scheduled = True
 
         def _flush() -> None:
-            """主线程刷新已合并的机器状态弹窗与控制台坐标。"""
+            """主线程刷新已合并的机器状态弹窗、控制台坐标与右上角周期状态。"""
             self._machine_status_popup_ui_scheduled = False
+            badge = getattr(self, "_pending_periodic_status_badge", None)
+            if badge is not None:
+                self._apply_periodic_status_badge(*badge)
+                self._last_periodic_status_badge = badge
+                self._pending_periodic_status_badge = None
             popup = getattr(self, "_machine_status_popup", None)
             rows = getattr(self, "_pending_machine_status_rows", None)
             if popup is not None and popup.isVisible() and rows:
