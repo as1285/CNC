@@ -80,6 +80,26 @@ def main() -> int:
     assert "空闲" in text and kind == "ok"
     text, kind = format_periodic_status_badge({"status": "Alarm:23"})
     assert kind == "alarm"
+    text, kind = format_periodic_status_badge({"status": "Pause"})
+    assert "暂停" in text and kind == "hold"
+
+    from core.cnc4_protocol import is_cnc_status_report_text
+    from core.machine_status_parse import build_machine_status_table_rows
+
+    assert is_cnc_status_report_text("<Pause|MPos:0,0,0,0>")
+    assert is_cnc_status_report_text("<Moving|MPos:0,0,0,0>")
+    parsed_curr = parse_machine_status_text(
+        "<Ready|MPos:0,0,0,0|TM:0|CM:1|PM:2|Pc:12|Cc:34|MS:" + ("0" * 42) + ">"
+    )
+    assert parsed_curr.get("Pc") == 12
+    assert parsed_curr.get("Cc") == 34
+    assert parsed_curr.get("TM") == 0
+    assert parsed_curr.get("CMc") == 1
+    assert parsed_curr.get("PMc") == 2
+    labels = {row[0] for row in build_machine_status_table_rows(parsed_curr)}
+    assert "探针电机电流" in labels
+    assert "夹紧电机电流" in labels
+    assert "夹紧电机状态码" in labels
     print("selftest_ms_bits_machstate: OK")
     return 0
 

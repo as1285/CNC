@@ -69,10 +69,13 @@ def main_ctrl_frame_error_string_for_test_result(
 
 # 状态行 <> 内 `键:值` 段 — 与 CNC4.0/Grbl 风格报告一致（用户协议表扩展）
 CNC4_STATUS_FIELD_LABELS: dict[str, str] = {
-    "Ready": "设备状态(Ready/Idle/Hold/Alarm 等)",
+    "Ready": "设备状态 Ready",
     "Idle": "设备状态 Idle",
     "Alarm": "设备状态 Alarm",
     "Hold": "设备状态 Hold",
+    "Pause": "设备状态 Pause",
+    "Moving": "设备状态 Moving",
+    "Homing": "设备状态 Homing",
     "Run": "设备状态 Run",
     "MPos": "机械坐标 MPos (X,Y,Z,A mm)",
     "WPos": "工件坐标 WPos (X,Y,Z,A mm)",
@@ -95,6 +98,8 @@ CNC4_STATUS_FIELD_LABELS: dict[str, str] = {
     "Bf": "规划与串口缓存区剩余 Bf (规划块,串口字符)",
     "FS": "实际进给与主轴速度 FS (两值逗号)",
     "Ln": "当前执行行数 Ln",
+    "Pc": "探针电机电流 Pc (1.0.22+)",
+    "Cc": "夹紧电机电流 Cc (1.0.22+)",
     "MS": "机器状态位 MS (二进制位串, 位1→位42)",
     # 以下为旧版/兼容字段
     "LW": "左部状态 LW(依固件)",
@@ -332,6 +337,8 @@ def is_cnc_status_report_text(text: str) -> bool:
         or s.startswith("<Idle")
         or s.startswith("<Alarm")
         or s.startswith("<Hold")
+        or s.startswith("<Pause")
+        or s.startswith("<Moving")
         or s.startswith("<Run")
         or s.startswith("<Home")
         or s.startswith("<Jog")

@@ -68,6 +68,7 @@ _PERIODIC_STATUS_ZH: dict[str, str] = {
     "Moving": "运动",
     "Run": "运行",
     "Hold": "暂停",
+    "Pause": "暂停",
     "Alarm": "报警",
     "Home": "回零",
     "Homing": "回零",
@@ -102,6 +103,7 @@ def format_periodic_status_badge(data: dict[str, Any]) -> tuple[str, str]:
         bits.append(f"S{s}")
     kind = {
         "Hold": "hold",
+        "Pause": "hold",
         "Door": "hold",
         "Moving": "run",
         "Run": "run",
@@ -157,11 +159,23 @@ def parse_machine_status_text(status_text: str) -> dict[str, Any]:
         if name == "S":
             m_val = str(data.get("M", key))
             data["S"] = "0" if m_val == "5" else key
-        elif name in ("T", "G", "Ln"):
+        elif name in ("T", "G", "Ln", "Pc", "Cc", "TM"):
             try:
                 data[name] = int(key)
             except ValueError:
                 data[name] = key
+        elif name == "CM":
+            # 状态行「夹紧电机状态码」与 MS.CM（拉刀主轴）重名，单独保留
+            try:
+                data["CMc"] = int(key)
+            except ValueError:
+                data["CMc"] = key
+        elif name == "PM":
+            # 状态行「探针电机状态码」与 MS.PM（探针升缩）重名，单独保留
+            try:
+                data["PMc"] = int(key)
+            except ValueError:
+                data["PMc"] = key
         elif name == "MS":
             compact = re.sub(r"\s+", "", key)
             for j, field in enumerate(_MS_FIELDS):
@@ -257,6 +271,11 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
         ("实际进给与主轴速度", "FS", None),
         ("缓冲剩余", "Bf", None),
         ("当前执行行数", "Ln", None),
+        ("刀库舵机状态码", "TM", None),
+        ("夹紧电机状态码", "CMc", None),
+        ("探针电机状态码", "PMc", None),
+        ("探针电机电流", "Pc", None),
+        ("夹紧电机电流", "Cc", None),
     )
     for label, key, unit in extras:
         if key in data:
