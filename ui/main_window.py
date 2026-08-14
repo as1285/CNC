@@ -311,6 +311,9 @@ class MainWindow(QMainWindow):
             batch = []
             for _ in range(min(max_per_tick, len(self._ui_dispatch_queue))):
                 batch.append(self._ui_dispatch_queue.popleft())
+        wd = getattr(self, "_ui_watchdog", None)
+        if wd is not None:
+            wd.notify_activity()
         for func, args, kwargs in batch:
             self._execute_ui_call(func, args, kwargs)
 
@@ -4679,7 +4682,9 @@ class MainWindow(QMainWindow):
                 ui_updates.append(tail_after_response)
 
             if total_fc == 0:
-                ascii_block = format_non_fefe_as_ascii(fd) or format_non_fefe_as_ascii(prep)
+                ascii_block = format_non_fefe_as_ascii(
+                    fd, omit_ms_bit_decode=True
+                ) or format_non_fefe_as_ascii(prep, omit_ms_bit_decode=True)
                 if ascii_block:
                     preview = " ".join(
                         line[8:].strip()

@@ -22,6 +22,20 @@ from datetime import datetime
 from core.gui_diagnostic_log import record_gui_incident
 
 
+def classify_heartbeat_gap(idle: float, stall_seconds: float) -> str:
+    """判断心跳间隙：``ok`` / ``stall`` / ``resume_from_pause``。
+
+    锁屏、休眠或系统暂停 Qt 定时器后，间隙往往远大于 stall（数分钟到数小时）。
+    这类恢复不当成卡死，否则终端会刷「GUI 疑似卡死」且主线程栈只有 ``app.exec()``。
+    """
+    if idle <= stall_seconds:
+        return "ok"
+    pause_floor = max(60.0, float(stall_seconds) * 3.0)
+    if idle >= pause_floor:
+        return "resume_from_pause"
+    return "stall"
+
+
 def _dump_thread_stacks() -> str:
     """合并 faulthandler 与 sys._current_frames，并附带主线程/派发队列摘要。"""
     parts: list[str] = []
@@ -90,6 +104,7 @@ class UIWatchdog:
         self._pulse_count = 0
         self._stop = threading.Event()
         self._pulse_timer = None
+        self._dispatcher = None
         self._suspend_until = 0.0
 
         self._bind_destroy()
@@ -108,6 +123,13 @@ class UIWatchdog:
             except Exception:
                 pass
             self._pulse_timer = None
+        disp = self._dispatcher
+        if disp is not None:
+            try:
+                disp.awake.disconnect(self._on_pulse)
+            except Exception:
+                pass
+            self._dispatcher = None
 
     def notify_activity(self) -> None:
         """主线程在耗时但合法的 UI 刷新中主动上报心跳，避免误报卡死。"""
@@ -141,14 +163,19 @@ class UIWatchdog:
         if self._stop.is_set():
             return
         try:
-            from PySide6.QtCore import QTimer
+            from PySide6.QtCore import QAbstractEventDispatcher, QTimer, Qt
 
             timer = QTimer(self._widget)
             timer.setInterval(self._pulse_ms)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
             timer.timeout.connect(self._on_pulse)
             timer.start()
             self._pulse_timer = timer
             self._on_pulse()
+            disp = QAbstractEventDispatcher.instance()
+            if disp is not None:
+                disp.awake.connect(self._on_pulse)
+                self._dispatcher = disp
         except Exception:
             try:
                 self._widget.after(self._pulse_ms, self._pulse_fallback)
@@ -215,7 +242,13 @@ class UIWatchdog:
             if self._pulse_count < self._min_pulses_before_stall_check:
                 continue
             idle = time.monotonic() - self._last
-            if idle <= self._stall_seconds or self._latched:
+            gap = classify_heartbeat_gap(idle, self._stall_seconds)
+            if gap == "ok" or self._latched:
+                continue
+            if gap == "resume_from_pause":
+                # 休眠/锁屏后定时器被系统挂起，恢复时只重置心跳
+                self._last = time.monotonic()
+                self._latched = False
                 continue
             self._latched = True
             try:
