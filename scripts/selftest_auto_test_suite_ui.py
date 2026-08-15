@@ -416,7 +416,7 @@ def test_start_grace_marks_skip() -> None:
     """控制器未进入运行态（前置条件不满足）应判 SKIP，而非干等超时。"""
     runner, _p, _nb = _build_page()
     fakes = _replace_controllers(runner)
-    target = "限位触发-XYZ"
+    target = "装取刀RFID测试"
     fakes[target].autostart = False
     _select(runner, [target])
     runner._fail_fast_cb.setChecked(False)
@@ -432,14 +432,14 @@ def test_start_grace_marks_skip() -> None:
 def test_per_item_timeout_from_registry() -> None:
     runner, _p, _nb = _build_page()
     _replace_controllers(runner)
-    _select(runner, ["限位触发-XYZ"])
+    _select(runner, ["装取刀RFID测试"])
     runner._start_all()
-    want = int(item_timeout_sec("限位触发-XYZ") * 1000)
+    want = int(item_timeout_sec("装取刀RFID测试") * 1000)
     _check(
         runner._current_timeout_ms == want,
         f"超时应取注册表值 {want}，实际 {runner._current_timeout_ms}",
     )
-    _check(want != runner._TEST_TIMEOUT_MS, "限位触发超时应不同于默认值（证明逐项生效）")
+    _check(want != runner._TEST_TIMEOUT_MS, "装取刀RFID超时应不同于默认值（证明逐项生效）")
     runner._stop_all()
     _ok("逐项超时取自注册表")
 

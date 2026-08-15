@@ -51,10 +51,10 @@ def test_run_homing_principle_smoke() -> None:
 def test_suite_wires_homing_suite() -> None:
     from auto_test.suite_registry import HOME_ITEM_NAME, SUITE_BY_NAME
 
-    assert SUITE_BY_NAME[HOME_ITEM_NAME].category == "运动"
+    assert HOME_ITEM_NAME not in SUITE_BY_NAME
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "run_homing_suite" in src
-    _ok("suite wires 回零回归")
+    assert "run_homing_suite" not in src
+    _ok("suite no longer wires 回零回归")
 
 
 def test_run_homing_suite_smoke() -> None:

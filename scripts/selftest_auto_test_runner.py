@@ -108,11 +108,13 @@ def test_suite_registry() -> None:
     assert "第四轴往返丢步检查" in SUITE_BY_NAME
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
-    assert HOME_ITEM_NAME in SUITE_BY_NAME
+    assert HOME_ITEM_NAME not in SUITE_BY_NAME
+    assert "限位触发-XYZ" not in SUITE_BY_NAME
+    assert "XY软限位撞击" not in SUITE_BY_NAME
+    assert "运动安全" not in PRESETS
     assert set(PRESETS) >= {
         "外设冒烟",
         "刀库全套",
-        "运动安全",
         "5.3换刀分支回归",
         "固件原理回归",
         "整机全项",
@@ -123,11 +125,10 @@ def test_suite_registry() -> None:
     assert "5.3换刀过程互锁" in SUITE_BY_NAME
     assert "新回零回抽验证" not in SUITE_BY_NAME
     assert "回零原理回归" not in SUITE_BY_NAME
-    assert SUITE_BY_NAME[HOME_ITEM_NAME].category == "运动"
     assert "对刀原理回归" in SUITE_BY_NAME
     assert "虎钳原理回归" in SUITE_BY_NAME
     cats = {s.category for s in SUITE_ITEMS}
-    assert cats == {"回归", "运动", "刀库", "探针", "外设"}, cats
+    assert cats == {"回归", "刀库", "探针", "外设"}, cats
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
     assert CATEGORY_ORDER[0] == "回归"
     assert "精度" not in CATEGORY_ORDER
@@ -142,14 +143,15 @@ def test_suite_registry() -> None:
         "装取刀RFID测试",
     ]
     ordered = default_run_order(
-        ["限位触发-XYZ", HOME_ITEM_NAME, "虎钳自动测试"]
+        ["虎钳自动测试", "RFID读写测试"]
     )
-    assert ordered[0] == HOME_ITEM_NAME
-    assert ordered[1:] == ["限位触发-XYZ", "虎钳自动测试"]
+    assert ordered == ["RFID读写测试", "虎钳自动测试"]
     assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
     branch = PRESETS["5.3换刀分支回归"]
-    assert branch[0] == HOME_ITEM_NAME
+    assert branch[0] == "主轴原理回归"
     assert "5.3换刀过程互锁" in branch
+    assert HOME_ITEM_NAME not in branch
+    assert "XY软限位撞击" not in branch
     assert "新回零回抽验证" not in branch
     assert "回零原理回归" not in branch
     # 5.3 预设去重：原理已覆盖则不再叠同子系统自动项 / 对刀抽样
@@ -185,7 +187,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "_set_suite_selection_enabled" in src
     assert "_FnReportRunner" in src
     assert "run_toolchange_interlock" in src
-    assert "run_homing_suite" in src
+    assert "run_homing_suite" not in src
     assert "run_vise_principle" in src
     assert "run_tool_setting_principle" in src
     assert "_SUITE_ITEM_ALIASES" in src
@@ -200,7 +202,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "run_on_ui" in src and "_flush_pending_log_ui" in src
     assert "_persist_settings" in src
     assert "default_run_order" in src
-    assert '"max_cycles": 3' in (ROOT / "auto_test" / "suite_registry.py").read_text(
+    assert '"tool_no": 1' in (ROOT / "auto_test" / "suite_registry.py").read_text(
         encoding="utf-8"
     )
     # 逐项参数改为注册表驱动（item_param_specs），不再逐项硬编码
@@ -238,7 +240,7 @@ def test_registry_timeout_est_params() -> None:
             assert ps.minimum <= ps.default <= ps.maximum
     keys = [p.key for p in item_param_specs("RFID读写测试")]
     assert keys == ["tool_no", "round_count", "reads_per_round"]
-    assert [p.key for p in item_param_specs("限位触发-XYZ")] == ["repeat_count"]
+    assert [p.key for p in item_param_specs("装取刀RFID测试")] == ["tool_no", "total_count"]
     assert item_param_specs("刀库原理回归") == ()
     # 参数键必须是该项 start_kw 认识的（或本就用于该 runner）
     est_one = estimate_total_sec(["刀库原理回归"])

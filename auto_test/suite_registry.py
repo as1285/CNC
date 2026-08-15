@@ -44,16 +44,6 @@ class ChoiceSpec:
 
 
 SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
-    # 运动：回零优先展示，执行时若勾选也会排到队首
-    SuiteItemSpec(
-        HOME_ITEM_NAME,
-        "运动",
-        {"do_h": True, "do_axes": True, "do_a": True, "do_pulloff": True, "axis": "Z", "mode": "plus2"},
-        ("motion", "home", "homing", "regression"),
-        tooltip="$H+|H:1 → 分轴 $HX/Y/Z → 可选 $HA → 回抽撞限位校验（+2mm/$27）",
-    ),
-    SuiteItemSpec("限位触发-XYZ", "运动", {"repeat_count": 10}, ("motion",)),
-    SuiteItemSpec("XY软限位撞击", "运动", {"max_cycles": 3}, ("motion",)),
     # 刀库：RFID（写后读回校验）
     SuiteItemSpec(
         "RFID读写测试",
@@ -186,7 +176,6 @@ SUITE_BY_NAME: dict[str, SuiteItemSpec] = {s.name: s for s in SUITE_ITEMS}
 # 折叠区展示顺序与默认展开
 CATEGORY_ORDER: tuple[str, ...] = (
     "回归",
-    "运动",
     "刀库",
     "外设",
     "探针",
@@ -194,7 +183,6 @@ CATEGORY_ORDER: tuple[str, ...] = (
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
     "回归": True,
-    "运动": True,
     "刀库": True,
     "探针": False,
     "外设": True,
@@ -229,7 +217,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
     "固件原理回归": tuple(REGRESSION_ORDER),
     # 对照 5.3 换刀分支：原理语义 + 分支专属路径；耐久循环留给「外设冒烟」
     "5.3换刀分支回归": (
-        HOME_ITEM_NAME,
         "主轴原理回归",
         "刀库原理回归",
         "5.3换刀过程互锁",
@@ -237,7 +224,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "装取刀RFID测试",
         "探针自动测试",
         "排渣螺杆原理回归",
-        "XY软限位撞击",
         "辅助设备原理回归",
         "虎钳原理回归",
         "第四轴原理回归",
@@ -254,10 +240,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "RFID擦除测试",
         "装取刀RFID测试",
     ),
-    "运动安全": (
-        HOME_ITEM_NAME,
-        "限位触发-XYZ",
-    ),
     # 整机一键：全部套件项
     "整机全项": tuple(SUITE_ITEM_NAMES),
 }
@@ -269,9 +251,6 @@ DEFAULT_ITEM_TIMEOUT_SEC = 600.0
 DEFAULT_ITEM_EST_SEC = 60.0
 
 ITEM_TIMEOUT_SEC: dict[str, float] = {
-    HOME_ITEM_NAME: 1200.0,
-    "限位触发-XYZ": 1800.0,
-    "XY软限位撞击": 900.0,
     "RFID读写测试": 600.0,
     "RFID擦除测试": 300.0,
     "装取刀RFID测试": 1800.0,
@@ -297,9 +276,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
 }
 
 ITEM_EST_SEC: dict[str, float] = {
-    HOME_ITEM_NAME: 330.0,
-    "限位触发-XYZ": 240.0,
-    "XY软限位撞击": 120.0,
     "RFID读写测试": 40.0,
     "RFID擦除测试": 55.0,
     "装取刀RFID测试": 300.0,
@@ -356,26 +332,6 @@ ITEM_CHOICE_SPECS: dict[str, tuple[ChoiceSpec, ...]] = {
             "对齐外设副控页的排渣场景选择",
         ),
     ),
-    HOME_ITEM_NAME: (
-        ChoiceSpec(
-            "mode",
-            "回抽",
-            (
-                ("plus2", "+2mm"),
-                ("auto", "自动$27"),
-                ("dollar27", "强制$27"),
-            ),
-            "plus2",
-            "回抽撞限位期望：5.3 新逻辑 +2mm 或对照 $27",
-        ),
-        ChoiceSpec(
-            "axis",
-            "轴",
-            (("X", "X"), ("Y", "Y"), ("Z", "Z")),
-            "Z",
-            "回抽验证单轴",
-        ),
-    ),
 }
 
 
@@ -386,10 +342,6 @@ def item_choice_specs(name: str) -> tuple[ChoiceSpec, ...]:
 
 # —— 逐项可调参数（套件页据此生成 SpinBox）——
 ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
-    "限位触发-XYZ": (
-        ParamSpec("repeat_count", "次/侧", 1, 500, 10, "每侧限位触发重复次数"),
-    ),
-    "XY软限位撞击": (ParamSpec("max_cycles", "轮", 1, 200, 3, "撞击循环轮数"),),
     "装取刀RFID测试": (
         ParamSpec("tool_no", "T", 1, 5, 1, "起始刀号"),
         ParamSpec("total_count", "次", 1, 100, 5, "装取刀往复次数"),
@@ -457,11 +409,9 @@ def format_duration_cn(seconds: float) -> str:
 
 
 def default_run_order(names: list[str] | tuple[str, ...]) -> list[str]:
-    """若勾选回零回归则置队首，其余按注册表顺序。"""
+    """按注册表顺序排列已选项。"""
     selected = set(names)
     ordered = [n for n in SUITE_ITEM_NAMES if n in selected]
-    if HOME_ITEM_NAME in selected:
-        ordered = [HOME_ITEM_NAME] + [n for n in ordered if n != HOME_ITEM_NAME]
     extras = [n for n in names if n not in SUITE_BY_NAME]
     return ordered + extras
 

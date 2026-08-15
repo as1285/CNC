@@ -33,12 +33,9 @@ from auto_test.controllers import (
     ToolChangeRFIDTestController,
 )
 from auto_test.dispatch import ProductionTestDispatch
-from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
-from auto_test.soft_limit_xy import SoftLimitXYHitController
 from auto_test.suite_registry import (
     CATEGORY_EXPAND_DEFAULT,
     CATEGORY_ORDER,
-    HOME_ITEM_NAME,
     MAGAZINE_SUBGROUPS,
     PRESETS,
     REGRESSION_ORDER,
@@ -1116,29 +1113,18 @@ class AutoTestRunner(QObject):
         self._init_default_controllers()
 
     def _init_default_controllers(self):
-        ctrl2 = LimitTriggerRepeatController(self._executor)
-        ctrl2.setParent(self._root_tab or self.parent)
-        if hasattr(ctrl2, "progress"):
-            ctrl2.progress.connect(lambda msg: self._append_log(f"[限位触发] {msg}"))
-        ctrl2.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
-        self._controllers["限位触发-XYZ"] = ctrl2
-
         for name, cls in [
             ("RFID读写测试", RFIDWriteReadTestController),
             ("RFID擦除测试", RFIDEraseController),
             ("装取刀RFID测试", ToolChangeRFIDTestController),
             ("分中测试-50x50", CenteringController),
-            ("XY软限位撞击", SoftLimitXYHitController),
         ]:
             c = cls(self._executor)
             c.setParent(self._root_tab or self.parent)
             if hasattr(c, "progress"):
                 c.progress.connect(lambda msg, n=name: self._append_log(f"[{n}] {msg}"))
             if hasattr(c, "finished"):
-                if name == "XY软限位撞击":
-                    c.finished.connect(self._on_soft_limit_finished, Qt.ConnectionType.QueuedConnection)
-                else:
-                    c.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
+                c.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
             self._controllers[name] = c
 
         self._wire_dispatch_handlers()
@@ -1281,18 +1267,6 @@ class AutoTestRunner(QObject):
         stall.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
         self._controllers["排渣螺杆堵转保护"] = stall
 
-        from utils.homing_principle_auto import run_homing_suite
-
-        home = _FnReportRunner(
-            self._send_sync,
-            run_fn=run_homing_suite,
-            parent=parent_w,
-            on_log=lambda m: self._append_log(f"[回零] {m}"),
-            name="HomingSuite",
-        )
-        home.finished.connect(self._on_ctrl_finished, Qt.ConnectionType.QueuedConnection)
-        self._controllers[HOME_ITEM_NAME] = home
-
         # 回归分类：原理回归 / 5.3 换刀分支
         from utils.branch53_regression_auto import run_toolchange_interlock
         from utils.peripheral_principle_auto import (
@@ -1340,15 +1314,6 @@ class AutoTestRunner(QObject):
         tool_chg = self._controllers.get("装取刀RFID测试")
         if tool_chg is not None and hasattr(tool_chg, "on_rfid_result"):
             self._dispatch.register_tool_change(tool_chg.on_rfid_result)
-
-    def _on_soft_limit_finished(self):
-        ctrl = self._controllers.get("XY软限位撞击")
-        result = getattr(ctrl, "last_result", "OK") if ctrl is not None else "OK"
-        hits = getattr(ctrl, "_hit_count", 0) if ctrl is not None else 0
-        cycles = getattr(ctrl, "_cycle", 0) if ctrl is not None else 0
-        self._on_ctrl_finished(
-            {"result": result, "cycles": cycles, "hits": hits}
-        )
 
     def _ctrl_result_str(self, result) -> str:
         if isinstance(result, dict):
@@ -2293,8 +2258,6 @@ class AutoTestRunner(QObject):
                 f"开始一键自动化测试，共 {len(ordered)} 项"
                 f"（失败即停={'开' if self._fail_fast else '关'}）"
             )
-        if ordered and ordered[0].name == HOME_ITEM_NAME:
-            self._append_log("执行顺序：回零回归优先")
         order_preview = " → ".join(i.name for i in ordered[:8])
         if len(ordered) > 8:
             order_preview += f" → …（共 {len(ordered)} 项）"
@@ -2628,9 +2591,6 @@ class AutoTestRunner(QObject):
     def needs_serial_rx(self, rx: bytes) -> bool:
         if not rx or self._shutdown:
             return False
-        soft = self._controllers.get("XY软限位撞击")
-        if soft is not None and getattr(soft, "running", False) and b"$" in rx:
-            return True
         if self._any_dispatch_test_running():
             return True
         return False
@@ -2640,17 +2600,6 @@ class AutoTestRunner(QObject):
             return
         if self._any_dispatch_test_running():
             self._dispatch.handle_rx(rx)
-        soft = self._controllers.get("XY软限位撞击")
-        if soft is not None and getattr(soft, "running", False):
-            self._inject_machine_params_from_rx(rx, soft)
-
-    def _inject_machine_params_from_rx(self, rx: bytes, soft) -> None:
-        text = rx.decode("utf-8", errors="ignore")
-        matches = re.findall(r"\$(\d+)=([^\s\r\n'$]+)", text)
-        if not matches:
-            return
-        values = {int(param): value.strip() for param, value in matches}
-        soft.on_machine_params(values)
 
     def _stop_all(self):
         if not self._suite_active:
