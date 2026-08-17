@@ -159,6 +159,21 @@ main.exe
 # 自动化测试导出/自动保存产物（TXT/CSV/报告）
 output/
 
+# auto_test3 发布包：只跟踪源码，不入库 exe/_internal/hex/日志/本地配置
+auto_test3/_internal/
+auto_test3/auto_test3.exe
+auto_test3/hex/
+auto_test3/logs/
+auto_test3/config.json
+auto_test3/qfluentwidgets/
+auto_test3/qframelesswindow/
+auto_test3/image/
+auto_test3/grpcdata_pb2.py
+auto_test3/grpcdata_pb2_grpc.py
+auto_test3/resource.qrc
+auto_test3/resource_rc.py
+auto_test3/jlink_*_burn.txt
+
 # auto_test：仅保留源码包；固件 hex、打包产物、J-Link 临时脚本勿入库
 auto_test/auto_test3_app/
 auto_test/qfluentwidgets/
