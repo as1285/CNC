@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QGroupBox, QMessageBox, QGridLayout, QHBoxLayout,
 from qfluentwidgets import (BodyLabel, ComboBox, PrimaryBorderPushButton, SubtitleLabel,
                             TitleLabel)
 
-from .config import find_software_install_path, list_installed_software
+from .config import app_root, find_software_install_path, list_installed_software
 
 
 class HandwheelBurnThread(QThread):
@@ -104,7 +104,7 @@ class AutoBurnWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.project_root = Path(__file__).resolve().parent.parent
+        self.project_root = app_root()
         self.bin_root = self.project_root / "hex"
         self.file_comboboxes = {}
         self.handwheel_port_combobox = None

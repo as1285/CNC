@@ -31,6 +31,7 @@ MANIFEST
 *.manifest
 *.spec
 !CNC4TestTool.spec
+!auto_test3/auto_test3.spec
 
 # Installer logs
 pip-log.txt

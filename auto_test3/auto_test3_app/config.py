@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import json
+import sys
 from copy import deepcopy
 from pathlib import Path
 import winreg
 
 BASE_URL = "http://192.168.1.21:8002"
 
-CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
+
+def app_root() -> Path:
+    """源码运行取仓库根；打包后取 exe 所在目录（config/hex/logs）。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+CONFIG_PATH = app_root() / "config.json"
 
 USER_CONFIG_KEYS = ("ip", "access_code", "theme_color")
 

@@ -54,6 +54,8 @@ PROJECT_DYNAMIC_MODULES = (
     "auto_test3_app.widgets_tool_library",
     "auto_test3_app.widgets_xyz",
     "auto_test3_app.widgets_z_axis_probe",
+    "auto_test3_app.soft_limit_xy",
+    "auto_test3_app.limit_trigger_repeat",
 )
 
 

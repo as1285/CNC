@@ -22,7 +22,7 @@ from qframelesswindow import StandardTitleBar
     
 
 from .clients import GrpcClient, SerialClient
-from .config import ALARM, ERROR, load_config, save_config
+from .config import ALARM, ERROR, app_root, load_config, save_config
 from .executor import CommandExecutor, executor_is_connected
 from .result_windows import (
     MachineParamsWindow,
@@ -302,7 +302,7 @@ class MainWindow(FluentWidget):
         self.setWindowIcon(QIcon(":logo/image/logo.png"))
         self.resize(1200, 800)
         self.config = load_config()
-        self.project_root = Path(__file__).resolve().parent.parent
+        self.project_root = app_root()
         self._log_file = None
         self._init_session_log_file()
         self._apply_saved_theme_color()
