@@ -187,6 +187,14 @@ _MS_STATUS_DECODE_SPEC: list[tuple[str, dict[int, str]]] = [
 ]
 
 
+def ms_status_bit_label(bit: int) -> str | None:
+    """MS 位号（1 起）对应的状态名；越界返回 None。"""
+    idx = int(bit) - 1
+    if 0 <= idx < len(_MS_STATUS_DECODE_SPEC):
+        return _MS_STATUS_DECODE_SPEC[idx][0]
+    return None
+
+
 def _decode_ms_rows_and_footer(compact: str) -> tuple[list[tuple[int, str, int, str]], list[str]]:
     """
     将已去掉空白、且为纯数字的 MS 位串解码为行数据与页脚提示（内部用）。

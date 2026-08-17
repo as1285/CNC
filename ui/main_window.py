@@ -1166,6 +1166,7 @@ class MainWindow(QMainWindow):
             ("$RST=*", "系统参数重置", ""),
             ("M123", "重置刀库舵机零位", ""),
             ("$$", "机器参数", ""),
+            ("$DBG=(MS位)=(值)", "MS模式 DEBUG：改指定 MS 位", ""),
         ]
         
         # 填充数据
@@ -7630,15 +7631,41 @@ class MainWindow(QMainWindow):
                 r"(?m)^\s*\$([0-9]{1,4})\s*=\s*([^\r\n]+?)\s*$",
                 text,
             )
+            dbg_params = re.findall(
+                r"(?mi)^\s*\$DBG\s*=\s*(\d+)\s*=\s*([^\r\n]+?)\s*$",
+                text,
+            )
             if dollar_params:
+                from core.machine_param_settings import (
+                    MACHINE_PARAM_DOLLAR_DESC,
+                    machine_param_default,
+                )
+
                 title = "参数回显解析"
                 if isinstance(command, str) and command.strip() == "$T":
                     title = "刀库信息参数解析（$T）"
                 elif isinstance(command, str) and command.strip() == "$SA":
                     title = "RFID 参数解析（$SA）"
+                elif isinstance(command, str) and command.strip() == "$$":
+                    title = "机器参数解析（$$）"
                 lines.append(title + ":")
                 for key, value in dollar_params:
-                    lines.append(f"  ${key} = {value.strip()}")
+                    num = int(key, 10)
+                    desc = MACHINE_PARAM_DOLLAR_DESC.get(num, "")
+                    default = machine_param_default(num)
+                    extra = f"（默认 {default}）" if default else ""
+                    if desc:
+                        lines.append(f"  ${key} = {value.strip()}  {desc}{extra}")
+                    else:
+                        lines.append(f"  ${key} = {value.strip()}")
+            if dbg_params:
+                from core.machine_param_settings import format_dbg_explain
+
+                lines.append("MS模式 DEBUG（$DBG）:")
+                for bit_s, value in dbg_params:
+                    bit = int(bit_s, 10)
+                    val = value.strip()
+                    lines.append(f"  $DBG={bit}={val}  {format_dbg_explain(bit, val)}")
             if lines:
                 parsed_text_blocks.append("\n".join(lines))
 
@@ -7841,8 +7868,8 @@ class MainWindow(QMainWindow):
         read_kw: dict = {}
         if isinstance(command, str):
             cmd_u = command.strip().upper()
-            if cmd_u == "$A" or cmd_u == "$PL":
-                # `$A` toolData / `$PL` 多路丢包统计：多帧、间歇较长
+            if cmd_u == "$A" or cmd_u == "$PL" or cmd_u == "$$":
+                # `$A` toolData / `$PL` 多路丢包 / `$$` 全表参数：多帧、间歇较长
                 read_kw = {
                     "total_timeout": max(RESPONSE_LONG_TOTAL_TIMEOUT_SEC, 8.0),
                     "idle_sec": max(RESPONSE_LONG_RX_IDLE_SEC, 0.8),

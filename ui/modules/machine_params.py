@@ -15,11 +15,13 @@ from PySide6.QtWidgets import (
 )
 
 from core.machine_param_settings import (
+    MACHINE_PARAM_DBG_HELP,
     iter_machine_param_spec_rows,
+    machine_param_default,
     parse_dollar_settings_from_rx,
 )
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
-from ui.qt_widget_shims import QPushButton
+from ui.qt_widget_shims import QLineEdit, QPushButton
 
 
 class MachineParamsModule:
@@ -35,6 +37,8 @@ class MachineParamsModule:
         self._param_tree_items: dict[int, QTreeWidgetItem] = {}
         self._param_values: dict[int, str] = {}
         self._applying_params = False
+        self._dbg_bit_edit = None
+        self._dbg_val_edit = None
 
     def get_ui_context(self):
         """返回机器参数页的测试结果写入上下文。"""
@@ -62,6 +66,25 @@ class MachineParamsModule:
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
 
+        dbg_row = QHBoxLayout()
+        dbg_row.setSpacing(6)
+        dbg_row.addWidget(QLabel("$DBG"))
+        self._dbg_bit_edit = QLineEdit(tab)
+        self._dbg_bit_edit.setPlaceholderText("MS位")
+        self._dbg_bit_edit.setMaximumWidth(72)
+        dbg_row.addWidget(self._dbg_bit_edit)
+        dbg_row.addWidget(QLabel("="))
+        self._dbg_val_edit = QLineEdit(tab)
+        self._dbg_val_edit.setPlaceholderText("值")
+        self._dbg_val_edit.setMaximumWidth(72)
+        dbg_row.addWidget(self._dbg_val_edit)
+        btn_dbg = QPushButton(tab, text="发送 $DBG", command=self._on_send_dbg, compact=True)
+        dbg_row.addWidget(btn_dbg)
+        dbg_hint = QLabel(MACHINE_PARAM_DBG_HELP)
+        dbg_hint.setFont(QFont("", 9))
+        dbg_row.addWidget(dbg_hint, 1)
+        tab_layout.addLayout(dbg_row)
+
         split = QSplitter(Qt.Orientation.Horizontal)
         tab_layout.addWidget(split, 1)
 
@@ -76,12 +99,14 @@ class MachineParamsModule:
         left_layout.addWidget(self._param_status_label)
 
         self._param_tree = QTreeWidget()
-        self._param_tree.setColumnCount(3)
-        self._param_tree.setHeaderLabels(["参数", "数值", "说明"])
+        self._param_tree.setColumnCount(4)
+        self._param_tree.setHeaderLabels(["参数", "数值", "默认", "说明"])
         self._param_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self._param_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         self._param_tree.setColumnWidth(0, 56)
-        self._param_tree.setColumnWidth(1, 120)
-        self._param_tree.setColumnWidth(2, 360)
+        self._param_tree.setColumnWidth(1, 100)
+        self._param_tree.setColumnWidth(2, 80)
+        self._param_tree.setColumnWidth(3, 360)
         self._param_tree.itemChanged.connect(self._on_param_item_changed)
         self._param_tree.itemDoubleClicked.connect(self._on_param_item_double_clicked)
         left_layout.addWidget(self._param_tree, 1)
@@ -110,7 +135,10 @@ class MachineParamsModule:
         self._applying_params = True
         try:
             for num, desc in iter_machine_param_spec_rows():
-                item = QTreeWidgetItem(self._param_tree, [f"${num}", "—", desc])
+                item = QTreeWidgetItem(
+                    self._param_tree,
+                    [f"${num}", "—", machine_param_default(num), desc],
+                )
                 item.setFlags(
                     item.flags()
                     | Qt.ItemFlag.ItemIsEditable
@@ -145,11 +173,12 @@ class MachineParamsModule:
         if num is None:
             return
         if column != 1:
-            desc = item.text(2)
+            desc = item.text(3)
             self._applying_params = True
             try:
                 item.setText(0, f"${num}")
-                item.setText(2, desc)
+                item.setText(2, machine_param_default(num))
+                item.setText(3, desc)
             finally:
                 self._applying_params = False
             return
@@ -198,9 +227,10 @@ class MachineParamsModule:
             for num, item in self._param_tree_items.items():
                 if item is None:
                     continue
-                desc = item.text(2)
+                desc = item.text(3)
                 item.setText(1, "—")
-                item.setText(2, desc)
+                item.setText(2, machine_param_default(num))
+                item.setText(3, desc)
         finally:
             self._applying_params = False
         if self._param_status_label is not None:
@@ -228,15 +258,15 @@ class MachineParamsModule:
             for num, item in self._param_tree_items.items():
                 if item is None:
                     continue
-                desc = item.text(2)
-                if num in values:
-                    matched += 1
-                    val = values[num]
-                    self._param_values[num] = val
-                else:
-                    val = "—"
+                desc = item.text(3)
+                item.setText(2, machine_param_default(num))
+                item.setText(3, desc)
+                if num not in values:
+                    continue
+                matched += 1
+                val = values[num]
+                self._param_values[num] = val
                 item.setText(1, val)
-                item.setText(2, desc)
         finally:
             self._applying_params = False
         if self._param_status_label is not None:
@@ -258,3 +288,25 @@ class MachineParamsModule:
     def _on_query(self) -> None:
         """发送 $$ 查询机器参数并固定写入本页结果区。"""
         self.send_command_async("$$", ui_context=self.get_ui_context())
+
+    def _on_send_dbg(self) -> None:
+        """发送 ``$DBG=位=值`` 修改指定 MS 位。"""
+        bit = ""
+        val = ""
+        if self._dbg_bit_edit is not None:
+            bit = (self._dbg_bit_edit.text() or "").strip()
+        if self._dbg_val_edit is not None:
+            val = (self._dbg_val_edit.text() or "").strip()
+        if not bit or not val:
+            self.log("请填写 $DBG 的 MS 位和值", level="WARNING")
+            return
+        try:
+            bit_n = int(bit, 10)
+        except ValueError:
+            self.log("$DBG 的 MS 位必须是整数", level="WARNING")
+            return
+        cmd = f"$DBG={bit_n}={val}"
+        self.log(f"机器参数写入: {cmd}")
+        if self._param_status_label is not None:
+            self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
+        self.send_command_async(cmd, ui_context=self.get_ui_context())

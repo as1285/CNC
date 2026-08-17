@@ -1,0 +1,95 @@
+"""离线自测：机器参数协议表、$50、$DBG 与 $$ 解析。"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.machine_param_settings import (
+    MACHINE_PARAM_DEFAULTS,
+    MACHINE_PARAM_DOLLAR_DESC,
+    format_dbg_explain,
+    format_machine_param_lines,
+    iter_machine_param_spec_rows,
+    machine_param_default,
+    parse_dbg_setting,
+    parse_dollar_settings_from_lines,
+)
+
+
+def _ok(msg: str) -> None:
+    print(f"[PASS] {msg}")
+
+
+def test_spec_has_50_and_defaults() -> None:
+    rows = dict(iter_machine_param_spec_rows())
+    assert 50 in rows, "协议表缺少 $50"
+    assert "A轴" in rows[50] and "360" in rows[50]
+    assert machine_param_default(50) == "0"
+    assert machine_param_default(0) == "20"
+    assert machine_param_default(30) == "18000"
+    assert machine_param_default(103) == "720"
+    assert machine_param_default(245) == "50.000"
+    missing = [n for n, _ in iter_machine_param_spec_rows() if n not in MACHINE_PARAM_DEFAULTS]
+    assert not missing, f"缺默认值: {missing}"
+    extra = set(MACHINE_PARAM_DEFAULTS) - set(rows)
+    assert not extra, f"默认值多出协议表编号: {extra}"
+    _ok("spec $50 + defaults")
+
+
+def test_parse_dollar_including_50() -> None:
+    text = "$0=20\n$13=0\n$20=0\n$50=1\n$100=640\nok\n"
+    d = parse_dollar_settings_from_lines(text.splitlines())
+    assert d[0] == "20"
+    assert d[20] == "0"
+    assert d[50] == "1"
+    assert d[100] == "640"
+    _ok("parse $50")
+
+
+def test_format_includes_desc_and_default() -> None:
+    body = format_machine_param_lines(["$50=0", "ok"])
+    assert "$50 = 0" in body
+    assert "A轴" in body
+    assert "默认 0" in body
+    assert "ok" in body
+    _ok("format $50 desc")
+
+
+def test_dbg_parse_and_format() -> None:
+    parsed = parse_dbg_setting("$DBG=41=1")
+    assert parsed == (41, "1")
+    assert parse_dbg_setting("$0=20") is None
+    explain = format_dbg_explain(41, "1")
+    assert "41" in explain
+    assert "主轴喷气" in explain
+    body = format_machine_param_lines(["$DBG=42=2"])
+    assert "$DBG=42=2" in body
+    assert "刀库舵机校准" in body
+    _ok("$DBG parse/format")
+
+
+def test_desc_covers_user_table() -> None:
+    assert 49 in MACHINE_PARAM_DOLLAR_DESC
+    assert 50 in MACHINE_PARAM_DOLLAR_DESC
+    assert 245 in MACHINE_PARAM_DOLLAR_DESC
+    assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
+    _ok("desc coverage")
+
+
+def main() -> int:
+    test_spec_has_50_and_defaults()
+    test_parse_dollar_including_50()
+    test_format_includes_desc_and_default()
+    test_dbg_parse_and_format()
+    test_desc_covers_user_table()
+    print("all ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
