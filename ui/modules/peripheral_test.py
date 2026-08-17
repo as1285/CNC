@@ -451,7 +451,7 @@ class PeripheralTestModule:
             group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
             return group
 
-        # 一行排满：喷淋 / 吹渣 / 其它 / 状态灯 / 主轴灯，避免竖向被最高组撑开留白
+        # 第一行：喷淋 / 吹渣 / 其它；第二行：状态灯 / 主轴灯，避免挤进右侧结果区
         row = QHBoxLayout()
         row.setSpacing(4)
         row.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -491,7 +491,13 @@ class PeripheralTestModule:
                 64,
             )
         )
-        row.addWidget(
+        row.addStretch(1)
+        tab_layout.addLayout(row)
+
+        light_row = QHBoxLayout()
+        light_row.setSpacing(4)
+        light_row.setAlignment(Qt.AlignmentFlag.AlignTop)
+        light_row.addWidget(
             _compact_group(
                 "状态灯",
                 (
@@ -503,7 +509,7 @@ class PeripheralTestModule:
                 72,
             )
         )
-        row.addWidget(
+        light_row.addWidget(
             _compact_group(
                 "主轴灯",
                 (("开 M247", "M247"), ("关 M248", "M248")),
@@ -511,7 +517,8 @@ class PeripheralTestModule:
                 72,
             )
         )
-        tab_layout.addLayout(row)
+        light_row.addStretch(1)
+        tab_layout.addLayout(light_row)
 
         auto_gb = QGroupBox("自动测试")
         auto_gb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
