@@ -77,12 +77,12 @@ SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     (
         "realtime",
         "实时通道",
-        "每路实时：正转→开→关→反转→开→关（0x04 单字节）。",
+        "每路实时：正转→开→关→反转→开→关（0x04 单字节，无速度参数、不取页面速度%）。",
     ),
     (
         "mixed_queue_rt",
         "队列+实时对照",
-        "每路先队列正转开停，再实时正转开停，核对效果一致。",
+        "每路先队列正转开停（固定满速，不取页面速度%），再实时正转开停（单字节、无速度参数），核对效果一致。",
     ),
     (
         "stress_cycle",
@@ -195,14 +195,15 @@ def _steps_realtime(screws: list[dict]) -> list[Step]:
     return steps
 
 
-def _steps_mixed_queue_rt(screws: list[dict], speed_fn: SpeedFn) -> list[Step]:
+def _steps_mixed_queue_rt(screws: list[dict]) -> list[Step]:
+    """队列 vs 实时对照：实时无速度参数，队列开固定 100%、不套用页面速度%。"""
     steps: list[Step] = []
     for s in screws:
         name = s["name"]
         steps.extend(
             [
                 (f"{name}队列正转", s["fwd"]),
-                (f"{name}队列开", speed_fn(s["open"])),
+                (f"{name}队列开", open_cmd(s["open"], 100.0)),
                 (f"{name}队列关", f"M{s['close']}"),
                 (f"{name}实时正转", bytes([s["rt_fwd"]])),
                 (f"{name}实时开", bytes([s["rt_on"]])),
@@ -237,7 +238,7 @@ def build_chip_auger_steps(
     elif sid == "realtime":
         steps = _steps_realtime(screws)
     elif sid == "mixed_queue_rt":
-        steps = _steps_mixed_queue_rt(screws, fn)
+        steps = _steps_mixed_queue_rt(screws)
     elif sid == "stress_cycle":
         steps = []
         steps.extend(_steps_dir_switch_safe(screws, fn))
@@ -252,7 +253,7 @@ def build_chip_auger_steps(
             ("速度阶梯", _steps_speed_steps(screws)),
             ("三路并发", _steps_triple_concurrent(screws, fn)),
             ("实时通道", _steps_realtime(screws)),
-            ("队列+实时", _steps_mixed_queue_rt(screws, fn)),
+            ("队列+实时", _steps_mixed_queue_rt(screws)),
         )
         steps = []
         for title, part in parts:

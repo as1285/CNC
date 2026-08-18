@@ -1530,13 +1530,11 @@ class PeripheralTestModule:
         auto_row.addWidget(self._pbtn("停止", self._stop_chip_screw_auto_test, max_width=52))
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
-        tip2 = QLabel(
-            "开速度取上方各螺杆「速度%」（速度阶梯场景固定 0/50/100）。"
-            "综合套件/压力循环建议次数 1～2。中途可停止。"
-        )
-        tip2.setFont(QFont(FONT_UI_SMALL, 9))
-        tip2.setWordWrap(True)
-        auto_l.addWidget(tip2)
+        self._chip_screw_auto_param_tip = QLabel("")
+        self._chip_screw_auto_param_tip.setFont(QFont(FONT_UI_SMALL, 9))
+        self._chip_screw_auto_param_tip.setWordWrap(True)
+        auto_l.addWidget(self._chip_screw_auto_param_tip)
+        self._on_chip_screw_auto_scenario_changed()
         lay.addWidget(auto_gb)
 
         stall_gb = QGroupBox("堵转保护自动测试")
@@ -2860,11 +2858,28 @@ class PeripheralTestModule:
         self.log("排渣螺杆自动测试: 已请求停止", "INFO")
 
     def _on_chip_screw_auto_scenario_changed(self, *_args) -> None:
-        """切换场景时更新说明文案。"""
-        sid = self._chip_screw_auto_scenario.currentData()
-        hint = SCENARIO_HINT.get(str(sid or ""), "")
+        """切换场景时更新说明与参数提示（实时相关场景不使用速度%）。"""
+        sid = str(self._chip_screw_auto_scenario.currentData() or "")
+        hint = SCENARIO_HINT.get(sid, "")
         if hasattr(self, "_chip_screw_auto_hint"):
             self._chip_screw_auto_hint.setText(hint)
+        if hasattr(self, "_chip_screw_auto_param_tip"):
+            if sid in ("realtime", "mixed_queue_rt"):
+                tip = (
+                    "本场景不使用上方「速度%」（实时指令为单字节、无速度参数；"
+                    "队列+实时对照的队列开固定 100%）。综合套件/压力循环建议次数 1～2。中途可停止。"
+                )
+            elif sid == "speed_steps":
+                tip = (
+                    "本场景开速度固定 0/50/100%，不取上方「速度%」。"
+                    "综合套件/压力循环建议次数 1～2。中途可停止。"
+                )
+            else:
+                tip = (
+                    "开速度取上方各螺杆「速度%」（速度阶梯场景固定 0/50/100）。"
+                    "综合套件/压力循环建议次数 1～2。中途可停止。"
+                )
+            self._chip_screw_auto_param_tip.setText(tip)
 
     def _chip_screw_open_cmd(self, m_on: int) -> str:
         """按当前速度%生成队列开指令（Mxxx.000~100）。"""

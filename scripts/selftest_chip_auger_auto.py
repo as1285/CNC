@@ -45,6 +45,17 @@ def test_build_steps_cover_commands() -> None:
     assert any(isinstance(c, bytes) and c == bytes([0xBF]) for _, c in rt)
     assert any(isinstance(c, bytes) and c == bytes([0xE3]) for _, c in rt)
 
+    mixed = build_chip_auger_steps(
+        "mixed_queue_rt",
+        screw_keys=["front"],
+        speed_fn=lambda _m: "M128.050",
+        append_close_all=False,
+    )
+    mixed_cmds = [c for _, c in mixed]
+    assert "M128.100" in mixed_cmds
+    assert "M128.050" not in mixed_cmds
+    assert any(isinstance(c, bytes) and c == bytes([0xBB]) for c in mixed_cmds)
+
     suite = build_chip_auger_steps("full_suite")
     assert len(suite) > 40
     assert any(label.startswith("──") for label, _ in suite)
@@ -57,6 +68,7 @@ def test_peripheral_and_runner_wire() -> None:
     assert "build_chip_auger_steps" in peri
     assert "螺杆自动测试（多场景）" in peri
     assert "_chip_screw_auto_scenario" in peri
+    assert "_chip_screw_auto_param_tip" in peri
     assert "堵转保护自动测试" in peri
     assert "_start_chip_stall_auto_test" in peri
     aux_fn = peri.split("def _start_aux_auto_test", 1)[1].split("def _stop_chip_screw_auto_test", 1)[0]
