@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from auto_test.config_loader import LIMIT_AGING_CYCLES, LIMIT_AGING_FILENAMES
+from config_loader import LIMIT_AGING_CYCLES, LIMIT_AGING_FILENAMES
 
 EMERGENCY_IMPACT_DEFAULT_NAME = "急停冲击Gcode.txt"
 EMERGENCY_IMPACT_FEED_X = 5000

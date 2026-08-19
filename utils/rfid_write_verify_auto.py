@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from auto_test.controllers import (
+from controllers import (
     build_rfid_write_command,
     rfid_profile_to_read_row,
     rfid_rows_match,

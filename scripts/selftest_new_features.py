@@ -11,8 +11,8 @@ if str(ROOT) not in sys.path:
 
 from PySide6.QtCore import QCoreApplication, QTimer
 
-from auto_test.common.executor import CommandExecutor, executor_is_connected
-from auto_test.controllers import (
+from common.executor import CommandExecutor, executor_is_connected
+from controllers import (
     RFIDEraseController,
     ToolDoorCycleController,
     build_rfid_erase_command,
@@ -21,7 +21,7 @@ from auto_test.controllers import (
     rfid_slot_is_empty_tool,
     rfid_slot_is_erased,
 )
-from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
+from limit_trigger_repeat import LimitTriggerRepeatController
 
 
 class FakeClient:
@@ -75,9 +75,9 @@ class FakeConnectedExecutor(CommandExecutor):
 
 
 def _patch_connected() -> None:
-    import auto_test.common.executor as ex
-    import auto_test.controllers as ctrl
-    import auto_test.limit_trigger_repeat as lim
+    import common.executor as ex
+    import controllers as ctrl
+    import limit_trigger_repeat as lim
 
     def _yes(_executor) -> bool:
         return True

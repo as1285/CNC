@@ -1,4 +1,4 @@
-"""加载 auto_test/config.json 中的运行时配置。"""
+"""加载产测运行时配置（默认参数、限位老化循环）。"""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
-TEMPLATE_PATH = Path(__file__).resolve().parent / "config.template.json"
+_ROOT = Path(__file__).resolve().parent
+CONFIG_PATH = _ROOT / "config" / "auto_test.json"
+TEMPLATE_PATH = _ROOT / "config" / "auto_test.template.json"
 
 
 def _empty_config() -> dict:

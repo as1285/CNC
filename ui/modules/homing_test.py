@@ -933,7 +933,7 @@ class HomingTestModule:
     def _update_travel_tip(self, *_args) -> None:
         if self._travel_tip is None:
             return
-        from auto_test.controllers import TravelSurveyController
+        from controllers import TravelSurveyController
 
         axes = self._travel_selected_axes()
         if not axes:
@@ -954,9 +954,9 @@ class HomingTestModule:
     def _ensure_travel_controller(self):
         if self._travel_ctrl is not None:
             return self._travel_ctrl
-        from auto_test.common.executor import CommandExecutor
-        from auto_test.common.port import SerialCommandClient
-        from auto_test.controllers import TravelSurveyController
+        from common.executor import CommandExecutor
+        from common.port import SerialCommandClient
+        from controllers import TravelSurveyController
 
         send_async = getattr(self.parent, "_send_command_async", None)
         if not callable(send_async):

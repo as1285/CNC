@@ -46,7 +46,7 @@ def test_interlock_simulate() -> None:
 
 
 def test_preset_registered() -> None:
-    from auto_test.suite_registry import PRESETS, SUITE_BY_NAME, validate_presets
+    from suite_registry import PRESETS, SUITE_BY_NAME, validate_presets
 
     validate_presets()
     assert "5.3换刀分支回归" in PRESETS

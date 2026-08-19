@@ -4,9 +4,9 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal, QTimer,QThread
 
-from auto_test.common.executor import CommandExecutor, executor_is_connected
-from auto_test.common.state import machstate
-from auto_test.config_loader import DEFAULT_MAIN_CONTROLLER_PARAMS
+from common.executor import CommandExecutor, executor_is_connected
+from common.state import machstate
+from config_loader import DEFAULT_MAIN_CONTROLLER_PARAMS
 import random
 import time
 
@@ -1795,7 +1795,7 @@ class ToolChangeRFIDTestController(QObject):
             f"开始 RFID 换刀测试 T{tool_no}"
         )
 
-        from auto_test.common.state import machstate
+        from common.state import machstate
 
         if machstate.tool_number != 0:
             self.state = self.State.RETURN_TOOL

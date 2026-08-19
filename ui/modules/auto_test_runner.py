@@ -24,16 +24,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.executor import CommandExecutor
-from auto_test.common.port import SerialCommandClient
-from auto_test.controllers import (
+from common.executor import CommandExecutor
+from common.port import SerialCommandClient
+from controllers import (
     CenteringController,
     RFIDEraseController,
     RFIDWriteReadTestController,
     ToolChangeRFIDTestController,
 )
-from auto_test.dispatch import ProductionTestDispatch
-from auto_test.suite_registry import (
+from dispatch import ProductionTestDispatch
+from suite_registry import (
     CATEGORY_EXPAND_DEFAULT,
     CATEGORY_ORDER,
     MAGAZINE_SUBGROUPS,
@@ -166,12 +166,12 @@ class _MsBitCycleRunner(QObject):
         self._log(f"[ERROR] {msg}")
 
     def _query_ms_bit(self) -> int | None:
-        from auto_test.common.state import get_ms_bit
+        from common.state import get_ms_bit
 
         return get_ms_bit(self._bit_index)
 
     def _wait_bit_in(self, targets: tuple[int, ...], timeout_sec: float | None = None) -> float:
-        from auto_test.common.ms_verify import ms_bit_label, verify_ms_bit, wait_ms_bit_in
+        from common.ms_verify import ms_bit_label, verify_ms_bit, wait_ms_bit_in
 
         limit = self._timeout_sec if timeout_sec is None else timeout_sec
         elapsed, val = wait_ms_bit_in(
@@ -198,7 +198,7 @@ class _MsBitCycleRunner(QObject):
     def _worker(self) -> None:
         ok_rounds = 0
         try:
-            from auto_test.common.ms_verify import seed_ms_bits_from_query
+            from common.ms_verify import seed_ms_bits_from_query
 
             seed_ms_bits_from_query(self._send_sync)
             for i in range(self._cycles):
@@ -489,13 +489,13 @@ class _FnReportRunner(QObject):
         return str(resp) if resp is not None else None
 
     def _query_ms_bit(self, bit_index: int) -> int | None:
-        from auto_test.common.state import get_ms_bit
+        from common.state import get_ms_bit
 
         # 先用 ? 刷新缓存
         text = self._query_status() or ""
         m = re.search(r"<[^>]*MS:([0-9]+)", text) or re.search(r"MS:([0-9]+)", text)
         if m:
-            from auto_test.common.state import machstate
+            from common.state import machstate
 
             machstate.ms_bits = m.group(1)
         return get_ms_bit(bit_index)

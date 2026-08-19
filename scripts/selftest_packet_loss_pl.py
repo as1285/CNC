@@ -110,7 +110,7 @@ def test_stability_continues_after_empty_sample() -> None:
 
 
 def test_suite_registered() -> None:
-    from auto_test.suite_registry import SUITE_BY_NAME, validate_presets
+    from suite_registry import SUITE_BY_NAME, validate_presets
 
     validate_presets()
     assert "子模块通信丢包率" in SUITE_BY_NAME

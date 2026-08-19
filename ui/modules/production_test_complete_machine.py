@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.state import machstate
+from common.state import machstate
 from ui.qt_style import make_scroll_text
 from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
 

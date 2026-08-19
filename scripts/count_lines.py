@@ -37,10 +37,7 @@ def should_skip(path: Path) -> bool:
 def area_of(rel: Path) -> str:
     if len(rel.parts) == 1:
         return "(root)"
-    top = rel.parts[0]
-    if top == "auto_test" and len(rel.parts) > 1:
-        return f"auto_test/{rel.parts[1]}"
-    return top
+    return rel.parts[0]
 
 
 def collect(files: list[Path]) -> None:

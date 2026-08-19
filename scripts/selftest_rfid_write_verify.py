@@ -29,7 +29,7 @@ def test_parse_tool_data_matrix() -> None:
 
 
 def test_parse_rfid_write_command() -> None:
-    from auto_test.controllers import (
+    from controllers import (
         build_rfid_write_command,
         parse_rfid_write_command,
     )
@@ -128,7 +128,7 @@ def test_run_rfid_write_verify_manual_command() -> None:
 
 
 def test_wires() -> None:
-    from auto_test.suite_registry import SUITE_BY_NAME
+    from suite_registry import SUITE_BY_NAME
 
     spec = SUITE_BY_NAME["RFID读写测试"]
     assert spec.category == "刀库"

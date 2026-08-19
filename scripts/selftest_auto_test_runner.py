@@ -17,7 +17,7 @@ def _ok(name: str) -> None:
 
 
 def test_soft_limit_max_cycles_api() -> None:
-    from auto_test.soft_limit_xy import SoftLimitXYHitController
+    from soft_limit_xy import SoftLimitXYHitController
 
     sig = inspect.signature(SoftLimitXYHitController.start)
     assert "max_cycles" in sig.parameters, sig
@@ -25,7 +25,7 @@ def test_soft_limit_max_cycles_api() -> None:
 
 
 def test_dispatch_rfid_and_probe() -> None:
-    from auto_test.dispatch import ProductionTestDispatch
+    from dispatch import ProductionTestDispatch
 
     d = ProductionTestDispatch()
     seen: dict[str, object] = {}
@@ -72,7 +72,7 @@ def test_dispatch_rfid_and_probe() -> None:
 
 
 def test_suite_registry() -> None:
-    from auto_test.suite_registry import (
+    from suite_registry import (
         CATEGORY_EXPAND_DEFAULT,
         CATEGORY_ORDER,
         HOME_ITEM_NAME,
@@ -174,7 +174,7 @@ def test_suite_registry() -> None:
 
 def test_registry_wiring_in_runner() -> None:
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "from auto_test.suite_registry import" in src
+    assert "from suite_registry import" in src
     assert "SUITE_ITEMS" in src
     assert "MAGAZINE_SUBGROUPS" in src
     assert "CATEGORY_EXPAND_DEFAULT" in src
@@ -202,7 +202,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "run_on_ui" in src and "_flush_pending_log_ui" in src
     assert "_persist_settings" in src
     assert "default_run_order" in src
-    assert '"tool_no": 1' in (ROOT / "auto_test" / "suite_registry.py").read_text(
+    assert '"tool_no": 1' in (ROOT / "suite_registry.py").read_text(
         encoding="utf-8"
     )
     # 逐项参数改为注册表驱动（item_param_specs），不再逐项硬编码
@@ -218,7 +218,7 @@ def test_registry_wiring_in_runner() -> None:
 
 def test_registry_timeout_est_params() -> None:
     """每项超时/预估/参数元数据完整且自洽。"""
-    from auto_test.suite_registry import (
+    from suite_registry import (
         ITEM_PARAM_SPECS,
         SUITE_ITEM_NAMES,
         estimate_total_sec,
@@ -281,7 +281,7 @@ def test_runner_execution_hardening() -> None:
 
 def test_zprobe_controller_reports_result() -> None:
     """Z 轴探针往复补 finished，避免假 PASS 且缺席统计。"""
-    from auto_test.controllers import ZProbeStressTestController
+    from controllers import ZProbeStressTestController
 
     assert hasattr(ZProbeStressTestController, "finished")
     assert hasattr(ZProbeStressTestController, "stop")
@@ -316,7 +316,7 @@ def test_zprobe_controller_reports_result() -> None:
 
 def test_limit_trigger_stop_emits_finished() -> None:
     """限位触发停止也回报 finished，套件不再等到超时。"""
-    src = (ROOT / "auto_test" / "limit_trigger_repeat.py").read_text(encoding="utf-8")
+    src = (ROOT / "limit_trigger_repeat.py").read_text(encoding="utf-8")
     stop_body = src.split("def stop(self):", 1)[1].split("def _client", 1)[0]
     assert "finished.emit" in stop_body
     assert '"STOPPED"' in stop_body

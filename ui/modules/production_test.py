@@ -27,10 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.executor import CommandExecutor, executor_is_connected
-from auto_test.common.port import SerialCommandClient
-from auto_test.common.state import machstate
-from auto_test.controllers import (
+from common.executor import CommandExecutor, executor_is_connected
+from common.port import SerialCommandClient
+from common.state import machstate
+from controllers import (
     BacklashGapController,
     CenteringController,
     DefaultMainControllerParamsWorker,
@@ -46,10 +46,10 @@ from auto_test.controllers import (
     ZProbeStressTestController,
     set_grating_scale_reader,
 )
-from auto_test.limit_trigger_repeat import LimitTriggerRepeatController
-from auto_test.dispatch import production_test_dispatch
-from auto_test.grating import GratingScaleDevice
-from auto_test.limit_aging import (
+from limit_trigger_repeat import LimitTriggerRepeatController
+from dispatch import production_test_dispatch
+from grating import GratingScaleDevice
+from limit_aging import (
     default_filename,
     generate_emergency_impact_gcode,
     generate_limit_aging_gcode,
@@ -57,8 +57,8 @@ from auto_test.limit_aging import (
     parse_cycles,
     write_gcode_file,
 )
-from auto_test.soft_limit_xy import SoftLimitXYHitController
-from auto_test.tool_library_t_info import try_parse_t_info_buffer
+from soft_limit_xy import SoftLimitXYHitController
+from tool_library_t_info import try_parse_t_info_buffer
 from ui.modules.production_test_auto_burn import AutoBurnPanel
 from ui.modules.production_test_complete_machine import CompleteMachinePanel
 from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.executor import CommandExecutor, executor_is_connected
+from common.executor import CommandExecutor, executor_is_connected
 from ui.qt_widget_shims import QLineEdit, QPushButton
 
 

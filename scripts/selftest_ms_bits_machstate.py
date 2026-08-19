@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from auto_test.common.state import get_ms_bit, machstate, update_machstate_from_parsed
+from common.state import get_ms_bit, machstate, update_machstate_from_parsed
 from core.cnc4_protocol import decode_ms_status_field_for_ui
 from core.machine_status_parse import format_periodic_status_badge, parse_machine_status_text
 
@@ -59,7 +59,7 @@ def main() -> int:
     assert parsed42.get("TDC") == 2
 
     # ms_verify：等待/校验周期 MS
-    from auto_test.common.ms_verify import (
+    from common.ms_verify import (
         ingest_ms_bits_from_text,
         ms_bit_label,
         verify_ms_bit,

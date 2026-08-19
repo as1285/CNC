@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Callable
 
-from auto_test.common.state import get_ms_bit, machstate
+from common.state import get_ms_bit, machstate
 
 # 与 utils.peripheral_principle_common 中 MS_* 一致
 MS_TD = 27

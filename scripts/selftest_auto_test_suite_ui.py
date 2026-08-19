@@ -24,7 +24,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtWidgets import QApplication, QTabWidget
 
-from auto_test.suite_registry import (
+from suite_registry import (
     PRESETS,
     SUITE_ITEMS,
     item_param_specs,
@@ -221,7 +221,7 @@ def test_new_coverage_items_wired() -> None:
 
 def test_choice_param_scenario() -> None:
     """场景下拉：写回 start_kw 且随启动参数下传。"""
-    from auto_test.suite_registry import item_choice_specs
+    from suite_registry import item_choice_specs
 
     runner, _p, _nb = _build_page()
     for name in ("主轴转速自动测试", "排渣螺杆自动测试"):
@@ -280,7 +280,7 @@ def test_real_runners_accept_registry_kw() -> None:
 
 
 def test_param_spin_writes_start_kw() -> None:
-    from auto_test.suite_registry import item_param_specs
+    from suite_registry import item_param_specs
 
     runner, _p, _nb = _build_page()
     item = next(i for i in runner._test_items if i.name == "RFID读写测试")

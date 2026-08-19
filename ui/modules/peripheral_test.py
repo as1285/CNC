@@ -1337,7 +1337,7 @@ class PeripheralTestModule:
 
         def get_a() -> float | None:
             try:
-                from auto_test.common.state import machstate
+                from common.state import machstate
 
                 return float(machstate.mpos_a)
             except Exception:
@@ -2023,7 +2023,7 @@ class PeripheralTestModule:
 
     def _build_rfid_write_line(self) -> str:
         """组 RFID 数据写入行：$|N|…|T|…| 与协议表一致。"""
-        from auto_test.controllers import build_rfid_write_command
+        from controllers import build_rfid_write_command
 
         tool_no, profile = self._rfid_profile_from_fields()
         return build_rfid_write_command(tool_no, profile)
@@ -2037,7 +2037,7 @@ class PeripheralTestModule:
 
     def _rfid_tool_and_profile_for_write(self) -> tuple[int, dict[str, str], str]:
         """结合指令行与参数框，得到刀号、校验用 profile、实际写入命令。"""
-        from auto_test.controllers import parse_rfid_write_command
+        from controllers import parse_rfid_write_command
 
         line = self._rfid_write_line_text()
         parsed_no, parsed_prof = parse_rfid_write_command(line)
@@ -2229,7 +2229,7 @@ class PeripheralTestModule:
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds, fail_rounds
-            from auto_test.common.ms_verify import ms_bit_label
+            from common.ms_verify import ms_bit_label
 
             def _fail_round(round_no: int, reason: str) -> None:
                 nonlocal fail_rounds
@@ -2459,7 +2459,7 @@ class PeripheralTestModule:
                     except Exception:
                         pass
 
-                    from auto_test.common.state import machstate
+                    from common.state import machstate
 
                     target_tool = int(tool)
                     response = self.parent.send_command(
@@ -2598,7 +2598,7 @@ class PeripheralTestModule:
                         )
                         < 0
                     ):
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "虎钳自动测试",
@@ -2632,7 +2632,7 @@ class PeripheralTestModule:
                     self._send_sync_quiet(cmd1)
                     t1 = self._wait_for_ms_bit(vcs_bit, tgt1, self._vise_auto_stop)
                     if t1 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "虎钳自动测试",
@@ -2658,7 +2658,7 @@ class PeripheralTestModule:
                     self._send_sync_quiet(cmd2)
                     t2 = self._wait_for_ms_bit(vcs_bit, tgt2, self._vise_auto_stop)
                     if t2 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "虎钳自动测试",
@@ -3495,7 +3495,7 @@ class PeripheralTestModule:
 
     def _seed_ms_bits_if_empty(self) -> None:
         """周期 MS 缓存为空时补一次 ?，把结果写入 machstate（仅唤醒用）。"""
-        from auto_test.common.ms_verify import seed_ms_bits_from_query
+        from common.ms_verify import seed_ms_bits_from_query
 
         seed_ms_bits_from_query(
             lambda cmd="?": self.parent.send_command(
@@ -3530,7 +3530,7 @@ class PeripheralTestModule:
         flush_lines=None,
     ) -> bool:
         """动作完成后再次核对周期 MS；不符则 ERROR。"""
-        from auto_test.common.ms_verify import verify_ms_bit
+        from common.ms_verify import verify_ms_bit
 
         ok, detail = verify_ms_bit(bit_index, expected, context=context)
         if not ok:
@@ -3541,7 +3541,7 @@ class PeripheralTestModule:
 
     def _query_ms_bit(self, bit_index: int) -> int | None:
         """读取周期上报缓存的 MS 指定位（支持 0～9 多值位，如 TD/CM/PM）。"""
-        from auto_test.common.state import get_ms_bit
+        from common.state import get_ms_bit
 
         return get_ms_bit(bit_index)
 
@@ -3557,7 +3557,7 @@ class PeripheralTestModule:
         timeout_sec: float = 30.0,
     ) -> float:
         """根据自动上报的周期报文等待 MS 位落入 targets；超时/停止返回 -1。"""
-        from auto_test.common.ms_verify import wait_ms_bit_in
+        from common.ms_verify import wait_ms_bit_in
 
         elapsed, _val = wait_ms_bit_in(
             bit_index,
@@ -3620,7 +3620,7 @@ class PeripheralTestModule:
                         )
                         < 0
                     ):
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
@@ -3672,7 +3672,7 @@ class PeripheralTestModule:
                         cm_bit, tgt1, self._spindle_auto_stop, timeout_sec=45.0
                     )
                     if t1 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
@@ -3698,7 +3698,7 @@ class PeripheralTestModule:
                         cm_bit, tgt2, self._spindle_auto_stop, timeout_sec=45.0
                     )
                     if t2 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
@@ -3807,7 +3807,7 @@ class PeripheralTestModule:
                         )
                         < 0
                     ):
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
@@ -3857,7 +3857,7 @@ class PeripheralTestModule:
                         pm_bit, tgt1, self._probe_auto_stop, timeout_sec=45.0
                     )
                     if t1 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
@@ -3883,7 +3883,7 @@ class PeripheralTestModule:
                         pm_bit, tgt2, self._probe_auto_stop, timeout_sec=45.0
                     )
                     if t2 < 0:
-                        from auto_test.common.ms_verify import ms_bit_label
+                        from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "探针自动测试",

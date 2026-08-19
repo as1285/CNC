@@ -2952,7 +2952,7 @@ class MainWindow(QMainWindow):
             return
         parsed = parse_machine_status_text(bracket)
         try:
-            from auto_test.common.state import update_machstate_from_parsed
+            from common.state import update_machstate_from_parsed
 
             update_machstate_from_parsed(parsed)
         except Exception:

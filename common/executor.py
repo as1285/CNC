@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QTimer
 
-from auto_test.common.state import machstate
+from common.state import machstate
 
 
 class CommandExecutor:

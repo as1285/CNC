@@ -57,8 +57,8 @@ class FakeConnectedExecutor:
 
 
 def _patch_connected() -> None:
-    import auto_test.common.executor as ex
-    import auto_test.soft_limit_xy as soft
+    import common.executor as ex
+    import soft_limit_xy as soft
 
     def _yes(_executor) -> bool:
         return True
@@ -68,8 +68,8 @@ def _patch_connected() -> None:
 
 
 def test_imports() -> None:
-    from auto_test.soft_limit_xy import SoftLimitXYHitController
-    from auto_test.win_software import find_software_install_path, list_installed_software
+    from soft_limit_xy import SoftLimitXYHitController
+    from win_software import find_software_install_path, list_installed_software
     from ui.modules.production_test_auto_burn import AutoBurnPanel, HandwheelBurnThread
     from ui.modules.production_test_complete_machine import CompleteMachinePanel
     from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
@@ -268,8 +268,8 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
 
 
 def test_soft_limit_xy_start_and_params() -> None:
-    from auto_test.soft_limit_xy import SoftLimitXYHitController
-    from auto_test.common.state import machstate
+    from soft_limit_xy import SoftLimitXYHitController
+    from common.state import machstate
 
     logs: list[str] = []
     client = FakeClient()
@@ -312,8 +312,8 @@ def test_soft_limit_xy_inject_from_rx_helper() -> None:
 
 
 def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
-    from auto_test.soft_limit_xy import SoftLimitXYHitController
-    from auto_test.common.state import machstate
+    from soft_limit_xy import SoftLimitXYHitController
+    from common.state import machstate
 
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
@@ -459,7 +459,7 @@ def test_auto_burn_helpers() -> None:
         assert files["app"].is_file()
 
     # 仓库内 hex 目录若存在则确认分区子目录
-    hex_root = ROOT / "auto_test" / "hex"
+    hex_root = ROOT / "hex"
     if hex_root.is_dir():
         found = [p for p in panel.PARTITION_DIRS.values() if (hex_root / p).is_dir()]
         assert found, f"hex exists but no partition dirs under {hex_root}"
@@ -538,9 +538,9 @@ def test_wifi_wire_unlock_payload_gets_newline() -> None:
 
 def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
     """行程摸底：发 $H 后不卡在 send_home；见过忙状态再回 Ready 才进入测行程。"""
-    from auto_test.controllers import TravelSurveyController
-    from auto_test.common.state import machstate
-    import auto_test.controllers as ctrl_mod
+    from controllers import TravelSurveyController
+    from common.state import machstate
+    import controllers as ctrl_mod
 
     ctrl_mod.executor_is_connected = lambda _e: True  # type: ignore[assignment]
 

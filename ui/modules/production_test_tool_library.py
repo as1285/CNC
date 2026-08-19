@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.common.state import machstate
-from auto_test.controllers import (
+from common.state import machstate
+from controllers import (
     RFIDWriteReadTestController,
     build_rfid_write_command,
 )

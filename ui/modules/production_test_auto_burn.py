@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from auto_test.win_software import find_software_install_path, list_installed_software
+from win_software import find_software_install_path, list_installed_software
 from ui.qt_widget_shims import QPushButton
 
 
@@ -112,9 +112,8 @@ class AutoBurnPanel:
         self.host = host
         project_root = Path(__file__).resolve().parents[2]
         self.project_root = project_root
-        # 固件目录优先 auto_test/hex（与 auto_test3 发布包一致）
-        candidate = project_root / "auto_test" / "hex"
-        self.bin_root = candidate if candidate.is_dir() else project_root / "hex"
+        # 固件目录：仓库根 hex/
+        self.bin_root = project_root / "hex"
         self.file_comboboxes: dict[str, QComboBox] = {}
         self.handwheel_port_combobox: QComboBox | None = None
         self.handwheel_burn_btn = None
@@ -258,7 +257,7 @@ class AutoBurnPanel:
             return
 
         script_path = (
-            self.project_root / "auto_test" / f"jlink_{self.PARTITION_DIRS[partition]}_burn.txt"
+            self.project_root / f"jlink_{self.PARTITION_DIRS[partition]}_burn.txt"
         )
         script_content = "\n".join(
             (

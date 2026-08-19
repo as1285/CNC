@@ -6,8 +6,8 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from auto_test.common.executor import CommandExecutor, executor_is_connected
-from auto_test.common.state import machstate
+from common.executor import CommandExecutor, executor_is_connected
+from common.state import machstate
 
 
 class LimitTriggerRepeatController(QObject):

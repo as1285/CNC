@@ -175,7 +175,12 @@ auto_test3/resource.qrc
 auto_test3/resource_rc.py
 auto_test3/jlink_*_burn.txt
 
-# auto_test：仅保留源码包；固件 hex、打包产物、J-Link 临时脚本勿入库
+# 产测固件、J-Link 临时脚本、本地覆盖配置勿入库
+hex/
+jlink_*_burn.txt
+config/auto_test.json
+
+# 历史路径 auto_test/（源码已扁平到仓库根）
 auto_test/auto_test3_app/
 auto_test/qfluentwidgets/
 auto_test/qframelesswindow/

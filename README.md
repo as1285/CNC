@@ -48,7 +48,8 @@ cnc4_test_tool/
 ├── config/                 # 默认常量 + ConfigManager
 ├── core/                   # 串口、协议、OTA、gRPC、看门狗
 ├── ui/                     # 主窗口 + modules/ 各功能页
-├── auto_test/              # 生产/自动化测试逻辑
+├── common/                 # 产测共用（执行器、状态、串口）
+├── controllers.py 等       # 产测/自动化测试逻辑（原 auto_test/）
 ├── utils/                  # Gcode、CRC、用例导出等
 ├── scripts/                # 自测脚本
 ├── hex/                    # 本地固件（不入库）

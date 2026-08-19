@@ -49,7 +49,7 @@ def test_run_homing_principle_smoke() -> None:
 
 
 def test_suite_wires_homing_suite() -> None:
-    from auto_test.suite_registry import HOME_ITEM_NAME, SUITE_BY_NAME
+    from suite_registry import HOME_ITEM_NAME, SUITE_BY_NAME
 
     assert HOME_ITEM_NAME not in SUITE_BY_NAME
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
