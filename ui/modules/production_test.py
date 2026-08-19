@@ -98,6 +98,10 @@ class ProductionTestModule:
         self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self.soft_limit_xy_start_btn: QPushButton | None = None
         self.soft_limit_xy_stop_btn: QPushButton | None = None
+        self._jog_press_timer: QTimer | None = None
+        self._jog_axis: str | None = None
+        self._jog_direction: str | None = None
+        self._jog_long_press = False
 
     def create_tab(self) -> None:
         tab = QWidget(self.notebook)
@@ -123,6 +127,7 @@ class ProductionTestModule:
 
         for title, builder in (
             ("整机", self._build_complete_machine_tab),
+            ("控制台", self._build_console_tab),
             ("三模组", self._build_module_tab),
             ("行程摸底", self._build_travel_tab),
             ("限位触发", self._build_limit_trigger_tab),
@@ -388,6 +393,9 @@ class ProductionTestModule:
         self._stop_poll()
         if self._fa_timer is not None:
             self._fa_timer.stop()
+        self._stop_jog_move()
+        if self._jog_press_timer is not None:
+            self._jog_press_timer.stop()
         self._spindle_cooling.halt()
         self._complete_machine.halt()
         travel = self._controllers.get("travel")
@@ -415,6 +423,171 @@ class ProductionTestModule:
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._complete_machine.build(page), 1)
+
+    # ----- 三轴控制台（从 auto_test3 三轴模组迁入） -----
+
+    def _build_console_tab(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        jog_box = QGroupBox("XYZ相对移动（支持长按连续移动）")
+        jog_lay = QVBoxLayout(jog_box)
+        self._jog_step_edits: dict[str, QLineEdit] = {}
+        for axis in ("X", "Y", "Z"):
+            row = QHBoxLayout()
+            minus_edit = QLineEdit(page)
+            minus_edit.setPlaceholderText(f"{axis} 步进")
+            minus_edit.setMaximumWidth(80)
+            plus_edit = QLineEdit(page)
+            plus_edit.setPlaceholderText(f"{axis} 步进")
+            plus_edit.setMaximumWidth(80)
+            self._jog_step_edits[f"{axis}-"] = minus_edit
+            self._jog_step_edits[f"{axis}+"] = plus_edit
+            minus_btn = QPushButton(page, text=f"{axis}-", compact=True)
+            plus_btn = QPushButton(page, text=f"{axis}+", compact=True)
+            minus_btn.pressed.connect(lambda a=axis: self._jog_pressed(a, "-"))
+            minus_btn.released.connect(self._jog_released)
+            plus_btn.pressed.connect(lambda a=axis: self._jog_pressed(a, "+"))
+            plus_btn.released.connect(self._jog_released)
+            row.addWidget(minus_edit)
+            row.addWidget(minus_btn)
+            row.addStretch(1)
+            row.addWidget(plus_edit)
+            row.addWidget(plus_btn)
+            jog_lay.addLayout(row)
+        lay.addWidget(jog_box)
+
+        abs_box = QGroupBox("XYZ绝对移动")
+        abs_row = QHBoxLayout(abs_box)
+        self.console_abs_x = QtStringVar()
+        self.console_abs_y = QtStringVar()
+        self.console_abs_z = QtStringVar()
+        x_edit = QLineEdit(page, textvariable=self.console_abs_x, width=10)
+        x_edit.setPlaceholderText("X的绝对坐标")
+        y_edit = QLineEdit(page, textvariable=self.console_abs_y, width=10)
+        y_edit.setPlaceholderText("Y的绝对坐标")
+        z_edit = QLineEdit(page, textvariable=self.console_abs_z, width=10)
+        z_edit.setPlaceholderText("Z的绝对坐标")
+        abs_row.addWidget(x_edit)
+        abs_row.addWidget(y_edit)
+        abs_row.addWidget(z_edit)
+        abs_row.addWidget(
+            QPushButton(page, text="移动到该绝对坐标", command=self._console_absolute_move, compact=True)
+        )
+        lay.addWidget(abs_box)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(QLabel(page, text="给进"))
+        self.console_feed = QComboBox(page)
+        self.console_feed.addItems(["0.01mm", "0.1mm", "1mm", "5mm", "10mm", "50mm"])
+        self.console_feed.setCurrentText("5mm")
+        bottom.addWidget(self.console_feed)
+        bottom.addWidget(QLabel(page, text="速率"))
+        self.console_speed = QComboBox(page)
+        self.console_speed.addItems(["10", "50", "100", "200", "500", "1000", "2000", "3000", "4000"])
+        self.console_speed.setCurrentText("1000")
+        bottom.addWidget(self.console_speed)
+        bottom.addStretch(1)
+        bottom.addWidget(
+            QPushButton(page, text="XYZ三轴原点复归", command=lambda: self._send_simple("$H"), compact=True)
+        )
+        lay.addLayout(bottom)
+        lay.addStretch(1)
+
+        self._jog_press_timer = QTimer(self._timer_parent())
+        self._jog_press_timer.setSingleShot(True)
+        self._jog_press_timer.timeout.connect(self._start_long_press_jog)
+
+    def _console_feed_mm(self) -> str:
+        return self.console_feed.currentText().replace("mm", "")
+
+    def _console_speed(self) -> str:
+        return self.console_speed.currentText()
+
+    def _jog_step_text(self, axis: str, direction: str) -> str:
+        edit = self._jog_step_edits.get(f"{axis}{direction}")
+        return edit.text().strip() if edit is not None else ""
+
+    def _jog_pressed(self, axis: str, direction: str) -> None:
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        self._jog_axis = axis
+        self._jog_direction = direction
+        self._jog_long_press = False
+        if self._jog_press_timer is not None:
+            self._jog_press_timer.start(300)
+
+    def _jog_released(self) -> None:
+        timer = self._jog_press_timer
+        if timer is not None and timer.isActive():
+            timer.stop()
+            self._jog_single_step()
+        elif self._jog_long_press:
+            self._stop_jog_move()
+        self._jog_axis = None
+        self._jog_direction = None
+        self._jog_long_press = False
+
+    def _start_long_press_jog(self) -> None:
+        if self._jog_axis is None or self._jog_direction is None:
+            return
+        self._jog_long_press = True
+        self._start_jog_move(self._jog_axis, self._jog_direction)
+
+    def _jog_single_step(self) -> None:
+        axis, direction = self._jog_axis, self._jog_direction
+        if not axis or not direction:
+            return
+        step = self._jog_step_text(axis, direction)
+        if step:
+            try:
+                float(step)
+            except ValueError:
+                QMessageBox.warning(self.parent, "提示", "填写的值必须是数字")
+                return
+        else:
+            step = self._console_feed_mm()
+        sign = "" if direction == "+" else "-"
+        cmd = f"$J=G21G91{axis}{sign}{step}F{self._console_speed()}"
+        self._append_log(f"单步移动: {cmd}")
+        self._send_simple(cmd)
+
+    def _start_jog_move(self, axis: str, direction: str) -> None:
+        sign = "" if direction == "+" else "-"
+        pos = {
+            "X": machstate.mpos_x,
+            "Y": machstate.mpos_y,
+            "Z": machstate.mpos_z,
+        }[axis]
+        if axis == "X":
+            max_value = abs(pos) if direction == "+" else abs(-230 - pos)
+        elif axis == "Y":
+            max_value = abs(pos) if direction == "+" else abs(-200 - pos)
+        else:
+            max_value = abs(pos) if direction == "+" else abs(-100 - pos)
+        cmd = f"$J=G21 G91 {axis}{sign}{max_value:g} F{self._console_speed()}"
+        self._append_log(f"连续移动: {cmd}")
+        self._send_simple(cmd)
+
+    def _stop_jog_move(self) -> None:
+        if not self._jog_long_press:
+            return
+        self._append_log("停止连续移动: 0x85")
+        self.send_command_async(bytes([0x85]))
+
+    def _console_absolute_move(self) -> None:
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        try:
+            x = float(self.console_abs_x.get())
+            y = float(self.console_abs_y.get())
+            z = float(self.console_abs_z.get())
+        except ValueError:
+            QMessageBox.warning(self.parent, "提示", "请填写有效的XYZ绝对坐标")
+            return
+        cmd = f"G53 G90 G0 X{x:g} Y{y:g} Z{z:g} F{self._console_speed()}"
+        self._append_log(f"绝对坐标移动: {cmd}")
+        self._send_simple(cmd)
 
     # ----- 三模组 Gcode -----
 
@@ -1253,9 +1426,17 @@ class ProductionTestModule:
             tip.setWordWrap(True)
             lay.addWidget(tip)
         row = QHBoxLayout()
-        row.addWidget(QPushButton(page, text="松开", command=lambda: self._send_simple("M241"), compact=True))
-        row.addWidget(QPushButton(page, text="夹紧", command=lambda: self._send_simple("M242"), compact=True))
-        row.addWidget(QPushButton(page, text="停止", command=lambda: self._send_simple("M243"), compact=True))
+        loosen = QPushButton(page, text="松开", compact=True)
+        clamp = QPushButton(page, text="夹紧", compact=True)
+        stop = QPushButton(page, text="停止", compact=True)
+        loosen.pressed.connect(lambda: self._send_simple("M241"))
+        loosen.released.connect(lambda: self._send_simple("M243"))
+        clamp.pressed.connect(lambda: self._send_simple("M242"))
+        clamp.released.connect(lambda: self._send_simple("M243"))
+        stop.clicked.connect(lambda: self._send_simple("M243"))
+        row.addWidget(loosen)
+        row.addWidget(clamp)
+        row.addWidget(stop)
         row.addStretch()
         lay.addLayout(row)
         lay.addStretch()

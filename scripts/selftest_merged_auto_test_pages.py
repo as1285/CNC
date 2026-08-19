@@ -101,6 +101,7 @@ def test_ui_wiring_merged_tabs() -> None:
         "_inject_machine_params_from_rx",
         "电动虎钳",
         "_build_electric_vise_tab",
+        "_build_console_tab",
     ):
         assert needle in text, f"missing wiring: {needle}"
 
@@ -639,6 +640,7 @@ def test_production_test_tab_list(app: QApplication) -> None:
     titles = [mod._sub_tabs.tabText(i) for i in range(mod._sub_tabs.count())]
     expected = (
         "整机",
+        "控制台",
         "三模组",
         "行程摸底",
         "限位触发",
