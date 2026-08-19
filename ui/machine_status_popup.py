@@ -153,8 +153,8 @@ class MachineStatusPopup(QWidget):
 
         self._filter_edit = QLineEdit(panel)
         self._filter_edit.setObjectName("MachineStatusFilter")
-        self._filter_edit.setPlaceholderText("输入关键字后按回车筛选")
-        self._filter_edit.returnPressed.connect(self._apply_filter)
+        self._filter_edit.setPlaceholderText("输入关键字即时筛选")
+        self._filter_edit.textChanged.connect(self._apply_filter)
         lay.addWidget(self._filter_edit)
 
         self._table = QTableWidget(0, 4, panel)
