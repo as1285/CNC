@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, Signal, QTimer,QThread
 from auto_test.common.executor import CommandExecutor, executor_is_connected
 from auto_test.common.state import machstate
 from auto_test.config_loader import DEFAULT_MAIN_CONTROLLER_PARAMS
+import random
 import time
 
 class CenteringController(QObject):
@@ -106,11 +107,14 @@ class CenteringController(QObject):
         # 主轴探针直径，XY 分中时侧边触发坐标是探针中心坐标。
         self.probe_diameter = 2
         self.probe_radius = self.probe_diameter / 2
+        # fixed：每次回到同一起点，极差标准 0.005mm；random：每轮换随机位置，标准 0.05mm
+        self.mode = "fixed"
+        self.range_limit = 0.005
 
     # =========================================================
     # 启动
     # =========================================================
-    def start(self, width, height, repeat_count: int = 5):
+    def start(self, width, height, repeat_count: int = 5, mode: str = "fixed"):
         """开始分中：width/height 为工件名义尺寸；repeat_count 为重复慢探（整轮分中）次数。"""
         if self.running:
             return
@@ -120,6 +124,8 @@ class CenteringController(QObject):
         self.width = width
         self.height = height
         self.repeat_count = max(1, int(repeat_count))
+        self.mode = "random" if str(mode).strip().lower() == "random" else "fixed"
+        self.range_limit = 0.05 if self.mode == "random" else 0.005
         self.current_round = 0
         self.slow_probe_history = {
             "z": [],
@@ -132,9 +138,10 @@ class CenteringController(QObject):
         self.start_x = machstate.mpos_x
         self.start_y = machstate.mpos_y
         self.start_z = machstate.mpos_z
+        mode_label = "随机位置" if self.mode == "random" else "固定位置"
         self.progress.emit(
-            f"记录分中起点：X{self.start_x:.4f} "
-            f"Y{self.start_y:.4f} Z{self.start_z:.4f}"
+            f"开始{mode_label}分中（极差标准<{self.range_limit}mm）："
+            f"X{self.start_x:.4f} Y{self.start_y:.4f} Z{self.start_z:.4f}"
         )
 
         self._begin_round()
@@ -437,6 +444,24 @@ class CenteringController(QObject):
             f"G53 G90 G0 Z{self.start_z:.4f}",
         ])
 
+    def _move_to_random_position(self):
+        """随机位置分中：在工件范围内偏移后，从新起点再跑一轮。"""
+        max_dx = max(1.0, float(self.width) / 4.0)
+        max_dy = max(1.0, float(self.height) / 4.0)
+        nx = self.start_x + random.uniform(-max_dx, max_dx)
+        ny = self.start_y + random.uniform(-max_dy, max_dy)
+        lift_z = self.start_z + self.safe_z
+        self.progress.emit(
+            f"随机位置分中：先抬至 Z{lift_z:.4f}，再移动 X{nx:.4f} Y{ny:.4f}"
+        )
+        self.executor.enqueue_list([
+            f"G53 G90 G0 Z{lift_z:.4f}",
+            f"G53 G90 G0 X{nx:.4f} Y{ny:.4f}",
+            f"G53 G90 G0 Z{self.start_z:.4f}",
+        ])
+        self.start_x = nx
+        self.start_y = ny
+
     def _compute_detected_center(self) -> tuple[float, float, float] | None:
         """由本轮四边慢探与 Z 慢探结果计算工件中心 XY 与上表面 Z。"""
         required_xy = ("xl", "xr", "yu", "yd")
@@ -475,7 +500,10 @@ class CenteringController(QObject):
         self.progress.emit(f"第 {self.current_round}/{self.repeat_count} 次分中完成")
 
         if self.current_round < self.repeat_count:
-            self._return_to_start_position()
+            if self.mode == "random":
+                self._move_to_random_position()
+            else:
+                self._return_to_start_position()
             QTimer.singleShot(50, self._wait_and_begin_next_round)
             return
 
@@ -529,7 +557,7 @@ class CenteringController(QObject):
             max_v = max(values)
             min_v = min(values)
             range_error = max_v - min_v
-            face_ok = range_error < 0.005
+            face_ok = range_error < self.range_limit
             all_ok = all_ok and face_ok
             summary[key] = {
                 "values": values,
@@ -546,8 +574,16 @@ class CenteringController(QObject):
             )
 
         overall = "OK" if all_ok else "NG"
-        self.progress.emit(f"重复分中极差总判定(标准<0.005mm)：{overall}")
-        return {"faces": summary, "result": overall}
+        mode_label = "随机位置" if self.mode == "random" else "固定/重复"
+        self.progress.emit(
+            f"{mode_label}分中极差总判定(标准<{self.range_limit}mm)：{overall}"
+        )
+        return {
+            "faces": summary,
+            "result": overall,
+            "mode": self.mode,
+            "range_limit": self.range_limit,
+        }
 
 
 #刀库测试控制器：精确取第二次的probe

@@ -99,8 +99,29 @@ def test_ui_wiring_merged_tabs() -> None:
         "_build_spindle_cooling_tab",
         "_build_auto_burn_tab",
         "_inject_machine_params_from_rx",
+        "电动虎钳",
+        "_build_electric_vise_tab",
     ):
         assert needle in text, f"missing wiring: {needle}"
+
+    cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
+        encoding="utf-8"
+    )
+    for needle in (
+        "探针/激光",
+        "开始随机位置分中",
+        "开始固定位置分中",
+        "打开激光",
+        "获取平台高度",
+        "获取物体高度",
+        "主轴风道",
+        "真空吸盘",
+        "主轴照明灯",
+        "主轴喷雾",
+        "吹渣",
+        "净风器风扇",
+    ):
+        assert needle in cm, f"missing complete-machine wiring: {needle}"
 
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "生产测试需独立转发" in mw
@@ -485,7 +506,19 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     tabs = panel.build(root)
     assert tabs.count() >= 8
     titles = [tabs.tabText(i) for i in range(tabs.count())]
-    for need in ("固件版本", "主轴运行", "排渣系统", "开门检测霍尔"):
+    for need in (
+        "固件版本",
+        "主轴运行",
+        "探针/激光",
+        "主轴风道",
+        "真空吸盘",
+        "主轴照明灯",
+        "主轴喷雾",
+        "吹渣",
+        "净风器风扇",
+        "排渣系统",
+        "开门检测霍尔",
+    ):
         assert need in titles, titles
     print(f"[PASS] CompleteMachinePanel UI build ({tabs.count()} sub-tabs)")
 
@@ -614,6 +647,7 @@ def test_production_test_tab_list(app: QApplication) -> None:
         "刀库",
         "Z轴探针",
         "第四轴",
+        "电动虎钳",
         "分中",
         "主轴散热",
         "自动烧录",

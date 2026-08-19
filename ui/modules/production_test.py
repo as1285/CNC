@@ -131,6 +131,7 @@ class ProductionTestModule:
             ("刀库", self._build_tool_tab),
             ("Z轴探针", self._build_z_probe_tab),
             ("第四轴", self._build_fourth_axis_tab),
+            ("电动虎钳", self._build_electric_vise_tab),
             ("分中", self._build_centering_tab),
             ("主轴散热", self._build_spindle_cooling_tab),
             ("自动烧录", self._build_auto_burn_tab),
@@ -388,6 +389,7 @@ class ProductionTestModule:
         if self._fa_timer is not None:
             self._fa_timer.stop()
         self._spindle_cooling.halt()
+        self._complete_machine.halt()
         travel = self._controllers.get("travel")
         if travel is not None and travel.running:
             travel.stop()
@@ -1235,6 +1237,28 @@ class ProductionTestModule:
             self._fa_rotate_start_time = None
             if not self._any_test_running():
                 self._stop_poll()
+
+    # ----- 电动虎钳 -----
+
+    def _build_electric_vise_tab(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addWidget(QLabel(page, text="电动虎钳功能检测"), alignment=Qt.AlignmentFlag.AlignCenter)
+        for text in (
+            "1. 夹持能力测试：适配铝合金、不锈钢、黄铜等金属材质，最大夹持力≥5KN。"
+            "采用压力计测量，每次夹持力差异不超过30%。",
+            "2. 堵转保护：一直长按到达限位，看是否存在堵转保护，要求有堵转保护。",
+            "3. 接口接入识别≤1秒：信号线接上后，确认是否可以正常接通并识别状态。",
+        ):
+            tip = QLabel(page, text=text)
+            tip.setWordWrap(True)
+            lay.addWidget(tip)
+        row = QHBoxLayout()
+        row.addWidget(QPushButton(page, text="松开", command=lambda: self._send_simple("M241"), compact=True))
+        row.addWidget(QPushButton(page, text="夹紧", command=lambda: self._send_simple("M242"), compact=True))
+        row.addWidget(QPushButton(page, text="停止", command=lambda: self._send_simple("M243"), compact=True))
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addStretch()
 
     # ----- 分中 -----
 

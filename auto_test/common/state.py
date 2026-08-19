@@ -20,6 +20,8 @@ class MachineState:
     tool_number: int = 0
     # 周期状态行 MS 位串（如探针 PM、刀柄 CM）；由自动上报持续刷新
     ms_bits: str = ""
+    # LD：激光测距值（mm）
+    laser_ranging_value: float = 0.0
 
 
 machstate = MachineState()
@@ -77,3 +79,8 @@ def update_machstate_from_parsed(data: dict[str, Any]) -> None:
         compact = str(data.get("MS") or "").strip()
         if compact:
             machstate.ms_bits = compact
+    if "LD" in data:
+        try:
+            machstate.laser_ranging_value = float(data["LD"])
+        except (TypeError, ValueError):
+            pass

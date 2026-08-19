@@ -21,8 +21,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from auto_test.common.state import machstate
 from ui.qt_style import make_scroll_text
 from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
+
+# 与独立产测 auto_test3 一致：实时通道打开/关闭测距激光
+LASER_ON_BYTE = 0xB4
+LASER_OFF_BYTE = 0xB5
 
 
 class _CameraFrameHub(QObject):
@@ -48,6 +53,8 @@ class CompleteMachinePanel:
         self._overall_label: QLabel | None = None
         self._camera_status: dict[str, QLabel] = {}
         self._camera_busy: set[str] = set()
+        self._fan_timer: QTimer | None = None
+        self._platform_height: float | None = None
         self._ensure_camera_callback()
 
     def build(self, parent: QWidget) -> QTabWidget:
@@ -57,10 +64,16 @@ class CompleteMachinePanel:
             ("固件版本", self._build_version),
             ("XYZ轴触发运行", self._build_xyz_run),
             ("主轴运行", self._build_spindle_run),
-            ("主轴探针", self._build_spindle_probe),
+            ("探针/激光", self._build_spindle_probe),
+            ("主轴风道", self._build_spindle_fan),
+            ("真空吸盘", self._build_vacuum),
             ("主轴摄像头", self._build_spindle_camera),
             ("监控摄像头", self._build_monitor_camera),
+            ("主轴照明灯", self._build_spindle_light),
+            ("主轴喷雾", self._build_spindle_spray),
             ("排渣系统", self._build_slag_discharge),
+            ("吹渣", self._build_slag_blow),
+            ("净风器风扇", self._build_clean_air),
             ("开门检测霍尔", self._build_door_hall),
         ):
             page = QWidget()
@@ -69,6 +82,13 @@ class CompleteMachinePanel:
         tabs.currentChanged.connect(self._ensure_built)
         self._ensure_built(tabs.currentIndex())
         return tabs
+
+    def halt(self) -> None:
+        if self._fan_timer is not None and self._fan_timer.isActive():
+            self._fan_timer.stop()
+        for timer in self._screw_timers.values():
+            if timer.isActive():
+                timer.stop()
 
     def _ensure_built(self, index: int) -> None:
         builder = self._tab_builders.pop(index, None)
@@ -90,6 +110,13 @@ class CompleteMachinePanel:
         else:
             self.host.send_command_async(cmd)
         self.host._append_log(f"整机发送: {cmd}")
+
+    def _send_realtime(self, hx: int) -> None:
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        self.host.send_command_async(bytes([hx & 0xFF]))
+        self.host._append_log(f"整机实时: 0x{hx:02X}")
 
     def _btn_row(self, page: QWidget, items: list[tuple[str, str]]) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -226,7 +253,8 @@ class CompleteMachinePanel:
         lay.addWidget(
             self._tip(
                 page,
-                "使用定制测试块自动分中；重复分中极差标准 < 0.005mm。",
+                "使用定制测试块，固件逻辑自动分中。"
+                "固定位置分中极差标准 < 0.005mm；随机位置分中极差标准 < 0.05mm。",
             )
         )
         lay.addWidget(
@@ -243,26 +271,70 @@ class CompleteMachinePanel:
             )
         )
         dim = QHBoxLayout()
-        dim.addWidget(QLabel(page, text="长度"))
+        dim.addWidget(QLabel(page, text="填写物体的长度"))
         self.probe_len_var = QtStringVar(value="50")
         dim.addWidget(QLineEdit(page, textvariable=self.probe_len_var, width=8))
-        dim.addWidget(QLabel(page, text="宽度"))
+        dim.addWidget(QLabel(page, text="填写物体的宽度"))
         self.probe_wid_var = QtStringVar(value="50")
         dim.addWidget(QLineEdit(page, textvariable=self.probe_wid_var, width=8))
-        dim.addWidget(QLabel(page, text="次数"))
+        dim.addWidget(QLabel(page, text="分中次数"))
         self.probe_repeat = QSpinBox(page)
         self.probe_repeat.setRange(1, 50)
-        self.probe_repeat.setValue(3)
+        self.probe_repeat.setValue(5)
         dim.addWidget(self.probe_repeat)
         dim.addStretch(1)
         lay.addLayout(dim)
-        lay.addWidget(
-            QPushButton(page, text="开始分中", command=self._start_centering, compact=True),
-            alignment=Qt.AlignmentFlag.AlignLeft,
+        act = QHBoxLayout()
+        act.addWidget(
+            QPushButton(
+                page,
+                text="开始随机位置分中",
+                command=lambda: self._start_centering("random"),
+                compact=True,
+            )
         )
+        act.addWidget(
+            QPushButton(
+                page,
+                text="开始固定位置分中",
+                command=lambda: self._start_centering("fixed"),
+                compact=True,
+            )
+        )
+        act.addStretch(1)
+        lay.addLayout(act)
+        laser = QHBoxLayout()
+        laser.addWidget(
+            QPushButton(
+                page,
+                text="打开激光",
+                command=lambda: self._send_realtime(LASER_ON_BYTE),
+                compact=True,
+            )
+        )
+        laser.addWidget(
+            QPushButton(
+                page,
+                text="关闭激光",
+                command=lambda: self._send_realtime(LASER_OFF_BYTE),
+                compact=True,
+            )
+        )
+        laser.addWidget(
+            QPushButton(page, text="获取平台高度", command=self._get_platform_height, compact=True)
+        )
+        self.platform_height_label = QLabel(page, text="—")
+        laser.addWidget(self.platform_height_label)
+        laser.addWidget(
+            QPushButton(page, text="获取物体高度", command=self._get_object_height, compact=True)
+        )
+        self.object_height_label = QLabel(page, text="—")
+        laser.addWidget(self.object_height_label)
+        laser.addStretch(1)
+        lay.addLayout(laser)
         lay.addStretch(1)
 
-    def _start_centering(self) -> None:
+    def _start_centering(self, mode: str = "fixed") -> None:
         ctrl = self.host._controllers.get("centering")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "分中控制器未就绪")
@@ -277,7 +349,114 @@ class CompleteMachinePanel:
             QMessageBox.warning(self.host.parent, "提示", "长/宽须为数字")
             return
         self.host._start_poll()
-        ctrl.start(w, h, repeat_count=int(self.probe_repeat.value()))
+        ctrl.start(w, h, repeat_count=int(self.probe_repeat.value()), mode=mode)
+
+    def _refresh_laser_then(self, callback) -> None:
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        self.host.send_command_async("?", log_level="INFO", quick_debug_ui=False, clear_result=False)
+
+        def _read() -> None:
+            callback(float(machstate.laser_ranging_value))
+
+        QTimer.singleShot(350, _read)
+
+    def _get_platform_height(self) -> None:
+        def on_value(ld: float) -> None:
+            self._platform_height = ld
+            self.platform_height_label.setText(f"{ld:.1f}")
+            self.host._append_log(f"平台高度(激光测距): {ld:.3f} mm")
+
+        self._refresh_laser_then(on_value)
+
+    def _get_object_height(self) -> None:
+        if self._platform_height is None:
+            QMessageBox.warning(self.host.parent, "提示", "请先获取平台高度")
+            return
+
+        def on_value(ld: float) -> None:
+            height = float(self._platform_height) - ld
+            self.object_height_label.setText(f"{height:.1f}")
+            self.host._append_log(
+                f"物体高度: {height:.3f} mm（平台 {self._platform_height:.3f} − 测距 {ld:.3f}）"
+            )
+
+        self._refresh_laser_then(on_value)
+
+    def _build_spindle_fan(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addWidget(self._tip(page, "主轴风扇开后维持 30s 自动关闭（M108.100 / M110）。"))
+        row = QHBoxLayout()
+        row.addWidget(
+            QPushButton(page, text="主轴风扇开（最大转速）维持30s", command=self._fan_on, compact=True)
+        )
+        row.addWidget(
+            QPushButton(page, text="主轴风扇关", command=self._fan_off, compact=True)
+        )
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addStretch(1)
+
+    def _fan_on(self) -> None:
+        self._send("M108.100")
+        if self._fan_timer is None:
+            self._fan_timer = QTimer(self.host._timer_parent())
+            self._fan_timer.setSingleShot(True)
+            self._fan_timer.timeout.connect(self._fan_off)
+        self._fan_timer.start(30_000)
+
+    def _fan_off(self) -> None:
+        if self._fan_timer is not None and self._fan_timer.isActive():
+            self._fan_timer.stop()
+        self._send("M110")
+
+    def _build_vacuum(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addLayout(
+            self._btn_row(page, [("开真空吸盘", "M125"), ("关真空吸盘", "M126")])
+        )
+        lay.addStretch(1)
+
+    def _build_spindle_light(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addWidget(self._tip(page, "通过人工观察照明灯是否和上位机按键一致，由人工判定 OK/NG。"))
+        lay.addLayout(self._btn_row(page, [("照明灯开", "M138"), ("照明灯关", "M139")]))
+        lay.addStretch(1)
+
+    def _build_spindle_spray(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addLayout(
+            self._btn_row(
+                page,
+                [("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关闭", "M9")],
+            )
+        )
+        lay.addStretch(1)
+
+    def _build_slag_blow(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addLayout(
+            self._btn_row(
+                page,
+                [
+                    ("左后吹渣开", "M101"),
+                    ("右后吹渣开", "M104"),
+                    ("左中吹渣开", "M105"),
+                    ("右中吹渣开", "M106"),
+                    ("摄像头吹渣开", "M109"),
+                    ("吹渣关", "M107"),
+                ],
+            )
+        )
+        lay.addStretch(1)
+
+    def _build_clean_air(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        lay.addLayout(
+            self._btn_row(page, [("净风器风扇开", "M102"), ("净风器风扇关", "M103")])
+        )
+        lay.addStretch(1)
 
     def _build_spindle_camera(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
