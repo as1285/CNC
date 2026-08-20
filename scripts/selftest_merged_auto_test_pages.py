@@ -125,6 +125,10 @@ def test_ui_wiring_merged_tabs() -> None:
     ):
         assert needle in xyz, f"missing xyz wiring: {needle}"
 
+    zp = (ROOT / "ui" / "modules" / "production_test_z_probe.py").read_text(encoding="utf-8")
+    for needle in ("Z轴探针持续触发", "自动分中", "下移4mm", "下移6mm"):
+        assert needle in zp, f"missing z-probe wiring: {needle}"
+
     cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
         encoding="utf-8"
     )
@@ -135,9 +139,13 @@ def test_ui_wiring_merged_tabs() -> None:
         "打开激光",
         "获取平台高度",
         "获取物体高度",
+        "获取sn和小屏固件版本",
+        "REQUEST_SN_HWVERSION",
+        "风扇吹渣喷雾",
+        "照明灯/状态灯",
+        "主轴灯开",
         "主轴风道",
         "真空吸盘",
-        "主轴照明灯",
         "主轴喷雾",
         "吹渣",
         "净风器风扇",
@@ -531,17 +539,43 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
         "固件版本",
         "主轴运行",
         "探针/激光",
-        "主轴风道",
-        "真空吸盘",
-        "主轴照明灯",
-        "主轴喷雾",
-        "吹渣",
-        "净风器风扇",
+        "风扇吹渣喷雾",
+        "摄像头",
+        "照明灯/状态灯",
         "排渣系统",
         "开门检测霍尔",
     ):
         assert need in titles, titles
+    for i in range(tabs.count()):
+        panel._ensure_built(i)
+        assert tabs.widget(i).layout() is not None
     print(f"[PASS] CompleteMachinePanel UI build ({tabs.count()} sub-tabs)")
+
+    logs: list[str] = []
+
+    class LiveHost(Host):
+        def _append_log(self, msg: str) -> None:
+            logs.append(msg)
+
+        def _timer_parent(self):
+            return root
+
+        def is_connected(self) -> bool:
+            return True
+
+    live = CompleteMachinePanel(LiveHost())
+    live_tabs = live.build(root)
+    live._ensure_built(0)
+    live._waiting_version = True
+    live.handle_rx(b"[main-version:1.0.29-a,main-hwd:1.2.3]")
+    assert "1.0.29-a" in live._mcu_labels["main-version"].text()
+    live._waiting_sn = True
+    live.handle_rx(
+        b'REPORT_SN_HWVERSION{"boardHwVersion":"0.5.3","sn":"H01260601A0053A"}'
+    )
+    assert "0.5.3" in live.small_screen_hw_label.text()
+    assert "H01260601A0053A" in live.sn_label.text()
+    print("[PASS] CompleteMachinePanel SN / $V parse")
 
 
 def test_wifi_wire_unlock_payload_gets_newline() -> None:

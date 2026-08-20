@@ -36,7 +36,26 @@ def test_parse_version() -> None:
     v = parse_version_report(text)
     assert v["main-version"] == "1.0.17"
     assert v["vice-version"] == "0.5.3"
+    packed = (
+        "[main-version:1.0.29-a,main-hwd:1.2.3,magazine_tool-version:1.0.8-a,"
+        "magazine_tool-hwd:3]"
+    )
+    v2 = parse_version_report(packed)
+    assert v2["main-version"] == "1.0.29-a"
+    assert v2["main-hwd"] == "1.2.3"
+    assert v2["magazine_tool-hwd"] == "3"
     _ok("parse $V fields")
+
+
+def test_parse_report_sn_hwversion() -> None:
+    from utils.machine_profile import parse_report_sn_hwversion
+
+    parsed = parse_report_sn_hwversion(
+        'REPORT_SN_HWVERSION{"boardHwVersion":"0.5.3","sn":"H01260601A0053A"}'
+    )
+    assert parsed == ("0.5.3", "H01260601A0053A")
+    assert parse_report_sn_hwversion("ok") is None
+    _ok("parse REPORT_SN_HWVERSION")
 
 
 def test_pulloff_modes() -> None:
@@ -132,6 +151,7 @@ def test_homing_ui_wire() -> None:
 def main() -> int:
     test_parse_dollar()
     test_parse_version()
+    test_parse_report_sn_hwversion()
     test_pulloff_modes()
     test_geometry()
     test_safe_retract_not_half_travel()

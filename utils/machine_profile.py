@@ -153,22 +153,44 @@ def parse_dollar_settings_numeric(text: str | bytes | None) -> dict[int, float]:
 
 
 def parse_version_report(text: str) -> dict[str, str]:
-    """解析 ``$V`` / ``[main-version:…]`` 风格版本串。"""
+    """解析 ``$V`` / ``[main-version:…]`` 风格版本串（含 ``*-hwd`` 硬件版本）。"""
     t = text or ""
     out: dict[str, str] = {"raw": t.strip()[:500]}
-    for key in (
-        "main-version",
-        "vice-version",
-        "extended-axis-version",
-        "magazine_tool-version",
-        "spindle_end-version",
-        "extended-vise-version",
-        "handwheel-version",
+    for m in re.finditer(
+        r"([A-Za-z0-9_-]+-(?:version|hwd))\s*:\s*([^,\]\|]+)",
+        t,
+        re.IGNORECASE,
     ):
-        m = re.search(rf"{re.escape(key)}\s*:\s*([^,\]\|]+)", t, re.IGNORECASE)
+        out[m.group(1).strip().lower()] = m.group(2).strip()
+    if "main-version" not in out:
+        m = re.search(r"(?<![A-Za-z0-9_-])version\s*:\s*([^,\]\|]+)", t, re.IGNORECASE)
         if m:
-            out[key] = m.group(1).strip()
+            out["main-version"] = m.group(1).strip()
     return out
+
+
+def parse_report_sn_hwversion(text: str) -> tuple[str, str] | None:
+    """解析小屏 ``REPORT_SN_HWVERSION{...}``，返回 ``(boardHwVersion, sn)``。"""
+    import json
+
+    t = text or ""
+    if "REPORT_SN_HWVERSION" not in t:
+        return None
+    start = t.find("{")
+    end = t.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(t[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    hw = str(data.get("boardHwVersion") or data.get("board_hw_version") or "").strip()
+    sn = str(data.get("sn") or data.get("SN") or "").strip()
+    if not hw and not sn:
+        return None
+    return hw, sn
 
 
 def build_machine_profile(

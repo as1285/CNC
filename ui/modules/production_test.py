@@ -268,6 +268,10 @@ class ProductionTestModule:
             return False
         if self._receiving_t_info or b"$210=" in rx or b"$228=" in rx:
             return True
+        if self._complete_machine.needs_rx():
+            return True
+        if b"REPORT_SN_HWVERSION" in rx:
+            return True
         soft = self._controllers.get("soft_limit_xy")
         if soft is not None and getattr(soft, "running", False) and b"$" in rx:
             return True
@@ -280,6 +284,7 @@ class ProductionTestModule:
     def handle_serial_rx(self, rx: bytes) -> None:
         if self._shutdown or not rx:
             return
+        self._complete_machine.handle_rx(rx)
         if self._any_test_running() and (
             b"[PROBE:" in rx
             or b"toolData" in rx

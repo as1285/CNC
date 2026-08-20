@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -22,12 +23,23 @@ from PySide6.QtWidgets import (
 )
 
 from common.state import machstate
-from ui.qt_style import make_scroll_text
 from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
+from utils.machine_profile import parse_report_sn_hwversion, parse_version_report
 
 # 与独立产测 auto_test3 一致：实时通道打开/关闭测距激光
 LASER_ON_BYTE = 0xB4
 LASER_OFF_BYTE = 0xB5
+
+# $V 回包里的模组：固件 *-version + 硬件 *-hwd
+_MCU_VERSION_ROWS = (
+    ("主控", "main-version", "main-hwd"),
+    ("刀库", "magazine_tool-version", "magazine_tool-hwd"),
+    ("副控", "vice-version", "vice-hwd"),
+    ("主轴端板", "spindle_end-version", "spindle_end-hwd"),
+    ("第四轴", "extended-axis-version", "extended-axis-hwd"),
+    ("电动虎钳", "extended-vise-version", "extended-vise-hwd"),
+    ("手轮", "handwheel-version", "handwheel-hwd"),
+)
 
 
 class _CameraFrameHub(QObject):
@@ -55,6 +67,11 @@ class CompleteMachinePanel:
         self._camera_busy: set[str] = set()
         self._fan_timer: QTimer | None = None
         self._platform_height: float | None = None
+        self._waiting_version = False
+        self._waiting_sn = False
+        self._version_parts: dict[str, str] = {}
+        self._mcu_labels: dict[str, QLabel] = {}
+        self._version_settle: QTimer | None = None
         self._ensure_camera_callback()
 
     def build(self, parent: QWidget) -> QTabWidget:
@@ -65,15 +82,10 @@ class CompleteMachinePanel:
             ("XYZ轴触发运行", self._build_xyz_run),
             ("主轴运行", self._build_spindle_run),
             ("探针/激光", self._build_spindle_probe),
-            ("主轴风道", self._build_spindle_fan),
-            ("真空吸盘", self._build_vacuum),
-            ("主轴摄像头", self._build_spindle_camera),
-            ("监控摄像头", self._build_monitor_camera),
-            ("主轴照明灯", self._build_spindle_light),
-            ("主轴喷雾", self._build_spindle_spray),
+            ("风扇吹渣喷雾", self._build_fan_slag),
+            ("摄像头", self._build_cameras),
+            ("照明灯/状态灯", self._build_spindle_light),
             ("排渣系统", self._build_slag_discharge),
-            ("吹渣", self._build_slag_blow),
-            ("净风器风扇", self._build_clean_air),
             ("开门检测霍尔", self._build_door_hall),
         ):
             page = QWidget()
@@ -89,6 +101,10 @@ class CompleteMachinePanel:
         for timer in self._screw_timers.values():
             if timer.isActive():
                 timer.stop()
+        self._waiting_version = False
+        self._waiting_sn = False
+        if self._version_settle is not None:
+            self._version_settle.stop()
 
     def _ensure_built(self, index: int) -> None:
         builder = self._tab_builders.pop(index, None)
@@ -138,27 +154,131 @@ class CompleteMachinePanel:
 
     def _build_version(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
-        self.version_label = QLabel(page, text="当前固件版本：未读取")
-        self.version_label.setWordWrap(True)
-        lay.addWidget(self.version_label)
-        lay.addWidget(
-            QPushButton(page, text="获取固件版本 ($V)", command=lambda: self._query_version(), compact=True),
-            alignment=Qt.AlignmentFlag.AlignLeft,
+        self._mcu_labels = {}
+        grid = QGridLayout()
+        for row, (title, fw_key, hw_key) in enumerate(_MCU_VERSION_ROWS):
+            name = QLabel(page, text=f"{title}：")
+            lab = QLabel(page, text="固件 —  /  硬件 —")
+            lab.setWordWrap(True)
+            grid.addWidget(name, row, 0)
+            grid.addWidget(lab, row, 1)
+            self._mcu_labels[fw_key] = lab
+            self._mcu_labels[hw_key] = lab
+        lay.addLayout(grid)
+
+        self.small_screen_hw_label = QLabel(page, text="小屏硬件版本：未读取")
+        self.sn_label = QLabel(page, text="SN：未读取")
+        lay.addWidget(self.small_screen_hw_label)
+        lay.addWidget(self.sn_label)
+
+        btns = QHBoxLayout()
+        btns.addWidget(
+            QPushButton(
+                page,
+                text="获取固件版本",
+                command=self._query_version,
+                compact=True,
+            )
         )
-        rt_outer, self._version_result_text = make_scroll_text(
-            page, height_lines=10, read_only=True, pin_scroll_top=False
+        btns.addWidget(
+            QPushButton(
+                page,
+                text="获取sn和小屏固件版本",
+                command=self._query_sn_and_screen,
+                compact=True,
+            )
         )
-        lay.addWidget(rt_outer, 1)
+        btns.addStretch(1)
+        lay.addLayout(btns)
+        lay.addStretch(1)
+
+    def needs_rx(self) -> bool:
+        return self._waiting_version or self._waiting_sn
+
+    def handle_rx(self, rx: bytes | str) -> None:
+        if not self.needs_rx():
+            return
+        text = rx.decode("utf-8", errors="ignore") if isinstance(rx, (bytes, bytearray)) else str(rx)
+        if not text.strip():
+            return
+        if self._waiting_sn:
+            parsed = parse_report_sn_hwversion(text)
+            if parsed is not None:
+                self._on_small_screen_version(*parsed)
+        if self._waiting_version and "version:" in text.lower():
+            self._on_version_chunk(text)
 
     def _query_version(self) -> None:
-        self._version_result_text.clear()
-        self.host.parent._send_command_async(
-            "$V",
-            log_level="INFO",
-            quick_debug_ui=True,
-            ui_context=(self._version_result_text, False),
-            clear_result=True,
-        )
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        self._version_parts.clear()
+        self._waiting_version = True
+        self.host._append_log("开始读取固件版本，等待返回")
+        self.host._append_log("正在读取固件及硬件版本...")
+        self._send("$V")
+        self._arm_version_settle()
+
+    def _query_sn_and_screen(self) -> None:
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        self._waiting_sn = True
+        self.host._append_log("开始读取 SN 和小屏硬件版本")
+        self.host._append_log("正在读取 SN 和小屏硬件版本...")
+        self._send("REQUEST_SN_HWVERSION")
+
+    def _arm_version_settle(self) -> None:
+        if self._version_settle is None:
+            self._version_settle = QTimer(self.host._timer_parent())
+            self._version_settle.setSingleShot(True)
+            self._version_settle.timeout.connect(self._finish_version_wait)
+        self._version_settle.start(1200)
+
+    def _on_version_chunk(self, text: str) -> None:
+        parts = parse_version_report(text)
+        changed = False
+        for key, value in parts.items():
+            if key == "raw" or not value:
+                continue
+            if self._version_parts.get(key) != value:
+                self._version_parts[key] = value
+                changed = True
+        if not changed:
+            return
+        self.host._append_log(f"固件版本分段数据已收到：{parts.get('raw', text.strip())[:240]}")
+        self._refresh_mcu_labels()
+        self._arm_version_settle()
+
+    def _refresh_mcu_labels(self) -> None:
+        for title, fw_key, hw_key in _MCU_VERSION_ROWS:
+            lab = self._mcu_labels.get(fw_key)
+            if lab is None:
+                continue
+            fw = self._version_parts.get(fw_key, "—")
+            hw = self._version_parts.get(hw_key, "—")
+            lab.setText(f"固件 {fw}  /  硬件 {hw}")
+
+    def _finish_version_wait(self) -> None:
+        if not self._waiting_version:
+            return
+        self._waiting_version = False
+        bits = [
+            f"{title} 固件 {self._version_parts.get(fw, '—')} / 硬件 {self._version_parts.get(hw, '—')}"
+            for title, fw, hw in _MCU_VERSION_ROWS
+        ]
+        self.host._append_log("固件及硬件版本读取完成：" + "；".join(bits))
+
+    def _on_small_screen_version(self, board_hw_version: str, sn: str) -> None:
+        self._waiting_sn = False
+        hw = board_hw_version or "—"
+        serial = sn or "—"
+        if hasattr(self, "small_screen_hw_label") and self.small_screen_hw_label is not None:
+            self.small_screen_hw_label.setText(f"小屏硬件版本：{hw}")
+        if hasattr(self, "sn_label") and self.sn_label is not None:
+            self.sn_label.setText(f"SN：{serial}")
+        self.host._append_log(f"读取到小屏版本：boardHwVersion={hw}, sn={serial}")
+        self.host._append_log(f"小屏版本读取完成：硬件版本 {hw}，SN {serial}")
 
     def _build_xyz_run(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
@@ -384,6 +504,29 @@ class CompleteMachinePanel:
 
         self._refresh_laser_then(on_value)
 
+    def _build_fan_slag(self, page: QWidget) -> None:
+        lay = QVBoxLayout(page)
+        for title, builder in (
+            ("主轴风道", self._build_spindle_fan),
+            ("真空吸盘", self._build_vacuum),
+            ("主轴喷雾", self._build_spindle_spray),
+            ("吹渣", self._build_slag_blow),
+            ("净风器风扇", self._build_clean_air),
+        ):
+            box = QGroupBox(title)
+            builder(box)
+            lay.addWidget(box)
+        lay.addStretch(1)
+
+    def _build_cameras(self, page: QWidget) -> None:
+        lay = QHBoxLayout(page)
+        left = QWidget(page)
+        right = QWidget(page)
+        self._build_spindle_camera(left)
+        self._build_monitor_camera(right)
+        lay.addWidget(left, 1)
+        lay.addWidget(right, 1)
+
     def _build_spindle_fan(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(self._tip(page, "主轴风扇开后维持 30s 自动关闭（M108.100 / M110）。"))
@@ -421,7 +564,24 @@ class CompleteMachinePanel:
     def _build_spindle_light(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
         lay.addWidget(self._tip(page, "通过人工观察照明灯是否和上位机按键一致，由人工判定 OK/NG。"))
-        lay.addLayout(self._btn_row(page, [("照明灯开", "M138"), ("照明灯关", "M139")]))
+        lay.addWidget(
+            self._tip(
+                page,
+                "状态指示灯判断：回零（绿）；单轴回零；空闲状态；报警（红，可以撞限位来触发）；"
+                "软硬急停（红）；加工状态（绿）。",
+            )
+        )
+        lay.addLayout(
+            self._btn_row(
+                page,
+                [
+                    ("照明灯开", "M138"),
+                    ("照明灯关", "M139"),
+                    ("主轴灯开", "M247"),
+                    ("主轴灯关", "M248"),
+                ],
+            )
+        )
         lay.addStretch(1)
 
     def _build_spindle_spray(self, page: QWidget) -> None:
