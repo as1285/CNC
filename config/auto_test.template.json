@@ -38,6 +38,12 @@
       "G53 G90 G0 Z-120",
       "$J=G21 G91 Z-10 F50",
       "G53 G90 G0 Z2"
+    ],
+    "vise": [
+      "M241",
+      "G4 P24000",
+      "M242",
+      "G4 P24000"
     ]
   },
   "limit_aging_filenames": {
@@ -45,7 +51,8 @@
     "X": "X轴限位老化.txt",
     "Y": "Y轴限位老化.txt",
     "Z": "Z轴限位老化.txt",
-    "XYZ轴限位": "XYZ轴限位老化.txt"
+    "XYZ轴限位": "XYZ轴限位老化.txt",
+    "vise": "虎钳老化.txt"
   },
   "default_main_controller_params": [
     "$0=20",

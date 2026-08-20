@@ -122,11 +122,24 @@ def test_ui_wiring_merged_tabs() -> None:
         "开始限位触发",
         "回程间隙",
         "回零精度",
+        "虎钳老化",
+        "获取虎钳老化大约时间",
+        "提示松紧主轴50次",
+        "生成第四轴老化Gcode",
     ):
         assert needle in xyz, f"missing xyz wiring: {needle}"
 
     zp = (ROOT / "ui" / "modules" / "production_test_z_probe.py").read_text(encoding="utf-8")
-    for needle in ("Z轴探针持续触发", "自动分中", "下移4mm", "下移6mm"):
+    for needle in (
+        "Z轴探针持续触发",
+        "探针XY方向的校准",
+        "探针校准",
+        "设置Z偏差",
+        "自动分中",
+        "下移4mm",
+        "下移6mm",
+        "G21 G91 G1 Z-6 F100",
+    ):
         assert needle in zp, f"missing z-probe wiring: {needle}"
 
     cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
@@ -742,6 +755,9 @@ def test_production_test_tab_list(app: QApplication) -> None:
         "probe",
         "centering",
         "z_probe",
+        "drawbar",
+        "spindle_cal",
+        "z_probe_offset",
     ):
         assert key in mod._controllers, key
     assert mod.travel_start_btn is not None

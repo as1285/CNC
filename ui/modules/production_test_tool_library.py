@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
+from PySide6.QtSerialPort import QSerialPortInfo
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
-    QLabel,
     QMessageBox,
     QTabWidget,
     QVBoxLayout,
@@ -22,7 +23,8 @@ from controllers import (
     RFIDWriteReadTestController,
     build_rfid_write_command,
 )
-from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
+from rf200 import RF200Client
+from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
 
 
 class ToolLibraryPanel:
@@ -38,6 +40,13 @@ class ToolLibraryPanel:
         self._tool_tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tool_tabs: QTabWidget | None = None
         self._pending_t_info_coords: tuple[str, ...] | None = None
+        self._rf200 = RF200Client()
+        self._rf200.log.connect(self._on_rf200_log)
+        self._rf200.connected_changed.connect(self._on_rf200_connected_changed)
+        self._rf200.tool_data_read.connect(self._on_rf200_tool_data_read)
+        self.rf200_port_combo: QComboBox | None = None
+        self.rf200_connect_btn: QPushButton | None = None
+        self.rf200_status_label: QLabel | None = None
 
     def build(self, parent: QWidget) -> QTabWidget:
         tabs = QTabWidget(parent)
@@ -303,6 +312,44 @@ class ToolLibraryPanel:
         lay.addWidget(
             QLabel("擦除：先 $A 读 3 次探测有卡刀位，再对勾选候选中有 RFID 的刀位写 0 并校验。")
         )
+
+        rf200 = QGroupBox("RF200  注：支持刀具数据的初始化修改")
+        rf_lay = QVBoxLayout(rf200)
+        rf_lay.addWidget(
+            QLabel(
+                "使用上方同一组刀具参数；写入标签 UII/EPC 区，内容为PC 40 00 + 固定16字节刀具数据。"
+            )
+        )
+        port_row = QHBoxLayout()
+        port_row.addWidget(QLabel(page, text="串口:"))
+        self.rf200_port_combo = QComboBox(page)
+        self.rf200_port_combo.setMinimumWidth(120)
+        port_row.addWidget(self.rf200_port_combo)
+        port_row.addWidget(
+            QPushButton(page, text="刷新串口", command=self.refresh_rf200_ports, compact=True)
+        )
+        self.rf200_connect_btn = QPushButton(
+            page, text="连接RF200", command=self.do_toggle_rf200_connection, compact=True
+        )
+        port_row.addWidget(self.rf200_connect_btn)
+        port_row.addStretch()
+        rf_lay.addLayout(port_row)
+        op_row = QHBoxLayout()
+        op_row.addWidget(
+            QPushButton(page, text="读取RF200", command=self.do_read_rf200, compact=True)
+        )
+        op_row.addWidget(
+            QPushButton(page, text="写入RF200", command=self.do_write_rf200, compact=True)
+        )
+        op_row.addWidget(
+            QPushButton(page, text="擦除RF200", command=self.do_erase_rf200, compact=True)
+        )
+        op_row.addStretch()
+        rf_lay.addLayout(op_row)
+        self.rf200_status_label = QLabel(page, text="RF200 未连接")
+        rf_lay.addWidget(self.rf200_status_label)
+        lay.addWidget(rf200)
+        self.refresh_rf200_ports()
         lay.addStretch()
 
     def _build_rfid_read_page(self, page: QWidget) -> None:
@@ -384,6 +431,103 @@ class ToolLibraryPanel:
             return
         self.tool_change_start_btn.setEnabled(True)
         self.tool_change_stop_btn.setEnabled(False)
+
+    def halt(self) -> None:
+        if self._rf200.is_open():
+            self._rf200.close()
+
+    def refresh_rf200_ports(self) -> None:
+        combo = self.rf200_port_combo
+        if combo is None:
+            return
+        current = combo.currentText()
+        ports = RF200Client.available_ports()
+        combo.clear()
+        combo.addItems(ports)
+        if current and combo.findText(current) >= 0:
+            combo.setCurrentText(current)
+        elif ports:
+            combo.setCurrentIndex(0)
+
+    def do_toggle_rf200_connection(self) -> None:
+        if self._rf200.is_open():
+            self._rf200.close()
+            return
+        combo = self.rf200_port_combo
+        port = combo.currentText().strip() if combo is not None else ""
+        if not port:
+            QMessageBox.warning(self.host.parent, "提示", "未发现可用串口，请刷新后重试")
+            return
+        try:
+            self._rf200.open(port)
+        except RuntimeError as exc:
+            QMessageBox.warning(self.host.parent, "提示", str(exc))
+
+    def _ensure_rf200_connected(self) -> bool:
+        if self._rf200.is_open():
+            return True
+        QMessageBox.warning(self.host.parent, "提示", "请先连接RF200串口")
+        return False
+
+    def do_read_rf200(self) -> None:
+        if not self._ensure_rf200_connected():
+            return
+        try:
+            self._rf200.read_tool_data()
+        except RuntimeError as exc:
+            QMessageBox.warning(self.host.parent, "提示", str(exc))
+
+    def do_write_rf200(self) -> None:
+        if not self._ensure_rf200_connected():
+            return
+        if not self._rfid_write_combos:
+            QMessageBox.warning(self.host.parent, "提示", "请先打开 RFID 写入页")
+            return
+        try:
+            self._rf200.write_tool_data(self._rfid_profile())
+        except (RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self.host.parent, "提示", str(exc))
+
+    def do_erase_rf200(self) -> None:
+        if not self._ensure_rf200_connected():
+            return
+        try:
+            self._rf200.erase_tool_data()
+        except (RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self.host.parent, "提示", str(exc))
+
+    def _on_rf200_log(self, message: str) -> None:
+        self.host._append_log(message)
+        if self.rf200_status_label is not None and (
+            message.startswith("RF200 已") or "未连接" in message or "失败" in message
+        ):
+            self.rf200_status_label.setText(message)
+
+    def _on_rf200_connected_changed(self, connected: bool) -> None:
+        if self.rf200_connect_btn is not None:
+            self.rf200_connect_btn.setText("断开RF200" if connected else "连接RF200")
+        if self.rf200_status_label is not None:
+            self.rf200_status_label.setText("RF200 已连接" if connected else "RF200 未连接")
+
+    def _on_rf200_tool_data_read(self, values: dict) -> None:
+        for key, value in values.items():
+            if key == "pc":
+                continue
+            self._set_rfid_combo_value(key, str(value))
+        self.host._append_log(f"RF200刀具信息已回填表单：{values}")
+
+    def _set_rfid_combo_value(self, key: str, value: str) -> None:
+        combo = self._rfid_write_combos.get(key)
+        if combo is None:
+            return
+        target = str(value).strip()
+        for index in range(combo.count()):
+            item = combo.itemText(index)
+            token = item.strip().split()[0]
+            if token == target or item.strip() == target:
+                combo.setCurrentIndex(index)
+                return
+        combo.setEditText(target) if combo.isEditable() else combo.setCurrentText(target)
 
     # ----- actions -----
 

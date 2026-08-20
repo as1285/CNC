@@ -8,18 +8,20 @@ from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
 
 
 class ZProbePanel:
-    """Z 轴探针持续触发 + 自动分中（对齐打包版 auto_test3）。"""
+    """Z 轴探针持续触发 + 探针 XY 校准 / 自动分中 / Z 偏差。"""
 
     def __init__(self, host) -> None:
         self.host = host
         self.times_var = QtStringVar(value="20")
         self.jig_len_var = QtStringVar(value="50")
         self.jig_wid_var = QtStringVar(value="50")
+        self.cal_len_var = QtStringVar(value="25")
+        self.cal_wid_var = QtStringVar(value="25")
 
     def build(self, parent: QWidget) -> QWidget:
         tabs = QTabWidget(parent)
+        tabs.addTab(self._build_calibrate_page(tabs), "探针XY方向的校准")
         tabs.addTab(self._build_stress_page(tabs), "Z轴探针持续触发")
-        tabs.addTab(self._build_auto_page(tabs), "自动分中")
         return tabs
 
     def _build_stress_page(self, parent: QWidget) -> QWidget:
@@ -62,24 +64,31 @@ class ZProbePanel:
         lay.addStretch()
         return page
 
-    def _build_auto_page(self, parent: QWidget) -> QWidget:
+    def _build_calibrate_page(self, parent: QWidget) -> QWidget:
         page = QWidget(parent)
         lay = QVBoxLayout(page)
         tip = QLabel(
             page,
-            text="请使用长度小于 30mm 的治具。自动分中后回到固件零位。"
-            "可用「下移4mm / 下移6mm」辅助确认刀具卡住高度。",
+            text="探针XY偏移校准（请使用长度小于30mm的治具）。"
+            "先主轴探针分中得到 C1，再 X+56 换左侧探针分中得到 C2，误差 = C1.xy − C2.xy。"
+            "设置 Z 偏差会读取 $35 并减去当前工件 Z 后写回。",
         )
         tip.setWordWrap(True)
         lay.addWidget(tip)
         dim = QHBoxLayout()
         dim.addWidget(QLabel(page, text="治具长度"))
-        dim.addWidget(QLineEdit(page, textvariable=self.jig_len_var, width=8))
+        dim.addWidget(QLineEdit(page, textvariable=self.cal_len_var, width=8))
         dim.addWidget(QLabel(page, text="治具宽度"))
-        dim.addWidget(QLineEdit(page, textvariable=self.jig_wid_var, width=8))
+        dim.addWidget(QLineEdit(page, textvariable=self.cal_wid_var, width=8))
         dim.addStretch(1)
         lay.addLayout(dim)
         row = QHBoxLayout()
+        row.addWidget(
+            QPushButton(page, text="探针校准", command=self._calibrate_xy, compact=True)
+        )
+        row.addWidget(
+            QPushButton(page, text="设置Z偏差", command=self._set_z_offset, compact=True)
+        )
         row.addWidget(
             QPushButton(page, text="自动分中", command=self._auto_center, compact=True)
         )
@@ -98,12 +107,19 @@ class ZProbePanel:
             QPushButton(
                 page,
                 text="下移6mm",
-                command=lambda: self.host._send_simple("G91 G0 Z-6"),
+                command=lambda: self.host._send_simple("G21 G91 G1 Z-6 F100"),
                 compact=True,
             )
         )
         row.addStretch()
         lay.addLayout(row)
+        auto_dim = QHBoxLayout()
+        auto_dim.addWidget(QLabel(page, text="自动分中治具长度"))
+        auto_dim.addWidget(QLineEdit(page, textvariable=self.jig_len_var, width=8))
+        auto_dim.addWidget(QLabel(page, text="治具宽度"))
+        auto_dim.addWidget(QLineEdit(page, textvariable=self.jig_wid_var, width=8))
+        auto_dim.addStretch(1)
+        lay.addLayout(auto_dim)
         lay.addStretch()
         return page
 
@@ -128,6 +144,18 @@ class ZProbePanel:
             ctrl.stop()
         self.host._append_log("Z轴探针测试正在停止")
 
+    def _fixture_size(self, length_var: QtStringVar, width_var: QtStringVar) -> tuple[float, float] | None:
+        try:
+            width = float(width_var.get())
+            length = float(length_var.get())
+        except ValueError:
+            QMessageBox.warning(self.host.parent, "提示", "治具长度和宽度必须大于0")
+            return None
+        if width <= 0 or length <= 0:
+            QMessageBox.warning(self.host.parent, "提示", "治具长度和宽度必须大于0")
+            return None
+        return width, length
+
     def _auto_center(self) -> None:
         ctrl = self.host._controllers.get("centering")
         if ctrl is None:
@@ -136,22 +164,47 @@ class ZProbePanel:
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
-        try:
-            width = float(self.jig_wid_var.get())
-            length = float(self.jig_len_var.get())
-        except ValueError:
-            QMessageBox.warning(self.host.parent, "提示", "治具长度和宽度必须大于0")
+        size = self._fixture_size(self.jig_len_var, self.jig_wid_var)
+        if size is None:
             return
-        if width <= 0 or length <= 0:
-            QMessageBox.warning(self.host.parent, "提示", "治具长度和宽度必须大于0")
-            return
+        width, length = size
         self.host._start_poll()
         self.host._append_log("自动分中进行中，请稍候")
         ctrl.start(width, length, repeat_count=1, mode="fixed")
+
+    def _calibrate_xy(self) -> None:
+        ctrl = self.host._controllers.get("spindle_cal")
+        if ctrl is None:
+            QMessageBox.warning(self.host.parent, "提示", "控制器未初始化")
+            return
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        size = self._fixture_size(self.cal_len_var, self.cal_wid_var)
+        if size is None:
+            return
+        width, length = size
+        self.host._start_poll()
+        self.host._append_log("探针校准进行中，请稍候")
+        ctrl.start(width, length)
+
+    def _set_z_offset(self) -> None:
+        ctrl = self.host._controllers.get("z_probe_offset")
+        if ctrl is None:
+            QMessageBox.warning(self.host.parent, "提示", "控制器未初始化")
+            return
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        self.host._start_poll()
+        self.host._append_log("正在设置探针 Z 偏差，请稍候")
+        ctrl.start()
 
     def _work_home(self) -> None:
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
-        self.host._send_simple("G53 G90 G0 X0 Y0 Z0")
-        self.host._append_log("工件回零：G53 G90 G0 X0 Y0 Z0")
+        self.host._send_simple("G53 G90 G0 Z-10")
+        self.host._send_simple("G54 G90 G0 X0 Y0")
+        self.host._send_simple("G54 G90 G0 Z10")
+        self.host._append_log("工件回零：G53 Z-10 → G54 X0 Y0 Z10")

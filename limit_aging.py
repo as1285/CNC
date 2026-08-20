@@ -78,12 +78,55 @@ def generate_emergency_impact_gcode(cycles: int) -> list[str]:
     return [line.strip() for line in lines if line.strip()]
 
 
+def generate_vise_gcode(cycles: int) -> list[str]:
+    return generate_limit_aging_gcode("VISE", cycles)
+
+
+def vise_cycle_seconds() -> float:
+    """按配置中 G4 P 毫秒值估算每个来回秒数（开+关）。"""
+    lines = LIMIT_AGING_CYCLES.get("VISE") or []
+    total_ms = 0.0
+    for line in lines:
+        text = line.strip().upper()
+        if text.startswith("G4") and "P" in text:
+            try:
+                total_ms += float(text.split("P", 1)[1].strip().split()[0])
+            except ValueError:
+                continue
+    return total_ms / 1000.0 if total_ms > 0 else 48.0
+
+
+def estimate_vise_time_seconds(cycles: int) -> float:
+    return max(0, int(cycles)) * vise_cycle_seconds()
+
+
+def format_hms(total_seconds: float) -> str:
+    seconds = max(0, int(round(total_seconds)))
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours:02d}时{minutes:02d}分{secs:02d}秒"
+
+
+def generate_a_axis_gcode(minutes: float, feed_deg_min: float = 3600.0) -> list[str]:
+    """按分钟数生成第四轴连续转动 G-code（默认 3600°/min）。"""
+    angle = float(minutes) * float(feed_deg_min)
+    feed = float(feed_deg_min)
+    return [
+        "G91",
+        f"G1 A{angle:.3f} F{feed:.3f}".rstrip("0").rstrip("."),
+    ]
+
+
 def default_filename(axis: str) -> str:
     axis = axis.upper()
     if axis == "XYZ":
         return LIMIT_AGING_FILENAMES.get("XYZ", "普通老化.txt")
     if axis == "XYZ轴限位":
         return LIMIT_AGING_FILENAMES.get("XYZ轴限位", "XYZ轴限位老化.txt")
+    if axis == "VISE":
+        return LIMIT_AGING_FILENAMES.get("VISE", "虎钳老化.txt")
+    if axis == "A":
+        return LIMIT_AGING_FILENAMES.get("A", "第四轴老化.txt")
     return LIMIT_AGING_FILENAMES.get(axis, f"{axis}轴限位老化.txt")
 
 

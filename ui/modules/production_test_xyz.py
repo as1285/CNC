@@ -34,8 +34,12 @@ from controllers import (
 )
 from limit_aging import (
     default_filename,
+    estimate_vise_time_seconds,
+    format_hms,
+    generate_a_axis_gcode,
     generate_emergency_impact_gcode,
     generate_limit_aging_gcode,
+    generate_vise_gcode,
     generate_xyz_limit_aging_gcode,
     parse_cycles,
     write_gcode_file,
@@ -55,6 +59,8 @@ class XYZAxisPanel:
         self.soft_limit_xy_stop_btn: QPushButton | None = None
         self.travel_start_btn: QPushButton | None = None
         self.travel_stop_btn: QPushButton | None = None
+        self.drawbar_start_btn: QPushButton | None = None
+        self.drawbar_stop_btn: QPushButton | None = None
         self._jog_press_timer: QTimer | None = None
         self._jog_axis: str | None = None
         self._jog_direction: str | None = None
@@ -287,12 +293,29 @@ class XYZAxisPanel:
             ("Y限位", lambda: self._gen_aging("Y")),
             ("Z限位", lambda: self._gen_aging("Z")),
             ("XYZ限位", self._gen_xyz_limit),
+            ("虎钳老化", self._gen_vise),
         ):
             row.addWidget(
                 QPushButton(page, text=f"生成{label}Gcode", command=cmd, compact=True)
             )
         row.addStretch()
         lay.addLayout(row)
+        extra_row = QHBoxLayout()
+        extra_row.addWidget(
+            QPushButton(
+                page, text="获取虎钳老化大约时间", command=self._get_vise_time, compact=True
+            )
+        )
+        extra_row.addWidget(QLabel(page, text="第四轴老化时间（分钟）"))
+        self.a_axis_min_var = QtStringVar(value="10")
+        extra_row.addWidget(QLineEdit(page, textvariable=self.a_axis_min_var, width=6))
+        extra_row.addWidget(
+            QPushButton(
+                page, text="生成第四轴老化Gcode", command=self._gen_a_axis, compact=True
+            )
+        )
+        extra_row.addStretch()
+        lay.addLayout(extra_row)
         run_row = QHBoxLayout()
         run_row.addWidget(
             QPushButton(page, text="运行Gcode文件", command=self._run_gcode_file)
@@ -372,6 +395,20 @@ class XYZAxisPanel:
         soft_row.addWidget(self.soft_limit_xy_stop_btn)
         soft_row.addStretch()
         lay.addLayout(soft_row)
+
+        drawbar_row = QHBoxLayout()
+        drawbar_row.addWidget(QLabel(page, text="拉刀主轴松紧："))
+        self.drawbar_start_btn = QPushButton(
+            page, text="提示松紧主轴50次", command=self._start_drawbar_cycle, compact=True
+        )
+        self.drawbar_stop_btn = QPushButton(
+            page, text="停止松紧主轴测试", command=self._stop_drawbar_cycle, compact=True
+        )
+        self.drawbar_stop_btn.setEnabled(False)
+        drawbar_row.addWidget(self.drawbar_start_btn)
+        drawbar_row.addWidget(self.drawbar_stop_btn)
+        drawbar_row.addStretch()
+        lay.addLayout(drawbar_row)
         lay.addStretch()
 
     def _gen_aging(self, axis: str) -> None:
@@ -423,6 +460,84 @@ class XYZAxisPanel:
             return
         out = write_gcode_file(Path(path), lines)
         self.host._append_log(f"已生成急停冲击 G-code: {out}")
+
+    def _gen_vise(self) -> None:
+        cycles = parse_cycles(self.cycles_var.get())
+        if cycles is None:
+            QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
+            return
+        try:
+            lines = generate_vise_gcode(cycles)
+        except ValueError as exc:
+            QMessageBox.warning(self.host.parent, "提示", str(exc))
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self.host.parent, "保存虎钳老化 G-code", default_filename("VISE"), "Text (*.txt)"
+        )
+        if not path:
+            return
+        out = write_gcode_file(Path(path), lines)
+        self.host._append_log(f"已生成虎钳老化 G-code: {out}，来回 {cycles} 次")
+
+    def _get_vise_time(self) -> None:
+        cycles = parse_cycles(self.cycles_var.get())
+        if cycles is None:
+            QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
+            return
+        seconds = estimate_vise_time_seconds(cycles)
+        text = format_hms(seconds)
+        self.host._append_log(f"虎钳老化大约时间：{text}（{cycles} 个来回）")
+        QMessageBox.information(self.host.parent, "虎钳老化时间", f"{text}\n来回 {cycles} 次")
+
+    def _gen_a_axis(self) -> None:
+        try:
+            minutes = float((self.a_axis_min_var.get() or "").strip())
+        except ValueError:
+            QMessageBox.warning(self.host.parent, "提示", "第四轴老化时间必须是数字")
+            return
+        if minutes <= 0:
+            QMessageBox.warning(self.host.parent, "提示", "第四轴老化时间必须大于 0")
+            return
+        lines = generate_a_axis_gcode(minutes)
+        path, _ = QFileDialog.getSaveFileName(
+            self.host.parent, "保存第四轴老化 G-code", default_filename("A"), "Text (*.txt)"
+        )
+        if not path:
+            return
+        out = write_gcode_file(Path(path), lines)
+        self.host._append_log(f"已生成第四轴老化 G-code: {out}（{minutes:g} 分钟）")
+
+    def _start_drawbar_cycle(self) -> None:
+        ctrl = self.host._controllers.get("drawbar")
+        if ctrl is None:
+            QMessageBox.warning(self.host.parent, "提示", "松紧主轴控制器未初始化")
+            return
+        if not executor_is_connected(self.host._executor):
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        if ctrl.running:
+            return
+        self.drawbar_start_btn.setEnabled(False)
+        self.drawbar_stop_btn.setEnabled(True)
+        self.host._start_poll()
+        ctrl.start(50)
+
+    def _stop_drawbar_cycle(self) -> None:
+        ctrl = self.host._controllers.get("drawbar")
+        if ctrl is not None and ctrl.running:
+            ctrl.stop()
+        if getattr(self, "drawbar_start_btn", None) is not None:
+            self.drawbar_start_btn.setEnabled(True)
+            self.drawbar_stop_btn.setEnabled(False)
+
+    def on_drawbar_finished(self, result: dict) -> None:
+        if getattr(self, "drawbar_start_btn", None) is not None:
+            self.drawbar_start_btn.setEnabled(True)
+            self.drawbar_stop_btn.setEnabled(False)
+        self.host._append_log(
+            f"拉刀主轴松紧测试完成：{result.get('result')} "
+            f"{result.get('completed')}/{result.get('total')}"
+        )
 
     def _run_gcode_file(self) -> None:
         if not executor_is_connected(self.host._executor):

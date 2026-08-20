@@ -22,15 +22,18 @@ from controllers import (
     BacklashGapController,
     CenteringController,
     DefaultMainControllerParamsWorker,
+    DrawbarSpindleCycleController,
     HomingAccuracyController,
     RFIDEraseController,
     RFIDReadTestController,
     RFIDWriteReadTestController,
+    SpindleProbeCalibrationController,
     ToolChangeRFIDTestController,
     ToolDoorCycleController,
     ToolProbeTestController,
     TravelSurveyController,
     XAbsG53RepeatController,
+    ZProbeOffsetController,
     ZProbeStressTestController,
     set_grating_scale_reader,
 )
@@ -203,6 +206,9 @@ class ProductionTestModule:
         self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
+        self._controllers["spindle_cal"] = SpindleProbeCalibrationController(self._executor)
+        self._controllers["z_probe_offset"] = ZProbeOffsetController(self._executor)
+        self._controllers["drawbar"] = DrawbarSpindleCycleController(self._executor)
         self._controllers["soft_limit_xy"] = SoftLimitXYHitController(self._executor)
         timer_parent = self._timer_parent()
         for ctrl in self._controllers.values():
@@ -229,6 +235,9 @@ class ProductionTestModule:
             lambda r: self._append_log(f"装取刀RFID完成: {r}")
         )
         self._controllers["centering"].finished.connect(self._on_centering_finished)
+        self._controllers["spindle_cal"].finished.connect(self._on_spindle_cal_finished)
+        self._controllers["z_probe_offset"].finished.connect(self._on_z_probe_offset_finished)
+        self._controllers["drawbar"].finished.connect(self._xyz.on_drawbar_finished)
         self._controllers["xabs"].finished.connect(self._xyz.on_xabs_finished)
         self._controllers["probe"].finished.connect(self._tool_library.on_probe_finished)
         self._controllers["rfid_wr"].finished.connect(self._tool_library.on_rfid_wr_finished)
@@ -248,6 +257,9 @@ class ProductionTestModule:
         )
         production_test_dispatch.register_probe_xyz(
             self._controllers["centering"].on_probe
+        )
+        production_test_dispatch.register_probe_xyz(
+            self._controllers["spindle_cal"].on_probe
         )
         production_test_dispatch.register_rfid(
             self._controllers["rfid_rd"].on_rfid_result
@@ -275,6 +287,9 @@ class ProductionTestModule:
         soft = self._controllers.get("soft_limit_xy")
         if soft is not None and getattr(soft, "running", False) and b"$" in rx:
             return True
+        zoff = self._controllers.get("z_probe_offset")
+        if zoff is not None and getattr(zoff, "running", False) and b"$" in rx:
+            return True
         if not self._any_test_running():
             return False
         if b"[PROBE:" in rx or b"toolData" in rx or b"tooldata" in rx.lower():
@@ -295,6 +310,9 @@ class ProductionTestModule:
         soft = self._controllers.get("soft_limit_xy")
         if soft is not None and getattr(soft, "running", False):
             self._inject_machine_params_from_rx(rx, soft)
+        zoff = self._controllers.get("z_probe_offset")
+        if zoff is not None and getattr(zoff, "running", False):
+            zoff.on_response(rx.decode("utf-8", errors="ignore"))
         if b"$210=" in rx or b"$228=" in rx:
             self._receiving_t_info = True
         if self._receiving_t_info:
@@ -388,6 +406,7 @@ class ProductionTestModule:
     def _halt_all_tests(self) -> None:
         self._stop_poll()
         self._xyz.halt()
+        self._tool_library.halt()
         self._fourth_axis.halt()
         self._spindle_cooling.halt()
         self._complete_machine.halt()
@@ -427,6 +446,23 @@ class ProductionTestModule:
             else:
                 lines.append(f"{label}面 极差={rng:.4f}mm ({verdict})")
         self._append_log("\n".join(lines))
+        if not self._any_test_running():
+            self._stop_poll()
+
+    def _on_spindle_cal_finished(self, result: dict) -> None:
+        dx = result.get("dx")
+        dy = result.get("dy")
+        if dx is None or dy is None:
+            self._append_log(f"主轴探针校准结束：{result.get('result', '—')}")
+        else:
+            self._append_log(
+                f"主轴探针校准完成：{result.get('result')} ΔX={dx:.4f} ΔY={dy:.4f}"
+            )
+        if not self._any_test_running():
+            self._stop_poll()
+
+    def _on_z_probe_offset_finished(self, result: dict) -> None:
+        self._append_log(f"探针 Z 偏差：{result.get('result', '—')}")
         if not self._any_test_running():
             self._stop_poll()
 

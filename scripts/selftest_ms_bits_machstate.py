@@ -26,6 +26,8 @@ def main() -> int:
     assert get_ms_bit(29) == 1
     assert get_ms_bit(28) == 0
     assert get_ms_bit(99) is None
+    assert machstate.drawbar_spindle_status == 0
+    assert machstate.wpos_z == 0.0
 
     ms[29] = "3"  # 运动中
     parsed2 = parse_machine_status_text(

@@ -5,9 +5,10 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal, QTimer,QThread
 
 from common.executor import CommandExecutor, executor_is_connected
-from common.state import machstate
+from common.state import get_ms_bit, machstate
 from config_loader import DEFAULT_MAIN_CONTROLLER_PARAMS
 import random
+import re
 import time
 
 class CenteringController(QObject):
@@ -3544,4 +3545,373 @@ class TravelSurveyController(QObject):
             )
         self.progress.emit(f"行程摸底结果：{result['result']}")
         self.finished.emit(result)
+
+
+DRAWBAR_MS_BIT_INDEX = 28  # MS 位 29（1-based）：拉刀主轴，0=松 1=紧 2=中间 3=运动
+PROBE_LEFT_OFFSET_X = 56.0
+
+
+class CalibrationCenteringPass(CenteringController):
+    """校准流程中的单次分中：只抬刀，不上移到中心-56，并通过 finished 回传中心点。"""
+
+    def start(self, width, height, repeat_count: int = 1, mode: str = "fixed"):
+        super().start(width, height, repeat_count=1, mode="fixed")
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        self.running = False
+        self.state = self.State.IDLE
+        self.progress.emit("校准分中阶段已停止")
+        if self.executor is not None:
+            self.executor.client.send_text("0x85")
+            self.executor.clear()
+
+    def _finish(self):
+        self.current_round += 1
+        center = self._compute_detected_center()
+        result = self._compute_repeat_errors()
+        result["center"] = center
+        lift_z = self.start_z + self.safe_z
+        self.progress.emit(f"回到分中起点：先抬至 Z{lift_z:.4f}（校准分中只抬刀）")
+        self.executor.enqueue(f"G53 G90 G0 Z{lift_z:.4f}")
+        self.running = False
+        self.state = self.State.FINISH
+        if center is None:
+            self.progress.emit("分中结果不完整，未得到中心点")
+        else:
+            cx, cy, cz = center
+            self.progress.emit(f"分中结果：X{cx:.4f} Y{cy:.4f} Z{cz:.4f}")
+        self.finished.emit(result)
+
+
+class DrawbarSpindleCycleController(QObject):
+    """根据拉刀主轴状态交替执行松刀/紧刀动作。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    TIGHT_COMMAND = "M233"
+    LOOSE_COMMAND = "M234"
+    TIGHT_STATUS = 1
+    LOOSE_STATUS = 0
+    SEND_INTERVAL_SEC = 0.4
+    DEFAULT_ACTIONS = 50
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self._total = self.DEFAULT_ACTIONS
+        self._completed = 0
+        self._awaiting_target: int | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(int(self.SEND_INTERVAL_SEC * 1000))
+        self._timer.timeout.connect(self._check_status)
+
+    def start(self, times: int | None = None) -> None:
+        if self.running:
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("拉刀主轴松紧测试启动失败：设备未连接")
+            self.finished.emit(self._result("NG", "未连接"))
+            return
+        self.running = True
+        self._total = max(1, int(times or self.DEFAULT_ACTIONS))
+        self._completed = 0
+        self._awaiting_target = None
+        self.progress.emit(f"开始拉刀主轴松紧测试，共 {self._total} 次动作")
+        self._timer.start()
+        self._check_status()
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        self._timer.stop()
+        self.running = False
+        self._awaiting_target = None
+        self.progress.emit("拉刀主轴松紧测试已停止")
+        self.finished.emit(self._result("STOP", "已停止"))
+
+    def _current_status(self) -> int | None:
+        bit = get_ms_bit(DRAWBAR_MS_BIT_INDEX)
+        if bit is not None:
+            return bit
+        return int(getattr(machstate, "drawbar_spindle_status", -1))
+
+    def _check_status(self) -> None:
+        if not self.running:
+            return
+        if self.executor.waiting:
+            return
+        status = self._current_status()
+        if status not in (self.TIGHT_STATUS, self.LOOSE_STATUS):
+            self.progress.emit(f"等待拉刀主轴进入稳定状态，当前状态：{status}")
+            return
+        if self._awaiting_target is not None:
+            if status != self._awaiting_target:
+                return
+            self._completed += 1
+            self.progress.emit(f"完成 {self._completed}/{self._total} 次")
+            self._awaiting_target = None
+            if self._completed >= self._total:
+                self._finish()
+                return
+        self._send_next_command(status)
+
+    def _send_next_command(self, current_status: int) -> None:
+        if current_status == self.TIGHT_STATUS:
+            cmd = self.LOOSE_COMMAND
+            target = self.LOOSE_STATUS
+        else:
+            cmd = self.TIGHT_COMMAND
+            target = self.TIGHT_STATUS
+        self.progress.emit(f"发送指令 {cmd}")
+        self.executor.enqueue(cmd)
+        self._awaiting_target = target
+
+    def _finish(self) -> None:
+        self._timer.stop()
+        self.running = False
+        self._awaiting_target = None
+        self.progress.emit(f"拉刀主轴松紧测试完成，完成 {self._completed} 次")
+        self.finished.emit(self._result("OK", ""))
+
+    def _result(self, code: str, detail: str) -> dict:
+        return {
+            "result": code,
+            "completed": self._completed,
+            "total": self._total,
+            "detail": detail,
+        }
+
+
+class SpindleProbeCalibrationController(QObject):
+    """
+    主轴探针校准：
+    1) 使用主轴上的探针分中一次，得到中心点 C1
+    2) X+56 切换到主轴左侧探针，再分中一次，得到中心点 C2
+    3) 误差 = C1.xy - C2.xy
+    """
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    SPINDLE_SPEED = 100
+    SPINDLE_SPIN_MS = 2000
+    LEFT_OFFSET_X = PROBE_LEFT_OFFSET_X
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self.phase = 0
+        self.center_spindle: tuple[float, float, float] | None = None
+        self.center_left: tuple[float, float, float] | None = None
+        self._pass: CalibrationCenteringPass | None = None
+        self._width = 50.0
+        self._height = 50.0
+
+    def start(self, width: float, height: float) -> None:
+        if self.running:
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("未连接，无法开始主轴探针校准")
+            return
+        self.running = True
+        self.phase = 1
+        self.center_spindle = None
+        self.center_left = None
+        self._width = float(width)
+        self._height = float(height)
+        self.progress.emit("主轴探针校准：阶段1/2，使用主轴探针分中")
+        self._start_pass()
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        self._disconnect_pass()
+        self.running = False
+        self.phase = 0
+        self.progress.emit("主轴探针校准已停止")
+        if self.executor is not None:
+            self.executor.client.send_text("0x85")
+            self.executor.clear()
+        self.finished.emit({"result": "STOP", "dx": None, "dy": None})
+
+    def on_probe(self, x, y, z) -> None:
+        if self._pass is not None and self._pass.running:
+            self._pass.on_probe(x, y, z)
+
+    def _start_pass(self) -> None:
+        self._disconnect_pass()
+        probe_pass = CalibrationCenteringPass(self.executor)
+        probe_pass.setParent(self)
+        probe_pass.progress.connect(self.progress.emit)
+        probe_pass.finished.connect(self._on_pass_finished)
+        self._pass = probe_pass
+        probe_pass.start(self._width, self._height, repeat_count=1, mode="fixed")
+
+    def _disconnect_pass(self) -> None:
+        probe_pass = self._pass
+        self._pass = None
+        if probe_pass is None:
+            return
+        try:
+            probe_pass.finished.disconnect(self._on_pass_finished)
+        except (TypeError, RuntimeError):
+            pass
+        if probe_pass.running:
+            probe_pass.stop()
+
+    def _on_pass_finished(self, result: dict) -> None:
+        if not self.running:
+            return
+        center = result.get("center")
+        if not center:
+            self.progress.emit("主轴探针校准失败：分中未得到中心点")
+            self.running = False
+            self.phase = 0
+            self.finished.emit({"result": "NG", "dx": None, "dy": None})
+            return
+        if self.phase == 1:
+            self.center_spindle = tuple(center)
+            cx, cy, cz = self.center_spindle
+            self.progress.emit(f"主轴探针中心：X{cx:.4f} Y{cy:.4f} Z{cz:.4f}")
+            self._switch_to_left_probe()
+            return
+        self.center_left = tuple(center)
+        lx, ly, lz = self.center_left
+        self.progress.emit(f"左侧探针中心：X{lx:.4f} Y{ly:.4f} Z{lz:.4f}")
+        self._compute_error()
+
+    def _switch_to_left_probe(self) -> None:
+        cx, cy, cz = self.center_spindle or (0.0, 0.0, 0.0)
+        target_x = cx + self.LEFT_OFFSET_X
+        lift_z = cz + 10.0
+        self.progress.emit(f"切换左侧探针：X+{self.LEFT_OFFSET_X:g}，移动至 X{target_x:.4f}")
+        self.executor.enqueue_list(
+            [
+                f"G53 G90 G0 Z{lift_z:.4f}",
+                f"G53 G90 G0 X{target_x:.4f} Y{cy:.4f}",
+                f"M03 S{self.SPINDLE_SPEED}",
+            ]
+        )
+        QTimer.singleShot(self.SPINDLE_SPIN_MS, self._wait_and_start_phase2)
+
+    def _wait_and_start_phase2(self) -> None:
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_and_start_phase2)
+            return
+        self.executor.enqueue("M05")
+        self.phase = 2
+        self.progress.emit("主轴探针校准：阶段2/2，使用左侧探针分中")
+        QTimer.singleShot(50, self._wait_idle_then_phase2)
+
+    def _wait_idle_then_phase2(self) -> None:
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_idle_then_phase2)
+            return
+        self._start_pass()
+
+    def _compute_error(self) -> None:
+        c1 = self.center_spindle
+        c2 = self.center_left
+        if not c1 or not c2:
+            self.running = False
+            self.finished.emit({"result": "NG", "dx": None, "dy": None})
+            return
+        dx = c1[0] - c2[0]
+        dy = c1[1] - c2[1]
+        self.progress.emit("—— 主轴探针校准误差 ——")
+        self.progress.emit(f"误差 ΔX={dx:.4f} mm  ΔY={dy:.4f} mm")
+        self.running = False
+        self.phase = 0
+        self.finished.emit(
+            {
+                "result": "OK",
+                "center_spindle": c1,
+                "center_left": c2,
+                "dx": dx,
+                "dy": dy,
+            }
+        )
+
+
+class ZProbeOffsetController(QObject):
+    """读取 $35，并减去当前工件 Z 坐标后写回新的探针 Z 偏移。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    PARAM_35_PATTERN = re.compile(
+        r"\$35=([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)"
+    )
+    RESPONSE_TIMEOUT_MS = 4000
+
+    def __init__(self, executor: CommandExecutor):
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self.work_z = 0.0
+        self._timeout = QTimer(self)
+        self._timeout.setSingleShot(True)
+        self._timeout.setInterval(self.RESPONSE_TIMEOUT_MS)
+        self._timeout.timeout.connect(self._on_timeout)
+
+    def start(self) -> None:
+        if self.running:
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("未连接，无法设置探针 Z 偏差")
+            return
+        self.running = True
+        self.work_z = float(getattr(machstate, "wpos_z", 0.0) or 0.0)
+        self.progress.emit(
+            f"正在读取主控探针偏移参数 $35… 当前 WPos Z={self.work_z:.4f}"
+        )
+        self.executor.client.send_text("$$")
+        self._timeout.start()
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        self._timeout.stop()
+        self.running = False
+        self.progress.emit("探针 Z 偏差设置已停止")
+
+    def on_response(self, text: str) -> None:
+        if not self.running:
+            return
+        match = self.PARAM_35_PATTERN.search(text or "")
+        if not match:
+            return
+        old_offset = float(match.group(1))
+        new_offset = old_offset - self.work_z
+        self._timeout.stop()
+        self.executor.client.send_text(f"$35={new_offset:.4f}")
+        self.progress.emit(
+            f"探针 Z 偏差设置完成：原 $35={old_offset:.4f}，新 $35={new_offset:.4f}"
+        )
+        self.running = False
+        self.finished.emit(
+            {
+                "result": "OK",
+                "old": old_offset,
+                "new": new_offset,
+                "work_z": self.work_z,
+            }
+        )
+
+    def _on_timeout(self) -> None:
+        if not self.running:
+            return
+        self.running = False
+        self.progress.emit("读取 $35 超时，未设置探针 Z 偏差")
+        self.finished.emit({"result": "NG", "detail": "timeout"})
+
 

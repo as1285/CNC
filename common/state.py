@@ -22,6 +22,13 @@ class MachineState:
     ms_bits: str = ""
     # LD：激光测距值（mm）
     laser_ranging_value: float = 0.0
+    # 工件坐标（来自状态行 WPos）
+    wpos_x: float = 0.0
+    wpos_y: float = 0.0
+    wpos_z: float = 0.0
+    wpos_a: float = 0.0
+    # 拉刀主轴：MS 位 29（0-based 28），1=紧 0=松 2=中间 3=运动
+    drawbar_spindle_status: int = 0
 
 
 machstate = MachineState()
@@ -65,6 +72,11 @@ def update_machstate_from_parsed(data: dict[str, Any]) -> None:
     machstate.mpos_y = _parse_coord_axis(data.get("MPos"), 1)
     machstate.mpos_z = _parse_coord_axis(data.get("MPos"), 2)
     machstate.mpos_a = _parse_coord_axis(data.get("MPos"), 3)
+    if "WPos" in data:
+        machstate.wpos_x = _parse_coord_axis(data.get("WPos"), 0)
+        machstate.wpos_y = _parse_coord_axis(data.get("WPos"), 1)
+        machstate.wpos_z = _parse_coord_axis(data.get("WPos"), 2)
+        machstate.wpos_a = _parse_coord_axis(data.get("WPos"), 3)
     if "TP" in data:
         try:
             machstate.knife_magazine_orientation = int(data["TP"])
@@ -79,6 +91,9 @@ def update_machstate_from_parsed(data: dict[str, Any]) -> None:
         compact = str(data.get("MS") or "").strip()
         if compact:
             machstate.ms_bits = compact
+            drawbar = get_ms_bit(28)
+            if drawbar is not None:
+                machstate.drawbar_spindle_status = drawbar
     if "LD" in data:
         try:
             machstate.laser_ranging_value = float(data["LD"])
