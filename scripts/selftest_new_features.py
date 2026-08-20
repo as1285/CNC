@@ -296,11 +296,12 @@ def test_ui_wiring_imports() -> None:
     # resolve from package file
     pt_file = Path(sys.modules["ui.modules.production_test"].__file__)
     text = pt_file.read_text(encoding="utf-8")
-    assert "限位触发" in text
     assert "LimitTriggerRepeatController" in text
     assert "RFIDEraseController" in text
     assert "ToolDoorCycleController" in text
-    assert '["limit_trigger"]' in text or '["limit_trigger"]' in text.replace("'", '"')
+    assert '["limit_trigger"]' in text or "['limit_trigger']" in text
+    xyz_file = ROOT / "ui" / "modules" / "production_test_xyz.py"
+    assert "限位触发" in xyz_file.read_text(encoding="utf-8")
     print("[PASS] UI wiring present")
 
 

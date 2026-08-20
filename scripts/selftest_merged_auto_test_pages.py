@@ -72,7 +72,11 @@ def test_imports() -> None:
     from win_software import find_software_install_path, list_installed_software
     from ui.modules.production_test_auto_burn import AutoBurnPanel, HandwheelBurnThread
     from ui.modules.production_test_complete_machine import CompleteMachinePanel
+    from ui.modules.production_test_electric_vise import ElectricVisePanel
+    from ui.modules.production_test_fourth_axis import FourthAxisPanel
     from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
+    from ui.modules.production_test_xyz import XYZAxisPanel
+    from ui.modules.production_test_z_probe import ZProbePanel
     from ui.modules.production_test import ProductionTestModule
 
     assert SoftLimitXYHitController is not None
@@ -82,6 +86,10 @@ def test_imports() -> None:
     assert HandwheelBurnThread is not None
     assert CompleteMachinePanel is not None
     assert SpindleCoolingPanel is not None
+    assert XYZAxisPanel is not None
+    assert ZProbePanel is not None
+    assert FourthAxisPanel is not None
+    assert ElectricVisePanel is not None
     assert ProductionTestModule is not None
     print("[PASS] imports")
 
@@ -91,19 +99,31 @@ def test_ui_wiring_merged_tabs() -> None:
     text = pt_file.read_text(encoding="utf-8")
     for needle in (
         "整机",
+        "三轴",
         "主轴散热",
         "自动烧录",
         "SoftLimitXYHitController",
-        "开始XY软限位撞击",
         "_build_complete_machine_tab",
+        "_build_xyz_tab",
         "_build_spindle_cooling_tab",
         "_build_auto_burn_tab",
         "_inject_machine_params_from_rx",
         "电动虎钳",
         "_build_electric_vise_tab",
-        "_build_console_tab",
     ):
         assert needle in text, f"missing wiring: {needle}"
+
+    xyz = (ROOT / "ui" / "modules" / "production_test_xyz.py").read_text(encoding="utf-8")
+    for needle in (
+        "控制台",
+        "三模组测试",
+        "开始XY软限位撞击",
+        "开始行程摸底",
+        "开始限位触发",
+        "回程间隙",
+        "回零精度",
+    ):
+        assert needle in xyz, f"missing xyz wiring: {needle}"
 
     cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
         encoding="utf-8"
@@ -640,17 +660,11 @@ def test_production_test_tab_list(app: QApplication) -> None:
     titles = [mod._sub_tabs.tabText(i) for i in range(mod._sub_tabs.count())]
     expected = (
         "整机",
-        "控制台",
-        "三模组",
-        "行程摸底",
-        "限位触发",
-        "光栅尺",
-        "XYZ精度",
+        "三轴",
         "刀库",
         "Z轴探针",
         "第四轴",
         "电动虎钳",
-        "分中",
         "主轴散热",
         "自动烧录",
         "维护",
@@ -658,12 +672,29 @@ def test_production_test_tab_list(app: QApplication) -> None:
     for need in expected:
         assert need in titles, titles
 
-    # 构建全部子页，确认不抛异常
+    # 构建全部顶层子页，确认不抛异常
     for title in expected:
         idx = titles.index(title)
         mod._ensure_sub_tab_built(idx)
         page = mod._sub_tabs.widget(idx)
         assert page.layout() is not None, title
+
+    xyz_tabs = mod._xyz._tabs
+    assert xyz_tabs is not None
+    xyz_titles = [xyz_tabs.tabText(i) for i in range(xyz_tabs.count())]
+    for need in (
+        "控制台",
+        "三模组测试",
+        "光栅尺",
+        "XYZ精度",
+        "回程间隙",
+        "回零精度",
+    ):
+        assert need in xyz_titles, xyz_titles
+    for i in range(xyz_tabs.count()):
+        mod._xyz._ensure_built(i)
+        nested = xyz_tabs.widget(i)
+        assert nested is not None and nested.layout() is not None, xyz_titles[i]
 
     # 控制器与关键按钮
     assert mod.soft_limit_xy_start_btn is not None

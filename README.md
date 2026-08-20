@@ -89,7 +89,7 @@ py -3 main.py
 1. **主控协议**（`core/serial_communication.py`）与**单板协议**（`single_board_protocol.py`）CRC/帧格式不同，勿混用。
 2. **后台线程不得直接操作 Qt 控件**；日志/UI 更新走 `run_on_ui` 或 Signal + `QueuedConnection`。
 3. 交互发令优先 `_send_command_async` / `SerialCommandWorker`（快/慢双车道 + 串口锁）。
-4. 生产测试「XYZ精度」需先打开光栅尺串口；固件烧录放本地 `hex/<分区>/`。
+4. 生产测试「三轴 → XYZ精度」需先打开光栅尺串口；固件烧录放本地 `hex/<分区>/`。
 5. 崩溃/卡死诊断：`log/native_crash.log`、`gui_diagnostics.db`。
 
 ---
