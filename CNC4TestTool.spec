@@ -62,6 +62,8 @@ hiddenimports = [
     'win_software',
     'config_loader',
     'tool_library_t_info',
+    'send_serial_payload',
+    'rf200',
 ]
 
 # 排除测试包与可选重型依赖，避免 Analysis 扫入数万行无用模块
