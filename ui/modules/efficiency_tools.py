@@ -62,28 +62,29 @@ class EfficiencyToolsModule:
             QSizePolicy.Policy.Preferred,
         )
         tab_layout.addWidget(crc_frame, 0, Qt.AlignmentFlag.AlignTop)
-        cg = compact_group_grid(QGridLayout(crc_frame))
-        crc_frame._qt_grid = cg
-        cg.setVerticalSpacing(6)
-        cg.setContentsMargins(8, 10, 8, 8)
-        cg.setColumnStretch(1, 1)
-        hint = QLabel(
+        crc_outer = QVBoxLayout(crc_frame)
+        apply_compact_layout(crc_outer, margins=(8, 10, 8, 8), spacing=4)
+        crc_hint = QLabel(
             crc_frame,
-            text=(
-                "与主控 FE FE 组帧相同：CRC-16 查表，初值 0xFFFF；"
-                "完整帧请粘贴「帧头～载荷」（不含 CRC 两字节与帧尾 FA）；"
-                "也支持任意十六进制字节（空格/连续均可）。"
-            ),
+            text="与主控 FE FE 组帧相同（初值 0xFFFF）。粘贴「帧头～载荷」或任意十六进制字节。",
         )
-        hint.setWordWrap(True)
-        hint.grid(row=0, column=0, columnspan=3, padx=2, pady=2, sticky="ew")
+        crc_hint.setWordWrap(True)
+        crc_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        crc_outer.addWidget(crc_hint)
+        crc_body = QWidget(crc_frame)
+        crc_outer.addWidget(crc_body)
+        cg = compact_group_grid(QGridLayout(crc_body))
+        crc_body._qt_grid = cg
+        cg.setVerticalSpacing(6)
+        cg.setContentsMargins(0, 0, 0, 0)
+        cg.setColumnStretch(1, 1)
         self._conv_row(
-            1,
+            0,
             "16进制输入:",
             "crc_input_var",
             self.calc_main_crc,
             "crc_result_var",
-            crc_frame,
+            crc_body,
             button_text="计算CRC",
         )
 
@@ -93,22 +94,23 @@ class EfficiencyToolsModule:
             QSizePolicy.Policy.Preferred,
         )
         tab_layout.addWidget(send_frame, 0, Qt.AlignmentFlag.AlignTop)
-        sg = compact_group_grid(QGridLayout(send_frame))
-        send_frame._qt_grid = sg
-        sg.setVerticalSpacing(6)
-        sg.setContentsMargins(8, 10, 8, 8)
-        sg.setColumnStretch(1, 1)
+        send_outer = QVBoxLayout(send_frame)
+        apply_compact_layout(send_outer, margins=(8, 10, 8, 8), spacing=4)
         send_hint = QLabel(
             send_frame,
-            text=(
-                "粘贴载荷十六进制（可含自带尾部 CRC，如 HWTD 二进制）；"
-                "点发送后按队列消息封装为 FE FE…FA（串口）或透传载荷（小屏 WiFi）。"
-                "若已是完整 FE FE…FA 帧则原样发送。"
-            ),
+            text="粘贴载荷十六进制后封装为队列 FE FE…FA 发送；已是完整帧则原样发送。",
         )
         send_hint.setWordWrap(True)
-        send_hint.grid(row=0, column=0, columnspan=3, padx=2, pady=2, sticky="ew")
-        QLabel(send_frame, text="16进制载荷:").grid(row=1, column=0, padx=2, pady=2, sticky="nw")
+        send_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        send_outer.addWidget(send_hint)
+        send_body = QWidget(send_frame)
+        send_outer.addWidget(send_body)
+        sg = compact_group_grid(QGridLayout(send_body))
+        send_body._qt_grid = sg
+        sg.setVerticalSpacing(6)
+        sg.setContentsMargins(0, 0, 0, 0)
+        sg.setColumnStretch(1, 1)
+        QLabel(send_body, text="16进制载荷:").grid(row=0, column=0, padx=2, pady=2, sticky="nw")
         self.hex_send_var = QtStringVar(
             value=(
                 "485754443a010801020a000000483031323630363031413030303341"
@@ -116,22 +118,22 @@ class EfficiencyToolsModule:
             )
         )
         send_in_wrap, send_in_edit = make_scroll_text(
-            send_frame, height_lines=4, read_only=False, mono_size=10
+            send_body, height_lines=4, read_only=False, mono_size=10
         )
         self.hex_send_var._bind_widget(send_in_edit)
         send_in_wrap.setMinimumWidth(320)
-        send_in_wrap.grid(row=1, column=1, padx=2, pady=2, sticky="ew")
+        send_in_wrap.grid(row=0, column=1, padx=2, pady=2, sticky="ew")
         QPushButton(
-            send_frame, text="封装发送", command=self.send_hex_payload, compact=True
-        ).grid(row=1, column=2, padx=4, pady=2, sticky="nw")
-        QLabel(send_frame, text="结果:").grid(row=2, column=0, padx=2, pady=2, sticky="nw")
+            send_body, text="封装发送", command=self.send_hex_payload, compact=True
+        ).grid(row=0, column=2, padx=4, pady=2, sticky="nw")
+        QLabel(send_body, text="结果:").grid(row=1, column=0, padx=2, pady=2, sticky="nw")
         self.hex_send_result_var = QtStringVar()
         send_out_wrap, send_out_edit = make_scroll_text(
-            send_frame, height_lines=3, read_only=True, mono_size=10
+            send_body, height_lines=3, read_only=True, mono_size=10
         )
         self.hex_send_result_var._bind_widget(send_out_edit)
         send_out_wrap.setMinimumWidth(320)
-        send_out_wrap.grid(row=2, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
+        send_out_wrap.grid(row=1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
 
     def _conv_row(
         self,
