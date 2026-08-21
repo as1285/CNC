@@ -766,7 +766,7 @@ class MainWindow(QMainWindow):
     def _begin_serial_connect(
         self, *, auto: bool = False, preferred_port: str = ""
     ) -> None:
-        """后台枚举并打开串口，避免启动和点击连接时阻塞 Qt 事件循环。"""
+        """后台刷新串口列表并打开连接，避免启动和点击连接时阻塞 Qt 事件循环。"""
         if self._serial_connect_in_progress or self._closing:
             return
         if self.serial_comm.is_connected():
@@ -794,20 +794,17 @@ class MainWindow(QMainWindow):
 
         def worker() -> None:
             ports: list[str] = []
+            port = ""
             try:
-                if auto:
-                    ports = [
-                        str(p)
-                        for p in (self.serial_comm.get_available_ports() or [])
-                    ]
-                    port = (
-                        preferred_port
-                        if preferred_port and preferred_port in ports
-                        else (ports[0] if ports else "")
-                    )
-                else:
-                    port = preferred_port.strip()
-
+                # 点击连接 / 自动连接都先枚举刷新，再选口打开
+                ports = [
+                    str(p) for p in (self.serial_comm.get_available_ports() or [])
+                ]
+                want = (preferred_port or "").strip()
+                if want and want in ports:
+                    port = want
+                elif ports:
+                    port = ports[0]
                 if not port:
                     success, message = False, "未找到可用串口"
                 else:
@@ -821,15 +818,19 @@ class MainWindow(QMainWindow):
                         timeout,
                     )
             except Exception as exc:
-                port = preferred_port.strip()
+                port = (preferred_port or "").strip()
                 success, message = False, str(exc)
 
             def finish() -> None:
                 self._serial_connect_in_progress = False
                 if button is not None:
                     button.setEnabled(True)
-                if auto:
-                    self._apply_port_list_to_combo(ports, preferred=port)
+                selected = self._apply_port_list_to_combo(ports, preferred=port)
+                if ports:
+                    self.log(
+                        f"连接前已刷新串口：共 {len(ports)} 个 "
+                        f"[{', '.join(ports)}]，选用 {selected or port or '（无）'}"
+                    )
                 if success:
                     self.connect_button.setText("断开")
                     self.status_bar.showMessage(f"已连接到 {port}")
@@ -1913,13 +1914,9 @@ class MainWindow(QMainWindow):
             self._begin_wifi_connect(auto=False)
             return
 
-        # 串口连接
-        port = self.port_var.get()
-        if not port:
-            QMessageBox.critical(self, "错误", "请选择串口")
-            return
-
-        self._begin_serial_connect(auto=False, preferred_port=port)
+        # 串口：先刷新端口列表，再按当前选择（或刷新后的首个可用口）主动连接
+        preferred = (self.port_var.get() or "").strip()
+        self._begin_serial_connect(auto=False, preferred_port=preferred)
     
 
     
