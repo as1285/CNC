@@ -2666,17 +2666,26 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
-        """弹出 SN 写入对话框并逐行发送输入指令。"""
+        """弹出 SN 写入对话框：串口按 NestPad 二进制 HWTD 封装发送，WiFi 仍发文本。"""
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接设备")
+            return
         default_sn_commands = "\n".join(
             [
                 "HWTD:1|8|0|5|4|0|H01260601A0051A|0|20260709",
                 "HWTD:1|16|0|5|3|0|H01260601A0051A|0|20260709",
             ]
         )
+        is_wifi = bool(getattr(self.serial_comm, "is_wifi_mode", False))
+        mode_hint = (
+            "当前为小屏 WiFi：按文本逐行发送。"
+            if is_wifi
+            else "当前为串口：按 NestPad 协议把 HWTD 编成二进制载荷后封装 FE FE 发送。"
+        )
         text, ok = QInputDialog.getMultiLineText(
             self,
             "SN录入小屏",
-            "请输入 SN 写入指令（每行一条，确认后分开发送）：",
+            f"{mode_hint}\n请输入 SN 写入指令（每行一条 HWTD，确认后分开发送）：",
             getattr(self, "_last_sn_entry_value", default_sn_commands),
         )
         if not ok:
@@ -2686,9 +2695,26 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "提示", "SN号不能为空")
             return
         self._last_sn_entry_value = "\n".join(commands)
+
+        if is_wifi:
+            for cmd in commands:
+                self._send_command_async(cmd)
+                self.log(f"SN录入小屏(WiFi): 已发送 {cmd}", "INFO")
+            return
+
+        from send_serial_payload import parse_hwtd
+
         for cmd in commands:
-            self._send_command_async(cmd)
-            self.log(f"SN录入小屏: 已发送 {cmd}", "INFO")
+            try:
+                payload = parse_hwtd(cmd)
+            except ValueError as exc:
+                QMessageBox.warning(self, "提示", f"HWTD 解析失败：\n{cmd}\n{exc}")
+                return
+            self._send_command_async(payload)
+            self.log(
+                f"SN录入小屏(串口): 已封装发送 {cmd}（payload {len(payload)} 字节）",
+                "INFO",
+            )
 
     def _ctx_view_test_results(self) -> None:
         """弹窗展示当前页面的测试结果文本。"""
