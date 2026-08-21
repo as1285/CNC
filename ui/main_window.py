@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QSizePolicy,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -1016,6 +1017,56 @@ class MainWindow(QMainWindow):
         cg.setColumnStretch(2, 0)
         cg.setColumnStretch(3, 1)
 
+        hex_send_frame = QGroupBox(left_pane, text="十六进制载荷 → 封装发送")
+        hex_send_outer = QVBoxLayout(hex_send_frame)
+        apply_compact_layout(hex_send_outer, margins=(6, 10, 6, 6), spacing=4)
+        hex_send_hint = QLabel(
+            hex_send_frame,
+            text="粘贴载荷十六进制后按队列消息封装 FE FE…FA；已是完整帧则原样发送。",
+        )
+        hex_send_hint.setWordWrap(True)
+        hex_send_hint.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
+        hex_send_outer.addWidget(hex_send_hint)
+        hex_send_body = QWidget(hex_send_frame)
+        hex_send_outer.addWidget(hex_send_body)
+        hg_send = compact_group_grid(QGridLayout(hex_send_body))
+        hg_send.setVerticalSpacing(4)
+        hg_send.setContentsMargins(0, 0, 0, 0)
+        hg_send.setColumnStretch(1, 1)
+        hg_send.addWidget(QLabel(hex_send_body, text="16进制载荷:"), 0, 0, align_label_top)
+        self.main_control_hex_payload_var = QtStringVar(
+            value=(
+                "485754443a010801020a000000483031323630363031413030303341"
+                "0000000000000000323032363037303999f3"
+            )
+        )
+        hex_in_wrap, hex_in_edit = make_scroll_text(
+            hex_send_body, height_lines=3, mono_size=9, read_only=False
+        )
+        self.main_control_hex_payload_var._bind_widget(hex_in_edit)
+        hg_send.addWidget(hex_in_wrap, 0, 1, align_l)
+        hg_send.addWidget(
+            QPushButton(
+                hex_send_body,
+                text="封装发送",
+                command=self.send_main_control_hex_payload,
+                primary=True,
+                compact=True,
+            ),
+            0,
+            2,
+            align_l,
+        )
+        hg_send.addWidget(QLabel(hex_send_body, text="结果:"), 1, 0, align_label_top)
+        self.main_control_hex_send_result_var = QtStringVar()
+        hex_out_wrap, hex_out_edit = make_scroll_text(
+            hex_send_body, height_lines=3, mono_size=9, read_only=True
+        )
+        self.main_control_hex_send_result_var._bind_widget(hex_out_edit)
+        hg_send.addWidget(hex_out_wrap, 1, 1, 1, 2, align_l)
+
         actions_frame = QGroupBox(left_pane, text="常用操作")
         ag = compact_group_grid(QGridLayout(actions_frame))
         ag.setHorizontalSpacing(6)
@@ -1045,6 +1096,7 @@ class MainWindow(QMainWindow):
         result_l.addWidget(_mr, 1)
 
         left_l.addWidget(config_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        left_l.addWidget(hex_send_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         left_l.addWidget(actions_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         left_l.addWidget(result_frame, 1)
 
@@ -3132,6 +3184,72 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log(f"批量发送失败: {str(e)}")
             QMessageBox.critical(self, "错误", f"批量发送失败: {str(e)}")
+
+    @staticmethod
+    def _build_queue_frame_from_payload(payload: bytes, sequence: int) -> bytes:
+        """按主控队列消息组 FE FE 帧（消息 ID 0x01）。"""
+        if len(payload) > 255:
+            raise ValueError(f"载荷超出255字节({len(payload)})")
+        frame = bytearray(b"\xFE\xFE\x01")
+        frame.append(sequence & 0xFF)
+        frame.append(len(payload) & 0xFF)
+        frame.extend(payload)
+        crc = calculate_crc(frame)
+        frame.extend(crc.to_bytes(2, byteorder="big"))
+        frame.append(0xFA)
+        return bytes(frame)
+
+    def send_main_control_hex_payload(self) -> None:
+        """主控测试：十六进制载荷封装为队列帧并发送。"""
+        from ui.modules.efficiency_tools import EfficiencyToolsModule
+
+        result_var = getattr(self, "main_control_hex_send_result_var", None)
+        payload_var = getattr(self, "main_control_hex_payload_var", None)
+        if result_var is None or payload_var is None:
+            return
+        try:
+            data = EfficiencyToolsModule._parse_hex_bytes(payload_var.get())
+        except Exception as e:
+            result_var.set(f"解析失败: {e}")
+            self.log(f"十六进制封装发送失败: {e}")
+            return
+        if not self.serial_comm.is_connected():
+            result_var.set("未连接设备，请先连接串口或小屏")
+            return
+        if len(data) >= 9 and data[:2] == b"\xFE\xFE" and data[-1] == 0xFA:
+            hex_cmd = " ".join(f"{b:02X}" for b in data)
+            try:
+                self.send_command(hex_cmd)
+            except Exception as e:
+                result_var.set(f"发送失败: {e}")
+                self.log(f"十六进制整帧发送失败: {e}")
+                return
+            result_var.set(f"已原样发送完整帧（{len(data)} 字节）:\n{hex_cmd}")
+            self.log(f"十六进制整帧已发送: {hex_cmd}")
+            return
+        try:
+            seq = self._get_queue_sequence_value() & 0xFF
+        except Exception:
+            seq = 0
+        try:
+            preview = self._build_queue_frame_from_payload(data, seq)
+        except Exception as e:
+            result_var.set(f"组帧失败: {e}")
+            return
+        try:
+            self.send_command(data)
+        except Exception as e:
+            result_var.set(f"发送失败: {e}")
+            self.log(f"十六进制载荷发送失败: {e}")
+            return
+        frame_hex = " ".join(f"{b:02X}" for b in preview)
+        payload_hex = " ".join(f"{b:02X}" for b in data)
+        result_var.set(
+            f"已封装发送 载荷{len(data)}字节 / 预览帧{len(preview)}字节\n"
+            f"载荷: {payload_hex}\n"
+            f"预览帧(序号0x{seq:02X}): {frame_hex}"
+        )
+        self.log(f"十六进制载荷已封装发送: payload_len={len(data)} preview={frame_hex}")
     
     def test_main_control_crc(self):
         """测试CRC校验"""
