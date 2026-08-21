@@ -1,4 +1,4 @@
-"""效率页：十六进制、十进制与 ASCII 互转工具。"""
+"""效率页：十六进制、十进制与 ASCII 互转，以及主控 CRC-16 计算。"""
 from __future__ import annotations
 
 import re
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from ui.qt_style import PAD_PAGE, apply_compact_layout, compact_group_grid, make_scroll_text
 from ui.qt_widget_shims import QGroupBox, QLabel, QPushButton, QtStringVar
+from utils.crc_utils import calculate_crc
 
 
 class EfficiencyToolsModule:
@@ -20,7 +21,7 @@ class EfficiencyToolsModule:
         self.log = log
 
     def create_tab(self) -> None:
-        """创建效率页及四组格式转换控件。"""
+        """创建效率页：格式转换 + 主控 CRC 计算。"""
         tool_tab = QWidget(self.notebook)
         self.notebook.addTab(tool_tab, "效率")
         tab_layout = QVBoxLayout(tool_tab)
@@ -55,7 +56,48 @@ class EfficiencyToolsModule:
             6, "10进制转16进制:", "dec_to_hex_var", self.decimal_to_hex, "dec_to_hex_result_var", hex_ascii_frame
         )
 
-    def _conv_row(self, row, label, var_attr, cmd, result_var_attr, host) -> None:
+        crc_frame = QGroupBox(tool_tab, text="主控 CRC-16（发送组帧算法）")
+        crc_frame.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        tab_layout.addWidget(crc_frame, 0, Qt.AlignmentFlag.AlignTop)
+        cg = compact_group_grid(QGridLayout(crc_frame))
+        crc_frame._qt_grid = cg
+        cg.setVerticalSpacing(6)
+        cg.setContentsMargins(8, 10, 8, 8)
+        cg.setColumnStretch(1, 1)
+        hint = QLabel(
+            crc_frame,
+            text=(
+                "与主控 FE FE 组帧相同：CRC-16 查表，初值 0xFFFF；"
+                "完整帧请粘贴「帧头～载荷」（不含 CRC 两字节与帧尾 FA）；"
+                "也支持任意十六进制字节（空格/连续均可）。"
+            ),
+        )
+        hint.setWordWrap(True)
+        hint.grid(row=0, column=0, columnspan=3, padx=2, pady=2, sticky="ew")
+        self._conv_row(
+            1,
+            "16进制输入:",
+            "crc_input_var",
+            self.calc_main_crc,
+            "crc_result_var",
+            crc_frame,
+            button_text="计算CRC",
+        )
+
+    def _conv_row(
+        self,
+        row,
+        label,
+        var_attr,
+        cmd,
+        result_var_attr,
+        host,
+        *,
+        button_text: str = "转换",
+    ) -> None:
         """创建一组转换输入、按钮和结果输出控件。"""
         QLabel(host, text=label).grid(row=row, column=0, padx=2, pady=2, sticky="nw")
         var = QtStringVar()
@@ -64,7 +106,7 @@ class EfficiencyToolsModule:
         var._bind_widget(in_edit)
         in_wrap.setMinimumWidth(320)
         in_wrap.grid(row=row, column=1, padx=2, pady=2, sticky="ew")
-        QPushButton(host, text="转换", command=cmd, compact=True).grid(
+        QPushButton(host, text=button_text, command=cmd, compact=True).grid(
             row=row, column=2, padx=4, pady=2, sticky="nw"
         )
         QLabel(host, text="结果:").grid(row=row + 1, column=0, padx=2, pady=2, sticky="nw")
@@ -74,6 +116,46 @@ class EfficiencyToolsModule:
         rvar._bind_widget(out_edit)
         out_wrap.setMinimumWidth(320)
         out_wrap.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
+
+    @staticmethod
+    def _parse_hex_bytes(raw: str) -> bytes:
+        """解析空格/连续十六进制为字节；非法时抛 ValueError。"""
+        text = " ".join((raw or "").split())
+        if not text:
+            raise ValueError("请输入16进制数据")
+        data = bytearray()
+        if " " in text:
+            for token in text.split():
+                piece = token[2:] if token.lower().startswith("0x") else token
+                if not re.fullmatch(r"[0-9A-Fa-f]{1,2}", piece):
+                    raise ValueError(f"非法十六进制: {token!r}")
+                data.append(int(piece, 16))
+        else:
+            compact = text[2:] if text.lower().startswith("0x") else text
+            if len(compact) % 2 != 0:
+                raise ValueError("16进制数据长度必须为偶数")
+            if not re.fullmatch(r"[0-9A-Fa-f]+", compact):
+                raise ValueError("含非法十六进制字符")
+            for i in range(0, len(compact), 2):
+                data.append(int(compact[i : i + 2], 16))
+        return bytes(data)
+
+    def calc_main_crc(self) -> None:
+        """按主控组帧算法计算 CRC-16（大端两字节写入帧内）。"""
+        try:
+            raw = self.crc_input_var.get()
+            data = self._parse_hex_bytes(raw)
+            crc = calculate_crc(data)
+            hi, lo = (crc >> 8) & 0xFF, crc & 0xFF
+            out = (
+                f"0x{crc:04X}  |  大端(写入帧): {hi:02X} {lo:02X}  |  "
+                f"小端: {lo:02X} {hi:02X}  |  字节数={len(data)}"
+            )
+            self.crc_result_var.set(out)
+            self.log(f"主控CRC计算: 输入={raw.strip()!r}, CRC=0x{crc:04X}")
+        except Exception as e:
+            self.crc_result_var.set(f"计算失败: {e}")
+            self.log(f"主控CRC计算失败: {e}")
 
     def hex_to_ascii(self) -> None:
         """将十六进制文本转换为 ASCII/UTF-8 字符串。"""
