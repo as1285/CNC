@@ -1613,6 +1613,7 @@ class PeripheralTestModule:
         batch_l.setContentsMargins(8, 14, 8, 8)
         batch_l.setSpacing(4)
         batch_hint = QLabel(
+            "粘贴框默认空；发送 $T 后会把设备回显的 $210–$245 回填到此框与下方输入框。"
             "校准流程：先写好竖/横 1 号刀（或 $T 读回）→ 点「按1号刀换算并发送」。"
             "读取 $T 后会自动按 1 号刀换算 2–5 号与对刀仪并填入（不自动写设备，需点发送确认）。"
             "勿点「恢复出厂默认坐标」除非要整表恢复参考机默认值。"
@@ -1621,10 +1622,10 @@ class PeripheralTestModule:
         batch_hint.setWordWrap(True)
         batch_l.addWidget(batch_hint)
         self._tool_setting_batch_edit = QPlainTextEdit()
-        self._tool_setting_batch_edit.setPlainText(_DEFAULT_MAGAZINE_COORDS_BATCH)
+        self._tool_setting_batch_edit.clear()
         self._tool_setting_batch_edit.setFont(QFont(FONT_MONO, 9))
         self._tool_setting_batch_edit.setPlaceholderText(
-            "$210=-1.736\n$211=-31.561\n…\n$245=-40.000"
+            "发送 $T 后回填，例如：\n$210=-1.736\n$211=-31.561\n…\n$245=-40.000"
         )
         self._tool_setting_batch_edit.setMinimumHeight(140)
         self._tool_setting_batch_edit.setMaximumHeight(240)
@@ -2072,7 +2073,7 @@ class PeripheralTestModule:
             return
 
         def apply():
-            """在 UI 线程把 $T 回显参数填入对刀输入框，并按 1 号刀自动换算其余（仅填入）。"""
+            """在 UI 线程把 $T 回显参数填入对刀输入框/粘贴框，并按 1 号刀自动换算其余（仅填入）。"""
             n = 0
             for param, val in mapping.items():
                 entry = self._tool_setting_entries.get(param)
@@ -2080,6 +2081,14 @@ class PeripheralTestModule:
                     continue
                 entry.setText(val)
                 n += 1
+            # 粘贴框回填设备 $210–$245（默认空，仅 $T 后写入）
+            edit = getattr(self, "_tool_setting_batch_edit", None)
+            if edit is not None:
+                mag_text = format_params_as_dollar_lines(mapping, only_magazine=True)
+                if mag_text.strip():
+                    edit.setPlainText(mag_text)
+                else:
+                    edit.clear()
             if n:
                 self.log(f"对刀测试: 已从 $T 回显更新 {n} 个参数字段", "INFO")
             # 设备上常出现「只改了1号刀、其余仍是旧绝对值」；读回后自动换算填入，避免结构不一致
