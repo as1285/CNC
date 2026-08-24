@@ -599,7 +599,11 @@ def test_wifi_wire_unlock_payload_gets_newline() -> None:
     wire = command_to_wifi_wire(unlock)
     assert wire == b"$X\n", wire
     assert command_to_wifi_wire("$H") == b"$H\n"
-    assert command_to_wifi_wire(bytes([0x18])) == bytes([0x18])
+    # 非打印实时字节：ASCII 0xNN\\n（对齐 GrpcClient.send_text）；可打印 ? 仍单字节
+    assert command_to_wifi_wire(bytes([0x18])) == b"0x18\n"
+    assert command_to_wifi_wire(bytes([0xB5])) == b"0xB5\n"
+    assert command_to_wifi_wire("0xB5") == b"0xB5\n"
+    assert command_to_wifi_wire("?") == b"?"
     print("[PASS] wifi_wire unlock/homing newline normalization")
 
 

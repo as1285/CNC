@@ -45,7 +45,7 @@ def _is_realtime_wire_command(command: str | bytes) -> bool:
 
 
 def _append_grbl_line_terminator_if_needed(line: str) -> str:
-    """????????? GRBL ?????"""
+    """队列/文本指令补行结束符（GRBL 按行解析）。"""
     if not line:
         return line
     if line.endswith("\n") or line.endswith("\r"):
@@ -53,9 +53,22 @@ def _append_grbl_line_terminator_if_needed(line: str) -> str:
     return line + "\n"
 
 
+def _realtime_byte_to_wifi_ascii(b: int) -> bytes:
+    """小屏 gRPC：非打印实时字节以 ASCII ``0xNN\\n`` 下发（对齐 auto_test GrpcClient.send_text）。
+
+    可打印实时符（``?`` / ``!`` / ``~`` 等）仍发单字节，避免打断状态轮询。
+    """
+    value = b & 0xFF
+    if 32 <= value <= 126:
+        return bytes([value])
+    return f"0x{value:02X}\n".encode("ascii")
+
+
 def _encode_text_payload(command: str, *, realtime: bool) -> bytes:
-    """?????????????????"""
+    """文本指令编码；实时非打印字节走小屏 ASCII hex 行。"""
     if realtime:
+        if len(command) == 1:
+            return _realtime_byte_to_wifi_ascii(ord(command))
         return command.encode("latin-1")
     return _append_grbl_line_terminator_if_needed(command).encode("utf-8")
 
@@ -77,11 +90,11 @@ def _try_parse_hex_frame_string(command: str) -> bytes | None:
 
 
 def _normalize_wifi_payload(payload: bytes) -> bytes:
-    """FE FE 帧剥离后的载荷规范化：ASCII 队列指令补 ``\\n``，单字节实时指令原样。"""
+    """FE FE 帧剥离后的载荷规范化：ASCII 队列指令补 ``\\n``；单字节实时见 ``_realtime_byte_to_wifi_ascii``。"""
     if not payload:
         return payload
     if len(payload) == 1:
-        return payload
+        return _realtime_byte_to_wifi_ascii(payload[0])
     try:
         text = payload.decode("ascii")
     except UnicodeDecodeError:
@@ -93,13 +106,23 @@ def _normalize_wifi_payload(payload: bytes) -> bytes:
 
 
 def command_to_wifi_wire(command: str | bytes) -> bytes:
-    """M138 → ``M138\\n``；``0x18`` → ``\\x18``；完整 FE FE 帧 → 仅载荷（ASCII 补换行）。"""
+    """M138 → ``M138\\n``；实时 ``0xB5`` → ``0xB5\\n``；完整 FE FE 帧 → 仅载荷（ASCII 补换行）。"""
     if isinstance(command, bytes):
         return _normalize_wifi_payload(extract_frame_payload(command))
 
     parsed = _try_parse_hex_frame_string(command)
     if parsed is not None:
         return _normalize_wifi_payload(extract_frame_payload(parsed))
+
+    # 顶部输入 ``0xB5``：与 auto_test 一致，按实时 hex 行下发
+    stripped = command.strip()
+    if re.fullmatch(r"(?i)0x[0-9a-f]{1,2}", stripped):
+        try:
+            value = int(stripped, 16)
+        except ValueError:
+            value = -1
+        if 0 <= value <= 255:
+            return _realtime_byte_to_wifi_ascii(value)
 
     realtime = _is_realtime_wire_command(command)
     return _encode_text_payload(command, realtime=realtime)
