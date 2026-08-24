@@ -54,7 +54,7 @@ class FourthAxisPanel:
             text="测试提示：A轴最大速度 $113=10000，加速度 $123=850，$103=720",
         )
         speed_tip.setWordWrap(True)
-        speed_tip.setStyleSheet("color: red;")
+        speed_tip.setObjectName("statusDanger")
         lay.addWidget(speed_tip)
 
         angle_row = QHBoxLayout()

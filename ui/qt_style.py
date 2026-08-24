@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from PySide6.QtCore import Qt
@@ -40,22 +41,17 @@ def _default_ui_family() -> str:
 
 UI_FAMILY = _default_ui_family()
 
+# 两个语义基础字体族：界面通用 + 等宽（日志/代码/数据）
 FONT_UI = UI_FAMILY
-FONT_UI_SMALL = UI_FAMILY
-FONT_HEADING = UI_FAMILY
-FONT_STATUS = UI_FAMILY
 FONT_MONO = "Consolas"
-FONT_MONO_SMALL = "Consolas"
-FONT_MONO_HEADING = "Consolas"
 
-FONT_OTA = UI_FAMILY
-FONT_OTA_HEADING = UI_FAMILY
-FONT_STABILITY = UI_FAMILY
-FONT_STABILITY_HEADING = UI_FAMILY
-FONT_SPINDLE = UI_FAMILY
-FONT_SPINDLE_HEADING = UI_FAMILY
-FONT_SPINDLE_TOP = UI_FAMILY
-FONT_SPINDLE_TOP_HEADING = UI_FAMILY
+# 兼容别名：历史各页按场景 import 的字体名，统一收敛到上面两族（取值不变）
+FONT_UI_SMALL = FONT_HEADING = FONT_STATUS = FONT_UI
+FONT_OTA = FONT_OTA_HEADING = FONT_UI
+FONT_STABILITY = FONT_STABILITY_HEADING = FONT_UI
+FONT_SPINDLE = FONT_SPINDLE_HEADING = FONT_UI
+FONT_SPINDLE_TOP = FONT_SPINDLE_TOP_HEADING = FONT_UI
+FONT_MONO_SMALL = FONT_MONO_HEADING = FONT_MONO
 
 PAD_PAGE = (6, 4)
 PAD_SECTION = (4, 3)
@@ -274,37 +270,149 @@ def test_result_timestamp_line() -> str:
     return datetime.now().strftime("[%Y-%m-%d %H:%M:%S.%f")[:-3] + "]\n"
 
 
-def apply_app_style(
-    app: QApplication,
-    *,
-    bg: str = "#f5f5f5",
-    fg: str = "#222222",
-    text_bg: str = "#ffffff",
-    text_fg: str = "#1a1a1a",
-    button_bg: str = "#e8e8e8",
-    button_fg: str = "#222222",
-    accent: str = "#0066cc",
-) -> None:
-    """Fusion + 浅色主题 QSS（对齐 tkinter configure_global_style）。"""
-    app.setStyle("Fusion")
-    app.setFont(QFont(UI_FAMILY, 10))
-    qss = f"""
+_CURRENT_MODE = "light"
+
+
+@dataclass(frozen=True)
+class Palette:
+    """一套主题配色 token（明/暗各一份实例）。"""
+
+    mode: str
+    window_bg: str
+    base_fg: str
+    surface: str
+    surface_fg: str
+    border: str
+    border_soft: str
+    button_bg: str
+    button_fg: str
+    button_border: str
+    hover_bg: str
+    control_bg: str
+    pressed_bg: str
+    disabled_fg: str
+    muted_fg: str
+    disabled_mark: str
+    mark: str
+    accent: str
+    accent_hover: str
+    on_accent: str
+    selection_bg: str
+    tab_bg: str
+    tab_fg: str
+    tab_selected_bg: str
+    tab_hover_bg: str
+    tab_hover_fg: str
+    tooltip_bg: str
+    tooltip_fg: str
+    tooltip_border: str
+    success: str
+    warning: str
+    danger: str
+
+
+# 浅色：现代化清爽配色（柔和边框、清冷背景、现代蓝 accent、深色气泡 tooltip）
+LIGHT = Palette(
+    mode="light",
+    window_bg="#f4f6f8",
+    base_fg="#1f2937",
+    surface="#ffffff",
+    surface_fg="#111827",
+    border="#d5dae0",
+    border_soft="#e3e8ee",
+    button_bg="#eef1f4",
+    button_fg="#1f2937",
+    button_border="#cdd3da",
+    hover_bg="#e3e8ee",
+    control_bg="#eef1f4",
+    pressed_bg="#dce2e8",
+    disabled_fg="#9aa3ad",
+    muted_fg="#6b7280",
+    disabled_mark="#b8c0c8",
+    mark="#5b6470",
+    accent="#2563eb",
+    accent_hover="#1d4ed8",
+    on_accent="#ffffff",
+    selection_bg="#dbe7ff",
+    tab_bg="#eef1f4",
+    tab_fg="#4b5563",
+    tab_selected_bg="#e5efff",
+    tab_hover_bg="#e7ebef",
+    tab_hover_fg="#1f2937",
+    tooltip_bg="#1f2937",
+    tooltip_fg="#f9fafb",
+    tooltip_border="#111827",
+    success="#15803d",
+    warning="#b45309",
+    danger="#b91c1c",
+)
+
+# 深色：现代协调深色（GitHub dark 风），已校对文本/树/选中态对比度
+DARK = Palette(
+    mode="dark",
+    window_bg="#1f2226",
+    base_fg="#e6e8ea",
+    surface="#16181a",
+    surface_fg="#e6e8ea",
+    border="#34383d",
+    border_soft="#3d4247",
+    button_bg="#2b2f34",
+    button_fg="#e6e8ea",
+    button_border="#3d4247",
+    hover_bg="#363b41",
+    control_bg="#2b2f34",
+    pressed_bg="#22262a",
+    disabled_fg="#6b7178",
+    muted_fg="#8b949e",
+    disabled_mark="#565b60",
+    mark="#aab1b8",
+    accent="#4da6ff",
+    accent_hover="#6fb8ff",
+    on_accent="#08121f",
+    selection_bg="#26415e",
+    tab_bg="#24282d",
+    tab_fg="#b2b9c0",
+    tab_selected_bg="#112a44",
+    tab_hover_bg="#2f343a",
+    tab_hover_fg="#e6e8ea",
+    tooltip_bg="#2b2f34",
+    tooltip_fg="#f0f2f4",
+    tooltip_border="#3d4247",
+    success="#3fb950",
+    warning="#d29922",
+    danger="#f85149",
+)
+
+
+def _palette_for(mode: str) -> Palette:
+    """按模式名返回调色板（未知一律回退浅色）。"""
+    return DARK if str(mode).strip().lower() == "dark" else LIGHT
+
+
+def current_theme_mode() -> str:
+    """返回当前已应用的主题模式名。"""
+    return _CURRENT_MODE
+
+
+def build_qss(p: Palette) -> str:
+    """按调色板生成全局 QSS（token 化，支持明暗主题）。"""
+    return f"""
     QMainWindow, QWidget {{
-        background-color: {bg};
-        color: {fg};
+        background-color: {p.window_bg};
+        color: {p.base_fg};
         font-family: "{UI_FAMILY}";
         font-size: 10pt;
     }}
     QToolTip {{
-        background-color: #fffdf2;
-        color: #222222;
-        border: 1px solid #b8b08a;
+        background-color: {p.tooltip_bg};
+        color: {p.tooltip_fg};
+        border: 1px solid {p.tooltip_border};
         padding: 4px 6px;
     }}
     QGroupBox {{
         font-weight: bold;
         font-size: 9pt;
-        border: 1px solid #c8c8c8;
+        border: 1px solid {p.border_soft};
         border-radius: 4px;
         margin-top: 6px;
         padding-top: 6px;
@@ -315,32 +423,32 @@ def apply_app_style(
         padding: 0 3px;
     }}
     QPushButton {{
-        background-color: {button_bg};
-        color: {button_fg};
-        border: 1px solid #b8b8b8;
+        background-color: {p.button_bg};
+        color: {p.button_fg};
+        border: 1px solid {p.button_border};
         border-radius: 4px;
         padding: 2px 8px;
         min-height: 20px;
         font-size: 9pt;
     }}
     QPushButton:hover {{
-        background-color: #dcdcdc;
+        background-color: {p.hover_bg};
     }}
     QPushButton:disabled {{
-        color: #888888;
+        color: {p.disabled_fg};
     }}
     QPushButton#accent {{
-        background-color: {accent};
-        color: white;
+        background-color: {p.accent};
+        color: {p.on_accent};
         border: none;
     }}
     QPushButton#accent:hover {{
-        background-color: #0055aa;
+        background-color: {p.accent_hover};
     }}
     QLineEdit, QSpinBox, QComboBox {{
-        background-color: {text_bg};
-        color: {text_fg};
-        border: 1px solid #c0c0c0;
+        background-color: {p.surface};
+        color: {p.surface_fg};
+        border: 1px solid {p.border};
         border-radius: 4px;
         padding: 2px 6px;
         min-height: 20px;
@@ -350,16 +458,16 @@ def apply_app_style(
         subcontrol-origin: padding;
         subcontrol-position: top right;
         width: 22px;
-        border-left: 1px solid #c0c0c0;
-        background-color: #ececec;
+        border-left: 1px solid {p.border};
+        background-color: {p.control_bg};
         border-top-right-radius: 4px;
         border-bottom-right-radius: 4px;
     }}
     QComboBox::drop-down:hover {{
-        background-color: #dcdcdc;
+        background-color: {p.hover_bg};
     }}
     QComboBox::drop-down:pressed {{
-        background-color: #d0d0d0;
+        background-color: {p.pressed_bg};
     }}
     QComboBox::down-arrow {{
         image: none;
@@ -367,38 +475,38 @@ def apply_app_style(
         height: 0;
         border-left: 5px solid transparent;
         border-right: 5px solid transparent;
-        border-top: 6px solid #555555;
+        border-top: 6px solid {p.mark};
         margin-right: 1px;
     }}
     QComboBox::down-arrow:on {{
         border-top: none;
-        border-bottom: 6px solid #555555;
+        border-bottom: 6px solid {p.mark};
     }}
     QComboBox::down-arrow:disabled {{
-        border-top-color: #aaaaaa;
+        border-top-color: {p.disabled_mark};
     }}
     QComboBox::down-arrow:disabled:on {{
-        border-bottom-color: #aaaaaa;
+        border-bottom-color: {p.disabled_mark};
     }}
     QComboBox QAbstractItemView {{
-        background-color: {text_bg};
-        color: {text_fg};
-        border: 1px solid #c0c0c0;
-        selection-background-color: #d0d8e8;
-        selection-color: {text_fg};
+        background-color: {p.surface};
+        color: {p.surface_fg};
+        border: 1px solid {p.border};
+        selection-background-color: {p.selection_bg};
+        selection-color: {p.surface_fg};
         outline: none;
     }}
     QSpinBox::up-button, QSpinBox::down-button {{
         subcontrol-origin: border;
         width: 18px;
-        background-color: #ececec;
-        border-left: 1px solid #c0c0c0;
+        background-color: {p.control_bg};
+        border-left: 1px solid {p.border};
     }}
     QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
-        background-color: #dcdcdc;
+        background-color: {p.hover_bg};
     }}
     QSpinBox::up-button:pressed, QSpinBox::down-button:pressed {{
-        background-color: #d0d0d0;
+        background-color: {p.pressed_bg};
     }}
     QSpinBox::up-arrow {{
         image: none;
@@ -406,7 +514,7 @@ def apply_app_style(
         height: 0;
         border-left: 4px solid transparent;
         border-right: 4px solid transparent;
-        border-bottom: 5px solid #555555;
+        border-bottom: 5px solid {p.mark};
     }}
     QSpinBox::down-arrow {{
         image: none;
@@ -414,73 +522,73 @@ def apply_app_style(
         height: 0;
         border-left: 4px solid transparent;
         border-right: 4px solid transparent;
-        border-top: 5px solid #555555;
+        border-top: 5px solid {p.mark};
     }}
     QSpinBox::up-arrow:disabled, QSpinBox::down-arrow:disabled {{
-        border-bottom-color: #aaaaaa;
-        border-top-color: #aaaaaa;
+        border-bottom-color: {p.disabled_mark};
+        border-top-color: {p.disabled_mark};
     }}
     QPlainTextEdit {{
-        background-color: {text_bg};
-        color: {text_fg};
+        background-color: {p.surface};
+        color: {p.surface_fg};
         font-family: "{FONT_MONO}";
         font-size: 9pt;
-        border: 1px solid #c0c0c0;
+        border: 1px solid {p.border};
     }}
     QTabWidget::pane {{
-        border: 1px solid #c0c0c0;
-        background: {bg};
+        border: 1px solid {p.border};
+        background: {p.window_bg};
         top: -1px;
     }}
     QTabBar::tab {{
         padding: 6px 12px;
         margin-right: 2px;
-        border: 1px solid #c0c0c0;
+        border: 1px solid {p.border};
         border-bottom: none;
         border-top-left-radius: 4px;
         border-top-right-radius: 4px;
-        background: #efefef;
-        color: #333333;
+        background: {p.tab_bg};
+        color: {p.tab_fg};
     }}
     QTabBar::tab:selected {{
-        background: #d6e8fa;
-        color: {accent};
+        background: {p.tab_selected_bg};
+        color: {p.accent};
         font-weight: 600;
-        border: 1px solid {accent};
-        border-bottom: 2px solid {accent};
+        border: 1px solid {p.accent};
+        border-bottom: 2px solid {p.accent};
         margin-bottom: -1px;
     }}
     QTabBar::tab:!selected:hover {{
-        background: #e4e4e4;
-        color: #222222;
+        background: {p.tab_hover_bg};
+        color: {p.tab_hover_fg};
     }}
     QTreeWidget {{
         font-family: "{FONT_MONO}";
         font-size: 9pt;
-        background-color: {text_bg};
-        alternate-background-color: {text_bg};
+        background-color: {p.surface};
+        alternate-background-color: {p.surface};
     }}
     QTreeWidget::item {{
-        background-color: {text_bg};
-        color: {text_fg};
+        background-color: {p.surface};
+        color: {p.surface_fg};
     }}
     QTreeWidget::item:selected {{
-        background-color: #d0d8e8;
-        color: {text_fg};
+        background-color: {p.selection_bg};
+        color: {p.surface_fg};
     }}
     QHeaderView::section {{
-        background-color: #ececec;
+        background-color: {p.control_bg};
         padding: 4px;
-        border: 1px solid #c8c8c8;
+        border: 1px solid {p.border_soft};
     }}
     QProgressBar {{
-        border: 1px solid #c0c0c0;
+        border: 1px solid {p.border};
         border-radius: 3px;
         text-align: center;
         min-height: 10px;
     }}
     QProgressBar::chunk {{
-        background-color: {accent};
+        background-color: {p.accent};
     }}
     QStatusBar {{
         font-size: 9pt;
@@ -489,5 +597,170 @@ def apply_app_style(
     QStatusBar::item {{
         border: none;
     }}
+    QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{
+        border: 1px solid {p.accent};
+    }}
+    QLineEdit:hover, QSpinBox:hover, QComboBox:hover {{
+        border: 1px solid {p.mark};
+    }}
+    QPushButton:pressed {{
+        background-color: {p.pressed_bg};
+    }}
+    QPushButton#accent:pressed {{
+        background-color: {p.accent_hover};
+    }}
+    QCheckBox, QRadioButton {{
+        spacing: 5px;
+    }}
+    QMenu {{
+        background-color: {p.surface};
+        color: {p.surface_fg};
+        border: 1px solid {p.border};
+        padding: 4px;
+    }}
+    QMenu::item {{
+        padding: 4px 20px;
+        border-radius: 4px;
+    }}
+    QMenu::item:selected {{
+        background-color: {p.selection_bg};
+        color: {p.surface_fg};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background: {p.border_soft};
+        margin: 4px 8px;
+    }}
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 12px;
+        margin: 0;
+    }}
+    QScrollBar::handle:vertical {{
+        background: {p.border};
+        min-height: 28px;
+        border-radius: 6px;
+        margin: 2px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: {p.mark};
+    }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+        height: 0;
+    }}
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        background: transparent;
+    }}
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: 12px;
+        margin: 0;
+    }}
+    QScrollBar::handle:horizontal {{
+        background: {p.border};
+        min-width: 28px;
+        border-radius: 6px;
+        margin: 2px;
+    }}
+    QScrollBar::handle:horizontal:hover {{
+        background: {p.mark};
+    }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+        width: 0;
+    }}
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+        background: transparent;
+    }}
+    QLabel#statusOk {{
+        color: {p.success};
+    }}
+    QLabel#statusDanger {{
+        color: {p.danger};
+    }}
+    QLabel#statusWarn {{
+        color: {p.warning};
+    }}
+    QLabel#statusRun {{
+        color: {p.accent};
+    }}
+    QLabel#hintMuted {{
+        color: {p.muted_fg};
+    }}
     """
-    app.setStyleSheet(qss)
+
+
+def apply_theme(app: QApplication, mode: str = "light") -> str:
+    """应用明/暗主题；返回实际生效的模式名。"""
+    global _CURRENT_MODE
+    p = _palette_for(mode)
+    _CURRENT_MODE = p.mode
+    app.setStyle("Fusion")
+    app.setFont(QFont(UI_FAMILY, 10))
+    app.setStyleSheet(build_qss(p))
+    return p.mode
+
+
+def apply_app_style(
+    app: QApplication,
+    *,
+    bg: str | None = None,
+    fg: str | None = None,
+    text_bg: str | None = None,
+    text_fg: str | None = None,
+    button_bg: str | None = None,
+    button_fg: str | None = None,
+    accent: str | None = None,
+) -> None:
+    """兼容旧签名：无参=现代浅色；传入颜色则在浅色 token 基础上覆盖对应项。"""
+    global _CURRENT_MODE
+    overrides: dict[str, str] = {}
+    if bg is not None:
+        overrides["window_bg"] = bg
+    if fg is not None:
+        overrides["base_fg"] = fg
+    if text_bg is not None:
+        overrides["surface"] = text_bg
+    if text_fg is not None:
+        overrides["surface_fg"] = text_fg
+    if button_bg is not None:
+        overrides["button_bg"] = button_bg
+    if button_fg is not None:
+        overrides["button_fg"] = button_fg
+    if accent is not None:
+        overrides["accent"] = accent
+    p = replace(LIGHT, **overrides) if overrides else LIGHT
+    _CURRENT_MODE = p.mode
+    app.setStyle("Fusion")
+    app.setFont(QFont(UI_FAMILY, 10))
+    app.setStyleSheet(build_qss(p))
+
+
+def current_palette() -> Palette:
+    """返回当前生效的调色板实例（供散落样式引用主题语义色）。"""
+    return _palette_for(_CURRENT_MODE)
+
+
+# 机器状态徽章配色（浅色值对齐原实现，深色为新增协调值）
+_BADGE_COLORS: dict[str, dict[str, tuple[str, str]]] = {
+    "light": {
+        "off": ("#666666", "#eeeeee"),
+        "ok": ("#1b5e20", "#c8e6c9"),
+        "run": ("#0d47a1", "#bbdefb"),
+        "hold": ("#e65100", "#ffe0b2"),
+        "alarm": ("#b71c1c", "#ffcdd2"),
+    },
+    "dark": {
+        "off": ("#9aa3ad", "#2b2f34"),
+        "ok": ("#5ad07f", "#14351f"),
+        "run": ("#6fb8ff", "#12283f"),
+        "hold": ("#f0b34e", "#3a2a12"),
+        "alarm": ("#ff7b72", "#3a1616"),
+    },
+}
+
+
+def status_badge_qss(kind: str, mode: str | None = None) -> str:
+    """机器状态徽章 QSS（随主题明暗自适应）。"""
+    table = _BADGE_COLORS.get(mode or _CURRENT_MODE, _BADGE_COLORS["light"])
+    fg, bg = table.get(kind, table["off"])
+    return f"color: {fg}; background: {bg}; padding: 2px 8px; border-radius: 3px;"

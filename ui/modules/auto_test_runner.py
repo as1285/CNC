@@ -52,6 +52,7 @@ from suite_registry import (
 )
 from ui.qt_style import (
     PAD_PAGE,
+    current_palette,
     apply_compact_layout,
     make_scroll_text,
     scroll_text_to_end,
@@ -781,12 +782,13 @@ class _CollapsibleGroupBox(QWidget):
         self._content_layout.setSpacing(4)
         self._content.setVisible(expanded)
         self._content.setObjectName("suiteCatBody")
+        _p = current_palette()
         self._content.setStyleSheet(
             "QWidget#suiteCatBody {"
-            "  border: 1px solid #ccc;"
+            f"  border: 1px solid {_p.border};"
             "  border-top: none;"
             "  border-radius: 0 0 3px 3px;"
-            "  background: #fafafa;"
+            f"  background: {_p.surface};"
             "}"
         )
         self._layout.addWidget(self._content)
@@ -805,12 +807,13 @@ class _CollapsibleGroupBox(QWidget):
     def _apply_button_style(self, checked: bool) -> None:
         radius = "3px 3px 0 0" if checked else "3px"
         bottom = "border-bottom: none; " if checked else ""
+        _p = current_palette()
         self._btn.setStyleSheet(
             f"QPushButton {{ text-align: left; padding: 3px 8px; "
-            f"border: 1px solid #ccc; border-radius: {radius}; "
-            f"background: #ebebeb; font-weight: bold; }}"
+            f"border: 1px solid {_p.border}; border-radius: {radius}; "
+            f"background: {_p.control_bg}; font-weight: bold; }}"
             f"QPushButton:checked {{ {bottom}border-radius: 3px 3px 0 0; "
-            f"background: #e2e2e2; }}"
+            f"background: {_p.hover_bg}; }}"
         )
 
     def _toggle(self, checked: bool):
@@ -912,7 +915,7 @@ class AutoTestRunner(QObject):
         tune_push_button(self.select_all_btn, role="compact")
         tune_push_button(self.deselect_all_btn, role="compact")
         self._count_label = QLabel(tab, text="已选 0/0 项")
-        self._count_label.setStyleSheet("color: #666;")
+        self._count_label.setObjectName("hintMuted")
         self._preset_combo = QComboBox(tab)
         self._preset_combo.addItem("（场景预设）", "")
         for name, names in PRESETS.items():
@@ -980,7 +983,7 @@ class AutoTestRunner(QObject):
         self._filter_edit.setMaximumWidth(280)
         filter_row.addWidget(self._filter_edit)
         self._est_label = QLabel(tab, text="预估耗时: —")
-        self._est_label.setStyleSheet("color: #666;")
+        self._est_label.setObjectName("hintMuted")
         filter_row.addWidget(self._est_label)
         filter_row.addStretch(1)
         root.addLayout(filter_row)
@@ -1480,24 +1483,25 @@ class AutoTestRunner(QObject):
             badge.setText("")
             badge.setStyleSheet("")
             return
+        _p = current_palette()
         if state == "PENDING":
             badge.setText("待测")
-            badge.setStyleSheet("color:#888;")
+            badge.setStyleSheet(f"color:{_p.muted_fg};")
             return
         if state == "RUNNING":
             badge.setText("运行中")
-            badge.setStyleSheet("color:#0b6ebd; font-weight:bold;")
+            badge.setStyleSheet(f"color:{_p.accent}; font-weight:bold;")
             return
         text = str(state)
         if _suite_result_is_pass(text):
             badge.setText("通过")
-            badge.setStyleSheet("color:#1a7f37; font-weight:bold;")
+            badge.setStyleSheet(f"color:{_p.success}; font-weight:bold;")
         elif text.upper().startswith("SKIP"):
             badge.setText("跳过")
-            badge.setStyleSheet("color:#9a6700;")
+            badge.setStyleSheet(f"color:{_p.warning};")
         else:
             badge.setText("失败")
-            badge.setStyleSheet("color:#c0392b; font-weight:bold;")
+            badge.setStyleSheet(f"color:{_p.danger}; font-weight:bold;")
         badge.setToolTip(text)
 
     def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 2) -> None:

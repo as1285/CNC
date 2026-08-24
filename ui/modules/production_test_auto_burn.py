@@ -129,14 +129,14 @@ class AutoBurnPanel:
             f"固件目录：{self.bin_root}"
         )
         tip1.setWordWrap(True)
-        tip1.setStyleSheet("color: #b00020;")
+        tip1.setObjectName("statusDanger")
         layout_v.addWidget(tip1)
 
         tip2 = QLabel(
             "2. 手轮烧录无需 J-Link，使用 Type-C 连接电脑与手轮即可。"
         )
         tip2.setWordWrap(True)
-        tip2.setStyleSheet("color: #c06000;")
+        tip2.setObjectName("statusWarn")
         layout_v.addWidget(tip2)
 
         partitions_layout = QGridLayout()

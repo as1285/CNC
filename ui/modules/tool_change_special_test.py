@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from ui.qt_style import (
     FONT_UI_SMALL,
     PAD_PAGE,
+    current_palette,
     apply_compact_layout,
     make_scroll_text,
     tune_form_control,
@@ -416,9 +417,10 @@ class _CollapsibleSection(QWidget):
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
         self._btn.setFont(ui_font(9))
+        _p = current_palette()
         self._btn.setStyleSheet(
             "QPushButton { text-align: left; padding: 5px 8px; "
-            "border: 1px solid #ccc; background: #f0f0f0; font-weight: bold; }"
+            f"border: 1px solid {_p.border}; background: {_p.control_bg}; font-weight: bold; }}"
         )
         self._btn.toggled.connect(self._on_toggle)
         root.addWidget(self._btn)
@@ -545,7 +547,8 @@ class ToolChangeSpecialTestModule:
     def _build_sticky_toolbar(self, parent: QWidget) -> QWidget:
         host = QFrame(parent)
         host.setFrameShape(QFrame.Shape.StyledPanel)
-        host.setStyleSheet("QFrame { background: #f7f7f7; border: 1px solid #e0e0e0; border-radius: 4px; }")
+        _p = current_palette()
+        host.setStyleSheet(f"QFrame {{ background: {_p.surface}; border: 1px solid {_p.border}; border-radius: 4px; }}")
         lay = QVBoxLayout(host)
         apply_compact_layout(lay, margins=(6, 4, 6, 4), spacing=4)
 
@@ -590,7 +593,7 @@ class ToolChangeSpecialTestModule:
         row2.addStretch(1)
         tip = QLabel("探针/紧松刀等见下方「更多辅助指令」")
         tip.setFont(QFont(FONT_UI_SMALL, 8))
-        tip.setStyleSheet("color: #666;")
+        tip.setObjectName("hintMuted")
         row2.addWidget(tip)
         lay.addLayout(row2)
         return host
@@ -617,15 +620,16 @@ class ToolChangeSpecialTestModule:
         lay.addLayout(grid)
         tip = QLabel("暂停/恢复用于还刀场景六：流程中暂停→塞刀→再恢复（快捷条已有）")
         tip.setFont(QFont(FONT_UI_SMALL, 8))
-        tip.setStyleSheet("color: #666;")
+        tip.setObjectName("hintMuted")
         lay.addWidget(tip)
         return host
 
     def _build_scenario_card(self, sc: _Scenario) -> QFrame:
         card = QFrame()
         card.setFrameShape(QFrame.Shape.StyledPanel)
+        _p = current_palette()
         card.setStyleSheet(
-            "QFrame { border: 1px solid #ddd; border-radius: 4px; background: #fafafa; }"
+            f"QFrame {{ border: 1px solid {_p.border}; border-radius: 4px; background: {_p.surface}; }}"
         )
         lay = QVBoxLayout(card)
         lay.setContentsMargins(8, 6, 8, 6)
@@ -644,13 +648,13 @@ class ToolChangeSpecialTestModule:
             row = QLabel(f"{label}：{text}")
             row.setWordWrap(True)
             row.setFont(QFont(FONT_UI_SMALL, 8))
-            row.setStyleSheet("border: none; background: transparent; color: #333;")
+            row.setStyleSheet("border: none; background: transparent;")
             lay.addWidget(row)
         if sc.notes:
             note = QLabel(f"备注：{sc.notes}")
             note.setWordWrap(True)
             note.setFont(QFont(FONT_UI_SMALL, 8))
-            note.setStyleSheet("border: none; background: transparent; color: #666;")
+            note.setStyleSheet(f"border: none; background: transparent; color: {current_palette().muted_fg};")
             lay.addWidget(note)
 
         ctrl = QHBoxLayout()

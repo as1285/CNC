@@ -147,7 +147,7 @@ class CompleteMachinePanel:
         lab = QLabel(page, text=text)
         lab.setWordWrap(True)
         if danger:
-            lab.setStyleSheet("color: #c0392b;")
+            lab.setObjectName("statusDanger")
         return lab
 
     # ----- pages -----

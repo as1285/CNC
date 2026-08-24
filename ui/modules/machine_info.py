@@ -112,7 +112,7 @@ class MachineInfoModule:
 
         self._ms_note_label = QLabel("")
         self._ms_note_label.setFont(QFont(FONT_UI_SMALL, 9))
-        self._ms_note_label.setStyleSheet("color: #555555;")
+        self._ms_note_label.setObjectName("hintMuted")
         self._ms_note_label.setWordWrap(True)
         ms_layout.addWidget(self._ms_note_label)
         self._top_splitter.addWidget(ms_lf)
@@ -138,7 +138,7 @@ class MachineInfoModule:
             "与固件 packet_record_obj 下标 0..6 对应。"
         )
         self._pl_note_label.setFont(QFont(FONT_UI_SMALL, 9))
-        self._pl_note_label.setStyleSheet("color: #555555;")
+        self._pl_note_label.setObjectName("hintMuted")
         self._pl_note_label.setWordWrap(True)
         pl_layout.addWidget(self._pl_note_label)
         self._top_splitter.addWidget(pl_lf)

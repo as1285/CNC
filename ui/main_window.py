@@ -98,6 +98,8 @@ from ui.qt_style import (
     FONT_STATUS,
     PAD_PAGE,
     apply_app_style,
+    apply_theme,
+    status_badge_qss,
     apply_compact_layout,
     compact_group_grid,
     make_scroll_text,
@@ -589,12 +591,12 @@ class MainWindow(QMainWindow):
 
         self.unlock_status_var = QtStringVar("")
         self.estop_status_var = QtStringVar("")
-        top_row.addWidget(
-            QLabel(top_frame, textvariable=self.unlock_status_var, font=FONT_STATUS, foreground="green")
-        )
-        top_row.addWidget(
-            QLabel(top_frame, textvariable=self.estop_status_var, font=FONT_STATUS, foreground="red")
-        )
+        _unlock_lbl = QLabel(top_frame, textvariable=self.unlock_status_var, font=FONT_STATUS)
+        _unlock_lbl.setObjectName("statusOk")
+        top_row.addWidget(_unlock_lbl)
+        _estop_lbl = QLabel(top_frame, textvariable=self.estop_status_var, font=FONT_STATUS)
+        _estop_lbl.setObjectName("statusDanger")
+        top_row.addWidget(_estop_lbl)
         top_row.addSpacing(8)
 
         self._safety_mode_on = False
@@ -609,6 +611,12 @@ class MainWindow(QMainWindow):
             "开启后每 30 秒查询 $PL 并写入主日志；关闭时生成汇总文件到 log/"
         )
         top_row.addWidget(self._pl_monitor_btn)
+
+        self._theme_btn = QPushButton(
+            top_frame, text=self._theme_toggle_label(), command=self.switch_theme, toolbar=True
+        )
+        self._theme_btn.setToolTip("在浅色/深色主题间切换（Ctrl+T）")
+        top_row.addWidget(self._theme_btn)
 
         for label, handler in (
             ("解锁", self.unlock_machine),
@@ -2446,39 +2454,30 @@ class MainWindow(QMainWindow):
         from datetime import datetime
         return datetime.now().strftime("%Y%m%d_%H%M%S")
     
+    def _theme_toggle_label(self) -> str:
+        """主题切换按钮文案：显示当前生效主题。"""
+        return "主题:深" if self.current_theme == "dark" else "主题:浅"
+
     def setup_theme(self):
-        """设置主题（QSS 由 apply_app_style 统一处理）。"""
+        """按当前模式应用完整的明/暗主题 QSS（token 化，全局生效）。"""
         app = QApplication.instance()
         if app is not None:
-            bg = self.theme_config.get("bg", "#f5f5f5")
-            fg = self.theme_config.get("fg", "#222222")
-            apply_app_style(
-                app,
-                bg=bg,
-                fg=fg,
-                text_bg=self.theme_config.get("text_bg", "#ffffff"),
-                text_fg=self.theme_config.get("text_fg", "#1a1a1a"),
-                button_bg=self.theme_config.get("button_bg", "#e8e8e8"),
-                button_fg=self.theme_config.get("button_fg", "#222222"),
-                accent=self.theme_config.get("accent", "#0066cc"),
-            )
+            apply_theme(app, self.current_theme)
     
     def switch_theme(self):
-        """切换主题"""
-        # 切换主题
+        """切换浅/深主题，持久化到配置并更新按钮文案。"""
         new_theme = 'dark' if self.current_theme == 'light' else 'light'
         self.current_theme = new_theme
         self.theme_config = self.config_manager.get_theme_config(new_theme)
         self.config_manager.set_theme(new_theme)
-        
-        # 重新设置主题
+        self.config_manager.save_if_modified()
+
         self.setup_theme()
-        
-        # 刷新界面
+        if hasattr(self, "_theme_btn"):
+            self._theme_btn.setText(self._theme_toggle_label())
+
         QApplication.processEvents()
-        
-        # 记录日志
-        self.log(f"主题已切换为: {new_theme}")
+        self.log(f"主题已切换为: {'深色' if new_theme == 'dark' else '浅色'}")
 
     def _populate_tool_shortcut_menu(self, menu: QMenu) -> None:
         """工具栏/右键共用的快捷功能菜单项。"""
@@ -3062,14 +3061,7 @@ class MainWindow(QMainWindow):
         if label is None:
             return
         label.setText(text)
-        qss = {
-            "off": "color: #666666; background: #eeeeee; padding: 2px 8px; border-radius: 3px;",
-            "ok": "color: #1b5e20; background: #c8e6c9; padding: 2px 8px; border-radius: 3px;",
-            "run": "color: #0d47a1; background: #bbdefb; padding: 2px 8px; border-radius: 3px;",
-            "hold": "color: #e65100; background: #ffe0b2; padding: 2px 8px; border-radius: 3px;",
-            "alarm": "color: #b71c1c; background: #ffcdd2; padding: 2px 8px; border-radius: 3px;",
-        }.get(kind, "color: #666666; background: #eeeeee; padding: 2px 8px; border-radius: 3px;")
-        label.setStyleSheet(qss)
+        label.setStyleSheet(status_badge_qss(kind))
 
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
         """合并机器状态/控制台坐标刷新请求，延迟回到 UI 线程更新。"""
@@ -5277,13 +5269,12 @@ class MainWindow(QMainWindow):
         progress_info.addWidget(QLabel(progress_group, textvariable=self.gcode_estimated_time_var))
         progress_info.addStretch(1)
         self.gcode_stop_reason_var = QtStringVar(value="停止原因: —")
-        progress_info.addWidget(
-            QLabel(
-                progress_group,
-                textvariable=self.gcode_stop_reason_var,
-                foreground="#555555",
-            )
+        _stop_reason_lbl = QLabel(
+            progress_group,
+            textvariable=self.gcode_stop_reason_var,
         )
+        _stop_reason_lbl.setObjectName("hintMuted")
+        progress_info.addWidget(_stop_reason_lbl)
         progress_l.addLayout(progress_info)
 
         gx_wrap, self.gcode_execution_text = make_scroll_text(
