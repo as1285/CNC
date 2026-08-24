@@ -64,6 +64,7 @@ hiddenimports = [
     'tool_library_t_info',
     'send_serial_payload',
     'rf200',
+    'utils.tool_setting_snapshot',
 ]
 
 # 排除测试包与可选重型依赖，避免 Analysis 扫入数万行无用模块

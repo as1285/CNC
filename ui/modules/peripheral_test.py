@@ -45,6 +45,13 @@ from utils.magazine_coords import (
     format_magazine_coord_batch,
     magazine_slot_xyz,
 )
+from utils.tool_setting_snapshot import (
+    TOOL_SETTING_PARAM_IDS,
+    format_params_as_dollar_lines,
+    load_snapshot_file,
+    save_snapshot_file,
+    tool_setting_snapshot_path,
+)
 from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
 from utils.peripheral_principle_auto import MODULE_META as PERI_PRINCIPLE_META
 from utils.peripheral_principle_auto import run_peripheral_principle
@@ -1585,13 +1592,21 @@ class PeripheralTestModule:
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self._pbtn("从设备读取 ($T)", self._request_tool_setting_from_device))
+        top.addWidget(self._pbtn("保存到本地", self._save_tool_setting_snapshot))
+        top.addWidget(self._pbtn("一键还原本地备份", self._restore_tool_setting_snapshot))
         hint = QLabel(
-            "下方数值应与固件 $T 回显一致；其它页发送 $T 时，若当前子页为「对刀测试」也会同步更新。"
+            "先「从设备读取 ($T)」核对后可「保存到本地」；之后「一键还原」会填入并写回设备。"
+            "其它页发 $T 且当前子页为「对刀测试」时也会同步更新。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
         top.addWidget(hint, 1)
         lay.addLayout(top)
+        self._tool_setting_snapshot_label = QLabel("")
+        self._tool_setting_snapshot_label.setFont(QFont(FONT_UI_SMALL, 9))
+        self._tool_setting_snapshot_label.setWordWrap(True)
+        lay.addWidget(self._tool_setting_snapshot_label)
+        self._refresh_tool_setting_snapshot_label()
 
         batch_gb = QGroupBox("一键设置刀库坐标 ($210–$245)")
         batch_l = QVBoxLayout(batch_gb)
@@ -1695,6 +1710,7 @@ class PeripheralTestModule:
         tip = QLabel(
             "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245。"
             "读回后会按 1 号刀自动换算其余并填入；确认无误后点「按1号刀换算并发送」写回设备。"
+            "「保存到本地」备份当前页参数，「一键还原本地备份」填入并写回设备（不同于出厂默认坐标）。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -1926,6 +1942,125 @@ class PeripheralTestModule:
     def _request_tool_setting_from_device(self) -> None:
         """发送 ``$T``；回包经主窗口转发后在本页填入 ``$N=value``。"""
         self.send_command("$T")
+
+    def _collect_tool_setting_params_from_ui(self) -> dict[int, str]:
+        """从下方输入框收集 $200–$202、$210–$245 当前值。"""
+        out: dict[int, str] = {}
+        for pid in TOOL_SETTING_PARAM_IDS:
+            entry = self._tool_setting_entries.get(pid)
+            if entry is None:
+                continue
+            val = (entry.text() or "").strip()
+            if val:
+                out[pid] = val
+        return out
+
+    def _apply_tool_setting_params_to_ui(self, params: dict[int, str]) -> int:
+        """把快照参数填入输入框与粘贴框；返回写入条数。"""
+        n = 0
+        for pid, val in params.items():
+            entry = self._tool_setting_entries.get(pid)
+            if entry is None:
+                continue
+            entry.setText(val)
+            n += 1
+        edit = getattr(self, "_tool_setting_batch_edit", None)
+        if edit is not None:
+            mag = format_params_as_dollar_lines(params, only_magazine=True)
+            if mag.strip():
+                edit.setPlainText(mag)
+        return n
+
+    def _refresh_tool_setting_snapshot_label(self) -> None:
+        """刷新本地快照状态提示。"""
+        label = getattr(self, "_tool_setting_snapshot_label", None)
+        if label is None:
+            return
+        path = tool_setting_snapshot_path()
+        try:
+            params, saved_at = load_snapshot_file(path)
+        except FileNotFoundError:
+            label.setText(f"本地备份：尚无（将保存到 {path}）")
+            return
+        except ValueError as exc:
+            label.setText(f"本地备份：文件异常（{exc}）→ {path}")
+            return
+        when = saved_at or "未知时间"
+        label.setText(f"本地备份：{when}，共 {len(params)} 项 → {path}")
+
+    def _save_tool_setting_snapshot(self) -> None:
+        """把当前界面上的刀具/刀库参数保存到本地 JSON。"""
+        params = self._collect_tool_setting_params_from_ui()
+        if not params:
+            QMessageBox.warning(
+                self.parent,
+                "提示",
+                "当前无可保存数值。请先「从设备读取 ($T)」或填写下方参数后再保存。",
+            )
+            return
+        path = tool_setting_snapshot_path()
+        try:
+            snapshot = save_snapshot_file(path, params)
+        except OSError as exc:
+            QMessageBox.warning(self.parent, "保存失败", f"无法写入本地文件：\n{path}\n{exc}")
+            return
+        self._refresh_tool_setting_snapshot_label()
+        self.log(
+            f"对刀测试: 已保存本地刀具快照 {len(params)} 项 "
+            f"({snapshot.get('saved_at', '')}) → {path}",
+            "INFO",
+        )
+        QMessageBox.information(
+            self.parent,
+            "已保存",
+            f"已保存 {len(params)} 项刀具信息到本地：\n{path}\n"
+            f"时间：{snapshot.get('saved_at', '')}",
+        )
+
+    def _restore_tool_setting_snapshot(self) -> None:
+        """一键还原本地备份：填入界面并写回设备。"""
+        path = tool_setting_snapshot_path()
+        try:
+            params, saved_at = load_snapshot_file(path)
+        except FileNotFoundError:
+            QMessageBox.warning(
+                self.parent,
+                "提示",
+                f"尚未找到本地备份。\n请先「从设备读取 ($T)」再「保存到本地」。\n路径：{path}",
+            )
+            return
+        except ValueError as exc:
+            QMessageBox.warning(self.parent, "还原失败", f"本地快照无效：\n{exc}\n{path}")
+            return
+
+        when = saved_at or "未知时间"
+        preview_keys = sorted(params)
+        preview = (
+            f"将还原本地备份（{when}，共 {len(params)} 项）并写回设备。\n"
+            f"范围：${preview_keys[0]}–${preview_keys[-1]}\n"
+            f"文件：{path}\n确定继续？"
+        )
+        reply = QMessageBox.question(
+            self.parent,
+            "确认一键还原",
+            preview,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        n = self._apply_tool_setting_params_to_ui(params)
+        for pid in sorted(params):
+            self.parent.send_command(
+                f"${pid}={params[pid]}", quick_debug_ui=False, log_level="DEBUG"
+            )
+        self._refresh_tool_setting_snapshot_label()
+        self.log(
+            f"对刀测试: 已一键还原本地备份并发送 {n} 项 "
+            f"({when}, ${preview_keys[0]}–${preview_keys[-1]})",
+            "INFO",
+        )
 
     def schedule_tool_setting_from_t_response(self, rx: bytes) -> None:
         """串口线程可调用：从原始回包解析 ``$N=value`` 并更新对刀测试输入框。"""
