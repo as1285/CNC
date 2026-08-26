@@ -261,6 +261,15 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
     elif "SR" in data:
         rows.append(("主轴倍率", str(data["SR"]), "%"))
 
+    for label, key, unit in (
+        ("风扇速度", "FP", "%"),
+        ("前螺杆速度", "BS", "%"),
+        ("左螺杆速度", "LS", "%"),
+        ("右螺杆速度", "RS", "%"),
+    ):
+        if key in data:
+            rows.append((label, str(data[key]), unit))
+
     extras: tuple[tuple[str, str, str | None], ...] = (
         ("当前刀号", "T", "T"),
         ("进给速度", "F", None),

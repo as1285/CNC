@@ -389,17 +389,29 @@ def is_cnc_status_report_text(text: str) -> bool:
     )
 
 
+def _bracket_status_line_rank(inner: str) -> tuple[int, int, int, int]:
+    """从缓冲中多条 ``<…>`` 状态行里择优：含 MPos/WPos、含 BS/LS/RS 螺杆速度者优先。"""
+    has_mpos = "MPos:" in inner or "WPos:" in inner
+    has_screw_pct = any(f"{k}:" in inner for k in ("BS", "LS", "RS"))
+    return (
+        1 if has_screw_pct else 0,
+        1 if has_mpos else 0,
+        inner.count("|"),
+        len(inner),
+    )
+
+
 def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
     """
     从原始接收缓冲中提取一条尖括号状态行 ``<Ready|MPos:...>``。
 
-    缓冲中可能含多帧二进制；仅在 ``<`` 与 ``>`` 之间为纯 ASCII 且含 ``|`` 的片段中选取，
-    优先含 ``MPos:``/``WPos:`` 的最长片段。
+    缓冲中可能含多帧二进制；仅在 ``<`` 与 ``>`` 之间为纯 ASCII 且含 ``|`` 的片段中选取。
+    多条并存时优先：含 ``BS/LS/RS`` 螺杆速度字段 > 含 ``MPos/WPos`` > 字段段数多 > 更长。
     """
     if not rx:
         return None
     best: str | None = None
-    best_key = (-1, -1, -1)
+    best_key = (-1, -1, -1, -1)
     i = 0
     while i < len(rx):
         try:
@@ -420,7 +432,7 @@ def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
         if "|" not in inner or len(inner) < 12:
             i = b + 1
             continue
-        key = (1 if ("MPos:" in inner or "WPos:" in inner) else 0, len(inner), a)
+        key = _bracket_status_line_rank(inner)
         if key > best_key:
             best_key = key
             best = s

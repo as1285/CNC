@@ -103,6 +103,25 @@ def main() -> int:
     assert "夹紧电机电流" in labels
     assert "夹紧电机状态码" in labels
 
+    parsed_screw = parse_machine_status_text(
+        "<Ready|MPos:0,0,0,0|WPos:0,0,0,0|LD:0|FP:0|BS:50|LS:30|RS:100|MS:" + ("0" * 42) + ">"
+    )
+    screw_labels = {row[0] for row in build_machine_status_table_rows(parsed_screw)}
+    assert "前螺杆速度" in screw_labels
+    assert "左螺杆速度" in screw_labels
+    assert "右螺杆速度" in screw_labels
+
+    from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
+
+    old_line = b"<Ready|MPos:0,0,0,0|ST:11.6|LD:0|SR:100|FR:100|Pc:0|Cc:0|MS:" + b"0" * 42 + b">\n"
+    new_line = (
+        b"<Ready|MPos:0,0,0,0|WPos:0,0,0,0|LD:0.00|FP:0|BS:0|LS:0|RS:0|TM:0|Pc:0|Cc:1399|MS:"
+        + b"0" * 42
+        + b">\n"
+    )
+    picked = extract_cnc4_bracket_status_line_from_rx(old_line + new_line)
+    assert picked is not None and "BS:" in picked and "LS:" in picked
+
     raw = b"<Ready|MPos:1,2,3,0|Pc:0|Cc:0|MS:01>\n"
     ascii_block = format_non_fefe_as_ascii(raw, omit_ms_bit_decode=True)
     assert ascii_block is not None
