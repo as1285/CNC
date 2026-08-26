@@ -468,6 +468,7 @@ def test_auto_burn_helpers() -> None:
     panel = AutoBurnPanel(Host())
     assert panel.PARTITION_DIRS["主控"] == "main_control"
     assert panel.PARTITION_DEVICES["主控"] == "STM32F407VE"
+    assert panel.PARTITION_CHIP_UI["手轮"] == ("ESP32", "esptool · Type-C 串口")
     assert panel.PARTITION_DIRS["手轮"] == "handwheel"
 
     with tempfile.TemporaryDirectory() as tmp:

@@ -105,7 +105,16 @@ class AutoBurnPanel:
         "虎钳": "STM32F103C8",
         "副控": "STM32F103RC",
         "主轴末端板": "STM32F103RC",
-        "手轮": "STM32F103C8",
+    }
+    # 界面展示：芯片型号 + 烧录方式（与 J-Link 脚本 / esptool 一致）
+    PARTITION_CHIP_UI: dict[str, tuple[str, str]] = {
+        "主控": ("STM32F407VE", "J-Link · SWD"),
+        "刀库": ("STM32F103C8", "J-Link · SWD"),
+        "第四轴": ("STM32F103C8", "J-Link · SWD"),
+        "虎钳": ("STM32F103C8", "J-Link · SWD"),
+        "副控": ("STM32F103RC", "J-Link · SWD"),
+        "主轴末端板": ("STM32F103RC", "J-Link · SWD"),
+        "手轮": ("ESP32", "esptool · Type-C 串口"),
     }
 
     def __init__(self, host) -> None:
@@ -133,7 +142,7 @@ class AutoBurnPanel:
         layout_v.addWidget(tip1)
 
         tip2 = QLabel(
-            "2. 手轮烧录无需 J-Link，使用 Type-C 连接电脑与手轮即可。"
+            "2. 手轮为 ESP32，烧录无需 J-Link，使用 Type-C 连接电脑与手轮即可。"
         )
         tip2.setWordWrap(True)
         tip2.setObjectName("statusWarn")
@@ -141,8 +150,14 @@ class AutoBurnPanel:
 
         partitions_layout = QGridLayout()
         for index, partition in enumerate(self.PARTITIONS):
+            chip, tool = self.PARTITION_CHIP_UI[partition]
             groupbox = QGroupBox(partition)
-            group_layout = QHBoxLayout(groupbox)
+            group_outer = QVBoxLayout(groupbox)
+            chip_lbl = QLabel(f"芯片：{chip}    方式：{tool}")
+            chip_lbl.setObjectName("hintMuted")
+            group_outer.addWidget(chip_lbl)
+
+            group_layout = QHBoxLayout()
             burn_btn = QPushButton(groupbox, text="烧录", primary=True)
 
             if partition == "手轮":
@@ -172,6 +187,7 @@ class AutoBurnPanel:
                 lambda checked=False, name=partition: self._on_burn_clicked(name)
             )
             group_layout.addWidget(burn_btn)
+            group_outer.addLayout(group_layout)
             partitions_layout.addWidget(groupbox, index // 2, index % 2)
 
         layout_v.addLayout(partitions_layout)
