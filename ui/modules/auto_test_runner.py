@@ -1,4 +1,9 @@
-﻿from __future__ import annotations
+﻿"""专项测试 · 一键自动化：勾选套件项串行执行并导出报告。
+
+测试项注册于 suite_registry；启动时绑定 RFID/分中/外设 MS 循环/原理回归等控制器。
+支持场景预设、多轮重复、失败即停、跳过当前、逐项参数；运行日志 log/auto_test_suite_*.txt。
+"""
+from __future__ import annotations
 
 import csv
 import re

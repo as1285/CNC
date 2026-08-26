@@ -1,4 +1,4 @@
-"""主控机器参数 ``$$`` 独立页：协议表展示、查询与写入。"""
+"""机器 · 机器参数：$$ 全表读取、$N= 单项写入与协议表树形展示。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont

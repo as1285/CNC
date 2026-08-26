@@ -1,4 +1,4 @@
-"""生产测试 · 第四轴（从 auto_test3 FourthAxisWidget 迁移）。"""
+"""生产测试 · 第四轴：A 轴往返、丢步检查与第四轴相关产测操作面板。"""
 
 from __future__ import annotations
 

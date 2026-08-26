@@ -1,3 +1,8 @@
+"""外设测试主模块：主轴、第四轴、刀库、副控、辅助、虎钳、对刀等子页联调。
+
+提供手工 M 指令、自动场景（主轴转速/排渣螺杆/原理回归）、MS 位监测与对刀参数快照；
+「单板测试」子标签由 single_board_test 挂载在本模块下。
+"""
 import re
 import threading
 import time

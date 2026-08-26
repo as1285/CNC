@@ -1,7 +1,4 @@
-"""生产测试 · 三轴模组（从 auto_test3 XYZAxisWidget 迁移）。
-
-子页：控制台 / 三模组测试 / 光栅尺 / XYZ精度 / 回程间隙 / 回零精度。
-"""
+"""生产测试 · 三轴：行程摸底、软限位、光栅尺精度、回程间隙与回零精度等子页。"""
 
 from __future__ import annotations
 

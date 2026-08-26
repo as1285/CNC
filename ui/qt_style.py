@@ -1,4 +1,4 @@
-"""PySide6 全局样式与字体常量。"""
+"""全局 Qt 样式：明暗主题 token、字体常量、紧凑布局与控件微调工具函数。"""
 from __future__ import annotations
 
 import sys

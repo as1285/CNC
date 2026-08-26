@@ -1,4 +1,4 @@
-"""生产测试 · 整机联调（从 auto_test3 CompleteMachine 迁移）。"""
+"""生产测试 · 整机：子模块版本/硬件号查询、T 信息与整机级通信联调。"""
 
 from __future__ import annotations
 

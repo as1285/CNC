@@ -1,4 +1,7 @@
-"""生产测试：整合独立产测 auto_test3 各模组。"""
+"""生产测试入口：整机/三轴/刀库/探针/第四轴/虎钳/散热/烧录/维护等子页总装配。
+
+共用 CommandExecutor 与 ProductionTestDispatch；串口 RX 分发给 controllers 状态机。
+"""
 
 from __future__ import annotations
 

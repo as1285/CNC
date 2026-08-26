@@ -1,4 +1,4 @@
-"""效率页：十六进制、十进制与 ASCII 互转，以及主控 CRC-16 计算。"""
+"""效率工具页：十六进制/十进制/ASCII 互转与主控 FE FE 帧 CRC-16 计算器。"""
 from __future__ import annotations
 
 import re

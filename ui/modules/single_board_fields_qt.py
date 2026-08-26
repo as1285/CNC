@@ -1,4 +1,7 @@
-"""Qt field builders for single-board test tabs."""
+"""单板测试页共用 Qt 表单：各设备轮询发送/接收字段的布局与读写辅助函数。
+
+供 single_board_test 各子页复用 SpinBox/ComboBox 网格，避免重复造 UI。
+"""
 from __future__ import annotations
 
 from PySide6.QtWidgets import (

@@ -1,3 +1,7 @@
+"""OTA 升级页：主控 APP/Bootloader 经 Ymodem 推送固件，记录升级测试历史。
+
+选择本地 hex、进入 OTA 模式、显示进度与版本上报镜像；结果持久化到 ota_test.db。
+"""
 import json
 import os
 import re

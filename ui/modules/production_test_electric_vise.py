@@ -1,4 +1,4 @@
-"""生产测试 · 电动虎钳（从 auto_test3 ElectricTigerPliersWidget 迁移）。"""
+"""生产测试 · 电动虎钳：松紧控制、报警检测与 EV 相关产测操作面板。"""
 
 from __future__ import annotations
 

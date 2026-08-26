@@ -1,4 +1,4 @@
-"""生产测试 · 自动烧录（从 auto_test3 AutoBurnWidget 迁移）。"""
+"""生产测试 · 自动烧录：J-Link 脚本批量烧录主控与各模组 hex 固件。"""
 
 from __future__ import annotations
 

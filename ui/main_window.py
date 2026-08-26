@@ -1,4 +1,4 @@
-"""CNC4.0 串口测试工具主窗口（PySide6）。"""
+"""主窗口：连接栏、日志、快/慢发令队列、实时读包与各功能标签页的装配与调度（PySide6）。"""
 from __future__ import annotations
 
 import csv

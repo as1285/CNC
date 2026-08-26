@@ -1,4 +1,4 @@
-"""生产测试 · 主轴散热（从 auto_test3 SpindleCoolingWidget 迁移）。"""
+"""生产测试 · 主轴散热：风扇启停、温度监测与散热回路产测验证。"""
 
 from __future__ import annotations
 

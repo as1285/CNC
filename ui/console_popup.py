@@ -1,4 +1,4 @@
-"""右键弹出的浮动控制台（点动 / 回零 / 解锁 / 急停）。"""
+"""右键浮动控制台：任意位置弹出点动、回零、解锁、急停等快捷操作。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, Qt

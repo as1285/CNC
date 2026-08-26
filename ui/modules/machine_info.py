@@ -1,4 +1,4 @@
-"""主控「获取机器信息」独立页：实时消息 0x3F，展示状态行与 MS 状态位。"""
+"""机器 · 机器信息：实时 0x3F 查询，展示状态行、MS 位表与 $PL 丢包率。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont

@@ -1,3 +1,7 @@
+"""外设测试 · 单板直连：刀库/主轴末端/副控/第四轴/虎钳等外设固件轮询与下发。
+
+使用 single_board_protocol（与主控 CRC/帧格式独立）；解析轮询回包、RGB 灯带/舵机等专项联调。
+"""
 from __future__ import annotations
 
 import random

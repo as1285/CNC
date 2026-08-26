@@ -1,4 +1,4 @@
-"""Tkinter-like pack/grid/var helpers on PySide6 widgets (migration bridge)."""
+"""Qt 控件兼容层：模拟 Tkinter 式 pack/grid/变量绑定，供从旧 UI 迁移的页面复用。"""
 from __future__ import annotations
 
 from typing import Any

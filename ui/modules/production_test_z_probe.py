@@ -1,4 +1,4 @@
-"""生产测试 · Z 轴探针（从 auto_test3 ZAxisProbeWidget 迁移）。"""
+"""生产测试 · Z 轴探针：探针偏移校准、重复探测与 Z 向精度相关产测。"""
 
 from __future__ import annotations
 

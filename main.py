@@ -1,3 +1,4 @@
+"""程序入口：创建 QApplication、安装异常诊断、启动主窗口与可选 GitLab 更新检查。"""
 import sys
 
 from PySide6.QtWidgets import QApplication

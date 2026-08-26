@@ -1,4 +1,4 @@
-"""控制台「小屏文件」：经 gRPC ContentType.Gcode 向小屏发送加工程序。"""
+"""控制台 · 小屏文件：经 gRPC Gcode 分片（begin/chunk/end）向小屏下发加工程序。"""
 
 from __future__ import annotations
 
