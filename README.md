@@ -189,7 +189,7 @@ cnc4_test_tool/
 └── log/                         # 运行时日志（不入库）
 ```
 
-`auto_test3(3)/` 是历史独立产测的打包目录，**不是当前源码入口**；现行产测已并入本仓库的 `ui/modules/production_test*.py` 与根目录控制器。
+独立产测 **auto_test3** 的 Python 源码已扁平合并进本仓库根目录（`ui/modules/production_test*.py`、`controllers.py`、`dispatch.py`、`config/auto_test.json` 等）。**勿再保留** 历史打包目录 `auto_test3/`、`auto_test3(3)/`（仅含 exe、`_internal`、`.pyd` 与日志，不是可维护源码）。
 
 ---
 
