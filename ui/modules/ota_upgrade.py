@@ -1,6 +1,14 @@
-"""OTA 升级页：主控 APP/Bootloader 经 Ymodem 推送固件，记录升级测试历史。
+"""OTA 升级：向主控推送 APP / Bootloader 固件，记录升级前后版本与耗时。
 
-选择本地 hex、进入 OTA 模式、显示进度与版本上报镜像；结果持久化到 ota_test.db。
+挂载：主窗口顶层「OTA升级」。底层 ``core.ota_upgrade.OTAUpgrade`` 走 Ymodem
+（``ymodem_128_filename_socket``）；串口监控里带 ENTER_OTA_MODE / UPDATE_* 的
+上报会镜像到本页日志。
+
+操作：选本地固件、选 APP 或 Bootloader、进入 OTA、看进度条与版本回读。
+历史写入 SQLite ``ota_test.db``（``core.database.DatabaseManager``）。
+日志批量刷到本页文本框，避免每行一次 ``run_on_ui`` 卡主线程。
+
+OTA 期间占用串口锁，其它页发令可能等待或失败；升级中途不要断开连接。
 """
 import json
 import os

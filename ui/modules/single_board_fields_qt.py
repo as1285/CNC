@@ -1,6 +1,13 @@
-"""单板测试页共用 Qt 表单：各设备轮询发送/接收字段的布局与读写辅助函数。
+"""单板测试表单工厂：按协议字段生成轮询发送/接收的 SpinBox、ComboBox 网格。
 
-供 single_board_test 各子页复用 SpinBox/ComboBox 网格，避免重复造 UI。
+无独立标签页。``single_board_test.py`` 各子页调用：
+``build_poll_fields``（刀库）、``build_spindle_end_poll_fields``、
+``build_sub_controller_poll_fields``、``build_fourth_axis_poll_fields``、
+``build_electric_vise_poll_fields``。
+
+选项文案与取值来自 ``single_board_protocol``（如副控电磁阀位名）。
+``combo_int`` / ``spin_int`` / ``set_combo`` / ``set_spin`` 用于读写控件，
+避免各子页重复排版。
 """
 from __future__ import annotations
 

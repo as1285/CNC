@@ -1,7 +1,19 @@
-﻿"""专项测试 · 一键自动化：勾选套件项串行执行并导出报告。
+﻿"""专项测试 → 自动化测试：勾选套件项后串行执行，并汇总导出报告。
 
-测试项注册于 suite_registry；启动时绑定 RFID/分中/外设 MS 循环/原理回归等控制器。
-支持场景预设、多轮重复、失败即停、跳过当前、逐项参数；运行日志 log/auto_test_suite_*.txt。
+挂载：主窗口「专项测试」子标签。测试项与预设是纯数据，见 ``suite_registry.py``
+（SUITE_ITEMS / PRESETS / 超时与预估）；本文件负责 UI、排队和控制器绑定。
+
+执行路径：
+1. 勾选项按 ``default_run_order`` 入队，可多轮、失败即停、跳过当前、重跑失败。
+2. 每项绑定控制器：RFID/分中走 ``controllers.py``；外设循环走 ``_MsBitCycleRunner``
+   （读 MS 位后反向发令并等待到位）；原理回归走 ``utils/*_principle_auto.py``。
+3. 运行中约 200ms 发 ``?`` 刷新 ``machstate``；``$PL`` / ``$T`` 等长回包项会暂停轮询。
+4. 实时日志 ``log/auto_test_suite_*.txt``；汇总可导出 TXT / CSV / Word。
+
+分类：回归（主轴/刀库/对刀/四轴/虎钳/辅助/排渣原理、5.3 互锁、``$PL``）、
+刀库 RFID、外设（分中、刀柄/转速、探针、刀门、虎钳、排渣堵转、四轴丢步）。
+回零 / 限位 / 精度仍在回零页或生产测试页，不在本套件内。
+串口断开时 ``halt_for_serial_disconnect`` 会停队并恢复按钮。
 """
 from __future__ import annotations
 

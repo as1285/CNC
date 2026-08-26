@@ -1,4 +1,15 @@
-"""生产测试 · 三轴：行程摸底、软限位、光栅尺精度、回程间隙与回零精度等子页。"""
+"""生产测试 → 三轴：XYZ 行程、精度、限位与回零相关产测子页。
+
+由 ``ProductionTestModule`` 注入 executor / 光栅尺。子页首次点开才构建。
+
+- 控制台：点动、限位老化/急停冲击 Gcode 生成（``limit_aging``）
+- 三模组测试：软限位 XY 撞击、限位反复触发、拉刀循环、G53 绝对重复
+- 光栅尺：独立串口（``grating.GratingScaleDevice``），XYZ 精度前必须先连
+- XYZ 精度：光栅读数与机械坐标对比
+- 回程间隙 / 回零精度：``BacklashGapController`` / ``HomingAccuracyController``
+
+控制器完成判定看 ``machstate``，不是「有回包就算过」。
+"""
 
 from __future__ import annotations
 

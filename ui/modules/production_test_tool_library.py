@@ -1,4 +1,15 @@
-"""生产测试 · 刀库：对刀设置、开盖组合、RFID 读写校验与 RGB 灯带产测子页。"""
+"""生产测试 → 刀库：对刀坐标、开盖组合、RFID 读写擦除与刀库灯带产测。
+
+由 ``ProductionTestModule`` 注入 executor 与 RFID 控制器。子页首次点开才构建。
+
+- 对刀设置：刀位 XYZ、从 ``$T`` / T 信息回填、写回主控
+- 对刀开盖组合：开门 + 对刀动作联调
+- RFID 写入 / 芯片读取：``RFIDWriteReadTestController`` 写后读回校验；
+  可选外接 RF200 读写器（``rf200.RF200Client``）对照标签
+- 刀库灯带：RGB 灯色/刀号指示
+
+``toolData`` 经 ``dispatch`` 进控制器，勿在本页直接解析长 JSON。
+"""
 
 from __future__ import annotations
 

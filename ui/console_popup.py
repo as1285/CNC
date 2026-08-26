@@ -1,4 +1,10 @@
-"""右键浮动控制台：任意位置弹出点动、回零、解锁、急停等快捷操作。"""
+"""右键浮动控制台：在任意页弹出点动、回零、解锁、急停，不必切到控制台页。
+
+由主窗口工具菜单 / 右键唤起。按钮复用主窗口同一套 ``_send_command_async``
+（$H、$X、0x18、轴点动等）。窗口失焦或 Esc 关闭，不占顶层标签。
+
+只做常用动作快捷入口；Gcode 文件、稳定性压测仍在控制台页。
+"""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, Qt

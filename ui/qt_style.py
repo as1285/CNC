@@ -1,4 +1,9 @@
-"""全局 Qt 样式：明暗主题 token、字体常量、紧凑布局与控件微调工具函数。"""
+"""全局 Qt 样式：明暗主题色板、字体、紧凑布局，以及各页共用的控件微调。
+
+``apply_app_style`` / ``apply_theme`` 在启动和 Ctrl+T 时调用，主题写入 config。
+各页应使用 ``PAD_PAGE``、``apply_compact_layout``、``make_scroll_text``、
+``tune_push_button`` 等，避免再写死颜色。``current_palette()`` 取当前语义色。
+"""
 from __future__ import annotations
 
 import sys

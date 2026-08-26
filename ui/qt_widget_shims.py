@@ -1,4 +1,9 @@
-"""Qt 控件兼容层：模拟 Tkinter 式 pack/grid/变量绑定，供从旧 UI 迁移的页面复用。"""
+"""Qt 控件兼容层：让旧 Tk 风格 ``command=`` / ``textvariable=`` 能跑在 PySide6 上。
+
+主窗口和外设等页大量使用 ``QPushButton(..., command=...)``、``QtStringVar``。
+本文件把这些参数转到 Qt 信号与属性，避免一次改完所有调用点。
+新代码优先用原生 PySide6；本模块仅为迁移桥，不要再扩 Tk API。
+"""
 from __future__ import annotations
 
 from typing import Any

@@ -1,4 +1,12 @@
-"""机器 · 机器信息：实时 0x3F 查询，展示状态行、MS 位表与 $PL 丢包率。"""
+"""机器 → 机器信息：发实时 0x3F 取状态行，拆 MS 位，并可查子模块 ``$PL`` 丢包。
+
+挂载：主窗口「机器」子标签。组帧 ``FE FE 04 [seq] 01 3F [CRC16 BE] FA``，
+与主控「获取机器信息」一致。回包抽 ``<Ready|MPos:…|MS:…>``，树表展示
+字段/当前值/含义（``cnc4_protocol`` / ``machine_status_parse``）。
+
+另可发 ``$PL``，用 ``packet_loss_pl`` 排各子模块丢包表。
+本页只读展示，改参数去「机器参数」页。
+"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont

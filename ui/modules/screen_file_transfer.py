@@ -1,4 +1,16 @@
-"""控制台 · 小屏文件：经 gRPC Gcode 分片（begin/chunk/end）向小屏下发加工程序。"""
+"""控制台 → 小屏文件：经 gRPC ``ContentType.Gcode`` 把加工程序分片发给小屏。
+
+挂载：控制台子标签「小屏文件」。仅小屏 gRPC 模式可用；串口模式按钮禁用。
+
+协议与 Nest Studio / auto_test3 一致（``core.gcode_screen_transfer``）：
+1. begin：总片数、总字节
+2. chunk×N：index 从 1，content 为 base64，默认片 256KiB
+3. end
+
+载荷为 UTF-8「文件名\\n」+ 正文。支持 .nc/.gcode/.txt/.cnc/.ngc；
+超过 8MB 会确认。编码与换行可改。传输在后台线程，避免卡住 UI。
+这是把程序存到小屏/主控文件区，不是控制台「逐行执行 Gcode」。
+"""
 
 from __future__ import annotations
 

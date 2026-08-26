@@ -1,6 +1,20 @@
-"""生产测试入口：整机/三轴/刀库/探针/第四轴/虎钳/散热/烧录/维护等子页总装配。
+"""生产测试入口：装配整机/三轴/刀库等产测子页，并转发串口回包给各状态机。
 
-共用 CommandExecutor 与 ProductionTestDispatch；串口 RX 分发给 controllers 状态机。
+挂载：主窗口顶层「生产测试」。上半是子标签（首次点开才建控件），下半是共用结果日志。
+
+子页文件：
+- 整机 ``production_test_complete_machine``
+- 三轴 ``production_test_xyz``
+- 刀库 ``production_test_tool_library``
+- Z 探针 ``production_test_z_probe``
+- 第四轴 / 虎钳 / 散热 / 烧录 对应 ``production_test_*.py``
+- 维护：默认主控参数下发等
+
+运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
+``machstate.idle_status``（Ready/Moving/Homing/ATC）再发下一条；
+``dispatch.ProductionTestDispatch`` 把 ``[PROBE:]``、``toolData`` 分给
+``controllers.py``。约 200ms 轮询 ``?``。三轴精度要先开光栅尺串口。
+断开时 ``halt_for_serial_disconnect`` 停所有控制器。
 """
 
 from __future__ import annotations

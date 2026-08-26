@@ -1,4 +1,13 @@
-"""效率工具页：十六进制/十进制/ASCII 互转与主控 FE FE 帧 CRC-16 计算器。"""
+"""效率：离线进制/ASCII 转换，以及主控帧 CRC-16 试算，不访问设备。
+
+挂载：主窗口顶层「效率」。
+
+- 16 进制 ↔ ASCII、10 进制 ↔ 16 进制，方便对照串口日志
+- CRC：对输入字节做与主控相同的查表 CRC-16（``utils.crc_utils.calculate_crc``，
+  初值 0xFFFF），用于手组 ``FE FE … FA`` 时核对校验
+
+不发串口、不改配置。单板 MODBUS CRC 请用单板测试页或协议模块，勿用本页结果。
+"""
 from __future__ import annotations
 
 import re

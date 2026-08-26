@@ -1,4 +1,14 @@
-"""生产测试 · Z 轴探针：探针偏移校准、重复探测与 Z 向精度相关产测。"""
+"""生产测试 → Z 轴探针：XY 校准/分中，以及 Z 向反复触发重复性。
+
+由 ``ProductionTestModule`` 注入发送与 ``[PROBE:]`` 分发。
+
+- 探针 XY 校准：给定治具长宽，走自动分中（``CenteringController`` /
+  ``SpindleProbeCalibrationController``），算探针相对主轴的 XY 偏差
+- Z 轴探针持续触发：默认 20 次来回，记每次 Z 触发值，要求极差 < 0.01mm；
+  可用 M115/M116 手动升降探针
+
+探测结果来自状态流 ``[PROBE:x,y,z,…]``，不是按钮回包。
+"""
 
 from __future__ import annotations
 

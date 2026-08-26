@@ -1,6 +1,17 @@
-"""外设测试 · 单板直连：刀库/主轴末端/副控/第四轴/虎钳等外设固件轮询与下发。
+"""外设测试 → 单板测试：直连外设固件，组轮询帧、解析回包，不经主控 G 代码。
 
-使用 single_board_protocol（与主控 CRC/帧格式独立）；解析轮询回包、RGB 灯带/舵机等专项联调。
+挂载：外设测试子标签「单板测试」（挂在 PeripheralTestModule.peripheral_notebook）。
+协议见 ``core/single_board_protocol.py``：``FE FE | 长度 | 设备id | CMD | 数据 | MODBUS CRC | FA``。
+CRC 是 CRC-16/MODBUS（多项式 0xA001），与主控 ``utils.crc_utils`` 不同，禁止混用。
+
+子页：
+- 刀库：轮询组帧、门/舵机/RFID/刀参解析、RGB 五灯同色/异色自动
+- 主轴末端：探针/拉刀/灯光/测距轮询与反馈解析
+- 副控制器：排渣阀与螺杆相关轮询
+- 第四轴 / 电动虎钳：短帧轮询发送与接收解析
+
+表单控件由 ``single_board_fields_qt.py`` 生成。预留功能 5/6 未实现，不挂空白页。
+发令仍经主窗口异步队列，但载荷是单板完整帧，不是主控 0x01/0x04 消息。
 """
 from __future__ import annotations
 

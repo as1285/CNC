@@ -1,4 +1,13 @@
-"""生产测试 · 自动烧录：J-Link 脚本批量烧录主控与各模组 hex 固件。"""
+"""生产测试 → 自动烧录：用本机 J-Link / esptool 把 ``hex/`` 下固件烧到各模组。
+
+由 ``ProductionTestModule`` 挂「自动烧录」子页。固件放 ``hex/<分区>/``（不入库）。
+
+- 主控及多数 MCU：查本机 J-Link，生成临时烧录脚本后 ``subprocess`` 调用
+- 手轮：``HandwheelBurnThread`` 后台跑 esptool；缺 flasher stub 时自动加 ``--no-stub``
+
+烧录走 USB/调试器，不走主控串口协议。烧录中勿拔 J-Link 或关页。
+依赖本机已装 SEGGER J-Link 或 Python esptool。
+"""
 
 from __future__ import annotations
 

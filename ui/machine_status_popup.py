@@ -1,4 +1,9 @@
-"""右键机器状态弹窗：解析 <Ready|…> 状态行，表格展示字段、当前值与含义。"""
+"""右键机器状态弹窗：把当前 ``<Ready|MPos:…|MS:…>`` 拆成字段 / 值 / 含义表。
+
+数据来自主窗口已解析的 ``machstate`` / 状态表行，本窗不单独发 ``?``。
+连接栏周期徽章变化时主窗口会刷新本表。用于联调时盯坐标、刀号、MS 位，
+不必打开「机器信息」页。
+"""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, Qt
