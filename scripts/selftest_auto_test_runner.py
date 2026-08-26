@@ -128,7 +128,7 @@ def test_suite_registry() -> None:
     assert "对刀原理回归" in SUITE_BY_NAME
     assert "虎钳原理回归" in SUITE_BY_NAME
     cats = {s.category for s in SUITE_ITEMS}
-    assert cats == {"回归", "刀库", "探针", "外设"}, cats
+    assert cats == {"回归", "刀库", "外设"}, cats
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
     assert CATEGORY_ORDER[0] == "回归"
     assert "精度" not in CATEGORY_ORDER

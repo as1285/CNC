@@ -739,9 +739,6 @@ class _CollapsibleGroupBox(QWidget):
         title: str,
         expanded: bool = True,
         parent=None,
-        *,
-        on_select_all=None,
-        on_clear=None,
     ):
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
@@ -754,32 +751,16 @@ class _CollapsibleGroupBox(QWidget):
         self._btn = QPushButton(self, text=title)
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
-        self._btn.setMinimumHeight(26)
+        self._btn.setMinimumHeight(24)
         self._btn.clicked.connect(self._toggle)
         self._apply_button_style(expanded)
         head.addWidget(self._btn, 1)
-        # clicked 会带 checked 布尔；回调是带默认参数的 lambda，若直连会被这个
-        # 布尔顶掉默认值（分类名变成 False），故统一吞掉信号参数再无参调用。
-        if callable(on_select_all):
-            all_btn = QPushButton(self, text="全选", compact=True)
-            tune_push_button(all_btn, role="compact")
-            all_btn.setFixedWidth(44)
-            all_btn.clicked.connect(lambda *_a, _f=on_select_all: _f())
-            head.addWidget(all_btn)
-            self._select_all_btn = all_btn
-        if callable(on_clear):
-            clr_btn = QPushButton(self, text="清空", compact=True)
-            tune_push_button(clr_btn, role="compact")
-            clr_btn.setFixedWidth(44)
-            clr_btn.clicked.connect(lambda *_a, _f=on_clear: _f())
-            head.addWidget(clr_btn)
-            self._clear_btn = clr_btn
         self._layout.addLayout(head)
 
         self._content = QWidget(self)
         self._content_layout = QVBoxLayout(self._content)
-        self._content_layout.setContentsMargins(8, 6, 8, 6)
-        self._content_layout.setSpacing(4)
+        self._content_layout.setContentsMargins(6, 4, 6, 4)
+        self._content_layout.setSpacing(2)
         self._content.setVisible(expanded)
         self._content.setObjectName("suiteCatBody")
         _p = current_palette()
@@ -926,13 +907,9 @@ class AutoTestRunner(QObject):
                 "、".join(names),
                 Qt.ItemDataRole.ToolTipRole,
             )
-        self._preset_combo.setMinimumWidth(190)
+        self._preset_combo.setMinimumWidth(180)
         self._preset_combo.setToolTip("选择后自动勾选对应项目")
         self._preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
-        self._apply_preset_btn = QPushButton(
-            tab, text="应用预设", command=self._apply_selected_preset, compact=True
-        )
-        tune_push_button(self._apply_preset_btn, role="compact")
         self.rerun_failed_btn = QPushButton(
             tab, text="重跑失败项", command=self._select_failed_only, compact=True
         )
@@ -949,6 +926,13 @@ class AutoTestRunner(QObject):
         self._rounds_spin.setToolTip("整轮勾选项目重复执行次数")
         self._rounds_spin.valueChanged.connect(lambda _v: self._on_rounds_changed())
         tune_spin_box(self._rounds_spin, chars=4)
+        self._filter_edit = QLineEdit(tab)
+        self._filter_edit.setPlaceholderText("筛选名称/标签")
+        self._filter_edit.setClearButtonEnabled(True)
+        self._filter_edit.textChanged.connect(self._apply_item_filter)
+        self._filter_edit.setMaximumWidth(160)
+        self._est_label = QLabel(tab, text="预估: —")
+        self._est_label.setObjectName("hintMuted")
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
         self.skip_btn = QPushButton(
             tab, text="跳过当前", command=self._skip_current_test, compact=True
@@ -962,31 +946,17 @@ class AutoTestRunner(QObject):
         top_row.addWidget(self.deselect_all_btn)
         top_row.addWidget(self._count_label)
         top_row.addWidget(self._preset_combo)
-        top_row.addWidget(self._apply_preset_btn)
         top_row.addWidget(self.rerun_failed_btn)
         top_row.addWidget(self._fail_fast_cb)
         top_row.addWidget(self._rounds_label)
         top_row.addWidget(self._rounds_spin)
+        top_row.addWidget(self._filter_edit)
+        top_row.addWidget(self._est_label)
         top_row.addStretch(1)
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.skip_btn)
         top_row.addWidget(self.stop_btn)
         root.addLayout(top_row)
-
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(6)
-        filter_row.addWidget(QLabel(tab, text="筛选:"))
-        self._filter_edit = QLineEdit(tab)
-        self._filter_edit.setPlaceholderText("按名称或标签过滤，如 rfid / 回归 / 主轴")
-        self._filter_edit.setClearButtonEnabled(True)
-        self._filter_edit.textChanged.connect(self._apply_item_filter)
-        self._filter_edit.setMaximumWidth(280)
-        filter_row.addWidget(self._filter_edit)
-        self._est_label = QLabel(tab, text="预估耗时: —")
-        self._est_label.setObjectName("hintMuted")
-        filter_row.addWidget(self._est_label)
-        filter_row.addStretch(1)
-        root.addLayout(filter_row)
 
         self.progress_bar = QProgressBar(tab)
         self.progress_bar.setRange(0, 100)
@@ -1014,57 +984,42 @@ class AutoTestRunner(QObject):
         split.setSizes([420, 580])
         root.addWidget(split, 1)
 
-        status_row = QHBoxLayout()
-        status_row.addWidget(QLabel(tab, text="运行状态:"))
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(8)
         self._run_status_label = QLabel(tab, text="未运行")
+        self._run_status_label.setObjectName("hintMuted")
         self._run_status_label.setWordWrap(True)
-        status_row.addWidget(self._run_status_label, 1)
-        root.addLayout(status_row)
+        bottom_row.addWidget(self._run_status_label, 1)
 
-        stats_group = QGroupBox(tab, text="统计数据")
-        stats_grid = QGridLayout(stats_group)
-        stats_grid.setContentsMargins(8, 12, 8, 6)
-        stats_grid.setHorizontalSpacing(10)
-        stats_grid.setVerticalSpacing(2)
-        self._stat_total_label = QLabel(stats_group, text="0")
-        self._stat_pass_label = QLabel(stats_group, text="0")
-        self._stat_fail_label = QLabel(stats_group, text="0")
-        self._stat_rate_label = QLabel(stats_group, text="0%")
-        self._stat_avg_label = QLabel(stats_group, text="0.00s")
-        self._stat_max_name_label = QLabel(stats_group, text="无")
-        self._stat_max_time_label = QLabel(stats_group, text="0.00s")
-        self._stat_elapsed_label = QLabel(stats_group, text="0.0s")
-        for col, (lab, val) in enumerate(
-            (
-                ("测试次数:", self._stat_total_label),
-                ("成功:", self._stat_pass_label),
-                ("失败:", self._stat_fail_label),
-                ("成功率:", self._stat_rate_label),
-            )
+        stats_wrap = QHBoxLayout()
+        stats_wrap.setSpacing(6)
+        self._stat_total_label = QLabel(tab, text="0")
+        self._stat_pass_label = QLabel(tab, text="0")
+        self._stat_fail_label = QLabel(tab, text="0")
+        self._stat_rate_label = QLabel(tab, text="0%")
+        self._stat_avg_label = QLabel(tab, text="0.00s")
+        self._stat_max_name_label = QLabel(tab, text="无")
+        self._stat_max_time_label = QLabel(tab, text="0.00s")
+        self._stat_elapsed_label = QLabel(tab, text="0.0s")
+        for lab, val in (
+            ("次数", self._stat_total_label),
+            ("成功", self._stat_pass_label),
+            ("失败", self._stat_fail_label),
+            ("成功率", self._stat_rate_label),
+            ("总耗时", self._stat_elapsed_label),
         ):
-            stats_grid.addWidget(QLabel(stats_group, text=lab), 0, col * 2, Qt.AlignmentFlag.AlignRight)
-            stats_grid.addWidget(val, 0, col * 2 + 1, Qt.AlignmentFlag.AlignLeft)
-        for col, (lab, val) in enumerate(
-            (
-                ("平均耗时:", self._stat_avg_label),
-                ("最长项目:", self._stat_max_name_label),
-                ("最长耗时:", self._stat_max_time_label),
-                ("总耗时:", self._stat_elapsed_label),
-            )
-        ):
-            stats_grid.addWidget(QLabel(stats_group, text=lab), 1, col * 2, Qt.AlignmentFlag.AlignRight)
-            stats_grid.addWidget(val, 1, col * 2 + 1, Qt.AlignmentFlag.AlignLeft)
-        root.addWidget(stats_group)
+            stats_wrap.addWidget(QLabel(tab, text=f"{lab}:"))
+            stats_wrap.addWidget(val)
+        bottom_row.addLayout(stats_wrap)
 
-        report_row = QHBoxLayout()
         self._export_txt_btn = QPushButton(
-            tab, text="导出结果", command=self._export_results, compact=True
+            tab, text="导出", command=self._export_results, compact=True
         )
         self._export_csv_btn = QPushButton(
-            tab, text="导出 CSV", command=self._export_csv, compact=True
+            tab, text="CSV", command=self._export_csv, compact=True
         )
         self._export_word_btn = QPushButton(
-            tab, text="Word 报告", command=self._export_word, compact=True
+            tab, text="Word", command=self._export_word, compact=True
         )
         self._clear_log_btn = QPushButton(
             tab, text="清空日志", command=self._clear_result_log, compact=True
@@ -1076,9 +1031,8 @@ class AutoTestRunner(QObject):
             self._clear_log_btn,
         ):
             tune_push_button(btn, role="compact")
-            report_row.addWidget(btn)
-        report_row.addStretch(1)
-        root.addLayout(report_row)
+            bottom_row.addWidget(btn)
+        root.addLayout(bottom_row)
 
         self.parent.schedule_ui(0, self._finish_init)
 
@@ -1367,6 +1321,7 @@ class AutoTestRunner(QObject):
         """构建单项行：勾选框 + 状态徽标 + 注册表声明的参数 SpinBox。"""
         cb = QCheckBox(parent, text=item.name, command=lambda i=item: self._on_check_toggle(i))
         cb.setChecked(False)
+        cb.setMinimumWidth(220)
         spec = SUITE_BY_NAME.get(item.name)
         est = item_est_sec(item.name)
         tip_parts = []
@@ -1504,12 +1459,12 @@ class AutoTestRunner(QObject):
             badge.setStyleSheet(f"color:{_p.danger}; font-weight:bold;")
         badge.setToolTip(text)
 
-    def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 2) -> None:
-        """统一双列网格：列宽均分、顶对齐，避免附属输入把列撑乱。"""
+    def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 1) -> None:
+        """单列列表：参数输入对齐，避免双列网格错位。"""
         gl = QGridLayout()
         gl.setContentsMargins(0, 0, 0, 0)
-        gl.setHorizontalSpacing(16)
-        gl.setVerticalSpacing(4)
+        gl.setHorizontalSpacing(8)
+        gl.setVerticalSpacing(2)
         for c in range(cols):
             gl.setColumnStretch(c, 1)
         for i, item in enumerate(items):
@@ -1583,15 +1538,13 @@ class AutoTestRunner(QObject):
                 cat,
                 expanded=expanded,
                 parent=parent,
-                on_select_all=lambda c=cat: self._set_category_checks(c, True),
-                on_clear=lambda c=cat: self._set_category_checks(c, False),
             )
             if cat == "刀库":
                 items = self._ordered_magazine_items(items)
             elif cat == "回归":
                 items = self._ordered_regression_items(items)
             gb.set_title(f"{cat}（0/{len(items)}）")
-            self._add_items_grid(gb.content_layout(), gb, items, cols=2)
+            self._add_items_grid(gb.content_layout(), gb, items, cols=1)
             self._check_layout.addWidget(gb)
             self._category_groups[cat] = gb
         self._update_count()
@@ -1611,7 +1564,6 @@ class AutoTestRunner(QObject):
             getattr(self, "select_all_btn", None),
             getattr(self, "deselect_all_btn", None),
             getattr(self, "_preset_combo", None),
-            getattr(self, "_apply_preset_btn", None),
             getattr(self, "_fail_fast_cb", None),
             getattr(self, "_rounds_spin", None),
             getattr(self, "rerun_failed_btn", None),
@@ -1792,7 +1744,7 @@ class AutoTestRunner(QObject):
             return
         names = [i.name for i in self._test_items if i.enabled]
         if not names:
-            lab.setText("预估耗时: —")
+            lab.setText("预估: —")
             return
         try:
             rounds = int(self._rounds_spin.value())
@@ -1800,7 +1752,7 @@ class AutoTestRunner(QObject):
             rounds = 1
         est = estimate_total_sec(names, rounds=rounds)
         suffix = f" × {rounds} 次" if rounds > 1 else ""
-        lab.setText(f"预估耗时: 约 {format_duration_cn(est)}{suffix}")
+        lab.setText(f"预估: 约 {format_duration_cn(est)}{suffix}")
 
     def _persist_settings(self) -> None:
         try:

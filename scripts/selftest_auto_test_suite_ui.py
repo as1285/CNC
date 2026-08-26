@@ -153,7 +153,7 @@ def test_category_and_global_buttons_click() -> None:
     reg_items = [i for i in runner._test_items if i.category == "回归"]
     other = [i for i in runner._test_items if i.category != "回归"]
 
-    gb._select_all_btn.click()
+    runner._set_category_checks("回归", True)
     _check(
         all(i.enabled for i in reg_items),
         f"分类全选应勾满该类，实际 {sum(1 for i in reg_items if i.enabled)}/{len(reg_items)}",
@@ -165,7 +165,7 @@ def test_category_and_global_buttons_click() -> None:
         f"标题应更新为已选/总数，实际 {gb._btn.text()}",
     )
 
-    gb._clear_btn.click()
+    runner._set_category_checks("回归", False)
     _check(not any(i.enabled for i in reg_items), "分类清空应清掉该类全部勾选")
 
     runner.select_all_btn.click()
@@ -317,7 +317,7 @@ def test_preset_and_filter_and_headers() -> None:
     gb = runner._category_groups["刀库"]
     _check("（3/3）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
     # 预估标签
-    _check("预估耗时: 约" in runner._est_label.text(), "应显示预估耗时")
+    _check("预估: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）
     runner._apply_item_filter("rfid")
     shown = [i.name for i in runner._test_items if not i.row_widget.isHidden()]

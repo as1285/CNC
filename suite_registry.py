@@ -67,9 +67,9 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     ),
     SuiteItemSpec(
         "分中测试-50x50",
-        "探针",
+        "外设",
         {"width": 50, "height": 50, "repeat_count": 3},
-        ("probe",),
+        ("peripheral", "probe"),
     ),
     SuiteItemSpec("主轴刀柄自动测试", "外设", {"cycles": 3}, ("peripheral",)),
     SuiteItemSpec(
@@ -178,13 +178,11 @@ CATEGORY_ORDER: tuple[str, ...] = (
     "回归",
     "刀库",
     "外设",
-    "探针",
 )
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
     "回归": True,
     "刀库": True,
-    "探针": False,
     "外设": True,
 }
 
