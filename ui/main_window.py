@@ -956,7 +956,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="WifiConnect").start()
 
     def create_main_control_test_tab(self):
-        """创建主控测试标签页"""
+        """创建主控测试标签页：左操作列 / 中测试结果 / 右协议定义 三栏可拖分。"""
         main_control_tab = QWidget(self.notebook)
         self.notebook.add(main_control_tab, text="主控测试")
 
@@ -967,6 +967,7 @@ class MainWindow(QMainWindow):
         root.addWidget(paned, 1)
 
         left_pane = QWidget()
+        left_pane.setMinimumWidth(340)
         left_l = QVBoxLayout(left_pane)
         apply_compact_layout(left_l, margins=(0, 0, 0, 0), spacing=4)
 
@@ -991,7 +992,7 @@ class MainWindow(QMainWindow):
         )
 
         payload_wrap, payload_text = make_scroll_text(
-            config_frame, height_lines=2, mono_size=9, max_width=300, read_only=False
+            config_frame, height_lines=2, mono_size=9, read_only=False
         )
         payload_text.appendPlainText("$X")
         self.main_control_payload_text = payload_text
@@ -1028,7 +1029,7 @@ class MainWindow(QMainWindow):
         cg.addWidget(QLabel(config_frame, text="消息类型:"), 0, 0, align_label)
         cg.addWidget(msg_host, 0, 1, 1, 3, align_l)
         cg.addWidget(QLabel(config_frame, text="载荷数据:"), 1, 0, align_label_top)
-        cg.addWidget(payload_wrap, 1, 1, 1, 3, align_l)
+        cg.addWidget(payload_wrap, 1, 1, 1, 3)
         cg.addWidget(QLabel(config_frame, text="队列序号:"), 2, 0, align_label)
         cg.addWidget(queue_seq_edit, 2, 1, align_l)
         cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, align_label)
@@ -1070,7 +1071,7 @@ class MainWindow(QMainWindow):
             hex_send_body, height_lines=3, mono_size=9, read_only=False
         )
         self.main_control_hex_payload_var._bind_widget(hex_in_edit)
-        hg_send.addWidget(hex_in_wrap, 0, 1, align_l)
+        hg_send.addWidget(hex_in_wrap, 0, 1)
         hg_send.addWidget(
             QPushButton(
                 hex_send_body,
@@ -1089,7 +1090,7 @@ class MainWindow(QMainWindow):
             hex_send_body, height_lines=3, mono_size=9, read_only=True
         )
         self.main_control_hex_send_result_var._bind_widget(hex_out_edit)
-        hg_send.addWidget(hex_out_wrap, 1, 1, 1, 2, align_l)
+        hg_send.addWidget(hex_out_wrap, 1, 1, 1, 2)
 
         actions_frame = QGroupBox(left_pane, text="常用操作")
         ag = compact_group_grid(QGridLayout(actions_frame))
@@ -1111,7 +1112,15 @@ class MainWindow(QMainWindow):
         ag.setColumnStretch(1, 1)
         ag.setColumnStretch(2, 1)
 
-        result_frame = QGroupBox(left_pane, text="测试结果")
+        # 操作列：分组横向填满列宽，底部留白吸收多余高度
+        left_l.addWidget(config_frame)
+        left_l.addWidget(hex_send_frame)
+        left_l.addWidget(actions_frame)
+        left_l.addStretch(1)
+
+        # 中栏：测试结果占满整列高度（发令解析块的主要输出区）
+        result_frame = QGroupBox(paned, text="测试结果")
+        result_frame.setMinimumWidth(260)
         result_l = QVBoxLayout(result_frame)
         apply_compact_layout(result_l, margins=(4, 8, 4, 4), spacing=2)
         _mr, self.main_control_result_text = make_scroll_text(
@@ -1119,14 +1128,8 @@ class MainWindow(QMainWindow):
         )
         result_l.addWidget(_mr, 1)
 
-        left_l.addWidget(config_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        left_l.addWidget(hex_send_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        left_l.addWidget(actions_frame, alignment=Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        left_l.addWidget(result_frame, 1)
-
         right_pane = QGroupBox(paned, text="协议定义")
         right_pane.setMinimumWidth(280)
-        right_pane.setMaximumWidth(440)
         right_l = QVBoxLayout(right_pane)
         apply_compact_layout(right_l, margins=(4, 8, 4, 4), spacing=2)
 
@@ -1144,19 +1147,22 @@ class MainWindow(QMainWindow):
         right_l.addWidget(tree, 1)
 
         paned.addWidget(left_pane)
+        paned.addWidget(result_frame)
         paned.addWidget(right_pane)
-        paned.setStretchFactor(0, 1)
-        paned.setStretchFactor(1, 0)
+        paned.setStretchFactor(0, 0)
+        paned.setStretchFactor(1, 1)
+        paned.setStretchFactor(2, 0)
 
         def _init_main_control_sash(retry: int = 0) -> None:
-            """延迟初始化主控测试左右面板宽度，等待布局尺寸稳定。"""
-            if paned.width() < 200:
+            """延迟初始化三栏宽度（操作/结果/协议），等待布局尺寸稳定。"""
+            if paned.width() < 300:
                 if retry < 8:
                     self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
                 return
             total = paned.width()
-            right_w = min(440, max(280, int(total * 0.34)))
-            paned.setSizes([max(320, total - right_w), right_w])
+            left_w = min(440, max(340, int(total * 0.32)))
+            right_w = min(420, max(280, int(total * 0.27)))
+            paned.setSizes([left_w, max(260, total - left_w - right_w), right_w])
 
         self.schedule_ui(200, _init_main_control_sash)
         
