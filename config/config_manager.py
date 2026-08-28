@@ -41,6 +41,7 @@ class ConfigManager:
             "connection": {
                 "mode": DEFAULT_CONNECTION_MODE,
                 "wifi_ip": "",
+                "wifi_ip_history": [],
                 "wifi_password": "",
                 "wifi_port": DEFAULT_WIFI_SCREEN_PORT,
             },

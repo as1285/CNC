@@ -28,6 +28,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox as QtComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
@@ -136,6 +137,29 @@ def _widget_alive(w) -> bool:
         return isValid(w)
     except RuntimeError:
         return False
+
+
+WIFI_IP_HISTORY_MAX = 20
+
+
+def merge_wifi_ip_history(
+    history,
+    current: str,
+    *,
+    max_items: int = WIFI_IP_HISTORY_MAX,
+) -> list[str]:
+    """把当前 IP 放到最前，去重并限制条数，供下拉选择。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in (current, *(history or ())):
+        ip = str(item or "").strip()
+        if not ip or ip in seen:
+            continue
+        seen.add(ip)
+        out.append(ip)
+        if len(out) >= max_items:
+            break
+    return out
 
 
 def _plain_text_line_count(text_widget: QPlainTextEdit) -> int:
@@ -1304,8 +1328,13 @@ class MainWindow(QMainWindow):
         self.wifi_ip_var = QtStringVar(value="192.168.7.183")
         self.wifi_password_var = QtStringVar(value="")
         self.wifi_port_var = QtStringVar(value=str(DEFAULT_WIFI_SCREEN_PORT))
-        self.wifi_ip_edit = QLineEdit(wifi_host, textvariable=self.wifi_ip_var, width=14)
-        tune_form_control(self.wifi_ip_edit, chars=14, max_chars=15)
+        self.wifi_ip_combo = QComboBox(
+            wifi_host, textvariable=self.wifi_ip_var, width=15, editable=True
+        )
+        self.wifi_ip_combo.setInsertPolicy(QtComboBox.InsertPolicy.NoInsert)
+        self.wifi_ip_combo.setToolTip("可输入新 IP，连接成功后会记住，下次下拉选择")
+        tune_form_control(self.wifi_ip_combo, chars=14, max_chars=18)
+        self.wifi_ip_edit = self.wifi_ip_combo
         self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
         self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Normal)
         self.wifi_password_edit.setPlaceholderText("Access Code")
@@ -1313,7 +1342,7 @@ class MainWindow(QMainWindow):
         self.wifi_port_edit = QLineEdit(wifi_host, textvariable=self.wifi_port_var, width=6)
         tune_form_control(self.wifi_port_edit, chars=5, fixed=True)
         wifi_row.addWidget(QLabel(wifi_host, text="IP"))
-        wifi_row.addWidget(self.wifi_ip_edit)
+        wifi_row.addWidget(self.wifi_ip_combo)
         wifi_row.addWidget(QLabel(wifi_host, text="密码"))
         wifi_row.addWidget(self.wifi_password_edit)
         wifi_row.addWidget(QLabel(wifi_host, text="端口"))
@@ -1835,19 +1864,36 @@ class MainWindow(QMainWindow):
             if w is not None:
                 w.setVisible(not wifi)
         for w in (
-            getattr(self, "wifi_ip_edit", None),
+            getattr(self, "wifi_ip_combo", None),
             getattr(self, "wifi_password_edit", None),
             getattr(self, "wifi_port_edit", None),
         ):
             if w is not None:
                 w.setEnabled(True)
-                w.setReadOnly(False)
+                if hasattr(w, "setReadOnly"):
+                    w.setReadOnly(False)
+
+    def _remember_wifi_ip(self, ip: str) -> list[str]:
+        """把刚连上的小屏 IP 记入下拉历史并写回配置。"""
+        history = merge_wifi_ip_history(
+            self.config_manager.get("connection.wifi_ip_history", []) or [],
+            ip,
+        )
+        combo = getattr(self, "wifi_ip_combo", None)
+        if combo is not None:
+            combo["values"] = history
+            if ip:
+                combo.setCurrentText(ip)
+        return history
 
     def _save_connection_prefs(self) -> None:
         """保存当前串口或小屏 gRPC 连接偏好。"""
         cm = self.config_manager
         cm.set("connection.mode", self.connection_mode_var.get())
-        cm.set("connection.wifi_ip", self.wifi_ip_var.get().strip())
+        ip = self.wifi_ip_var.get().strip()
+        cm.set("connection.wifi_ip", ip)
+        if self._connection_mode_is_wifi() and ip:
+            cm.set("connection.wifi_ip_history", self._remember_wifi_ip(ip))
         cm.set("connection.wifi_password", self.wifi_password_var.get())
         try:
             cm.set("connection.wifi_port", int(self.wifi_port_var.get()))
@@ -1995,7 +2041,15 @@ class MainWindow(QMainWindow):
             if hasattr(self, "connection_mode_var"):
                 self.connection_mode_var.set(mode)
             if hasattr(self, "wifi_ip_var"):
-                self.wifi_ip_var.set(conn.get("wifi_ip", "192.168.7.183"))
+                current_ip = str(conn.get("wifi_ip", "192.168.7.183") or "").strip()
+                history = merge_wifi_ip_history(
+                    conn.get("wifi_ip_history", []) or [],
+                    current_ip,
+                )
+                combo = getattr(self, "wifi_ip_combo", None)
+                if combo is not None and history:
+                    combo["values"] = history
+                self.wifi_ip_var.set(current_ip or (history[0] if history else "192.168.7.183"))
             if hasattr(self, "wifi_password_var"):
                 self.wifi_password_var.set(conn.get("wifi_password", ""))
             if hasattr(self, "wifi_port_var"):

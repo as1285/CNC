@@ -282,6 +282,21 @@ def test_door_cycle(app: QCoreApplication) -> None:
     print("[PASS] ToolDoorCycleController 2 pairs M117/M118")
 
 
+def test_wifi_ip_history() -> None:
+    from ui.main_window import merge_wifi_ip_history
+
+    assert merge_wifi_ip_history(["192.168.1.2", "10.0.0.1"], "10.0.0.1") == [
+        "10.0.0.1",
+        "192.168.1.2",
+    ]
+    assert merge_wifi_ip_history(["  ", "a", "a"], " b ") == ["b", "a"]
+    assert merge_wifi_ip_history(["1", "2", "3"], "9", max_items=2) == ["9", "1"]
+    src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "wifi_ip_combo" in src
+    assert "wifi_ip_history" in src
+    print("[PASS] wifi IP history helper + connection bar combo")
+
+
 def test_ui_wiring_imports() -> None:
     from ui.modules.production_test import ProductionTestModule
     from ui.modules import production_test_tool_library as tl
@@ -317,6 +332,7 @@ def main() -> int:
         test_limit_trigger_result_ok_ng,
         test_limit_trigger_reject_no_axis,
         test_ui_wiring_imports,
+        test_wifi_ip_history,
     ]
     for fn in sync_tests:
         try:
