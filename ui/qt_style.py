@@ -211,10 +211,12 @@ def make_scroll_text(
     max_width: int = 0,
     pin_scroll_top: bool = False,
     follow_latest: bool | None = None,
+    fixed: bool = False,
 ) -> tuple[QWidget, QPlainTextEdit]:
     """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。
 
     ``follow_latest=True``（或历史参数 ``pin_scroll_top=True``）：追加后自动滚到最新。
+    ``fixed=True``：高度钉在 ``height_lines``，不随列高拉伸。
     """
     wrap = QWidget(parent)
     if max_width > 0:
@@ -230,7 +232,13 @@ def make_scroll_text(
     txt.setLineWrapMode(QPlainTextEdit.WidgetWidth)
     if height_lines > 0:
         fm = txt.fontMetrics()
-        txt.setMinimumHeight(fm.lineSpacing() * height_lines + 12)
+        h = fm.lineSpacing() * height_lines + 12
+        txt.setMinimumHeight(h)
+        if fixed:
+            txt.setMaximumHeight(h)
+            txt.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            wrap.setFixedHeight(h)
     layout.addWidget(txt)
     return wrap, txt
 

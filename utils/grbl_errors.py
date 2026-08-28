@@ -7,122 +7,50 @@ from __future__ import annotations
 
 import re
 
-# 键为 error: 后的十进制编号字符串；值为「错误描述」（含常见英文别名便于对照文档）
+# 键为 error: 后的十进制编号字符串；1–38 对照产品故障码表，其余保留 Grbl 常见释义
 GRBL_ERROR_CODE_EXPLANATIONS: dict[str, str] = {
-    "1": (
-        "预期的命令字母；G 代码字由字母与数值组成（v1.0-：Letter expected）。未找到预期字符。"
-    ),
-    "2": (
-        "数字格式错误：缺少预期的 G 代码字值或数值格式无效（v1.0-：Bad number format）。"
-    ),
-    "3": (
-        "Invalid statement：Grbl「$」系统命令未被识别或不支持。"
-    ),
-    "4": (
-        "Value < 0：负值，但此处需要正值（v1.0-：Negative value）。"
-    ),
-    "5": (
-        "设置无效：无法执行回零循环，因未在设置中启用回零（v1.0-：Homing disabled）。"
-    ),
-    "6": (
-        "Value < 3µs：最小步进脉冲宽度须大于 3µs（v1.0-：Step pulse < 3µs）。"
-    ),
-    "7": (
-        "EEPROM 读取失败，使用默认值；已将受影响 EEPROM 项恢复为默认值（v1.0-：EEPROM read fail）。"
-    ),
-    "8": (
-        "Not idle：仅在 Grbl 处于 IDLE 时可用「$」命令；运动中不可用（v1.0-：Not idle）。"
-    ),
-    "9": (
-        "G-code lock：报警或点动状态下 G 代码被锁定（v1.0-：Lock）。"
-    ),
-    "10": (
-        "Homing not enabled：未启用回零则无法启用软限位（v1.0-：Homing not enabled）。"
-    ),
-    "11": (
-        "行溢出：超过单行最大字符数，该行未执行（v1.0-：Line overflow）。"
-    ),
-    "12": (
-        "Step rate > 30kHz：当前「$」设置会使步频超过支持上限（v1.0-：Step rate exceeded）。"
-    ),
-    "13": (
-        "Check Door：检测到安全门打开并进入门打开状态（v1.0-：Check Door）。"
-    ),
-    "14": (
-        "Line length exceeded：Build info 或 startup line 超出 EEPROM 行长度，未写入（v1.0-：Line length）。"
-    ),
-    "15": (
-        "行程超出：点动目标超出机床行程，点动命令已忽略（v1.0-：Travel exceeded）。"
-    ),
-    "16": (
-        "无效点动指令：缺少「=」或含有不允许的 G 代码（v1.0-：Invalid jog）。"
-    ),
-    "17": (
-        "设置禁用：激光模式需要 PWM 主轴输出（v1.0-：Laser requires PWM）。"
-    ),
+    "1": "没有找到预期的命令字母，G代码字由一个字母和一个值组成。",
+    "2": "数字格式错误，缺少预期的G代码字值或数值格式无效。",
+    "3": "Invalid statement，Grbl ‘$’ 系统命令未被识别或支持。",
+    "4": "参数值不能为负数，如 $48=-1 就会报错。",
+    "5": "设置项被禁用。",
+    "6": "步进脉冲宽度低于最小限制，设置 $0 太小会触发。",
+    "7": "设置读取失败，通常是 EEPROM/配置读取异常。",
+    "8": "Not idle，Grbl ‘$’ 命令不能使用，除非 Grbl 是 IDLE。确保工作期间的平稳运行。",
+    "9": "G-code lock，G-code指令在报警或点动状态下被锁定。",
+    "10": "软限位相关错误：开启软限位 $20=1 但没有开启回零 $22，就会触发。",
+    "11": "数据溢出。",
+    "12": "超过最大步进频率。",
+    "13": "安全门/门控状态不允许执行。",
+    "14": "命令行长度超出限制。",
+    "15": "运动行程超出限制。",
+    "16": "Jog 点动命令无效。",
+    "17": "激光模式设置被禁用或未编译支持。",
     "18": (
         "复位断言（Reset asserted）；详见固件说明（v1.0-：Reset asserted）。"
     ),
     "19": (
         "非正值（Non-positive value）；此处需要正值（v1.0-：Non-positive）。"
     ),
-    "20": (
-        "不支持的命令：程序段中含有不支持或无效的 G 代码（v1.0-：Unsupported command）。"
-    ),
-    "21": (
-        "模态组违规：同一段中出现同一模态组内的多个 G 代码（v1.0-：Modal group violation）。"
-    ),
-    "22": (
-        "未定义进给率：进给率尚未设置或未定义（v1.0-：Undefined feed rate）。"
-    ),
-    "23": (
-        "Invalid gcode ID:23：该 G 代码需要整型参数（v1.0-：Gcode command requires integer）。"
-    ),
-    "24": (
-        "Invalid gcode ID:24：多个 G 代码要求本段含轴字（v1.0-：Axis words missing）。"
-    ),
-    "25": (
-        "Invalid gcode ID:25：程序段中发现重复的 G 代码字（v1.0-：Duplicate gcode word）。"
-    ),
-    "26": (
-        "Invalid gcode ID:26：当前模态或命令要求轴字但未找到（v1.0-：Axis words missing）。"
-    ),
-    "27": (
-        "Invalid gcode ID:27：行号字数值无效（v1.0-：Invalid line number）。"
-    ),
-    "28": (
-        "Invalid gcode ID:28：G 代码缺少必需的参数字（v1.0-：Missing required value）。"
-    ),
-    "29": (
-        "Invalid gcode ID:29：不支持 G59.x 工件坐标系（v1.0-：Unsupported coord system）。"
-    ),
-    "30": (
-        "Invalid gcode ID:30：G53 仅可与 G0/G1 运动模式使用（v1.0-：G53 allowed G0/G1）。"
-    ),
-    "31": (
-        "Invalid gcode ID:31：在无对应命令或模态时出现了轴字（v1.0-：Axis words not allowed）。"
-    ),
-    "32": (
-        "Invalid gcode ID:32：G2/G3 圆弧至少需当前平面内的一个轴字（v1.0-：Arc needs axis words）。"
-    ),
-    "33": (
-        "Invalid gcode ID:33：运动指令目标无效（v1.0-：Invalid motion target）。"
-    ),
-    "34": (
-        "Invalid gcode ID:34：圆弧半径无效（v1.0-：Invalid arc radius）。"
-    ),
-    "35": (
-        "Invalid gcode ID:35：G2/G3 至少需平面内偏移字（I/J/K）（v1.0-：Arc offset missing）。"
-    ),
-    "36": (
-        "Invalid gcode ID:36：程序段中存在未使用的数值字（v1.0-：Unused words）。"
-    ),
-    "37": (
-        "Invalid gcode ID:37：G43.1 动态刀长补偿未指派到已配置的刀长轴（v1.0-：Tool length axis）。"
-    ),
-    "38": (
-        "Invalid gcode ID:38：刀具号超过上限或未定义（v1.0-：Invalid tool number）。"
-    ),
+    "20": "不支持的命令，在块中发现不支持或无效的g代码命令。",
+    "21": "G-code 模态组冲突，如 G0 G1 X10 就会报错。",
+    "22": "未定义进给速度。",
+    "23": "命令值必须是整数。",
+    "24": "轴命令冲突。",
+    "25": "G-code 字重复，例如 G91 X-20 X-10 F100 就会报错。",
+    "26": "缺少轴参数，例如 G91 F100。",
+    "27": "行号无效。",
+    "28": "缺少必要的数值参数。",
+    "29": "不支持的坐标系。",
+    "30": "G53 搭配了无效运动模式。",
+    "31": "当前命令不应包含轴参数。",
+    "32": "当前平面内缺少轴参数。",
+    "33": "目标位置无效。",
+    "34": "圆弧半径错误。",
+    "35": "当前平面缺少偏移参数。",
+    "36": "存在未使用/多余的 G-code 字。",
+    "37": "G43 动态刀长补偿轴错误。",
+    "38": "G-code 参数值超出最大允许值。",
     "39": (
         "Invalid gcode ID:39：数值超出允许范围（v1.0-：Value out of range）。"
     ),
@@ -256,3 +184,25 @@ def enrich_grbl_error_lines(text: str) -> str:
     if had_trailing_nl:
         result += "\n"
     return result
+
+
+def iter_grbl_error_table() -> list[tuple[str, str]]:
+    """错误码表行：(编号, 说明)，按数字编号排序。"""
+
+    def _key(item: tuple[str, str]) -> tuple[int, str]:
+        num, _desc = item
+        return (int(num), num) if num.isdigit() else (10**9, num)
+
+    return sorted(GRBL_ERROR_CODE_EXPLANATIONS.items(), key=_key)
+
+
+def format_grbl_error_table_text() -> str:
+    """纯文本 error 错误码表（菜单导出/复制用）。"""
+    lines = ["error 错误码表（对照产品故障码表 / Grbl）", ""]
+    lines.append(f"{'码':>8}  说明")
+    lines.append("-" * 80)
+    for code, desc in iter_grbl_error_table():
+        lines.append(f"error:{code:<4}  {desc}")
+    lines.append("")
+    lines.append("详细报警信息：https://www.grbl.cc/1-5")
+    return "\n".join(lines) + "\n"

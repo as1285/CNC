@@ -68,7 +68,9 @@ from ui.qt_widget_shims import (
 from utils.crc_utils import calculate_crc
 from utils.grbl_errors import (
     enrich_grbl_error_lines,
+    format_grbl_error_table_text,
     get_grbl_error_explanation,
+    iter_grbl_error_table,
     response_hex_contains_grbl_error,
 )
 
@@ -1051,6 +1053,9 @@ class MainWindow(QMainWindow):
         cg.setColumnStretch(3, 1)
 
         hex_send_frame = QGroupBox(left_pane, text="十六进制载荷 → 封装发送")
+        hex_send_frame.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
         hex_send_outer = QVBoxLayout(hex_send_frame)
         apply_compact_layout(hex_send_outer, margins=(6, 10, 6, 6), spacing=4)
         hex_send_hint = QLabel(
@@ -1076,7 +1081,7 @@ class MainWindow(QMainWindow):
             )
         )
         hex_in_wrap, hex_in_edit = make_scroll_text(
-            hex_send_body, height_lines=3, mono_size=9, read_only=False
+            hex_send_body, height_lines=2, mono_size=9, read_only=False, fixed=True
         )
         self.main_control_hex_payload_var._bind_widget(hex_in_edit)
         hg_send.addWidget(hex_in_wrap, 0, 1)
@@ -1095,7 +1100,7 @@ class MainWindow(QMainWindow):
         hg_send.addWidget(QLabel(hex_send_body, text="结果:"), 1, 0, align_label_top)
         self.main_control_hex_send_result_var = QtStringVar()
         hex_out_wrap, hex_out_edit = make_scroll_text(
-            hex_send_body, height_lines=3, mono_size=9, read_only=True
+            hex_send_body, height_lines=2, mono_size=9, read_only=True, fixed=True
         )
         self.main_control_hex_send_result_var._bind_widget(hex_out_edit)
         hg_send.addWidget(hex_out_wrap, 1, 1, 1, 2)
@@ -2596,13 +2601,15 @@ class MainWindow(QMainWindow):
         self._show_console_popup()
 
     def _show_alarm_code_table(self) -> None:
-        """工具菜单：Alarm 0–34 说明与固件触发原因对照表。"""
+        """工具菜单：Alarm 0–39 与 error 错误码对照表。"""
         from PySide6.QtWidgets import (
             QDialog,
             QDialogButtonBox,
             QHBoxLayout,
             QHeaderView,
+            QLabel,
             QPushButton,
+            QTabWidget,
             QTableWidget,
             QTableWidgetItem,
             QVBoxLayout,
@@ -2613,33 +2620,62 @@ class MainWindow(QMainWindow):
         dlg.resize(980, 620)
         root = QVBoxLayout(dlg)
 
-        table = QTableWidget(dlg)
-        table.setColumnCount(3)
-        table.setHorizontalHeaderLabels(["码", "说明", "固件触发原因"])
-        table.setRowCount(0)
-        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        table.setAlternatingRowColors(True)
-        hdr = table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        table.verticalHeader().setVisible(False)
+        tabs = QTabWidget(dlg)
 
+        alarm_table = QTableWidget(dlg)
+        alarm_table.setColumnCount(3)
+        alarm_table.setHorizontalHeaderLabels(["码", "说明", "固件触发原因"])
+        alarm_table.setRowCount(0)
+        alarm_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        alarm_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        alarm_table.setAlternatingRowColors(True)
+        alarm_hdr = alarm_table.horizontalHeader()
+        alarm_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        alarm_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        alarm_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        alarm_table.verticalHeader().setVisible(False)
         for code, desc, trig in iter_alarm_code_table():
-            row = table.rowCount()
-            table.insertRow(row)
-            table.setItem(row, 0, QTableWidgetItem(str(code)))
-            table.setItem(row, 1, QTableWidgetItem(desc))
-            table.setItem(row, 2, QTableWidgetItem(trig))
+            row = alarm_table.rowCount()
+            alarm_table.insertRow(row)
+            alarm_table.setItem(row, 0, QTableWidgetItem(str(code)))
+            alarm_table.setItem(row, 1, QTableWidgetItem(desc))
+            alarm_table.setItem(row, 2, QTableWidgetItem(trig))
+        tabs.addTab(alarm_table, "Alarm")
 
-        root.addWidget(table)
+        error_table = QTableWidget(dlg)
+        error_table.setColumnCount(2)
+        error_table.setHorizontalHeaderLabels(["码", "说明"])
+        error_table.setRowCount(0)
+        error_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        error_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        error_table.setAlternatingRowColors(True)
+        error_hdr = error_table.horizontalHeader()
+        error_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        error_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        error_table.verticalHeader().setVisible(False)
+        for code, desc in iter_grbl_error_table():
+            row = error_table.rowCount()
+            error_table.insertRow(row)
+            error_table.setItem(row, 0, QTableWidgetItem(f"error:{code}"))
+            error_table.setItem(row, 1, QTableWidgetItem(desc))
+        tabs.addTab(error_table, "error")
+        root.addWidget(tabs)
+
+        link = QLabel(
+            '<a href="https://www.grbl.cc/1-5">详细报警信息查看 https://www.grbl.cc/1-5</a>',
+            dlg,
+        )
+        link.setOpenExternalLinks(True)
+        root.addWidget(link)
 
         btn_row = QHBoxLayout()
         copy_btn = QPushButton("复制全文", dlg)
-        copy_btn.clicked.connect(
-            lambda: QApplication.clipboard().setText(format_alarm_code_table_text())
-        )
+
+        def _copy_tables() -> None:
+            text = format_alarm_code_table_text() + "\n" + format_grbl_error_table_text()
+            QApplication.clipboard().setText(text)
+
+        copy_btn.clicked.connect(_copy_tables)
         btn_row.addWidget(copy_btn)
         btn_row.addStretch(1)
         root.addLayout(btn_row)

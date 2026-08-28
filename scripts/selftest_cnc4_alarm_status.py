@@ -22,16 +22,18 @@ def test_alarm_table_complete() -> None:
         iter_alarm_code_table,
     )
 
-    assert len(ALARM_CODE_DESCRIPTION) == 35
+    assert len(ALARM_CODE_DESCRIPTION) == 40
     assert ALARM_CODE_DESCRIPTION[23].startswith("松刀")
     assert "加紧电机" in ALARM_CODE_DESCRIPTION[23]
     assert ALARM_CODE_DESCRIPTION[24].startswith("主轴变频器故障")
     assert "换刀/还刀时" in ALARM_CODE_DESCRIPTION[26]
     assert "换刀/还刀时" in ALARM_CODE_DESCRIPTION[34]
+    assert "变频器参数" in ALARM_CODE_DESCRIPTION[35]
+    assert "$53" in ALARM_CODE_DESCRIPTION[39]
     assert "Alarm:24-xx-yy" in ALARM_CODE_TRIGGER[24] or "24-xx-yy" in ALARM_CODE_TRIGGER[24]
     rows = iter_alarm_code_table()
-    assert rows[0][0] == 0 and rows[-1][0] == 34
-    _ok("alarm table 0-34")
+    assert rows[0][0] == 0 and rows[-1][0] == 39
+    _ok("alarm table 0-39")
 
 
 def test_enrich_and_explain() -> None:
@@ -61,13 +63,34 @@ def test_menu_wiring() -> None:
     assert "_show_alarm_code_table" in src
     assert "Alarm 故障码表" in src
     assert "enrich_cnc4_alarm_lines" in src
+    assert "iter_grbl_error_table" in src
+    assert "addTab(error_table, \"error\")" in src
+    assert "height_lines=2" in src and "fixed=True" in src
     _ok("main_window alarm table menu")
+
+
+def test_grbl_error_product_table() -> None:
+    from utils.grbl_errors import (
+        format_grbl_error_table_text,
+        get_grbl_error_explanation,
+        iter_grbl_error_table,
+    )
+
+    assert "负数" in (get_grbl_error_explanation(4) or "")
+    assert "模态组" in (get_grbl_error_explanation(21) or "")
+    assert "最大允许值" in (get_grbl_error_explanation(38) or "")
+    codes = [c for c, _d in iter_grbl_error_table()]
+    assert "1" in codes and "38" in codes
+    text = format_grbl_error_table_text()
+    assert "error:1" in text and "https://www.grbl.cc/1-5" in text
+    _ok("grbl error product table")
 
 
 def main() -> int:
     test_alarm_table_complete()
     test_enrich_and_explain()
     test_menu_wiring()
+    test_grbl_error_product_table()
     print("\nAll cnc4_alarm_status selftests passed.")
     return 0
 
