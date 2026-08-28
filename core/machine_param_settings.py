@@ -54,6 +54,13 @@ _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
     (48, "$48 指示灯亮度"),
     (49, "$49 启用安全门防护模式"),
     (50, "$50 启用A轴显示限制在[360-0]"),
+    (51, "$51 启用换刀前吹渣"),
+    (52, "$52 换刀喷气等待残余液体时间(ms)"),
+    (53, "$53 换刀 RFID 检查"),
+    (54, "$54 启用加工时对对刀仪吹渣"),
+    (55, "$55 加工吹渣时间(ms)"),
+    (56, "$56 紧刀补偿"),
+    (57, "$57 启用加工时对刀检查"),
     (100, "$100 X轴多少脉冲一毫米"),
     (101, "$101 Y轴多少脉冲一毫米"),
     (102, "$102 Z轴多少脉冲一毫米"),
@@ -109,6 +116,16 @@ _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
     (243, "$243 刀库横着：对刀仪X坐标"),
     (244, "$244 刀库横着：对刀仪Y坐标"),
     (245, "$245 刀库横着：对刀仪Z坐标"),
+    (246, "$246 1号刀刀具半径补偿(mm，有符号)"),
+    (247, "$247 2号刀刀具半径补偿(mm，有符号)"),
+    (248, "$248 3号刀刀具半径补偿(mm，有符号)"),
+    (249, "$249 4号刀刀具半径补偿(mm，有符号)"),
+    (250, "$250 5号刀刀具半径补偿(mm，有符号)"),
+    (251, "$251 X轴反向间隙补偿(mm，有符号)"),
+    (252, "$252 Y轴反向间隙补偿(mm，有符号)"),
+    (253, "$253 Z轴反向间隙补偿(mm，有符号)"),
+    (254, "$254 A轴反向间隙补偿(mm，有符号)"),
+    (255, "$255 主轴电机厂商(0未知/报错 1杰斯特 2德磁 3恒兴隆)"),
 ]
 
 MACHINE_PARAM_DOLLAR_DESC: dict[int, str] = dict(_MACHINE_PARAM_ROWS)
@@ -155,6 +172,13 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     48: "255",
     49: "0",
     50: "0",
+    51: "0",
+    52: "3000",
+    53: "0",
+    54: "0",
+    55: "3000",
+    56: "200",
+    57: "0",
     100: "640",
     101: "640",
     102: "640",
@@ -210,12 +234,27 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     243: "-1.000",
     244: "50.000",
     245: "50.000",
+    246: "0.000",
+    247: "0.000",
+    248: "0.000",
+    249: "0.000",
+    250: "0.000",
+    251: "0.000",
+    252: "0.000",
+    253: "0.000",
+    254: "0.000",
+    255: "0",
 }
 
-MACHINE_PARAM_DBG_HELP = "MS模式 DEBUG 模式：$DBG=(要改变的MS位)=(改变的值)"
+MACHINE_PARAM_DBG_HELP = (
+    "DEBUG：$DBG=目标=值；例 $DBG=ST=20 主轴温度，"
+    "$DBG=A=1 报警，$DBG=A=24-1-1 英威腾，$DBG=A=24-0-1 惠腾，$DBG=1=1 改 MS 位"
+)
 
 _RE_DOLLAR_SETTING = re.compile(r"^\s*\$([0-9]+)\s*=\s*(.*)\s*$")
-_RE_DBG_SETTING = re.compile(r"^\s*\$DBG\s*=\s*(\d+)\s*=\s*(.*)\s*$", re.IGNORECASE)
+_RE_DBG_SETTING = re.compile(
+    r"^\s*\$DBG\s*=\s*([A-Za-z]+|\d+)\s*=\s*(.*)\s*$", re.IGNORECASE
+)
 
 
 def iter_machine_param_spec_rows() -> list[tuple[int, str]]:
@@ -228,22 +267,37 @@ def machine_param_default(num: int) -> str:
     return MACHINE_PARAM_DEFAULTS.get(int(num), "")
 
 
-def parse_dbg_setting(line: str) -> tuple[int, str] | None:
-    """解析 ``$DBG=位=值``；不符则 None。"""
+def parse_dbg_setting(line: str) -> tuple[int | str, str] | None:
+    """解析 ``$DBG=目标=值``（MS 位 / ST / A）；不符则 None。"""
     m = _RE_DBG_SETTING.match(line or "")
     if not m:
         return None
-    return int(m.group(1), 10), (m.group(2) or "").strip()
+    key = (m.group(1) or "").strip()
+    val = (m.group(2) or "").strip()
+    if key.isdigit():
+        return int(key, 10), val
+    return key.upper(), val
 
 
-def format_dbg_explain(bit: int, value: str) -> str:
-    """``$DBG`` 一行释义（含 MS 位名，若已知）。"""
-    from core.cnc4_protocol import ms_status_bit_label
+def format_dbg_explain(target: int | str, value: str) -> str:
+    """``$DBG`` 一行释义：MS 位、主轴温度或 Alarm。"""
+    key = str(target).strip()
+    key_u = key.upper()
+    if key_u == "ST":
+        return f"MS模式 DEBUG：将主轴温度改为 {value}°"
+    if key_u == "A":
+        if str(value).startswith("24"):
+            return f"MS模式 DEBUG：设置变频器 Alarm:{value}"
+        return f"MS模式 DEBUG：设置 Alarm:{value}"
+    if key.isdigit():
+        bit = int(key, 10)
+        from core.cnc4_protocol import ms_status_bit_label
 
-    name = ms_status_bit_label(bit)
-    if name:
-        return f"MS模式 DEBUG：将 MS 位 {bit}（{name}）改为 {value}"
-    return f"MS模式 DEBUG：将 MS 位 {bit} 改为 {value}"
+        name = ms_status_bit_label(bit)
+        if name:
+            return f"MS模式 DEBUG：将 MS 位 {bit}（{name}）改为 {value}"
+        return f"MS模式 DEBUG：将 MS 位 {bit} 改为 {value}"
+    return f"MS模式 DEBUG：将 {key} 改为 {value}"
 
 
 def parse_dollar_settings_from_lines(lines: Iterable[str]) -> dict[int, str]:

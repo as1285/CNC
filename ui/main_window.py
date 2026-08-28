@@ -1256,7 +1256,7 @@ class MainWindow(QMainWindow):
             ("$RST=*", "系统参数重置", ""),
             ("M123", "重置刀库舵机零位", ""),
             ("$$", "机器参数", ""),
-            ("$DBG=(MS位)=(值)", "MS模式 DEBUG：改指定 MS 位", ""),
+            ("$DBG=(ST|A|MS位)=(值)", "DEBUG：主轴温度/报警/MS位", ""),
         ]
         
         # 填充数据
@@ -6626,7 +6626,7 @@ class MainWindow(QMainWindow):
                 text,
             )
             dbg_params = re.findall(
-                r"(?mi)^\s*\$DBG\s*=\s*(\d+)\s*=\s*([^\r\n]+?)\s*$",
+                r"(?mi)^\s*\$DBG\s*=\s*([A-Za-z]+|\d+)\s*=\s*([^\r\n]+?)\s*$",
                 text,
             )
             if dollar_params:
@@ -6656,10 +6656,10 @@ class MainWindow(QMainWindow):
                 from core.machine_param_settings import format_dbg_explain
 
                 lines.append("MS模式 DEBUG（$DBG）:")
-                for bit_s, value in dbg_params:
-                    bit = int(bit_s, 10)
+                for key_s, value in dbg_params:
+                    key = int(key_s, 10) if key_s.isdigit() else key_s.upper()
                     val = value.strip()
-                    lines.append(f"  $DBG={bit}={val}  {format_dbg_explain(bit, val)}")
+                    lines.append(f"  $DBG={key}={val}  {format_dbg_explain(key, val)}")
             if lines:
                 parsed_text_blocks.append("\n".join(lines))
 

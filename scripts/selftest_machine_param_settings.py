@@ -34,6 +34,11 @@ def test_spec_has_50_and_defaults() -> None:
     assert machine_param_default(30) == "18000"
     assert machine_param_default(103) == "720"
     assert machine_param_default(245) == "50.000"
+    assert machine_param_default(51) == "0"
+    assert machine_param_default(52) == "3000"
+    assert machine_param_default(56) == "200"
+    assert machine_param_default(246) == "0.000"
+    assert machine_param_default(255) == "0"
     missing = [n for n, _ in iter_machine_param_spec_rows() if n not in MACHINE_PARAM_DEFAULTS]
     assert not missing, f"缺默认值: {missing}"
     extra = set(MACHINE_PARAM_DEFAULTS) - set(rows)
@@ -70,14 +75,23 @@ def test_dbg_parse_and_format() -> None:
     body = format_machine_param_lines(["$DBG=42=2"])
     assert "$DBG=42=2" in body
     assert "刀库舵机校准" in body
+    assert parse_dbg_setting("$DBG=ST=20") == ("ST", "20")
+    assert parse_dbg_setting("$DBG=A=24-1-1") == ("A", "24-1-1")
+    assert "主轴温度" in format_dbg_explain("ST", "20")
+    assert "Alarm:24-1-1" in format_dbg_explain("A", "24-1-1")
     _ok("$DBG parse/format")
 
 
 def test_desc_covers_user_table() -> None:
     assert 49 in MACHINE_PARAM_DOLLAR_DESC
     assert 50 in MACHINE_PARAM_DOLLAR_DESC
+    assert 51 in MACHINE_PARAM_DOLLAR_DESC
+    assert 57 in MACHINE_PARAM_DOLLAR_DESC
     assert 245 in MACHINE_PARAM_DOLLAR_DESC
+    assert 246 in MACHINE_PARAM_DOLLAR_DESC
+    assert 255 in MACHINE_PARAM_DOLLAR_DESC
     assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
+    assert "杰斯特" in MACHINE_PARAM_DOLLAR_DESC[255]
     _ok("desc coverage")
 
 

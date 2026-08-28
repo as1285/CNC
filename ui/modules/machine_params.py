@@ -77,7 +77,7 @@ class MachineParamsModule:
         dbg_row.setSpacing(6)
         dbg_row.addWidget(QLabel("$DBG"))
         self._dbg_bit_edit = QLineEdit(tab)
-        self._dbg_bit_edit.setPlaceholderText("MS位")
+        self._dbg_bit_edit.setPlaceholderText("ST/A/MS位")
         self._dbg_bit_edit.setMaximumWidth(72)
         dbg_row.addWidget(self._dbg_bit_edit)
         dbg_row.addWidget(QLabel("="))
@@ -297,7 +297,7 @@ class MachineParamsModule:
         self.send_command_async("$$", ui_context=self.get_ui_context())
 
     def _on_send_dbg(self) -> None:
-        """发送 ``$DBG=位=值`` 修改指定 MS 位。"""
+        """发送 ``$DBG=目标=值``（MS 位 / ST 温度 / A 报警）。"""
         bit = ""
         val = ""
         if self._dbg_bit_edit is not None:
@@ -305,14 +305,16 @@ class MachineParamsModule:
         if self._dbg_val_edit is not None:
             val = (self._dbg_val_edit.text() or "").strip()
         if not bit or not val:
-            self.log("请填写 $DBG 的 MS 位和值", level="WARNING")
+            self.log("请填写 $DBG 的目标和值，例如 ST=20 或 A=1 或 1=1", level="WARNING")
             return
-        try:
-            bit_n = int(bit, 10)
-        except ValueError:
-            self.log("$DBG 的 MS 位必须是整数", level="WARNING")
+        if bit.isdigit():
+            target = str(int(bit, 10))
+        elif bit.upper() in {"ST", "A"}:
+            target = bit.upper()
+        else:
+            self.log("$DBG 目标须为 ST、A 或 MS 位整数", level="WARNING")
             return
-        cmd = f"$DBG={bit_n}={val}"
+        cmd = f"$DBG={target}={val}"
         self.log(f"机器参数写入: {cmd}")
         if self._param_status_label is not None:
             self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
