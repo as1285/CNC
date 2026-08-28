@@ -193,19 +193,6 @@ def scroll_text_to_end(edit: QPlainTextEdit) -> None:
     edit.ensureCursorVisible()
 
 
-def scroll_text_to_top(edit: QPlainTextEdit) -> None:
-    """将纯文本控件滚动到顶部。"""
-    sb = edit.verticalScrollBar()
-    if sb is not None:
-        sb.setValue(0)
-    edit.moveCursor(QTextCursor.MoveOperation.Start)
-
-
-def is_pin_top_text_edit(edit: QPlainTextEdit) -> bool:
-    """是否为「追加后自动滚到最新」的测试结果文本框（历史名 pin_top，现跟底部）。"""
-    return isinstance(edit, _FollowLatestPlainTextEdit)
-
-
 class _FollowLatestPlainTextEdit(QPlainTextEdit):
     """追加文本后自动滚到最新行，便于盯实时日志。"""
 
@@ -213,10 +200,6 @@ class _FollowLatestPlainTextEdit(QPlainTextEdit):
         """追加文本后滚动到最新。"""
         super().appendPlainText(text)
         scroll_text_to_end(self)
-
-
-# 兼容旧名（历史 pin_scroll_top 控件类）
-_PinTopPlainTextEdit = _FollowLatestPlainTextEdit
 
 
 def make_scroll_text(
@@ -388,11 +371,6 @@ DARK = Palette(
 def _palette_for(mode: str) -> Palette:
     """按模式名返回调色板（未知一律回退浅色）。"""
     return DARK if str(mode).strip().lower() == "dark" else LIGHT
-
-
-def current_theme_mode() -> str:
-    """返回当前已应用的主题模式名。"""
-    return _CURRENT_MODE
 
 
 def build_qss(p: Palette) -> str:

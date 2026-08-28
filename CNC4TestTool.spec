@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec：避免 collect_all 扫入 matplotlib 全套 tests，显著缩短 Analysis。"""
+"""PyInstaller spec：避免 collect_all 扫入无用测试包，缩短 Analysis。"""
 
 datas = []
 binaries = []
@@ -20,11 +20,6 @@ hiddenimports = [
     'pygcode',
     'gscrib',
     'grpc',
-    # matplotlib：仅收录运行期实际用到的子模块（勿 collect_all）
-    # numpy 不再被业务代码直接引用；图表仍可能经 matplotlib 间接带入
-    'matplotlib',
-    'matplotlib.backends.backend_qtagg',
-    'matplotlib.figure',
     # 主窗口内惰性 import，需显式收录
     'ui.modules.single_board_test',
     'ui.modules.single_board_fields_qt',

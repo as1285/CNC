@@ -20,7 +20,6 @@ import random
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -204,7 +203,6 @@ class SingleBoardTestModule:
         self.create_sub_controller_tab()
         self.create_fourth_axis_tab()
         self.create_electric_vise_tab()
-        # 预留功能5/6 暂未实现，不挂到 notebook，避免空白页
 
     def _scroll_tab(self, title: str):
         """创建带滚动区域的单板子标签页布局。"""
@@ -578,18 +576,6 @@ class SingleBoardTestModule:
             self._electric_vise_parse_to_result, "解析协议（电动虎钳）",
         )
         lay.addStretch()
-
-    def create_reserve_tab5(self):
-        """创建第五个预留功能子页。"""
-        tab = QWidget()
-        self.sb_notebook.addTab(tab, "预留功能5")
-        QVBoxLayout(tab).addWidget(QLabel("该功能暂未实现"))
-
-    def create_reserve_tab6(self):
-        """创建第六个预留功能子页。"""
-        tab = QWidget()
-        self.sb_notebook.addTab(tab, "预留功能6")
-        QVBoxLayout(tab).addWidget(QLabel("该功能暂未实现"))
 
     def _poll_get_combo_int(self, key: str) -> int:
         """读取刀库轮询下拉框的整数取值。"""

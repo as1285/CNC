@@ -118,14 +118,6 @@ _RE_ALARM = re.compile(
 _RE_ALARM_ANYWHERE = re.compile(
     r"Alarm:\s*(\d+)(?:-(\d+)-(\d+))?", re.IGNORECASE
 )
-_RE_GRBL_HOLD = re.compile(r"<\s*Hold(?:\||:)", re.IGNORECASE)
-_RE_GRBL_ALARM_STATE = re.compile(r"<\s*Alarm(?:\||:)", re.IGNORECASE)
-_RE_HEX_RUN = re.compile(r"[0-9A-Fa-f]{20,}")
-
-_SAFETY_HALT_ALARM_CODES = frozenset({10})
-
-_BYTES_MSG_PLEASE_UNLOCK = b"MSG:Please unlock"
-_BYTES_BRACKET_MSG_PLEASE_UNLOCK = b"[MSG:Please unlock]"
 
 
 def describe_alarm_code(code: int) -> Optional[str]:
@@ -273,87 +265,3 @@ def format_alarm_code_table_text() -> str:
         "子码释义见 ALARM_24_SUBCODE_*。"
     )
     return "\n".join(lines) + "\n"
-
-
-def detect_device_safety_halt(text: str) -> Optional[str]:
-    """若应停止自动发指令则返回原因，否则 None。"""
-    if not text or not str(text).strip():
-        return None
-    s = str(text)
-    sl = s.lower()
-
-    if (
-        "[msg:please unlock]" in sl
-        or "msg:please unlock" in sl
-        or "please unlock" in sl
-    ):
-        return "[MSG:Please unlock]"
-    if "error:9" in sl or "g-code 锁定" in sl or "g-code lock" in sl:
-        return "设备 G 代码锁定"
-    if "error:50" in sl or "e-stop" in sl or "急停已激活" in s:
-        return "急停已激活"
-    if "硬急停按下" in s:
-        return "硬急停按下"
-    if _RE_GRBL_HOLD.search(s):
-        return "设备状态 Hold（锁定/报警）"
-    if _RE_GRBL_ALARM_STATE.search(s):
-        m = _RE_ALARM_ANYWHERE.search(s)
-        if m:
-            code = int(m.group(1), 10)
-            return format_alarm_code_line(code)
-        return "设备状态 Alarm"
-
-    for m in _RE_ALARM_ANYWHERE.finditer(s):
-        code = int(m.group(1), 10)
-        if code in _SAFETY_HALT_ALARM_CODES:
-            return describe_alarm_code(code) or f"Alarm:{code}"
-
-    if "报警/状态:" in s:
-        tail = s.split("报警/状态:", 1)[-1].strip()
-        if tail and ("急停" in tail or "锁定" in tail or "unlock" in tail.lower()):
-            return tail.split("\n", 1)[0].strip()[:80]
-
-    return None
-
-
-def _bytes_from_embedded_hex_log(text: str) -> bytes | None:
-    if not text:
-        return None
-    runs = _RE_HEX_RUN.findall(str(text))
-    if not runs:
-        return None
-    best = max(runs, key=len)
-    if len(best) < 20 or len(best) % 2 != 0:
-        return None
-    try:
-        return bytes.fromhex(best)
-    except ValueError:
-        return None
-
-
-def detect_device_safety_halt_from_log_message(message: str) -> Optional[str]:
-    hit = detect_device_safety_halt(message)
-    if hit:
-        return hit
-    embedded = _bytes_from_embedded_hex_log(message)
-    if embedded:
-        return detect_device_safety_halt_in_bytes(embedded)
-    return None
-
-
-def detect_device_safety_halt_in_bytes(data: bytes) -> Optional[str]:
-    if not data:
-        return None
-    if _BYTES_BRACKET_MSG_PLEASE_UNLOCK in data or _BYTES_MSG_PLEASE_UNLOCK in data:
-        return "[MSG:Please unlock]"
-    from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
-
-    bracket = extract_cnc4_bracket_status_line_from_rx(data)
-    if bracket:
-        hit = detect_device_safety_halt(bracket)
-        if hit:
-            return hit
-    try:
-        return detect_device_safety_halt(data.decode("utf-8", errors="ignore"))
-    except Exception:
-        return None

@@ -69,7 +69,7 @@ from utils.tool_setting_snapshot import (
     save_snapshot_file,
     tool_setting_snapshot_path,
 )
-from utils.fourth_axis_aging import parse_angle_list, run_fourth_axis_aging
+from utils.fourth_axis_aging import run_fourth_axis_aging
 from utils.peripheral_principle_auto import MODULE_META as PERI_PRINCIPLE_META
 from utils.peripheral_principle_auto import run_peripheral_principle
 from utils.spindle_principle_auto import run_spindle_principle_auto
@@ -3484,15 +3484,6 @@ class PeripheralTestModule:
         self._spindle_speed_auto_thread.start()
         self.log(f"主轴原理回归已启动（S={base}）", "INFO")
 
-    def _stop_spindle_speed_auto_test(self) -> None:
-        """停止主轴转速自动测试，并请求停轴。"""
-        self._spindle_speed_auto_stop.set()
-        self.log("主轴转速自动测试: 已请求停止", "INFO")
-        try:
-            self.parent.send_command("M05", quick_debug_ui=False, log_level="DEBUG")
-        except Exception:
-            pass
-
     def _start_spindle_speed_auto_test(self, scenario: str | None = None) -> None:
         """启动主轴转速多场景自动测试。"""
         if (
@@ -3648,11 +3639,6 @@ class PeripheralTestModule:
                 f"主轴转速自动测试: 已启动 [{title}] 基准S={base} {rounds}轮",
                 "INFO",
             )
-
-    def _stop_spindle_auto_test(self) -> None:
-        """停止主轴刀柄紧刀/松刀自动测试。"""
-        self._spindle_auto_stop.set()
-        self.log("刀柄紧松刀自动测试: 已请求停止", "INFO")
 
     def _seed_ms_bits_if_empty(self) -> None:
         """周期 MS 缓存为空时补一次 ?，把结果写入 machstate（仅唤醒用）。"""
@@ -3917,10 +3903,6 @@ class PeripheralTestModule:
             f"周期 MS.CM 到位后反向）",
             "INFO",
         )
-
-    def _stop_probe_auto_test(self) -> None:
-        self._probe_auto_stop.set()
-        self.log("探针自动测试: 已请求停止", "INFO")
 
     def _start_probe_auto_test(self) -> None:
         """按周期上报 MS.PM 稳定后再反向发令并计时（M121 上移/M122 下移）；次数=0 无限。"""

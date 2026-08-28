@@ -120,8 +120,3 @@ def format_magazine_coord_batch(coords: dict[int, float]) -> str:
     """格式化为 ``$N=x.xxx`` 多行文本（三位小数）。"""
     lines = [f"${p}={coords[p]:.3f}" for p in range(210, 246) if p in coords]
     return "\n".join(lines) + ("\n" if lines else "")
-
-
-def parse_magazine_coords_from_rx(text: str) -> dict[int, float]:
-    """从 $T 回显文本解析刀库坐标（支持重复行，后者覆盖）。"""
-    return parse_magazine_coord_batch(text or "")

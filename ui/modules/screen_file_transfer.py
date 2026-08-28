@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
 )
 
 from ui.qt_style import (
-    FONT_MONO,
     FONT_UI_SMALL,
     PAD_PAGE,
     apply_compact_layout,

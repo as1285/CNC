@@ -98,16 +98,6 @@ def parse_mpos_a(text: str) -> float | None:
         return None
 
 
-def parse_status_pipe_int(text: str, key: str) -> int | None:
-    m = re.search(rf"\|{re.escape(key)}:(\d+)", text or "")
-    if not m:
-        return None
-    try:
-        return int(m.group(1))
-    except ValueError:
-        return None
-
-
 def send_log(send: SendFn, log: LogFn, label: str, cmd: str | bytes) -> None:
     if isinstance(cmd, (bytes, bytearray)):
         txt = " ".join(f"0x{b:02X}" for b in cmd)
