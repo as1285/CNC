@@ -339,40 +339,40 @@ LIGHT = Palette(
     danger="#b91c1c",
 )
 
-# 深色：现代协调深色（GitHub dark 风），已校对文本/树/选中态对比度
+# 深色：柔和灰蓝（避免纯黑/近黑；输入面略亮于窗口底）
 DARK = Palette(
     mode="dark",
-    window_bg="#1f2226",
-    base_fg="#e6e8ea",
-    surface="#16181a",
-    surface_fg="#e6e8ea",
-    border="#34383d",
-    border_soft="#3d4247",
-    button_bg="#2b2f34",
-    button_fg="#e6e8ea",
-    button_border="#3d4247",
-    hover_bg="#363b41",
-    control_bg="#2b2f34",
-    pressed_bg="#22262a",
-    disabled_fg="#6b7178",
-    muted_fg="#8b949e",
-    disabled_mark="#565b60",
-    mark="#aab1b8",
-    accent="#4da6ff",
-    accent_hover="#6fb8ff",
-    on_accent="#08121f",
-    selection_bg="#26415e",
-    tab_bg="#24282d",
-    tab_fg="#b2b9c0",
-    tab_selected_bg="#112a44",
-    tab_hover_bg="#2f343a",
-    tab_hover_fg="#e6e8ea",
-    tooltip_bg="#2b2f34",
-    tooltip_fg="#f0f2f4",
-    tooltip_border="#3d4247",
-    success="#3fb950",
-    warning="#d29922",
-    danger="#f85149",
+    window_bg="#2e333c",
+    base_fg="#e4e7ec",
+    surface="#3a404b",
+    surface_fg="#eef0f3",
+    border="#525966",
+    border_soft="#4a5160",
+    button_bg="#454c59",
+    button_fg="#eef0f3",
+    button_border="#5a6270",
+    hover_bg="#515967",
+    control_bg="#454c59",
+    pressed_bg="#3d4450",
+    disabled_fg="#8a929e",
+    muted_fg="#a8b0bc",
+    disabled_mark="#6a7280",
+    mark="#c0c6d0",
+    accent="#6eb0ff",
+    accent_hover="#8ac0ff",
+    on_accent="#1a2433",
+    selection_bg="#3d5a7a",
+    tab_bg="#383e48",
+    tab_fg="#c5cad3",
+    tab_selected_bg="#2f4a66",
+    tab_hover_bg="#454c59",
+    tab_hover_fg="#eef0f3",
+    tooltip_bg="#3a404b",
+    tooltip_fg="#f2f4f7",
+    tooltip_border="#5a6270",
+    success="#62c47a",
+    warning="#e0b04a",
+    danger="#f07a72",
 )
 
 
@@ -563,8 +563,19 @@ def build_qss(p: Palette) -> str:
         background-color: {p.selection_bg};
         color: {p.surface_fg};
     }}
+    QTableWidget {{
+        background-color: {p.surface};
+        color: {p.surface_fg};
+        gridline-color: {p.border_soft};
+        alternate-background-color: {p.control_bg};
+    }}
+    QTableWidget::item:selected {{
+        background-color: {p.selection_bg};
+        color: {p.surface_fg};
+    }}
     QHeaderView::section {{
         background-color: {p.control_bg};
+        color: {p.base_fg};
         padding: 4px;
         border: 1px solid {p.border_soft};
     }}
@@ -679,10 +690,39 @@ def build_qss(p: Palette) -> str:
 def apply_theme(app: QApplication, mode: str = "light") -> str:
     """应用明/暗主题；返回实际生效的模式名。"""
     global _CURRENT_MODE
+    from PySide6.QtGui import QColor, QPalette
+
     p = _palette_for(mode)
     _CURRENT_MODE = p.mode
     app.setStyle("Fusion")
     app.setFont(QFont(UI_FAMILY, 10))
+
+    # Fusion 原生色板也跟 token，避免未覆盖控件落到纯黑
+    pal = QPalette()
+    window = QColor(p.window_bg)
+    base = QColor(p.surface)
+    text = QColor(p.base_fg)
+    surface_fg = QColor(p.surface_fg)
+    button = QColor(p.button_bg)
+    highlight = QColor(p.selection_bg)
+    disabled = QColor(p.disabled_fg)
+    pal.setColor(QPalette.ColorRole.Window, window)
+    pal.setColor(QPalette.ColorRole.WindowText, text)
+    pal.setColor(QPalette.ColorRole.Base, base)
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(p.control_bg))
+    pal.setColor(QPalette.ColorRole.Text, surface_fg)
+    pal.setColor(QPalette.ColorRole.Button, button)
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor(p.button_fg))
+    pal.setColor(QPalette.ColorRole.Highlight, highlight)
+    pal.setColor(QPalette.ColorRole.HighlightedText, surface_fg)
+    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(p.tooltip_bg))
+    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(p.tooltip_fg))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(p.muted_fg))
+    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, disabled)
+    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, disabled)
+    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, disabled)
+    app.setPalette(pal)
+
     app.setStyleSheet(build_qss(p))
     return p.mode
 
@@ -737,11 +777,11 @@ _BADGE_COLORS: dict[str, dict[str, tuple[str, str]]] = {
         "alarm": ("#b71c1c", "#ffcdd2"),
     },
     "dark": {
-        "off": ("#9aa3ad", "#2b2f34"),
-        "ok": ("#5ad07f", "#14351f"),
-        "run": ("#6fb8ff", "#12283f"),
-        "hold": ("#f0b34e", "#3a2a12"),
-        "alarm": ("#ff7b72", "#3a1616"),
+        "off": ("#b0b8c2", "#454c59"),
+        "ok": ("#7ad69a", "#2a4636"),
+        "run": ("#8ac0ff", "#2a4060"),
+        "hold": ("#e8c06a", "#4a3c22"),
+        "alarm": ("#f59a94", "#4a2a2a"),
     },
 }
 
