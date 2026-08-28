@@ -847,6 +847,19 @@ def build_rfid_write_command(tool_no: int, profile: dict[str, str]) -> str:
     )
 
 
+def substitute_rfid_write_tool_no(cmd: str, tool_no: int) -> str:
+    """把指令行里的 ``|N…|`` 换成指定刀号（1–5）；没有 N 则原样返回。"""
+    import re
+
+    tool_no = max(1, min(int(tool_no), 5))
+    text = (cmd or "").strip()
+    if not text:
+        return text
+    if re.search(r"\|N\d+", text, re.I):
+        return re.sub(r"\|N\d+", f"|N{tool_no}", text, count=1, flags=re.I)
+    return text
+
+
 def parse_rfid_write_command(cmd: str) -> tuple[int | None, dict[str, str]]:
     """解析 ``$|N…|T…|…|`` 指令行，返回 (刀号, profile)；缺字段则省略。"""
     import re

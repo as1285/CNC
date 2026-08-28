@@ -32,6 +32,7 @@ def test_parse_rfid_write_command() -> None:
     from controllers import (
         build_rfid_write_command,
         parse_rfid_write_command,
+        substitute_rfid_write_tool_no,
     )
 
     cmd = (
@@ -45,6 +46,9 @@ def test_parse_rfid_write_command() -> None:
     assert profile["use_time"] == "6000"
     rebuilt = build_rfid_write_command(tool_no, profile)
     assert "N2" in rebuilt and "BD3.175" in rebuilt
+    swapped = substitute_rfid_write_tool_no(cmd, 5)
+    assert "|N5|" in swapped and "|N2|" not in swapped
+    assert substitute_rfid_write_tool_no("", 3) == ""
     _ok("parse_rfid_write_command")
 
 
@@ -139,8 +143,13 @@ def test_wires() -> None:
     assert "_rfid_write_line_text" in src
     assert "write_command=write_cmd" in src
     assert "setReadOnly(False)" in src
+    assert "_rfid_write_tool_checks" in src
+    assert "_selected_rfid_write_tools" in src
+    assert "_rfid_write_line_for_tool" in src
     send_src = src.split("def _send_rfid_data_write", 1)[1].split("def ", 1)[0]
     assert "_sync_rfid_write_line_from_fields" not in send_src
+    assert "_selected_rfid_write_tools" in send_src
+    assert "_rfid_write_line_for_tool" in send_src
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "RFIDWriteReadTestController" in runner
     assert "RFID写入读回校验" not in runner or "_SUITE_ITEM_ALIASES" in runner

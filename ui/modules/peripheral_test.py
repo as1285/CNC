@@ -228,7 +228,11 @@ class PeripheralTestModule:
         self._tool_setting_entries: dict[int, QLineEdit] = {}
         self._peripheral_tab = None
         self._peripheral_splitter = None
-        self._rfid_n = QLineEdit("1")
+        self._rfid_write_tool_checks: list[QCheckBox] = []
+        for i in range(1, 6):
+            cb = QCheckBox(f"T{i}")
+            cb.setChecked(i == 1)
+            self._rfid_write_tool_checks.append(cb)
         self._rfid_t = QLineEdit("1")
         self._rfid_c = QLineEdit("1")
         self._rfid_a = QLineEdit("90")
@@ -689,17 +693,24 @@ class PeripheralTestModule:
         rfid_l.setContentsMargins(8, 14, 8, 8)
         rfid_l.setSpacing(4)
 
+        rfid_tools = QHBoxLayout()
+        rfid_tools.setSpacing(6)
+        rfid_tools.addWidget(QLabel("写入刀号:"))
+        for cb in self._rfid_write_tool_checks:
+            rfid_tools.addWidget(cb)
+        rfid_tools.addStretch(1)
+        rfid_l.addLayout(rfid_tools)
+
         param_grid = QGridLayout()
         param_grid.setHorizontalSpacing(6)
         param_grid.setVerticalSpacing(4)
         param_specs = (
-            (0, 0, "N 刀号", self._rfid_n, 64),
-            (0, 1, "T 刀类", self._rfid_t, 64),
-            (0, 2, "C 涂层", self._rfid_c, 64),
-            (0, 3, "A 角度", self._rfid_a, 64),
-            (0, 4, "BD 刀刃直径", self._rfid_bd, 72),
-            (0, 5, "HD 刀柄直径", self._rfid_hd, 72),
-            (0, 6, "SD 刀肩直径", self._rfid_sd, 72),
+            (0, 0, "T 刀类", self._rfid_t, 64),
+            (0, 1, "C 涂层", self._rfid_c, 64),
+            (0, 2, "A 角度", self._rfid_a, 64),
+            (0, 3, "BD 刀刃直径", self._rfid_bd, 72),
+            (0, 4, "HD 刀柄直径", self._rfid_hd, 72),
+            (0, 5, "SD 刀肩直径", self._rfid_sd, 72),
             (1, 0, "P 螺距", self._rfid_p, 64),
             (1, 1, "BL 刃长", self._rfid_bl, 64),
             (1, 2, "SL 刀肩长", self._rfid_sl, 64),
@@ -751,7 +762,8 @@ class PeripheralTestModule:
         rfid_btn_row.addStretch(1)
         rfid_l.addLayout(rfid_btn_row)
         tip_v = QLabel(
-            "当前指令行可直接改；写入/校验用本行原文。"
+            "勾选 T1–T5，写入/校验按刀号依次 $200=N 后写指令行。"
+            "当前指令行可直接改（N 会按勾选刀号替换）；"
             "「从参数生成」才会用上方参数覆盖。"
             "写入读回校验：$200=N → 写指令行 → $A 读回比对。"
         )
@@ -2158,14 +2170,19 @@ class PeripheralTestModule:
         milli = int(round(p / 100.0 * 100))
         self.send_command(f"M{base_m}.{milli:03d}")
 
+    def _selected_rfid_write_tools(self) -> tuple[int, ...]:
+        """返回勾选的 RFID 写入刀号（1–5），按刀号升序。"""
+        return tuple(
+            i
+            for i, cb in enumerate(self._rfid_write_tool_checks, start=1)
+            if cb.isChecked()
+        )
+
     def _rfid_profile_from_fields(self) -> tuple[int, dict[str, str]]:
-        """从刀库页 RFID 输入框得到刀号与写入 profile。"""
+        """从刀库页 RFID 勾选与参数框得到预览刀号与写入 profile。"""
         g = lambda v, d: (v or "").strip() or d
-        try:
-            tool_no = int(g(self._rfid_n.text(), "1"))
-        except ValueError:
-            tool_no = 1
-        tool_no = max(1, min(tool_no, 5))
+        tools = self._selected_rfid_write_tools()
+        tool_no = tools[0] if tools else 1
         profile = {
             "type": g(self._rfid_t.text(), "1"),
             "coating": g(self._rfid_c.text(), "1"),
@@ -2196,8 +2213,21 @@ class PeripheralTestModule:
             return text
         return self._build_rfid_write_line()
 
+    def _rfid_write_line_for_tool(self, tool_no: int, template: str | None = None) -> str:
+        """按指定刀号替换指令行中的 N；无 N 则按参数生成。"""
+        from controllers import build_rfid_write_command, substitute_rfid_write_tool_no
+
+        raw = (template if template is not None else self._rfid_write_line_text()).strip()
+        tool_no = max(1, min(int(tool_no), 5))
+        if raw:
+            replaced = substitute_rfid_write_tool_no(raw, tool_no)
+            if replaced != raw or re.search(r"\|N\d+", raw, re.I):
+                return replaced
+        _preview_no, profile = self._rfid_profile_from_fields()
+        return build_rfid_write_command(tool_no, profile)
+
     def _rfid_tool_and_profile_for_write(self) -> tuple[int, dict[str, str], str]:
-        """结合指令行与参数框，得到刀号、校验用 profile、实际写入命令。"""
+        """结合指令行与参数框，得到预览刀号、校验用 profile、指令行模板。"""
         from controllers import parse_rfid_write_command
 
         line = self._rfid_write_line_text()
@@ -2213,13 +2243,19 @@ class PeripheralTestModule:
         self._rfid_write_line_edit.setText(self._build_rfid_write_line())
 
     def _send_rfid_data_write(self) -> None:
-        """发送当前指令行（保留手动修改；不自动从参数覆盖）。"""
-        tool_no, _profile, write_cmd = self._rfid_tool_and_profile_for_write()
-        if not write_cmd:
+        """按勾选刀号依次 $200=N 并发送指令行（N 按刀号替换；不自动从参数覆盖）。"""
+        tools = self._selected_rfid_write_tools()
+        if not tools:
+            self.log("RFID数据写入: 请至少勾选一个刀号 T1–T5", "WARNING")
+            return
+        _preview_no, _profile, template = self._rfid_tool_and_profile_for_write()
+        if not template:
             self.log("RFID数据写入: 指令行为空", "WARNING")
             return
-        self.send_command(f"$200={tool_no}")
-        self.send_command(write_cmd)
+        for tool_no in tools:
+            write_cmd = self._rfid_write_line_for_tool(tool_no, template)
+            self.send_command(f"$200={tool_no}")
+            self.send_command(write_cmd)
 
     def _stop_rfid_write_verify(self) -> None:
         """停止 RFID 写入读回校验。"""
@@ -2227,12 +2263,16 @@ class PeripheralTestModule:
         self.log("RFID写入读回校验: 已请求停止", "INFO")
 
     def _start_rfid_write_verify(self) -> None:
-        """按当前指令行写入后 $A 读回并校验字段。"""
+        """按勾选刀号依次写入后 $A 读回并校验字段。"""
         if (
             self._rfid_verify_thread is not None
             and self._rfid_verify_thread.is_alive()
         ):
             self.log("RFID写入读回校验已在运行中", "WARNING")
+            return
+        tools = self._selected_rfid_write_tools()
+        if not tools:
+            self.log("RFID写入读回校验: 请至少勾选一个刀号 T1–T5", "WARNING")
             return
         try:
             rounds = max(1, int((self._rfid_verify_rounds.text() or "1").strip()))
@@ -2242,19 +2282,22 @@ class PeripheralTestModule:
             reads = max(1, int((self._rfid_verify_reads.text() or "3").strip()))
         except ValueError:
             reads = 3
-        tool_no, profile, write_cmd = self._rfid_tool_and_profile_for_write()
-        if write_cmd != (self._rfid_write_line_edit.text() or "").strip():
-            self._rfid_write_line_edit.setText(write_cmd)
+        _preview_no, profile, template = self._rfid_tool_and_profile_for_write()
+        if template != (self._rfid_write_line_edit.text() or "").strip():
+            self._rfid_write_line_edit.setText(template)
+        items = [(n, self._rfid_write_line_for_tool(n, template)) for n in tools]
+        tools_label = ",".join(f"T{n}" for n in tools)
 
         ui_ctx = self._peripheral_result_ui_context()
         tw = ui_ctx[0] if ui_ctx else None
         if tw is not None:
             self.parent._clear_text_widget_safe(tw)
+            preview_cmds = " ; ".join(cmd for _n, cmd in items)
             self.parent.insert_test_result_block(
                 tw,
-                f"=== RFID写入读回校验 T{tool_no} "
+                f"=== RFID写入读回校验 {tools_label} "
                 f"轮数={rounds} 每轮读={reads} ===\n"
-                f"指令: {write_cmd}\n\n",
+                f"指令: {preview_cmds}\n\n",
             )
 
         self._rfid_verify_stop.clear()
@@ -2274,23 +2317,39 @@ class PeripheralTestModule:
             from utils.rfid_write_verify_auto import run_rfid_write_verify
 
             try:
-                report = run_rfid_write_verify(
-                    send=send,
-                    log=log_fn,
-                    stop_wait=stop_wait,
-                    tool_no=tool_no,
-                    profile=profile,
-                    write_command=write_cmd,
-                    rounds=rounds,
-                    reads_per_round=reads,
-                )
+                last = None
+                all_ok = True
+                all_rows: list[tuple[str, str, str]] = []
+                for tool_no, write_cmd in items:
+                    if self._rfid_verify_stop.is_set():
+                        break
+                    report = run_rfid_write_verify(
+                        send=send,
+                        log=log_fn,
+                        stop_wait=stop_wait,
+                        tool_no=tool_no,
+                        profile=profile,
+                        write_command=write_cmd,
+                        rounds=rounds,
+                        reads_per_round=reads,
+                    )
+                    last = report
+                    all_ok = all_ok and report.ok
+                    all_rows.extend(report.rows)
                 flush_lines()
-                summary = report.summary()
-                level = "INFO" if report.ok else "WARNING"
+                if last is None:
+                    self.log("RFID写入读回校验结束: 已停止", "INFO")
+                    return
+                summary = (
+                    last.summary()
+                    if len(items) == 1
+                    else f"{'OK' if all_ok else 'NG'} | RFID写入读回校验 {tools_label}"
+                )
+                level = "INFO" if all_ok else "WARNING"
                 self.log(f"RFID写入读回校验结束: {summary}", level)
                 if tw is not None:
                     lines = "\n".join(
-                        f"  {m:4}  {n}: {d}" for n, m, d in report.rows
+                        f"  {m:4}  {n}: {d}" for n, m, d in all_rows
                     )
                     self.parent.insert_test_result_block(
                         tw, f"\n=== 结束: {summary} ===\n{lines}\n"
@@ -2309,7 +2368,7 @@ class PeripheralTestModule:
         )
         self._rfid_verify_thread.start()
         self.log(
-            f"RFID写入读回校验已启动（T{tool_no} 轮={rounds} 读={reads}）",
+            f"RFID写入读回校验已启动（{tools_label} 轮={rounds} 读={reads}）",
             "INFO",
         )
 
