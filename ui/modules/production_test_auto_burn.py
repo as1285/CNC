@@ -1,7 +1,9 @@
 """生产测试 → 自动烧录：用本机 J-Link / esptool 把 ``hex/`` 下固件烧到各模组。
 
-由 ``ProductionTestModule`` 挂「自动烧录」子页。固件放 ``hex/<分区>/``（不入库）。
+由 ``ProductionTestModule`` 挂「自动烧录」子页，内含「芯片类型」「烧录」两页。
+固件放 ``hex/<分区>/``（不入库）。
 
+- 芯片类型：各模组芯片型号与烧录方式一览
 - 主控及多数 MCU：查本机 J-Link，生成临时烧录脚本后 ``subprocess`` 调用
 - 手轮：``HandwheelBurnThread`` 后台跑 esptool；缺 flasher stub 时自动加 ``--no-stub``
 
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -138,6 +141,41 @@ class AutoBurnPanel:
         self.handwheel_burn_thread: HandwheelBurnThread | None = None
 
     def build(self, parent: QWidget) -> QWidget:
+        tabs = QTabWidget(parent)
+        tabs.addTab(self._build_chip_type_page(tabs), "芯片类型")
+        tabs.addTab(self._build_burn_page(tabs), "烧录")
+        return tabs
+
+    def _build_chip_type_page(self, parent: QWidget) -> QWidget:
+        """各模组芯片型号与烧录方式一览（与 J-Link / esptool 配置一致）。"""
+        page = QWidget(parent)
+        layout_v = QVBoxLayout(page)
+
+        tip = QLabel(
+            "各模组对应的芯片型号与烧录方式如下；实际烧录请切换到「烧录」页。"
+        )
+        tip.setWordWrap(True)
+        tip.setObjectName("hintMuted")
+        layout_v.addWidget(tip)
+
+        grid = QGridLayout()
+        for index, partition in enumerate(self.PARTITIONS):
+            chip, tool = self.PARTITION_CHIP_UI[partition]
+            groupbox = QGroupBox(partition)
+            group_layout = QVBoxLayout(groupbox)
+            chip_lbl = QLabel(f"芯片：{chip}")
+            chip_lbl.setObjectName("hintMuted")
+            tool_lbl = QLabel(f"方式：{tool}")
+            tool_lbl.setObjectName("hintMuted")
+            group_layout.addWidget(chip_lbl)
+            group_layout.addWidget(tool_lbl)
+            grid.addWidget(groupbox, index // 2, index % 2)
+
+        layout_v.addLayout(grid)
+        layout_v.addStretch()
+        return page
+
+    def _build_burn_page(self, parent: QWidget) -> QWidget:
         root = QWidget(parent)
         layout_v = QVBoxLayout(root)
 
@@ -159,12 +197,8 @@ class AutoBurnPanel:
 
         partitions_layout = QGridLayout()
         for index, partition in enumerate(self.PARTITIONS):
-            chip, tool = self.PARTITION_CHIP_UI[partition]
             groupbox = QGroupBox(partition)
             group_outer = QVBoxLayout(groupbox)
-            chip_lbl = QLabel(f"芯片：{chip}    方式：{tool}")
-            chip_lbl.setObjectName("hintMuted")
-            group_outer.addWidget(chip_lbl)
 
             group_layout = QHBoxLayout()
             burn_btn = QPushButton(groupbox, text="烧录", primary=True)
