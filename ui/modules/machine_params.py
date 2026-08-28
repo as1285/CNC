@@ -285,6 +285,9 @@ class MachineParamsModule:
                 self._param_status_label.setText(
                     "本批响应中未解析到 $N=值 行，请查看右侧协议解析"
                 )
+        sync = getattr(self.parent, "_sync_safety_mode_from_dollar_settings", None)
+        if callable(sync):
+            sync(values)
 
     def _clear_result(self) -> None:
         """清空协议结果并恢复参数树默认状态。"""

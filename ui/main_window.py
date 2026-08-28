@@ -626,7 +626,12 @@ class MainWindow(QMainWindow):
         top_row.addSpacing(8)
 
         self._safety_mode_on = False
-        self._safety_btn = QPushButton(top_frame, text="安全模式:关", command=self._toggle_safety_mode, toolbar=True)
+        self._safety_btn = QPushButton(
+            top_frame, text="安全模式:—", command=self._toggle_safety_mode, toolbar=True
+        )
+        self._safety_btn.setToolTip(
+            "显示固件 $49（$$ 安全门防护）真实状态；点击切换并下发 $49=0/1"
+        )
         top_row.addWidget(self._safety_btn)
 
         self._pl_monitor = None
@@ -874,6 +879,7 @@ class MainWindow(QMainWindow):
                     self._start_machine_status_popup_auto_refresh()
                     self._apply_periodic_status_badge("周期: 等待上报…", "off")
                     self._refresh_screen_file_transfer_state()
+                    self._refresh_safety_mode_from_device()
                 else:
                     if button is not None:
                         button.setText("连接")
@@ -953,6 +959,7 @@ class MainWindow(QMainWindow):
                     self._start_machine_status_popup_auto_refresh()
                     self._apply_periodic_status_badge("周期: 等待上报…", "off")
                     self._refresh_screen_file_transfer_state()
+                    self._refresh_safety_mode_from_device()
                 else:
                     if hasattr(self, "connect_button"):
                         self.connect_button.setText("连接")
@@ -3134,6 +3141,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._queue_periodic_status_badge(parsed)
+        self._sync_safety_mode_from_status_parsed(parsed)
         rows = build_machine_status_table_rows(parsed)
         if not rows:
             return
@@ -3763,10 +3771,105 @@ class MainWindow(QMainWindow):
         self._mc_ui(apply)
 
     def _toggle_safety_mode(self):
-        self._safety_mode_on = not self._safety_mode_on
-        val = "1" if self._safety_mode_on else "0"
-        self._safety_btn.setText(f"安全模式:{'开' if self._safety_mode_on else '关'}")
+        """切换安全门防护（$49），按钮文案以固件回读为准。"""
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接设备后再切换安全模式")
+            return
+        new_on = not bool(self._safety_mode_on)
+        val = "1" if new_on else "0"
+        # 先乐观刷新，随后用 $$ / 周期 MS.SA 纠正
+        self._apply_safety_mode_ui(new_on)
         self._send_command_async(f"$49={val}")
+        self.schedule_ui(600, self._refresh_safety_mode_from_device)
+
+    def _apply_safety_mode_ui(self, on: bool) -> None:
+        """更新顶部安全模式按钮文案（开/关）。"""
+        self._safety_mode_on = bool(on)
+        btn = getattr(self, "_safety_btn", None)
+        if btn is None:
+            return
+        btn.setText(f"安全模式:{'开' if self._safety_mode_on else '关'}")
+
+    @staticmethod
+    def _dollar_value_as_on(raw: str | None) -> bool | None:
+        """把 ``$49`` 字符串值解析为开/关；无法识别则 None。"""
+        text = (raw or "").strip()
+        if not text:
+            return None
+        try:
+            return float(text) != 0.0
+        except ValueError:
+            low = text.lower()
+            if low in ("on", "true", "yes", "开"):
+                return True
+            if low in ("off", "false", "no", "关"):
+                return False
+            return None
+
+    def _sync_safety_mode_from_dollar_settings(self, values: dict[int, str] | None) -> None:
+        """从 ``$$`` / ``$N=`` 解析结果同步顶部安全模式（$49）。"""
+        if not values or 49 not in values:
+            return
+        on = self._dollar_value_as_on(values.get(49))
+        if on is None:
+            return
+
+        def apply() -> None:
+            self._apply_safety_mode_ui(on)
+
+        if threading.current_thread() is threading.main_thread():
+            apply()
+        else:
+            self.run_on_ui(apply)
+
+    def _sync_safety_mode_from_status_parsed(self, parsed: dict | None) -> None:
+        """周期状态含 MS.SA 时同步安全模式按钮。"""
+        if not isinstance(parsed, dict) or "SA" not in parsed:
+            return
+        try:
+            on = int(parsed.get("SA")) != 0
+        except (TypeError, ValueError):
+            return
+        expected = f"安全模式:{'开' if on else '关'}"
+        btn = getattr(self, "_safety_btn", None)
+        if btn is not None and (btn.text() or "") == expected:
+            self._safety_mode_on = on
+            return
+
+        def apply() -> None:
+            self._apply_safety_mode_ui(on)
+
+        if threading.current_thread() is threading.main_thread():
+            apply()
+        else:
+            self.run_on_ui(apply)
+
+    def _refresh_safety_mode_from_device(self) -> None:
+        """向设备查 ``$$``，用其中的 ``$49`` 刷新安全模式按钮。"""
+        if not self.serial_comm.is_connected():
+            return
+
+        def worker() -> None:
+            try:
+                resp = self.send_command(
+                    "$$", quick_debug_ui=False, log_level="DEBUG"
+                )
+            except Exception as e:
+                self.log(f"安全模式同步($$)失败: {e}", level="WARNING")
+                return
+            raw = resp if isinstance(resp, (bytes, bytearray)) else None
+            if raw is None and isinstance(resp, str):
+                raw = resp.encode("utf-8", errors="replace")
+            if not raw:
+                return
+            from core.machine_param_settings import parse_dollar_settings_from_rx
+
+            values = parse_dollar_settings_from_rx(bytes(raw))
+            self._sync_safety_mode_from_dollar_settings(values)
+
+        threading.Thread(
+            target=worker, daemon=True, name="SafetyModeSync"
+        ).start()
 
     def _toggle_packet_loss_monitor(self) -> None:
         """顶部「丢包率」开关：开=每30s查$PL写日志；关=停监控并写汇总。"""
@@ -6634,6 +6737,21 @@ class MainWindow(QMainWindow):
             and command.strip().startswith("$")
         ):
             mp.schedule_params_update_from_rx(response)
+        # 任意 $$ / $49 回包都同步顶部安全模式（不依赖当前是否在机器参数页）
+        if isinstance(command, str) and response:
+            cmd = command.strip()
+            if cmd == "$$" or cmd.startswith("$49"):
+                try:
+                    from core.machine_param_settings import parse_dollar_settings_from_rx
+
+                    raw = response if isinstance(response, (bytes, bytearray)) else str(response).encode(
+                        "utf-8", errors="replace"
+                    )
+                    self._sync_safety_mode_from_dollar_settings(
+                        parse_dollar_settings_from_rx(bytes(raw))
+                    )
+                except Exception:
+                    pass
 
     def _maybe_apply_peripheral_tool_setting_from_t_response(
         self, command, result_widget, response: bytes
