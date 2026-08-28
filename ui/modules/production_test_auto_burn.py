@@ -1,9 +1,9 @@
 """生产测试 → 自动烧录：用本机 J-Link / esptool 把 ``hex/`` 下固件烧到各模组。
 
-由 ``ProductionTestModule`` 挂「自动烧录」子页，内含「芯片类型」「烧录」两页。
+由 ``ProductionTestModule`` 挂「自动烧录」子页（仅烧录操作）。
+「芯片类型」一览挂在主窗口顶层页，见 ``build_chip_type_page``。
 固件放 ``hex/<分区>/``（不入库）。
 
-- 芯片类型：各模组芯片型号与烧录方式一览
 - 主控及多数 MCU：查本机 J-Link，生成临时烧录脚本后 ``subprocess`` 调用
 - 手轮：``HandwheelBurnThread`` 后台跑 esptool；缺 flasher stub 时自动加 ``--no-stub``
 
@@ -16,7 +16,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtSerialPort import QSerialPortInfo
 from PySide6.QtWidgets import (
     QComboBox,
@@ -24,8 +25,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -141,18 +142,18 @@ class AutoBurnPanel:
         self.handwheel_burn_thread: HandwheelBurnThread | None = None
 
     def build(self, parent: QWidget) -> QWidget:
-        tabs = QTabWidget(parent)
-        tabs.addTab(self._build_chip_type_page(tabs), "芯片类型")
-        tabs.addTab(self._build_burn_page(tabs), "烧录")
-        return tabs
+        """构建「烧录」操作页（芯片一览已挪到主窗口顶层「芯片类型」）。"""
+        return self._build_burn_page(parent)
 
-    def _build_chip_type_page(self, parent: QWidget) -> QWidget:
-        """各模组芯片型号与烧录方式一览（与 J-Link / esptool 配置一致）。"""
+    def build_chip_type_page(self, parent: QWidget | None = None) -> QWidget:
+        """各模组芯片型号与烧录方式一览；型号可复制。"""
         page = QWidget(parent)
         layout_v = QVBoxLayout(page)
 
         tip = QLabel(
-            "各模组对应的芯片型号与烧录方式如下；实际烧录请切换到「烧录」页。"
+            "各模组对应的芯片型号与烧录方式如下。"
+            "型号可点选后 Ctrl+C，或点「复制」。"
+            "实际烧录请到「生产测试 → 自动烧录」。"
         )
         tip.setWordWrap(True)
         tip.setObjectName("hintMuted")
@@ -163,17 +164,39 @@ class AutoBurnPanel:
             chip, tool = self.PARTITION_CHIP_UI[partition]
             groupbox = QGroupBox(partition)
             group_layout = QVBoxLayout(groupbox)
-            chip_lbl = QLabel(f"芯片：{chip}")
-            chip_lbl.setObjectName("hintMuted")
+
+            chip_row = QHBoxLayout()
+            chip_row.addWidget(QLabel("芯片："))
+            chip_edit = QLineEdit(chip)
+            chip_edit.setReadOnly(True)
+            chip_edit.setCursorPosition(0)
+            chip_edit.setToolTip("选中后 Ctrl+C 复制")
+            chip_row.addWidget(chip_edit, 1)
+            copy_btn = QPushButton(groupbox, text="复制", compact=True)
+            copy_btn.setMaximumWidth(48)
+            copy_btn.setToolTip(f"复制 {chip}")
+            copy_btn.clicked.connect(
+                lambda _checked=False, text=chip: self._copy_chip_text(text)
+            )
+            chip_row.addWidget(copy_btn)
+            group_layout.addLayout(chip_row)
+
             tool_lbl = QLabel(f"方式：{tool}")
             tool_lbl.setObjectName("hintMuted")
-            group_layout.addWidget(chip_lbl)
+            tool_lbl.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             group_layout.addWidget(tool_lbl)
             grid.addWidget(groupbox, index // 2, index % 2)
 
         layout_v.addLayout(grid)
         layout_v.addStretch()
         return page
+
+    @staticmethod
+    def _copy_chip_text(text: str) -> None:
+        """把芯片型号写入系统剪贴板。"""
+        QGuiApplication.clipboard().setText(text)
 
     def _build_burn_page(self, parent: QWidget) -> QWidget:
         root = QWidget(parent)

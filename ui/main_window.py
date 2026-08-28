@@ -5095,6 +5095,8 @@ class MainWindow(QMainWindow):
 
     def _init_production_module(self) -> None:
         from ui.modules.production_test import ProductionTestModule
+        from ui.modules.production_test_auto_burn import AutoBurnPanel
+        from ui.qt_style import PAD_PAGE, apply_compact_layout
 
         self.production_test_module = ProductionTestModule(
             self,
@@ -5104,6 +5106,16 @@ class MainWindow(QMainWindow):
             self.log,
         )
         self.production_test_module.create_tab()
+
+        # 芯片类型：主窗口一级页（型号可复制）；烧录仍在「生产测试 → 自动烧录」
+        chip_tab = QWidget(self.notebook)
+        chip_lay = QVBoxLayout(chip_tab)
+        apply_compact_layout(
+            chip_lay, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
+        )
+        self._chip_type_panel = AutoBurnPanel(self.production_test_module)
+        chip_lay.addWidget(self._chip_type_panel.build_chip_type_page(chip_tab), 1)
+        self.notebook.addTab(chip_tab, "芯片类型")
 
     def create_console_tab(self):
         """创建控制台标签页"""

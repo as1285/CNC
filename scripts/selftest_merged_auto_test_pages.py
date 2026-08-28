@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QTimer
-from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QTabWidget, QWidget
 
 
 class FakeClient:
@@ -523,11 +523,16 @@ def test_auto_burn_ui_build(app: QApplication) -> None:
     root = QWidget()
     w = panel.build(root)
     assert w is not None
-    assert isinstance(w, QTabWidget)
-    titles = [w.tabText(i) for i in range(w.count())]
-    assert titles == ["芯片类型", "烧录"], titles
+    assert not isinstance(w, QTabWidget)
     assert len(panel.file_comboboxes) == len(panel.PARTITIONS)
     assert panel.handwheel_port_combobox is not None
+    chip_page = panel.build_chip_type_page(root)
+    assert chip_page is not None
+    edits = chip_page.findChildren(QLineEdit)
+    chips = {e.text() for e in edits if e.isReadOnly()}
+    assert "STM32F103C8" in chips
+    assert "STM32F407VE" in chips
+    assert "ESP32" in chips
     print("[PASS] AutoBurnPanel UI build")
 
 

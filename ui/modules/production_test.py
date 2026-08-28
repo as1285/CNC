@@ -8,6 +8,7 @@
 - 刀库 ``production_test_tool_library``
 - Z 探针 ``production_test_z_probe``
 - 第四轴 / 虎钳 / 散热 / 烧录 对应 ``production_test_*.py``
+- 「芯片类型」一览挂在主窗口顶层（``AutoBurnPanel.build_chip_type_page``），不在产测子页内
 - 维护：默认主控参数下发等
 
 运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
