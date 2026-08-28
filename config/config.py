@@ -39,10 +39,11 @@ LOG_DATEFMT = '%Y-%m-%d %H:%M:%S.%f'
 SEQUENCE_MIN = 0
 SEQUENCE_MAX = 255
 
-# GitLab更新配置
-GITLAB_PROJECT_ID = None
-GITLAB_TOKEN = None
-APP_VERSION = "1.0.0"
+# GitLab Release 自动更新（内网）
+GITLAB_BASE_URL = "http://192.168.1.10"
+GITLAB_PROJECT_ID = "dong.tang/cnc4_test_tool"
+GITLAB_TOKEN = None  # 私有项目可在 config.json → update.gitlab_token 填写
+APP_VERSION = "1.1.0"
 
 # 常用指令
 COMMON_COMMANDS = {

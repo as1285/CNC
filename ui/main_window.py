@@ -2541,6 +2541,7 @@ class MainWindow(QMainWindow):
         menu.addAction("查看/修改 主控机器参数", self._ctx_open_machine_params)
         menu.addAction("查看/播放 gcode刀路", self._ctx_open_gcode)
         menu.addAction("Alarm 故障码表", self._show_alarm_code_table)
+        menu.addAction("检查更新", self._check_app_update)
         menu.addSeparator()
         menu.addAction("更改主题色", self.switch_theme)
         menu.addAction("清空错误弹窗和报警弹窗", self._ctx_clear_error_alarm_popups)
@@ -2599,6 +2600,26 @@ class MainWindow(QMainWindow):
     def _ctx_open_console(self) -> None:
         """处理工具菜单的控制台入口。"""
         self._show_console_popup()
+
+    def _check_app_update(self) -> None:
+        """工具菜单：对照内网 GitLab Release 检查应用更新。"""
+        from config.config import GITLAB_BASE_URL, GITLAB_PROJECT_ID, GITLAB_TOKEN
+        from core.auto_update import check_and_prompt_update
+
+        cfg = {}
+        try:
+            cm = getattr(self, "config_manager", None)
+            cfg = cm.config if cm is not None else {}
+        except Exception:
+            cfg = {}
+        check_and_prompt_update(
+            self,
+            GITLAB_PROJECT_ID,
+            GITLAB_TOKEN,
+            base_url=GITLAB_BASE_URL,
+            force=True,
+            config=cfg if isinstance(cfg, dict) else {},
+        )
 
     def _show_alarm_code_table(self) -> None:
         """工具菜单：Alarm 0–39 与 error 错误码对照表。"""
