@@ -50,12 +50,20 @@ XYZ 精度先开光栅尺；烧录固件放 `hex/<分区>/`。崩溃看 `log/nat
 ## 目录
 
 ```
-main.py  config/  core/  ui/  common/  utils/  scripts/
-suite_registry.py  dispatch.py  controllers.py
+main.py                 # 入口
+config/                 # ConfigManager、常量、模板
+core/                   # 串口/gRPC、协议、OTA、Alarm、自动更新
+ui/                     # MainWindow + modules/ 各功能页
+common/                 # machstate、发令执行器
+utils/                  # 自动化场景、解析辅助、样例刷新等
+scripts/                # 离线自测 selftest_*.py、发布脚本
+controllers.py          # 产测/套件状态机
+dispatch.py             # 产测回包分发
+suite_registry.py       # 一键自动化项表
 ```
 
-`core/` 通信与协议，`ui/modules/` 各页，`controllers.py` 产测/套件状态机。`auto_test3/` 是历史打包，不是现行源码。
-
+根目录另有产测配套模块（`soft_limit_xy.py`、`grating.py`、`rf200.py` 等），由 UI / `hiddenimports` 引用，勿随意挪路径。
+历史 `auto_test3/` 发布包不在本仓库源码树内。
 ---
 
 ## 自测与打包

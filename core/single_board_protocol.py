@@ -821,16 +821,6 @@ def build_poll_send_segment(
     return segment
 
 
-def default_poll_send_segment() -> bytes:
-    """轮询发送示例指令段（31 字节）：21 01 01 + 28 个 00 数据。"""
-    return build_poll_send_segment()
-
-
-def default_poll_send_frame() -> bytes:
-    """完整轮询发送帧（含 FE FE、MODBUS CRC、FA）。"""
-    return build_frame(default_poll_send_segment())
-
-
 # 整帧 36B = FE FE + 31B 指令段 + CRC(2) + FA
 POLL_SEND_FRAME_SIZE = 2 + POLL_CRC_SEGMENT_LEN + 2 + 1
 
