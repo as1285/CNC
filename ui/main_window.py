@@ -728,6 +728,7 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("未连接")
         self.log(log_message)
         self._last_machine_status_rows_key = None
+        self._last_machine_status_parsed = None
         self._last_periodic_status_badge = None
         self._apply_periodic_status_badge("周期: —", "off")
         self._halt_production_test_for_serial_disconnect()
@@ -3127,6 +3128,7 @@ class MainWindow(QMainWindow):
         from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
         from core.machine_status_parse import (
             build_machine_status_table_rows,
+            merge_machine_status_snapshots,
             parse_machine_status_text,
         )
 
@@ -3142,7 +3144,13 @@ class MainWindow(QMainWindow):
             pass
         self._queue_periodic_status_badge(parsed)
         self._sync_safety_mode_from_status_parsed(parsed)
-        rows = build_machine_status_table_rows(parsed)
+        # 缺字段时沿用上一帧，避免主轴温度/倍率等行闪烁
+        merged = merge_machine_status_snapshots(
+            getattr(self, "_last_machine_status_parsed", None),
+            parsed,
+        )
+        self._last_machine_status_parsed = merged
+        rows = build_machine_status_table_rows(merged)
         if not rows:
             return
         rows_key = tuple(tuple(row) for row in rows)

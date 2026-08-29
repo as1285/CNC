@@ -159,6 +159,11 @@ def parse_machine_status_text(status_text: str) -> dict[str, Any]:
         if name == "S":
             m_val = str(data.get("M", key))
             data["S"] = "0" if m_val == "5" else key
+        elif name == "SF":
+            # 状态行 SF:百分比 与 MS 位「主轴风扇」同名；倍率单独记，避免被 MS 覆盖后闪烁
+            data["SF"] = key
+            if _is_spindle_override_sf(key):
+                data["SFpct"] = key
         elif name in ("T", "G", "Ln", "Pc", "Cc", "TM"):
             try:
                 data[name] = int(key)
@@ -178,6 +183,8 @@ def parse_machine_status_text(status_text: str) -> dict[str, Any]:
                 data["PMc"] = key
         elif name == "MS":
             compact = re.sub(r"\s+", "", key)
+            # MS 展开会写入 SF=风扇位；保留此前解析到的主轴倍率百分比
+            sf_pct = data.get("SFpct")
             for j, field in enumerate(_MS_FIELDS):
                 ch = compact[j] if j < len(compact) else "0"
                 try:
@@ -185,6 +192,8 @@ def parse_machine_status_text(status_text: str) -> dict[str, Any]:
                 except ValueError:
                     data[field] = ch
             data["MS"] = compact
+            if sf_pct is not None:
+                data["SFpct"] = sf_pct
         elif name == "Abnormal":
             try:
                 data[name] = json.loads(key)
@@ -197,7 +206,26 @@ def parse_machine_status_text(status_text: str) -> dict[str, Any]:
                 data[name] = key
         else:
             data[name] = key
+            if name == "SR" and _is_spindle_override_sf(key):
+                data["SFpct"] = key
     return data
+
+
+def merge_machine_status_snapshots(
+    previous: dict[str, Any] | None,
+    current: dict[str, Any],
+) -> dict[str, Any]:
+    """合并连续状态快照：当帧缺字段时保留上一帧值，避免机器状态表闪烁。"""
+    if not previous:
+        return dict(current or {})
+    if not current:
+        return dict(previous)
+    merged = dict(previous)
+    merged.update(current)
+    # 当前帧未带倍率时，沿用粘滞的 SFpct
+    if "SFpct" not in current and previous.get("SFpct") is not None:
+        merged["SFpct"] = previous["SFpct"]
+    return merged
 
 
 def _meaning_for_ms_field(field: str, val: Any) -> str:
@@ -239,7 +267,11 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
     elif "D" in data:
         rows.append(("电磁阀状态", str(data["D"]), _meaning_for_ms_field("D", data["D"])))
 
-    if "M" in data:
+    # 主轴状态：产线 SS: 或旧字段 M:
+    if "SS" in data:
+        ss_val = str(data["SS"])
+        rows.append(("主轴状态", ss_val, _SPINDLE_STATUS.get(ss_val, "")))
+    elif "M" in data:
         m_val = str(data["M"])
         rows.append(("主轴状态", m_val, _SPINDLE_STATUS.get(m_val, "")))
 
@@ -250,13 +282,15 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
     if "ST" in data:
         rows.append(("主轴温度", str(data["ST"]), "°C"))
 
-    # 产线小屏：FB=加工速率倍率，SF=主轴倍率（与 MS 位「主轴风扇」区分）
-    sf_override = _is_spindle_override_sf(data.get("SF"))
+    # 产线小屏：FB=加工速率倍率；主轴倍率优先用 SFpct（避免被 MS.SF 风扇位覆盖）
+    sf_pct = data.get("SFpct")
     if "FB" in data:
         rows.append(("加工速率倍率", str(data["FB"]), "%"))
     elif "FR" in data:
         rows.append(("加工速率倍率", str(data["FR"]), "%"))
-    if sf_override:
+    if _is_spindle_override_sf(sf_pct):
+        rows.append(("主轴倍率", str(sf_pct), "%"))
+    elif _is_spindle_override_sf(data.get("SF")):
         rows.append(("主轴倍率", str(data["SF"]), "%"))
     elif "SR" in data:
         rows.append(("主轴倍率", str(data["SR"]), "%"))
@@ -273,6 +307,8 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
     extras: tuple[tuple[str, str, str | None], ...] = (
         ("当前刀号", "T", "T"),
         ("进给速度", "F", None),
+        # 产线 SP: 优先；否则用状态行 S:
+        ("主轴转速", "SP", None),
         ("主轴转速", "S", None),
         ("激光测距", "LD", "mm"),
         ("左风扇温度", "LFT", "°C"),
@@ -286,13 +322,16 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
         ("探针电机电流", "Pc", None),
         ("夹紧电机电流", "Cc", None),
     )
+    seen_labels: set[str] = set()
     for label, key, unit in extras:
-        if key in data:
-            val = data[key]
-            meaning = unit or ""
-            if unit == "T":
-                meaning = f"T{val}"
-            rows.append((label, str(val), meaning))
+        if key not in data or label in seen_labels:
+            continue
+        val = data[key]
+        meaning = unit or ""
+        if unit == "T":
+            meaning = f"T{val}"
+        rows.append((label, str(val), meaning))
+        seen_labels.add(label)
 
     ms_raw = data.get("MS")
     if isinstance(ms_raw, str) and ms_raw:
@@ -301,7 +340,8 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
     for field in _MS_FIELDS:
         if field not in data:
             continue
-        if field == "SF" and sf_override:
+        # 主轴倍率已单独展示；MS.SF 仍显示为「主轴风扇」
+        if field == "SF" and _is_spindle_override_sf(data.get("SF")) and "SFpct" not in data:
             continue
         val = data[field]
         label = _MS_FIELD_LABELS.get(field, field)

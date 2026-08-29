@@ -10,7 +10,12 @@ if str(ROOT) not in sys.path:
 
 from common.state import get_ms_bit, machstate, update_machstate_from_parsed
 from core.cnc4_protocol import decode_ms_status_field_for_ui
-from core.machine_status_parse import format_periodic_status_badge, parse_machine_status_text
+from core.machine_status_parse import (
+    build_machine_status_table_rows,
+    format_periodic_status_badge,
+    merge_machine_status_snapshots,
+    parse_machine_status_text,
+)
 
 
 def main() -> int:
@@ -110,6 +115,37 @@ def main() -> int:
     assert "前螺杆速度" in screw_labels
     assert "左螺杆速度" in screw_labels
     assert "右螺杆速度" in screw_labels
+
+    # status 行与 MS 行交替出现时，合并快照避免表格字段闪烁；SF:% 与 MS.SF 风扇共存
+    status_line = (
+        "<Idle|MPos:0.000,0.000,0.000,0.000|FS:0,0|Ov:100,100,100|A:S|"
+        "Pn:|WCO:0.000,0.000,0.000,0.000|Bf:15,128|Ln:0|SS:5|ST:30.3|SF:100|SP:0>"
+    )
+    ms_line = "<Idle|MPos:0.000,0.000,0.000,0.000|MS:" + ("0" * 42) + ">"
+    snap_status = parse_machine_status_text(status_line)
+    assert snap_status.get("SFpct") == "100"
+    assert "SS" in snap_status and "ST" in snap_status and "SP" in snap_status
+    snap_ms = parse_machine_status_text(ms_line)
+    assert "SF" in snap_ms  # MS 风扇位
+    merged = merge_machine_status_snapshots(snap_status, snap_ms)
+    assert merged.get("SFpct") == "100"
+    assert merged.get("SS") == "5"
+    assert merged.get("ST") == "30.3"
+    assert merged.get("SP") == "0"
+    assert "SF" in merged
+    labels_ms = {r[0] for r in build_machine_status_table_rows(merged)}
+    assert "主轴状态" in labels_ms
+    assert "主轴温度" in labels_ms
+    assert "主轴倍率" in labels_ms
+    assert "主轴转速" in labels_ms
+    assert "实际进给与主轴速度" in labels_ms
+    assert "主轴风扇" in labels_ms
+    for r in build_machine_status_table_rows(merged):
+        if r[0] == "主轴倍率":
+            assert r[1] == "100" and r[2] == "%"
+            break
+    else:
+        raise AssertionError("missing 主轴倍率")
 
     from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
 
