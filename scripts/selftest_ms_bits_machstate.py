@@ -87,11 +87,32 @@ def main() -> int:
     assert "空闲" in text and kind == "ok"
     text, kind = format_periodic_status_badge({"status": "Alarm:23"})
     assert kind == "alarm"
+
+    # 状态行 CM: → CMc「夹紧电机状态码」含义
+    def _cm_meaning(code: int) -> str:
+        rows = {
+            r[0]: r[2]
+            for r in build_machine_status_table_rows(
+                parse_machine_status_text(f"<Idle|CM:{code}>")
+            )
+        }
+        return rows["夹紧电机状态码"]
+
+    assert _cm_meaning(0) == "松"
+    assert _cm_meaning(1) == "紧"
+    assert _cm_meaning(2) == "中间"
+    assert _cm_meaning(3) == "正在运动"
+    cm0 = {
+        r[0]: r
+        for r in build_machine_status_table_rows(
+            parse_machine_status_text("<Idle|CM:0|Cc:1042>")
+        )
+    }
+    assert cm0["夹紧电机状态码"][1:] == ("0", "松")
     text, kind = format_periodic_status_badge({"status": "Pause"})
     assert "暂停" in text and kind == "hold"
 
     from core.cnc4_protocol import format_non_fefe_as_ascii, is_cnc_status_report_text
-    from core.machine_status_parse import build_machine_status_table_rows
 
     assert is_cnc_status_report_text("<Pause|MPos:0,0,0,0>")
     assert is_cnc_status_report_text("<Moving|MPos:0,0,0,0>")

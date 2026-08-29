@@ -60,6 +60,8 @@ _MS_FIELD_LABELS: dict[str, str] = {
 }
 
 _SPINDLE_STATUS = {"3": "正转", "4": "反转", "5": "停止"}
+# 状态行 CM: 夹紧电机状态码（与 MS.CM 拉刀主轴同码表）
+_CLAMP_MOTOR_STATUS = {0: "松", 1: "紧", 2: "中间", 3: "正在运动"}
 
 # 周期上报首字段 → 工具栏中文；未列出的保持原文
 _PERIODIC_STATUS_ZH: dict[str, str] = {
@@ -330,6 +332,11 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
         meaning = unit or ""
         if unit == "T":
             meaning = f"T{val}"
+        elif key == "CMc":
+            try:
+                meaning = _CLAMP_MOTOR_STATUS.get(int(val), "")
+            except (TypeError, ValueError):
+                meaning = ""
         rows.append((label, str(val), meaning))
         seen_labels.add(label)
 
