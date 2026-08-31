@@ -76,12 +76,6 @@ class ConfigManager:
                 "log_height": 20,
                 "theme": "light"
             },
-            "update": {
-                "enabled": True,
-                "gitlab_base_url": "http://192.168.1.10",
-                "gitlab_project_id": "dong.tang/cnc4_test_tool",
-                "gitlab_token": "",
-            },
             "themes": {
                 "light": {
                     "bg": "#f0f0f0",

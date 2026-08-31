@@ -75,35 +75,3 @@ py -3 scripts/run_all_selftests.py
 ```
 
 分发整个 `dist\CNC4TestTool` 文件夹。快捷键：`Ctrl+Q` 退出，`Ctrl+T` 主题，`Ctrl+7` 连接，`Ctrl+8` 刷新串口。
-
-### GitLab Release 自动更新
-
-客户端启动（或菜单「工具 → 检查更新」）会对照内网 GitLab Release：
-
-**维护者打包发布（推荐一条命令）：**
-
-```powershell
-# 任选其一配置 Token（api 权限），勿提交 config.json
-$env:GITLAB_TOKEN = "<你的 Private-Token>"
-# 或在 config.json → update.gitlab_token 填写
-
-.\build_exe.ps1
-```
-
-默认流程：**patch 递增 `APP_VERSION` → 打 EXE → 上传 zip 并创建/更新 GitLab Release**。  
-其他用户下次打开旧版 EXE 会提示更新。
-
-可选参数：
-
-```powershell
-.\build_exe.ps1 -NoPublish   # 只升版本+打包，不上传
-.\build_exe.ps1 -NoBump       # 不升版本，只打包（可配合 -NoPublish）
-```
-
-仅上传、不重新打包时：
-
-```powershell
-.\scripts\publish_gitlab_release.ps1 -SkipBuild
-```
-
-可选：在用户本机 `config.json` 写 `update.gitlab_token`（私有项目下载更新用，勿提交）。
