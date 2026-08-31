@@ -78,11 +78,43 @@ def test_far_axis_dist() -> None:
     _ok("far axis dist from $130–$132")
 
 
+def test_short_rev_dist_and_targets() -> None:
+    from ui.modules.homing_test import HomingTestModule, _REV_DIST_MAX_MM
+
+    class _Dummy:
+        pass
+
+    mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
+    class _Edit:
+        def __init__(self, text: str) -> None:
+            self._t = text
+
+        def text(self) -> str:
+            return self._t
+
+    assert mod._parse_axis_dist(_Edit("159")) == 159.0
+    assert mod._parse_axis_dist(_Edit("0")) == 0.0
+    assert mod._parse_axis_dist(_Edit("9999")) == _REV_DIST_MAX_MM
+    targets = HomingTestModule._inc_move_targets(
+        [0.0, 0.0, 0.0, 0.0], [("X", 159.0), ("Y", 159.0), ("Z", 5.0)], "-"
+    )
+    assert abs(targets["X"] + 159.0) < 1e-6
+    assert abs(targets["Y"] + 159.0) < 1e-6
+    assert abs(targets["Z"] + 5.0) < 1e-6
+    assert mod._mpos_at_targets([-159.0, -159.0, -5.0], targets)
+    assert not mod._mpos_at_targets([-50.0, -50.0, -5.0], targets)
+    src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
+    assert "_wait_rev_at_target" in src
+    assert "min(dist, 50.0)" not in src
+    _ok("short rev 159mm not clamped; wait for target mpos")
+
+
 def main() -> int:
     test_homing_pulloff_wire()
     test_parse_is_homed()
     test_pulloff_span_logic()
     test_far_axis_dist()
+    test_short_rev_dist_and_targets()
     print("all ok")
     return 0
 

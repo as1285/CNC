@@ -61,6 +61,11 @@ _XYZ = ("X", "Y", "Z")
 _XYZA = ("X", "Y", "Z", "A")
 # 最远行程预移：相对 $130–$132 留边，避免踩软限位
 _FAR_TRAVEL_MARGIN_MM = 5.0
+# 短距预移上限（旧 50mm 会把 159 截成 50，走完就回零）
+_REV_DIST_MAX_MM = 500.0
+# 预移到位判定：MPos 相对目标允许偏差
+_REV_POS_TOL_MM = 2.0
+_AXIS_INDEX = {"X": 0, "Y": 1, "Z": 2, "A": 3}
 
 
 class HomingTestModule:
@@ -143,7 +148,10 @@ class HomingTestModule:
         for ax, edit in (("X", self._rev_dist_x), ("Y", self._rev_dist_y), ("Z", self._rev_dist_z)):
             prep_l.addWidget(QLabel(f"{ax}:"))
             tune_form_control(edit, chars=5, fixed=True)
-            edit.setToolTip(f"{ax} 轴短距预移距离(mm)，填 0 则该轴不预移；最远行程模式忽略此项")
+            edit.setToolTip(
+                f"{ax} 轴短距预移距离(mm)，填 0 则该轴不预移；"
+                f"上限 {_REV_DIST_MAX_MM:g}mm；到位后再发回零"
+            )
             prep_l.addWidget(edit)
         prep_l.addWidget(QLabel("进给F:"))
         self._rev_feed = QLineEdit("1000")
@@ -465,7 +473,7 @@ class HomingTestModule:
         return release if callable(release) else None
 
     def _wait_idle(self, *, timeout_sec: float = 60.0, label: str = "运动") -> tuple[bool, str]:
-        """轮询 ? 直至 Idle/Ready 或报错；周期性写进度。"""
+        """轮询 ? 直至出现过运动后再回到 Idle/Ready；不把指令刚下发时的 Idle 当完成。"""
         t0 = time.time()
         saw_busy = False
         last_progress = 0.0
@@ -489,21 +497,99 @@ class HomingTestModule:
                 last_progress = now
             if self._is_busy_status(st_text):
                 saw_busy = True
-                time.sleep(0.35)
+                time.sleep(0.2)
                 continue
-            if self._is_idle_status(st_text):
-                if saw_busy or (now - t0) > 0.8:
-                    return True, f"{label}完成（{status or 'Idle/Ready'}）"
-            time.sleep(0.35)
+            if self._is_idle_status(st_text) and saw_busy:
+                return True, f"{label}完成（{status or 'Idle/Ready'}）"
+            time.sleep(0.2)
         return False, f"{label}超时 {timeout_sec:.0f}s"
 
     def _parse_axis_dist(self, edit: QLineEdit, *, default: float = 5.0) -> float:
-        """解析单轴距离；0 表示该轴不预移，上限 50mm。"""
+        """解析单轴距离；0 表示该轴不预移。"""
         try:
             dist = float((edit.text() or str(default)).strip())
         except ValueError:
             dist = default
-        return max(0.0, min(dist, 50.0))
+        return max(0.0, min(dist, _REV_DIST_MAX_MM))
+
+    @staticmethod
+    def _inc_move_targets(
+        start_mpos: list[float] | None,
+        moves: list[tuple[str, float]],
+        sign: str,
+    ) -> dict[str, float]:
+        """相对起点计算各轴增量预移目标 MPos。"""
+        if not start_mpos:
+            return {}
+        out: dict[str, float] = {}
+        for ax, dist in moves:
+            idx = _AXIS_INDEX.get(ax.upper(), -1)
+            if idx < 0 or idx >= len(start_mpos):
+                continue
+            delta = dist if sign == "+" else -dist
+            out[ax.upper()] = start_mpos[idx] + delta
+        return out
+
+    def _mpos_at_targets(
+        self, coords: list[float] | None, targets: dict[str, float], *, tol: float = _REV_POS_TOL_MM
+    ) -> bool:
+        """当前 MPos 是否都落在预移目标附近。"""
+        if not targets or not coords:
+            return False
+        for ax, exp in targets.items():
+            idx = _AXIS_INDEX.get(ax, -1)
+            if idx < 0 or idx >= len(coords):
+                return False
+            if abs(coords[idx] - exp) > tol:
+                return False
+        return True
+
+    def _wait_rev_at_target(
+        self,
+        *,
+        targets: dict[str, float],
+        timeout_sec: float,
+        label: str = "反向移动",
+    ) -> tuple[bool, str]:
+        """等到 Idle 且 MPos 接近预移目标后再继续回零。"""
+        t0 = time.time()
+        last_progress = 0.0
+        last_pos = ""
+        while time.time() - t0 < timeout_sec:
+            if self._stop.is_set():
+                return False, "已停止"
+            try:
+                st = self.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+            except Exception as e:
+                return False, f"状态查询失败: {e}"
+            st_text = self._rx_text(st)
+            fault = self._fault_from_text(st_text, status_poll=True)
+            if fault:
+                return False, fault
+            coords = self._parse_mpos(st_text)
+            if coords:
+                last_pos = ",".join(f"{c:.3f}" for c in coords[:4])
+            status = self._status_name(st_text) or "?"
+            now = time.time()
+            if now - last_progress >= 2.0:
+                elapsed = now - t0
+                self._append(f"  {label}中… {elapsed:.0f}s 状态={status} MPos:[{last_pos or '—'}]\n")
+                self.log(
+                    f"回零测试: {label}中 {elapsed:.0f}s 状态={status} MPos:[{last_pos or '—'}]",
+                    "INFO",
+                )
+                last_progress = now
+            at_target = self._mpos_at_targets(coords, targets)
+            if at_target and (
+                self._is_idle_status(st_text) or not self._is_busy_status(st_text)
+            ):
+                return True, f"{label}到位 MPos:[{last_pos}]"
+            time.sleep(0.15)
+        hint = f" 最后MPos:[{last_pos}]" if last_pos else ""
+        if targets:
+            exp = ",".join(f"{ax}={v:.3f}" for ax, v in targets.items())
+            hint += f" 目标[{exp}]"
+        return False, f"{label}未到位超时 {timeout_sec:.0f}s{hint}"
 
     def _rev_mode_id(self) -> str:
         """预移模式：short=短距 / far=最远行程。"""
@@ -754,8 +840,23 @@ class HomingTestModule:
         )
         return ok, detail, sec
 
-    def _send_rev_move_cmd(self, cmd: str, *, wait_sec: float) -> tuple[bool, str]:
-        """发送一条预移 G1 并等待 Idle；error:1 视为跳过。"""
+    def _send_rev_move_cmd(
+        self,
+        cmd: str,
+        *,
+        wait_sec: float,
+        moves: list[tuple[str, float]],
+        sign: str,
+    ) -> tuple[bool, str]:
+        """发送一条预移 G1，等到 MPos 接近目标后再回零；error:1 视为跳过。"""
+        start_mpos = None
+        start_text = self._query_status_text()
+        if not start_text.startswith("__query_fail__:"):
+            start_mpos = self._parse_mpos(start_text)
+        targets = self._inc_move_targets(start_mpos, moves, sign)
+        if start_mpos and targets:
+            shown = ",".join(f"{ax}={v:.3f}" for ax, v in targets.items())
+            self._append(f"反向预移目标 MPos: {shown}\n")
         self._append(f"反向预移: {cmd}\n")
         try:
             resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
@@ -768,7 +869,10 @@ class HomingTestModule:
                 self._append(f"  反向预移被主控拒绝（{fault}），跳过预移直接回零\n")
                 return True, "已跳过（主控拒绝预移指令）"
             return False, fault
-        ok, detail = self._wait_idle(timeout_sec=wait_sec, label="反向移动")
+        if targets:
+            ok, detail = self._wait_rev_at_target(targets=targets, timeout_sec=wait_sec)
+        else:
+            ok, detail = self._wait_idle(timeout_sec=wait_sec, label="反向移动")
         if not ok:
             if "error:1" in detail:
                 self._append(f"  反向预移被主控拒绝（{detail}），跳过预移直接回零\n")
@@ -816,7 +920,10 @@ class HomingTestModule:
                     return False, "已停止"
                 wait_sec = max(60.0, min(600.0, (d / max(feed, 1.0)) * 60.0 + 45.0))
                 ok, detail = self._send_rev_move_cmd(
-                    f"G21 G91 G1 {ax}{sign}{d:g} F{f}", wait_sec=wait_sec
+                    f"G21 G91 G1 {ax}{sign}{d:g} F{f}",
+                    wait_sec=wait_sec,
+                    moves=[(ax, d)],
+                    sign=sign,
                 )
                 if not ok:
                     return False, detail
@@ -826,9 +933,12 @@ class HomingTestModule:
         else:
             words = [f"{ax}{sign}{d:g}" for ax, d in moves]
             max_d = max(d for _, d in moves)
-            wait_sec = max(60.0, min(180.0, (max_d / max(feed, 1.0)) * 60.0 + 30.0))
+            wait_sec = max(60.0, min(600.0, (max_d / max(feed, 1.0)) * 60.0 + 45.0))
             ok, detail = self._send_rev_move_cmd(
-                f"G21 G91 G1 {' '.join(words)} F{f}", wait_sec=wait_sec
+                f"G21 G91 G1 {' '.join(words)} F{f}",
+                wait_sec=wait_sec,
+                moves=moves,
+                sign=sign,
             )
             if not ok:
                 return False, detail
