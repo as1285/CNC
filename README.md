@@ -80,15 +80,30 @@ py -3 scripts/run_all_selftests.py
 
 客户端启动（或菜单「工具 → 检查更新」）会对照内网 GitLab Release：
 
-1. 改 `config/config.py` 的 `APP_VERSION`（如 `1.1.1`）并打包  
-2. 发布（需有 api 权限的 Token）：
+**维护者打包发布（推荐一条命令）：**
 
 ```powershell
+# 任选其一配置 Token（api 权限），勿提交 config.json
 $env:GITLAB_TOKEN = "<你的 Private-Token>"
-.\scripts\publish_gitlab_release.ps1          # 构建+上传
-.\scripts\publish_gitlab_release.ps1 -SkipBuild  # 已有 dist 时
+# 或在 config.json → update.gitlab_token 填写
+
+.\build_exe.ps1
 ```
 
-3. 别人下次打开 EXE，若本地版本更旧会提示下载；确认后下 zip、退出、覆盖安装目录并重启  
+默认流程：**patch 递增 `APP_VERSION` → 打 EXE → 上传 zip 并创建/更新 GitLab Release**。  
+其他用户下次打开旧版 EXE 会提示更新。
 
-可选：在本机 `config.json` 写 `update.gitlab_token`（私有项目下载用，勿提交）。
+可选参数：
+
+```powershell
+.\build_exe.ps1 -NoPublish   # 只升版本+打包，不上传
+.\build_exe.ps1 -NoBump       # 不升版本，只打包（可配合 -NoPublish）
+```
+
+仅上传、不重新打包时：
+
+```powershell
+.\scripts\publish_gitlab_release.ps1 -SkipBuild
+```
+
+可选：在用户本机 `config.json` 写 `update.gitlab_token`（私有项目下载更新用，勿提交）。

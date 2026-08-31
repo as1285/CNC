@@ -16,9 +16,20 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
-if (-not $Token) {
-    throw "Set GITLAB_TOKEN (Private-Token with api scope) before publishing."
+if (-not $Token -or -not $Token.Trim()) {
+    $cfgPath = Join-Path (Get-Location) "config.json"
+    if (Test-Path -LiteralPath $cfgPath) {
+        try {
+            $cfgTok = (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json).update.gitlab_token
+            if ($cfgTok -and [string]$cfgTok.Trim()) { $Token = [string]$cfgTok.Trim() }
+        } catch {}
+    }
 }
+
+if (-not $Token -or -not $Token.Trim()) {
+    throw "Set GITLAB_TOKEN (Private-Token with api scope) or config.json -> update.gitlab_token before publishing."
+}
+$Token = $Token.Trim()
 
 if (-not $Version) {
     $Version = py -3 -c "from config.config import APP_VERSION; print(APP_VERSION)"
