@@ -2851,7 +2851,7 @@ class MainWindow(QMainWindow):
         self._start_machine_status_popup_auto_refresh()
 
     def _start_machine_status_popup_auto_refresh(self) -> None:
-        """连接已建立且机器状态弹框可见时，每 200ms 主动查询一次（与 ? 去重配合）。"""
+        """连接已建立且机器状态弹框可见时，每 100ms 主动查询一次（与 ? 去重配合）。"""
         if not self.serial_comm.is_connected():
             return
         popup = getattr(self, "_machine_status_popup", None)
@@ -2863,7 +2863,7 @@ class MainWindow(QMainWindow):
         timer = getattr(self, "_machine_status_popup_timer", None)
         if timer is None:
             timer = QTimer(self)
-            timer.setInterval(200)
+            timer.setInterval(100)
             timer.timeout.connect(self._on_machine_status_popup_auto_refresh_tick)
             self._machine_status_popup_timer = timer
         if not timer.isActive():

@@ -12,7 +12,7 @@
 2. ``_init_controllers`` 按表接线：RFID/分中走 ``controllers.py``（依赖 RX 分发），
    外设循环见 ``_MS_CYCLE_SPECS`` / ``_AUX_DEVICE_STEPS``，原理回归统一走
    ``_FnReportRunner``。
-3. 运行中约 200ms 发 ``?`` 刷新 ``machstate``；``$PL`` / ``$T`` 等长回包项暂停轮询。
+3. 运行中约 100ms 发 ``?`` 刷新 ``machstate``；``$PL`` / ``$T`` 等长回包项暂停轮询。
 4. 实时日志 ``log/auto_test_suite_*.txt``；汇总可导出 TXT / CSV / Word。
 
 回零 / 限位 / 精度仍在回零页或生产测试页，不在本套件内。
@@ -96,7 +96,7 @@ _SUITE_ITEM_ALIASES: dict[str, str] = {
     "RFID读取测试": "RFID读写测试",
     "RFID写入读回校验": "RFID读写测试",
 }
-# 这些项用同步 send 读长回包，套件 200ms ? 轮询会抢 gRPC/串口应答
+# 这些项用同步 send 读长回包，套件 100ms ? 轮询会抢 gRPC/串口应答
 _PAUSE_STATUS_POLL_ITEMS = frozenset(
     {
         "子模块通信丢包率",
@@ -259,7 +259,7 @@ class _CollapsibleGroupBox(QWidget):
 
 
 class AutoTestRunner(QObject):
-    _POLL_MS = 200
+    _POLL_MS = 100
     # 兜底超时；实际按 suite_registry.item_timeout_sec(项名) 逐项设定
     _TEST_TIMEOUT_MS = 600000
     # 启动后若控制器既未置 running 也未回报结果，视为前置条件不满足

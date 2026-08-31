@@ -997,7 +997,7 @@ class HomingTestModule:
     def _start_travel_poll(self) -> None:
         if self._travel_poll is None:
             timer = QTimer(self.parent)
-            timer.setInterval(200)
+            timer.setInterval(100)
             timer.timeout.connect(self._poll_travel_status)
             self._travel_poll = timer
         if not self._travel_rx_held:

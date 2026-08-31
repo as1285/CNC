@@ -14,7 +14,7 @@
 运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
 ``machstate.idle_status``（Ready/Moving/Homing/ATC）再发下一条；
 ``dispatch.ProductionTestDispatch`` 把 ``[PROBE:]``、``toolData`` 分给
-``controllers.py``。约 200ms 轮询 ``?``。三轴精度要先开光栅尺串口。
+``controllers.py``。约 100ms 轮询 ``?``。三轴精度要先开光栅尺串口。
 断开时 ``halt_for_serial_disconnect`` 停所有控制器。
 """
 
@@ -75,7 +75,7 @@ from ui.qt_widget_shims import QPushButton
 class ProductionTestModule:
     """生产测试主模块：顶层页对齐独立产测（整机/三轴/刀库/第四轴等）。"""
 
-    _POLL_MS = 200
+    _POLL_MS = 100
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log) -> None:
         self.parent = parent
