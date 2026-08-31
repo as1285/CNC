@@ -65,6 +65,8 @@ def test_encode_and_settings() -> None:
     )
     assert s["base_url"].startswith("http://192.168.1.10")
     assert s["token"] == "t"
+    blank = resolve_update_settings(config={"update": {"gitlab_token": "  "}})
+    assert blank["token"] is None
     _ok("encode + settings")
 
 

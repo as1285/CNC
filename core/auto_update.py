@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -170,6 +171,12 @@ class AutoUpdater:
             if not self.download_url:
                 logger.warning("最新 Release 未挂 zip/exe 资产链接")
             return bool(self.latest_version)
+        except urllib.error.HTTPError as e:
+            hint = ""
+            if e.code in (401, 403, 404) and not self.token:
+                hint = "（私有项目请在 config.json → update.gitlab_token 填写 PRIVATE-TOKEN）"
+            logger.warning("检查更新失败: HTTP %s %s%s", e.code, e.reason, hint)
+            return False
         except Exception as e:
             logger.warning("检查更新失败: %s", e)
             return False
@@ -429,11 +436,14 @@ def resolve_update_settings(
     cfg = (config or {}).get("update") if isinstance(config, dict) else None
     cfg = cfg if isinstance(cfg, dict) else {}
     enabled = cfg.get("enabled", True)
+    tok = token or cfg.get("gitlab_token") or GITLAB_TOKEN or None
+    if isinstance(tok, str) and not tok.strip():
+        tok = None
     return {
         "enabled": bool(enabled),
         "base_url": (base_url or cfg.get("gitlab_base_url") or GITLAB_BASE_URL or "").rstrip("/"),
         "project_id": project_id or cfg.get("gitlab_project_id") or GITLAB_PROJECT_ID,
-        "token": token or cfg.get("gitlab_token") or GITLAB_TOKEN or None,
+        "token": tok,
     }
 
 
@@ -483,8 +493,9 @@ def check_and_prompt_update(
                             "检查更新",
                             f"当前已是最新版本（{CURRENT_VERSION}）。",
                         )
-                else:
+                elif ok:
                     logger.info("当前已是最新版本: %s", CURRENT_VERSION)
+                # 检查失败时 check_update 已打 warning，勿再误报「已是最新」
 
             run_on_ui = getattr(parent, "run_on_ui", None)
             if callable(run_on_ui):
