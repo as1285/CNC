@@ -2751,7 +2751,7 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
-        """弹出 SN 写入对话框：串口按 NestPad 二进制 HWTD 封装发送，WiFi 仍发文本。"""
+        """弹出 SN 写入对话框：发送后等待小屏回读 REPORT_SN_HWVERSION 并比对 SN 判定成功/失败。"""
         if not self.serial_comm.is_connected():
             QMessageBox.warning(self, "提示", "请先连接设备")
             return
@@ -2770,7 +2770,7 @@ class MainWindow(QMainWindow):
         text, ok = QInputDialog.getMultiLineText(
             self,
             "SN录入小屏",
-            f"{mode_hint}\n请输入 SN 写入指令（每行一条 HWTD，确认后分开发送）：",
+            f"{mode_hint}\n请输入 SN 写入指令（每行一条 HWTD，确认后分开发送，回读 SN 一致即成功）：",
             getattr(self, "_last_sn_entry_value", default_sn_commands),
         )
         if not ok:
@@ -2781,25 +2781,122 @@ class MainWindow(QMainWindow):
             return
         self._last_sn_entry_value = "\n".join(commands)
 
-        if is_wifi:
+        # 预解析串口模式 payload，提前报错
+        payloads: list[bytes] | None = None
+        if not is_wifi:
+            from send_serial_payload import parse_hwtd
+
+            payloads = []
             for cmd in commands:
-                self._send_command_async(cmd)
-                self.log(f"SN录入小屏(WiFi): 已发送 {cmd}", "INFO")
+                try:
+                    payloads.append(parse_hwtd(cmd))
+                except ValueError as exc:
+                    QMessageBox.warning(self, "提示", f"HWTD 解析失败：\n{cmd}\n{exc}")
+                    return
+
+        threading.Thread(
+            target=self._sn_entry_worker,
+            args=(commands, payloads, is_wifi),
+            daemon=True,
+            name="SnEntry",
+        ).start()
+
+    @staticmethod
+    def _extract_sn_from_hwtd(cmd: str) -> str | None:
+        """从 ``HWTD:...|SN|...`` 文本取第 7 个字段（SN）。"""
+        try:
+            fields = cmd.split("|")
+            return fields[6].strip() if len(fields) >= 7 else None
+        except Exception:
+            return None
+
+    def _maybe_capture_sn_entry_response(self, response: bytes) -> None:
+        """串口回包里若含 REPORT_SN_HWVERSION，唤醒等待中的 SN 录入线程。"""
+        state = getattr(self, "_sn_entry_pending", None)
+        if not state:
             return
+        if b"REPORT_SN_HWVERSION" not in response:
+            return
+        text = response.decode("utf-8", errors="ignore")
+        try:
+            from utils.machine_profile import parse_report_sn_hwversion
 
-        from send_serial_payload import parse_hwtd
+            parsed = parse_report_sn_hwversion(text)
+        except Exception:
+            parsed = None
+        if parsed is None:
+            return
+        _hw, sn = parsed
+        with state["lock"]:
+            state["response_sn"] = sn
+            state["event"].set()
 
-        for cmd in commands:
+    def _sn_entry_worker(
+        self,
+        commands: list[str],
+        payloads: list[bytes] | None,
+        is_wifi: bool,
+    ) -> None:
+        """后台逐条发送 HWTD，等待回读 SN 比对，结果汇总到日志与弹窗。"""
+        import time
+
+        results: list[tuple[str, bool, str]] = []
+        for idx, cmd in enumerate(commands, 1):
+            expected_sn = self._extract_sn_from_hwtd(cmd) or ""
+            self.log(f"SN录入小屏: [{idx}/{len(commands)}] 发送 {cmd}", "INFO")
+            self._sn_entry_pending = {
+                "expected_sn": expected_sn,
+                "event": threading.Event(),
+                "lock": threading.Lock(),
+                "response_sn": None,
+            }
             try:
-                payload = parse_hwtd(cmd)
-            except ValueError as exc:
-                QMessageBox.warning(self, "提示", f"HWTD 解析失败：\n{cmd}\n{exc}")
-                return
-            self._send_command_async(payload)
-            self.log(
-                f"SN录入小屏(串口): 已封装发送 {cmd}（payload {len(payload)} 字节）",
-                "INFO",
-            )
+                if is_wifi:
+                    self._send_command_async(cmd, quick_debug_ui=False)
+                else:
+                    payload = payloads[idx - 1] if payloads else b""
+                    self._send_command_async(payload, quick_debug_ui=False)
+            except Exception as e:
+                self.log(f"SN录入小屏: [{idx}] 发送失败: {e}", "ERROR")
+                results.append((cmd, False, f"发送失败: {e}"))
+                self._sn_entry_pending = None
+                continue
+
+            got = self._sn_entry_pending["event"].wait(timeout=5.0)
+            with self._sn_entry_pending["lock"]:
+                resp_sn = self._sn_entry_pending["response_sn"]
+            self._sn_entry_pending = None
+
+            if not got or resp_sn is None:
+                msg = "超时未收到小屏回读"
+                self.log(f"SN录入小屏: [{idx}] {msg}", "ERROR")
+                results.append((cmd, False, msg))
+                continue
+            if expected_sn and resp_sn == expected_sn:
+                msg = f"写入成功（回读 SN={resp_sn}）"
+                self.log(f"SN录入小屏: [{idx}] {msg}", "INFO")
+                results.append((cmd, True, msg))
+            else:
+                msg = f"写入失败：期望 SN={expected_sn}，回读 SN={resp_sn}"
+                self.log(f"SN录入小屏: [{idx}] {msg}", "ERROR")
+                results.append((cmd, False, msg))
+
+        lines = []
+        ok_count = sum(1 for _, ok, _ in results if ok)
+        lines.append(f"共 {len(results)} 条，成功 {ok_count}，失败 {len(results) - ok_count}\n")
+        for cmd, ok, msg in results:
+            mark = "OK" if ok else "NG"
+            lines.append(f"[{mark}] {cmd}  →  {msg}")
+        summary = "\n".join(lines)
+
+        def show() -> None:
+            QMessageBox.information(self, "SN录入小屏 结果", summary)
+
+        run_on_ui = getattr(self, "run_on_ui", None)
+        if callable(run_on_ui):
+            run_on_ui(show)
+        else:
+            show()
 
     def _ctx_view_test_results(self) -> None:
         """弹窗展示当前页面的测试结果文本。"""
@@ -3081,6 +3178,9 @@ class MainWindow(QMainWindow):
         """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
         if not response:
             return
+
+        # SN 录入：捕获小屏回读的 REPORT_SN_HWVERSION，供写入后比对 SN
+        self._maybe_capture_sn_entry_response(response)
 
         def deliver_to_test_modules() -> None:
             """主线程分发测试数据，控制器回调可能更新 Qt 控件或启动 QTimer。"""
