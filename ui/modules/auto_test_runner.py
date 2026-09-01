@@ -190,6 +190,8 @@ class _TestItem:
 
 
 class _CollapsibleGroupBox(QWidget):
+    category_toggled = Signal(str, bool)
+
     def __init__(
         self,
         title: str,
@@ -204,6 +206,13 @@ class _CollapsibleGroupBox(QWidget):
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(4)
+        self._cat_check = QCheckBox(self, text="全选")
+        self._cat_check.setToolTip("勾选/取消本分类全部项目")
+        self._cat_check.setMinimumHeight(24)
+        self._cat_check.toggled.connect(
+            lambda checked: self.category_toggled.emit(title, checked)
+        )
+        head.addWidget(self._cat_check)
         self._btn = QPushButton(self, text=title)
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
@@ -232,6 +241,12 @@ class _CollapsibleGroupBox(QWidget):
 
     def content_layout(self) -> QVBoxLayout:
         return self._content_layout
+
+    def set_category_check_state(self, checked: bool) -> None:
+        """外部同步分类全选框状态（不触发信号）。"""
+        self._cat_check.blockSignals(True)
+        self._cat_check.setChecked(checked)
+        self._cat_check.blockSignals(False)
 
     def set_expanded(self, expanded: bool) -> None:
         """外部展开/收起（勾选后自动展开、筛选命中时展开）。"""
@@ -455,7 +470,7 @@ class AutoTestRunner(QObject):
         self._stat_rate_label = QLabel(tab, text="0%")
         self._stat_elapsed_label = QLabel(tab, text="0.0s")
         for lab, val in (
-            ("次数", self._stat_total_label),
+            ("已执行", self._stat_total_label),
             ("成功", self._stat_pass_label),
             ("失败", self._stat_fail_label),
             ("成功率", self._stat_rate_label),
@@ -465,22 +480,15 @@ class AutoTestRunner(QObject):
             stats_wrap.addWidget(val)
         bottom_row.addLayout(stats_wrap)
 
-        self._export_txt_btn = QPushButton(
-            tab, text="导出", command=self._export_results, compact=True
+        self._export_btn = QPushButton(
+            tab, text="导出报告", command=self._export_report_menu, compact=True
         )
-        self._export_csv_btn = QPushButton(
-            tab, text="CSV", command=self._export_csv, compact=True
-        )
-        self._export_word_btn = QPushButton(
-            tab, text="Word", command=self._export_word, compact=True
-        )
+        self._export_btn.setToolTip("导出 TXT / CSV / Word 报告")
         self._clear_log_btn = QPushButton(
             tab, text="清空日志", command=self._clear_result_log, compact=True
         )
         for btn in (
-            self._export_txt_btn,
-            self._export_csv_btn,
-            self._export_word_btn,
+            self._export_btn,
             self._clear_log_btn,
         ):
             tune_push_button(btn, role="compact")
@@ -928,6 +936,7 @@ class AutoTestRunner(QObject):
                 expanded=expanded,
                 parent=parent,
             )
+            gb.category_toggled.connect(self._set_category_checks)
             if cat == "刀库":
                 items = self._ordered_magazine_items(items)
             elif cat == "回归":
@@ -1117,7 +1126,7 @@ class AutoTestRunner(QObject):
         self._update_category_headers()
 
     def _update_category_headers(self) -> None:
-        """分类标题显示 已选/总数。"""
+        """分类标题显示 已选/总数，并同步分类全选框状态。"""
         groups = getattr(self, "_category_groups", {}) or {}
         for cat, gb in groups.items():
             items = [i for i in self._test_items if i.category == cat]
@@ -1125,6 +1134,9 @@ class AutoTestRunner(QObject):
             btn = getattr(gb, "_btn", None)
             if btn is not None:
                 btn.setText(f"{cat}（{on}/{len(items)}）")
+            # 同步分类全选框：全选/全不选/部分三种状态
+            all_on = bool(items) and on == len(items)
+            gb.set_category_check_state(all_on)
 
     def _refresh_estimate_label(self) -> None:
         """刷新预估耗时提示（随勾选与次数变化）。"""
@@ -1282,6 +1294,28 @@ class AutoTestRunner(QObject):
                 self._run_status_label.setText(
                     f"运行中 {idx}/{n}" + (f" — {cur}" if cur else "")
                 )
+
+    def _export_report_menu(self) -> None:
+        """导出报告：单按钮弹格式选择，替代原来三个并排按钮。"""
+        from PySide6.QtWidgets import QInputDialog
+
+        formats = ["TXT 摘要", "CSV 步骤明细", "Word 报告"]
+        choice, ok = QInputDialog.getItem(
+            self.parent,
+            "导出报告",
+            "选择导出格式：",
+            formats,
+            0,
+            editable=False,
+        )
+        if not ok:
+            return
+        if choice.startswith("TXT"):
+            self._export_results()
+        elif choice.startswith("CSV"):
+            self._export_csv()
+        elif choice.startswith("Word"):
+            self._export_word()
 
     def _ask_save_path(
         self,
