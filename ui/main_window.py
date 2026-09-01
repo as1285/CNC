@@ -1345,8 +1345,10 @@ class MainWindow(QMainWindow):
             wifi_host, textvariable=self.wifi_ip_var, width=15, editable=True
         )
         self.wifi_ip_combo.setInsertPolicy(QtComboBox.InsertPolicy.NoInsert)
-        self.wifi_ip_combo.setToolTip("可输入新 IP，连接成功后会记住，下次下拉选择")
+        self.wifi_ip_combo.setToolTip("可输入新 IP，连接成功后会记住，下次下拉选择并自动带出密码")
         tune_form_control(self.wifi_ip_combo, chars=14, max_chars=18)
+        self.wifi_ip_combo.activated.connect(self._on_wifi_ip_picked)
+        self._wifi_ip_editing = False
         self.wifi_ip_edit = self.wifi_ip_combo
         self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
         self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Normal)
@@ -1899,6 +1901,30 @@ class MainWindow(QMainWindow):
                 combo.setCurrentText(ip)
         return history
 
+    def _on_wifi_ip_picked(self, _index: int) -> None:
+        """下拉选 IP 时自动带出对应密码（从 wifi_password_history 查）。"""
+        if getattr(self, "_wifi_ip_editing", False):
+            return
+        ip = self.wifi_ip_var.get().strip()
+        if not ip:
+            return
+        pw_map = self.config_manager.get("connection.wifi_password_history", {}) or {}
+        pw = pw_map.get(ip, "")
+        if pw:
+            self.wifi_password_var.set(pw)
+
+    def _save_wifi_password_history(self, ip: str, password: str) -> None:
+        """保存 IP → 密码 映射，供下次选 IP 时自动带出。"""
+        if not ip:
+            return
+        pw_map = dict(self.config_manager.get("connection.wifi_password_history", {}) or {})
+        pw_map[ip] = password or ""
+        # 只保留历史 IP 列表里有的，避免无限增长
+        history = self.config_manager.get("connection.wifi_ip_history", []) or []
+        keep = {h for h in history if h}
+        pw_map = {k: v for k, v in pw_map.items() if k in keep}
+        self.config_manager.set("connection.wifi_password_history", pw_map)
+
     def _save_connection_prefs(self) -> None:
         """保存当前串口或小屏 gRPC 连接偏好。"""
         cm = self.config_manager
@@ -1907,6 +1933,7 @@ class MainWindow(QMainWindow):
         cm.set("connection.wifi_ip", ip)
         if self._connection_mode_is_wifi() and ip:
             cm.set("connection.wifi_ip_history", self._remember_wifi_ip(ip))
+            self._save_wifi_password_history(ip, self.wifi_password_var.get())
         cm.set("connection.wifi_password", self.wifi_password_var.get())
         try:
             cm.set("connection.wifi_port", int(self.wifi_port_var.get()))

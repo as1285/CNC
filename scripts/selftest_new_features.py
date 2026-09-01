@@ -294,7 +294,10 @@ def test_wifi_ip_history() -> None:
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "wifi_ip_combo" in src
     assert "wifi_ip_history" in src
-    print("[PASS] wifi IP history helper + connection bar combo")
+    assert "_on_wifi_ip_picked" in src
+    assert "_save_wifi_password_history" in src
+    assert "wifi_password_history" in src
+    print("[PASS] wifi IP history helper + connection bar combo + password auto-fill")
 
 
 def test_ui_wiring_imports() -> None:

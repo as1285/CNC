@@ -43,6 +43,7 @@ class ConfigManager:
                 "wifi_ip": "",
                 "wifi_ip_history": [],
                 "wifi_password": "",
+                "wifi_password_history": {},
                 "wifi_port": DEFAULT_WIFI_SCREEN_PORT,
             },
             "protocol": {
