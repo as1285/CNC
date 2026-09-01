@@ -142,12 +142,11 @@ class MachineStatusPopup(QWidget):
         header.addWidget(icon)
         header.addWidget(title)
         header.addStretch(1)
-        self._poll_btn = QPushButton("轮询查询：开启", header_widget)
+        self._poll_btn = QPushButton("刷新", header_widget)
         self._poll_btn.setObjectName("MachineStatusPollBtn")
-        self._poll_btn.setCheckable(True)
-        self._poll_btn.setChecked(True)
         self._poll_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._poll_btn.clicked.connect(self._toggle_polling)
+        self._poll_btn.setToolTip("点击发送一次 ? 查询当前状态")
+        self._poll_btn.clicked.connect(self._request_refresh)
         header.addWidget(self._poll_btn)
         close_btn = QPushButton("×", header_widget)
         close_btn.setObjectName("MachineStatusCloseBtn")
@@ -190,20 +189,12 @@ class MachineStatusPopup(QWidget):
         self.setMinimumSize(460, 340)
         self.resize(620, 520)
 
-    def is_polling_enabled(self) -> bool:
-        """返回机器状态弹窗的轮询开关状态。"""
-        return self._polling_enabled
-
-    def _toggle_polling(self) -> None:
-        """切换轮询状态并通知宿主窗口。"""
-        self._polling_enabled = self._poll_btn.isChecked()
-        self._poll_btn.setText(
-            "轮询查询：开启" if self._polling_enabled else "轮询查询：关闭"
-        )
+    def _request_refresh(self) -> None:
+        """点击刷新按钮：通知宿主窗口发一次 ?。"""
         host = self._host
         on_changed = getattr(host, "_on_machine_status_popup_polling_changed", None)
         if callable(on_changed):
-            on_changed(self._polling_enabled)
+            on_changed(True)
 
     def set_rows(self, rows: list[tuple[str, str, str]]) -> None:
         """接收新的状态行数据并按当前关键字刷新表格。"""

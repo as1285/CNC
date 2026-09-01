@@ -720,7 +720,6 @@ class MainWindow(QMainWindow):
 
     def _apply_serial_disconnected_ui(self, log_message: str) -> None:
         """主线程：串口断开后的统一 UI 与伴生逻辑。"""
-        self._stop_machine_status_popup_auto_refresh()
         self._stop_serial_realtime_log()
         if hasattr(self, "connect_button"):
             self.connect_button.setText("连接")
@@ -877,7 +876,6 @@ class MainWindow(QMainWindow):
                     self.log(f"{prefix}: {message}")
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
-                    self._start_machine_status_popup_auto_refresh()
                     self._apply_periodic_status_badge("周期: 等待上报…", "off")
                     self._refresh_screen_file_transfer_state()
                     self._refresh_safety_mode_from_device()
@@ -957,7 +955,6 @@ class MainWindow(QMainWindow):
                     self.log(f"{prefix}: {message}")
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
-                    self._start_machine_status_popup_auto_refresh()
                     self._apply_periodic_status_badge("周期: 等待上报…", "off")
                     self._refresh_screen_file_transfer_state()
                     self._refresh_safety_mode_from_device()
@@ -2954,12 +2951,11 @@ class MainWindow(QMainWindow):
         self._show_machine_status_popup()
 
     def _show_machine_status_popup(self) -> None:
-        """显示机器状态悬浮窗并启动可见时自动刷新。"""
+        """显示机器状态悬浮窗；打开时发一次 ? 取初始值，之后靠被动上报刷新。"""
         popup = getattr(self, "_machine_status_popup", None)
         if popup is not None and popup.isVisible():
             popup.show_at_cursor()
             self._request_machine_status_refresh(silent=True)
-            self._start_machine_status_popup_auto_refresh()
             return
         from ui.machine_status_popup import MachineStatusPopup
 
@@ -2969,60 +2965,18 @@ class MainWindow(QMainWindow):
         if cached:
             popup.set_rows(cached)
         else:
-            popup.set_rows([("—", "正在查询机器状态…", "")])
+            popup.set_rows([("—", "等待机器上报…", "")])
         popup.show_at_cursor()
         self._request_machine_status_refresh(silent=True)
-        self._start_machine_status_popup_auto_refresh()
-
-    def _start_machine_status_popup_auto_refresh(self) -> None:
-        """连接已建立且机器状态弹框可见时，每 100ms 主动查询一次（与 ? 去重配合）。"""
-        if not self.serial_comm.is_connected():
-            return
-        popup = getattr(self, "_machine_status_popup", None)
-        if popup is None or not popup.isVisible():
-            return
-        if hasattr(popup, "is_polling_enabled") and not popup.is_polling_enabled():
-            self._stop_machine_status_popup_auto_refresh()
-            return
-        timer = getattr(self, "_machine_status_popup_timer", None)
-        if timer is None:
-            timer = QTimer(self)
-            timer.setInterval(100)
-            timer.timeout.connect(self._on_machine_status_popup_auto_refresh_tick)
-            self._machine_status_popup_timer = timer
-        if not timer.isActive():
-            timer.start()
-
-    def _stop_machine_status_popup_auto_refresh(self) -> None:
-        """停止机器状态弹窗的自动刷新定时器。"""
-        timer = getattr(self, "_machine_status_popup_timer", None)
-        if timer is not None:
-            timer.stop()
 
     def _on_machine_status_popup_closed(self) -> None:
-        """机器状态弹窗关闭时停止自动刷新。"""
-        self._stop_machine_status_popup_auto_refresh()
+        """机器状态弹窗关闭时清理。"""
+        pass
 
     def _on_machine_status_popup_polling_changed(self, enabled: bool) -> None:
-        """处理机器状态弹窗轮询开关变化。"""
+        """轮询按钮改为手动刷新：点击即发一次 ?。"""
         if enabled:
             self._request_machine_status_refresh(silent=True)
-            self._start_machine_status_popup_auto_refresh()
-        else:
-            self._stop_machine_status_popup_auto_refresh()
-
-    def _on_machine_status_popup_auto_refresh_tick(self) -> None:
-        """机器状态弹窗定时轮询回调，仅在连接且可见时发起刷新。"""
-        popup = getattr(self, "_machine_status_popup", None)
-        if popup is None or not popup.isVisible():
-            self._stop_machine_status_popup_auto_refresh()
-            return
-        if hasattr(popup, "is_polling_enabled") and not popup.is_polling_enabled():
-            self._stop_machine_status_popup_auto_refresh()
-            return
-        if not self.serial_comm.is_connected():
-            return
-        self._request_machine_status_refresh(silent=True)
 
     def _request_machine_status_refresh(self, *, silent: bool = False) -> None:
         """请求刷新机器状态，必要时通过串口队列异步发送查询。"""
