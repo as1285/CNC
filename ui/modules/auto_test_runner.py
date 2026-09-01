@@ -86,7 +86,7 @@ from ui.qt_style import (
     tune_push_button,
     tune_spin_box,
 )
-from ui.qt_widget_shims import QCheckBox, QGroupBox, QLabel, QPushButton, QProgressBar
+from ui.qt_widget_shims import QCheckBox, QLabel, QPushButton, QProgressBar
 
 _SETTINGS_ORG = "CNC4TestTool"
 _SETTINGS_APP = "AutoTestRunner"
@@ -681,8 +681,6 @@ class AutoTestRunner(QObject):
             if detail and not _suite_result_is_pass(res):
                 return f"{res} ({detail})"
             return res
-        if isinstance(result, tuple):
-            return f"axis={result[0]}"
         return str(result)
 
     def _on_ctrl_finished(self, result):
@@ -1701,22 +1699,10 @@ class AutoTestRunner(QObject):
 
         try:
             kw = dict(item.start_kw)
-            if hasattr(ctrl, "start_test"):
-                ctrl.start_test(**kw)
-            elif hasattr(ctrl, "start"):
-                ctrl.start(**kw)
-            else:
-                self._append_log("   错误: 控制器无 start/start_test 方法")
-                self._cancel_timeout()
-                self._record_step(round_no, item, "FAIL: 控制器无 start", 0.0)
-                self._schedule_next(100)
-                return
-            if not hasattr(ctrl, "finished"):
-                self._poll_ctrl_running(ctrl, item.name, self._run_gen)
-            else:
-                # 控制器可能因前置条件不满足直接 return（不置 running 也不发 finished），
-                # 宽限期后仍未启动则判为 SKIP，避免整队卡到超时。
-                self._arm_start_grace(self._run_gen, self._running_index)
+            ctrl.start(**kw)
+            # 控制器可能因前置条件不满足直接 return（不置 running 也不发 finished），
+            # 宽限期后仍未启动则判为 SKIP，避免整队卡到超时。
+            self._arm_start_grace(self._run_gen, self._running_index)
         except Exception as e:
             self._cancel_timeout()
             self._append_log(f"   启动失败: {e}")
@@ -1747,13 +1733,10 @@ class AutoTestRunner(QObject):
         self._cancel_timeout()
         self._on_ctrl_finished({"result": "SKIP:未启动"})
 
-    def _arm_timeout(self, item_name: str | None = None):
-        """按项设定卡死超时（注册表 item_timeout_sec，缺省走类常量）。"""
+    def _arm_timeout(self, item_name: str):
+        """按项设定卡死超时（注册表 item_timeout_sec）。"""
         self._cancel_timeout()
-        if item_name:
-            ms = int(item_timeout_sec(item_name) * 1000)
-        else:
-            ms = self._TEST_TIMEOUT_MS
+        ms = int(item_timeout_sec(item_name) * 1000)
         self._current_timeout_ms = ms
         gen = self._run_gen
         t = QTimer(self._root_tab or self.parent)
@@ -1800,24 +1783,6 @@ class AutoTestRunner(QObject):
                 pass
         self._cancel_timeout()
         self._on_ctrl_finished({"result": "SKIP:用户跳过"})
-
-    def _poll_ctrl_running(self, ctrl, name: str, gen: int):
-        """无 finished 信号的控制器：轮询 running，结束后按其自报结果登记。"""
-        if self._shutdown or gen != self._run_gen:
-            return
-        if not getattr(ctrl, "running", False):
-            self._cancel_timeout()
-            # 无信号控制器不返回结果字典，尽力从常见属性取；取不到则记 DONE（人工确认）
-            res = getattr(ctrl, "last_result", None)
-            if not res:
-                res = "DONE:无结果回报"
-            self._on_ctrl_finished({"result": str(res)})
-            return
-        QTimer.singleShot(
-            200,
-            self._root_tab or self.parent,
-            lambda: self._poll_ctrl_running(ctrl, name, gen),
-        )
 
     def _schedule_next(self, ms: int):
         gen = self._run_gen

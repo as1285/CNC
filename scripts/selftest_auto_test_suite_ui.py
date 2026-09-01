@@ -261,7 +261,7 @@ def test_real_runners_accept_registry_kw() -> None:
         if ctrl is None:
             _FAILS.append(f"{item.name} 无控制器")
             continue
-        fn = getattr(ctrl, "start_test", None) or getattr(ctrl, "start", None)
+        fn = getattr(ctrl, "start", None)
         if fn is None:
             _FAILS.append(f"{item.name} 控制器无 start")
             continue

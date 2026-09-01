@@ -185,9 +185,6 @@ class ProductionTestModule:
             return
         builder(page)
 
-    def _ui_context(self):
-        return (self.result_text, False)
-
     def _append_log(self, message: str) -> None:
         if threading.current_thread() is not threading.main_thread():
             self.parent.run_on_ui(self._append_log, message)
