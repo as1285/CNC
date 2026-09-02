@@ -2,7 +2,7 @@
 
 指令：``M03 S{rpm}`` 正转、``M05`` 停止；
 倍率队列 ``M225``～``M232``（50%～120%），实时 ``0xD0``～``0xD7``。
-倍率扫描可同步穿插 XY 相对往返，验证倍率变化下进给联动。
+倍率扫描须穿插 XYZ 相对往返：主轴倍率/加工速率(FS) 仅在轴运动中可观测。
 
 判定（有 ``query_status`` 时）：对照固件 ``|S:`` 为**指令转速**、``|M:`` 为模态
 3/4/5；无实际 VFD 反馈，故按指令值容差校验，避免假 tach 失败。
@@ -47,13 +47,13 @@ SCENARIO_META: tuple[tuple[str, str, str], ...] = (
         "override_queue",
         "倍率扫描(队列)",
         "先 M03 基准转速，再依次 M225～M232（50%～120%）；"
-        "校验 |S:≈基准×倍率|；每档后可选 XY 往返，最后 M05。",
+        "校验 |S:≈基准×倍率|；每档后 XYZ 相对往返（观测倍率/进给），最后 M05。",
     ),
     (
         "override_realtime",
         "倍率扫描(实时)",
         "先 M03 基准转速，再依次实时 0xD0～0xD7；"
-        "校验 |S:≈基准×倍率|（优先用绝对倍率，不用 0x9A 细调）；最后 M05。",
+        "校验 |S:≈基准×倍率|；每档后 XYZ 相对往返（观测倍率/进给），最后 M05。",
     ),
     (
         "full_suite",
@@ -238,14 +238,15 @@ def run_spindle_speed_auto(
     gap_sec: float = 0.5,
     xy_sync: bool | None = None,
     xy_step_mm: float = DEFAULT_XY_STEP_MM,
+    z_step_mm: float | None = None,
     xy_feed: float = DEFAULT_XY_FEED,
     max_rpm: int | None = None,
     verify_status: bool = True,
 ) -> SpindleSpeedReport:
     """执行主轴转速自动测试场景。
 
-    ``xy_sync``：倍率扫描场景默认开启，每档倍率后做 XY 相对正方形往返；
-    其它场景默认关闭。显式传入可覆盖。
+    ``xy_sync``：倍率扫描(队列/实时)强制开启 XYZ 往返（倍率/速率须运动中观测）；
+    其它场景默认关闭。显式 ``False`` 对倍率扫描无效。
     ``max_rpm``：裁剪随机/阶梯上限（通常取固件 ``$30``）。
     ``verify_status``：有 query 时校验指令 ``|S:``/``|M:``。
     """
@@ -261,9 +262,12 @@ def run_spindle_speed_auto(
     base_rpm = max(0, min(int(base_rpm), rpm_hi))
     steps = [min(int(v), rpm_hi) for v in (list(speed_steps) or list(DEFAULT_SPEED_STEPS))]
     xy_step_mm = max(0.1, min(float(xy_step_mm), 50.0))
+    z_step_mm = xy_step_mm if z_step_mm is None else max(0.1, min(float(z_step_mm), 50.0))
     xy_feed = max(50.0, min(float(xy_feed), 10000.0))
-    if xy_sync is None:
-        xy_sync = sid in ("override_queue", "override_realtime")
+    if sid in ("override_queue", "override_realtime"):
+        xy_sync = True
+    elif xy_sync is None:
+        xy_sync = False
     else:
         xy_sync = bool(xy_sync)
     do_verify = bool(verify_status) and query_status is not None
@@ -277,7 +281,7 @@ def run_spindle_speed_auto(
         )
     else:
         xy_txt = (
-            f" XY同步=开 Δ={xy_step_mm:g}mm F={xy_feed:g}"
+            f" XYZ同步=开 ΔXY={xy_step_mm:g} ΔZ={z_step_mm:g}mm F={xy_feed:g}"
             if xy_sync and sid in ("override_queue", "override_realtime", "full_suite")
             else ""
         )
@@ -287,21 +291,25 @@ def run_spindle_speed_auto(
             f"状态校验={'开' if do_verify else '关'}"
         )
 
-    def one_xy_square() -> bool:
-        """相对坐标系走一圈正方形（+X +Y -X -Y），与当前主轴倍率同步。"""
+    def one_xyz_path() -> bool:
+        """相对坐标 +X +Y +Z -X -Y -Z，运动中观测主轴倍率/加工速率(FS)。"""
         if not xy_sync:
             return True
         d = xy_step_mm
+        dz = z_step_mm
         f = xy_feed
-        wait_sec = _xy_move_wait_sec(d, f)
+        wait_xy = _xy_move_wait_sec(d, f)
+        wait_z = _xy_move_wait_sec(dz, f)
         segs = (
-            ("XY+X", f"G91 G1 X{d:g} F{f:g}"),
-            ("XY+Y", f"G91 G1 Y{d:g} F{f:g}"),
-            ("XY-X", f"G91 G1 X{-d:g} F{f:g}"),
-            ("XY-Y", f"G91 G1 Y{-d:g} F{f:g}"),
+            ("XYZ+X", f"G91 G1 X{d:g} F{f:g}", wait_xy),
+            ("XYZ+Y", f"G91 G1 Y{d:g} F{f:g}", wait_xy),
+            ("XYZ+Z", f"G91 G1 Z{dz:g} F{f:g}", wait_z),
+            ("XYZ-X", f"G91 G1 X{-d:g} F{f:g}", wait_xy),
+            ("XYZ-Y", f"G91 G1 Y{-d:g} F{f:g}", wait_xy),
+            ("XYZ-Z", f"G91 G1 Z{-dz:g} F{f:g}", wait_z),
         )
-        log(f"  XY往返：正方形 Δ={d:g}mm F={f:g}")
-        for label, cmd in segs:
+        log(f"  XYZ往返：ΔXY={d:g} ΔZ={dz:g}mm F={f:g}（观测倍率/进给）")
+        for label, cmd, wait_sec in segs:
             _send_log(send, log, label, cmd)
             if _wait(stop_wait, wait_sec):
                 return False
@@ -362,7 +370,7 @@ def run_spindle_speed_auto(
             _send_log(send, log, f"倍率{pct}%", f"M{m}")
             if _wait(stop_wait, max(0.15, min(hold_sec, 0.5))):
                 return False
-            if not one_xy_square():
+            if not one_xyz_path():
                 return False
             if not check(f"倍率{pct}%", expect_s=expect, expect_m=3):
                 return False
@@ -386,7 +394,7 @@ def run_spindle_speed_auto(
             _send_log(send, log, f"实时倍率{pct}%", bytes([hx]))
             if _wait(stop_wait, max(0.15, min(hold_sec, 0.5))):
                 return False
-            if not one_xy_square():
+            if not one_xyz_path():
                 return False
             if not check(f"实时{pct}%", expect_s=expect, expect_m=3):
                 return False

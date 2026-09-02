@@ -273,10 +273,11 @@ class PeripheralTestModule:
         self._spindle_speed_hold_ms = QLineEdit("2000")
         self._spindle_speed_gap_ms = QLineEdit("500")
         self._spindle_speed_rounds = QLineEdit("1")
-        self._spindle_speed_xy_enable = QCheckBox("同步XY往返")
+        self._spindle_speed_xy_enable = QCheckBox("同步XYZ往返")
         self._spindle_speed_xy_enable.setChecked(True)
         self._spindle_speed_xy_enable.setToolTip(
-            "倍率扫描(队列/实时)：每档倍率后走 XY 相对正方形往返"
+            "倍率扫描(队列/实时)：每档倍率后走 XYZ 相对路径，"
+            "运动中可观测主轴倍率与加工速率(FS)"
         )
         self._spindle_speed_xy_step = QLineEdit("5")
         self._spindle_speed_xy_feed = QLineEdit("2000")
@@ -916,18 +917,23 @@ class PeripheralTestModule:
         ss_row_xy.addWidget(self._spindle_speed_xy_enable)
         ss_row_xy.addWidget(QLabel("ΔXY(mm):"))
         self._spindle_speed_xy_step.setMaximumWidth(48)
-        self._spindle_speed_xy_step.setToolTip("每档倍率后 XY 相对正方形边长")
+        self._spindle_speed_xy_step.setToolTip("每档倍率后 XYZ 路径的 XY 步长")
         ss_row_xy.addWidget(self._spindle_speed_xy_step)
+        ss_row_xy.addWidget(QLabel("ΔZ:"))
+        self._spindle_speed_z_step = QLineEdit("5")
+        self._spindle_speed_z_step.setMaximumWidth(48)
+        self._spindle_speed_z_step.setToolTip("每档倍率后 Z 相对步长；留空或与 XY 相同")
+        ss_row_xy.addWidget(self._spindle_speed_z_step)
         ss_row_xy.addWidget(QLabel("F:"))
         self._spindle_speed_xy_feed.setMaximumWidth(64)
-        self._spindle_speed_xy_feed.setToolTip("XY 往返进给 mm/min")
+        self._spindle_speed_xy_feed.setToolTip("XYZ 往返进给 mm/min")
         ss_row_xy.addWidget(self._spindle_speed_xy_feed)
         ss_row_xy.addStretch(1)
         ss_l.addWidget(self._spindle_speed_xy_row_host)
         tip_ss = QLabel(
             "转速类：发令后校验状态 |M:|/|S:|（指令值，非实测转速）；"
             "启停随机 100～18000；阶梯用转速列表；"
-            "倍率用 M225–232 / 0xD0–D7，可同步 XY；结束后 M05。"
+            "倍率用 M225–232 / 0xD0–D7，每档后 XYZ 往返（观测倍率/进给）；结束后 M05。"
         )
         tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
         tip_ss.setWordWrap(True)
@@ -3389,6 +3395,11 @@ class PeripheralTestModule:
         show_xy = sid in ("override_queue", "override_realtime", "full_suite")
         if hasattr(self, "_spindle_speed_xy_row_host"):
             self._spindle_speed_xy_row_host.setVisible(is_speed and show_xy)
+        if hasattr(self, "_spindle_speed_xy_enable"):
+            # 倍率扫描强制 XYZ，勾选框仅作说明
+            self._spindle_speed_xy_enable.setEnabled(not show_xy)
+            if show_xy:
+                self._spindle_speed_xy_enable.setChecked(True)
         if hasattr(self, "_spindle_speed_list_edit"):
             self._spindle_speed_list_edit.setVisible(is_speed)
         if is_holder:
@@ -3591,9 +3602,14 @@ class PeripheralTestModule:
             xy_feed = 2000.0
         xy_step = max(0.1, min(xy_step, 50.0))
         xy_feed = max(50.0, min(xy_feed, 10000.0))
-        # 倍率扫描默认开 XY；其它转速场景跟随勾选（通常隐藏）
+        try:
+            z_step = float((self._spindle_speed_z_step.text() or self._spindle_speed_xy_step.text() or "5").strip())
+        except ValueError:
+            z_step = xy_step
+        z_step = max(0.1, min(z_step, 50.0))
+        # 倍率扫描强制 XYZ 联动（倍率/速率须运动中观测）
         if scenario in ("override_queue", "override_realtime", "full_suite"):
-            xy_sync = bool(self._spindle_speed_xy_enable.isChecked())
+            xy_sync = True
         else:
             xy_sync = False
 
@@ -3609,7 +3625,7 @@ class PeripheralTestModule:
                 head = (
                     f"=== 主轴转速自动测试 · {title}（基准S={base}，"
                     f"保持{hold_ms}ms，间隔{gap_ms}ms，{rounds}轮，"
-                    f"XY同步 Δ={xy_step:g}mm F={xy_feed:g}）===\n\n"
+                    f"XYZ同步 ΔXY={xy_step:g} ΔZ={z_step:g}mm F={xy_feed:g}）===\n\n"
                 )
             else:
                 head = (
@@ -3663,6 +3679,7 @@ class PeripheralTestModule:
                     gap_sec=gap_ms / 1000.0,
                     xy_sync=xy_sync,
                     xy_step_mm=xy_step,
+                    z_step_mm=z_step,
                     xy_feed=xy_feed,
                 )
                 flush_lines()

@@ -91,7 +91,24 @@ def test_parse_and_run_simulate() -> None:
     assert "M225" in sent and "M232" in sent
     assert any(c.startswith("G91 G1 X") for c in sent)
     assert any(c.startswith("G91 G1 Y") for c in sent)
-    _ok("parse + start_stop + override + XY sync")
+    assert any(c.startswith("G91 G1 Z") for c in sent)
+
+    sent.clear()
+    report4 = run_spindle_speed_auto(
+        "override_queue",
+        base_rpm=1000,
+        speed_steps=[],
+        send=send,
+        log=lambda _m: None,
+        stop_wait=lambda _s: False,
+        rounds=1,
+        hold_sec=0.01,
+        gap_sec=0.01,
+        xy_sync=False,
+    )
+    assert report4.ok
+    assert any(c.startswith("G91 G1 Z") for c in sent), "override 须强制 XYZ"
+    _ok("parse + start_stop + override + XYZ sync")
 
 
 def test_ui_wire() -> None:
@@ -109,6 +126,7 @@ def test_ui_wire() -> None:
     assert "append_line" in speed_fn
     assert "xy_sync" in speed_fn
     assert "_spindle_speed_xy_enable" in peri
+    assert "_spindle_speed_z_step" in peri
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "主轴转速自动测试" in runner
     assert "_SpindleSpeedRunner" in runner
