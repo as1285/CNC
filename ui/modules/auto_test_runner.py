@@ -1464,6 +1464,17 @@ class AutoTestRunner(QObject):
             f.flush()
             self._suite_log_file = f
             self._suite_log_path = str(path)
+            try:
+                from utils.log_retention import prune_log_files
+
+                prune_log_files(
+                    log_dir,
+                    pattern="auto_test_suite_*.txt",
+                    keep=3,
+                    protect={path},
+                )
+            except Exception:
+                pass
         except OSError:
             self._suite_log_file = None
             self._suite_log_path = None

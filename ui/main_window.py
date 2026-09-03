@@ -548,6 +548,13 @@ class MainWindow(QMainWindow):
         self._log_realtime_save_pending: list[str] = []
         self._log_realtime_save_path: str | None = None
         self._log_realtime_save_batch = 50
+        # 启动时清理过多滚动日志（同类只留最近 3 份）
+        try:
+            from utils.log_retention import prune_rotating_logs
+
+            prune_rotating_logs(self._log_realtime_save_dir, keep=3)
+        except Exception:
+            pass
 
         self._gcode_stop_event = threading.Event()
         # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
@@ -2279,6 +2286,19 @@ class MainWindow(QMainWindow):
                     f.write(
                         f"# CNC4.0 实时日志 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
                     )
+                try:
+                    from pathlib import Path
+
+                    from utils.log_retention import prune_log_files
+
+                    prune_log_files(
+                        self._log_realtime_save_dir,
+                        pattern="cnc4_realtime_*.txt",
+                        keep=3,
+                        protect={Path(path)},
+                    )
+                except Exception:
+                    pass
                 self.log(f"实时日志保存已开启，文件: log/{fname}")
             except OSError as e:
                 self._log_realtime_save_enabled_cached = False

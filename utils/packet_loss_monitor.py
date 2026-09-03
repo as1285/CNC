@@ -176,6 +176,17 @@ class PacketLossMonitor:
         except OSError as e:
             self._log(f"丢包率监控汇总写入失败: {e}", "ERROR")
             return None
+        try:
+            from utils.log_retention import prune_log_files
+
+            prune_log_files(
+                self._log_dir,
+                pattern="packet_loss_monitor_*.txt",
+                keep=3,
+                protect={path},
+            )
+        except Exception:
+            pass
         # 主日志也贴一段总结
         self._log("—— 丢包率监控总结 ——", "INFO")
         for bullet in self._build_summary_bullets(samples, ok_n, fail_n):
