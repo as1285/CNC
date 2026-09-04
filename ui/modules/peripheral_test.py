@@ -79,7 +79,7 @@ from utils.spindle_speed_auto import (
     run_spindle_speed_auto,
 )
 
-from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button, ui_font
+from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button
 
 # 从 $T 等回包原始字节中抓取 Grbl 风格 $N=value。
 # 值必须严格匹配数值 token，避免把同一缓冲里紧挨着的其它帧（如 0x06 载荷「R」、CRC、FA）吃进「数值」导致 0.153R 类乱码。
@@ -379,7 +379,6 @@ class PeripheralTestModule:
         """创建外设页统一样式按钮并绑定回调。"""
         b = QPushButton(text)
         if small:
-            b.setFont(ui_font(8))
             tune_push_button(b, role="compact")
         else:
             tune_push_button(b, role="default")
@@ -564,7 +563,6 @@ class PeripheralTestModule:
         auto_hint = QLabel(
             "每轮：喷淋开→关、吹渣开→关、风扇/吸盘/照明开→关、状态灯红→蓝→绿、主轴灯开→关。"
         )
-        auto_hint.setFont(QFont(FONT_UI_SMALL, 8))
         auto_hint.setWordWrap(True)
         auto_l.addWidget(auto_hint)
         auto_row = QHBoxLayout()
@@ -1169,16 +1167,14 @@ class PeripheralTestModule:
             mc = 200 + pct // 10
             r, c = divmod(i, 8)
             b = QPushButton(f"{pct}%")
-            b.setFont(ui_font(8))
             tune_push_button(b, role="compact")
-            b.setMaximumWidth(44)
+            b.setMaximumWidth(52)
             b.clicked.connect(lambda checked=False, m=mc: self.send_command(f"M{m}"))
             feed_q.addWidget(b, r, c)
             hx = 0xC0 + pct // 10
             br = QPushButton(f"{pct}%")
-            br.setFont(ui_font(8))
             tune_push_button(br, role="compact")
-            br.setMaximumWidth(44)
+            br.setMaximumWidth(52)
             br.clicked.connect(lambda checked=False, byte=hx: self.send_command(bytes([byte])))
             feed_rt.addWidget(br, r, c)
         feed_q_host = QWidget()
@@ -1209,16 +1205,14 @@ class PeripheralTestModule:
         for pct in range(50, 121, 10):
             mc = 225 + (pct - 50) // 10
             bq = QPushButton(f"{pct}%")
-            bq.setFont(ui_font(8))
             tune_push_button(bq, role="compact")
-            bq.setMaximumWidth(44)
+            bq.setMaximumWidth(52)
             bq.clicked.connect(lambda checked=False, m=mc: self.send_command(f"M{m}"))
             spin_q.addWidget(bq)
             hx = 0xD0 + (pct - 50) // 10
             br = QPushButton(f"{pct}%")
-            br.setFont(ui_font(8))
             tune_push_button(br, role="compact")
-            br.setMaximumWidth(44)
+            br.setMaximumWidth(52)
             br.clicked.connect(lambda checked=False, byte=hx: self.send_command(bytes([byte])))
             spin_rt.addWidget(br)
         spin_q_host = QWidget()
@@ -1335,7 +1329,6 @@ class PeripheralTestModule:
             gl.setContentsMargins(8, 14, 8, 8)
             gl.setSpacing(4)
         tip = QLabel(hint)
-        tip.setFont(QFont(FONT_UI_SMALL, 8 if compact else 9))
         tip.setWordWrap(True)
         gl.addWidget(tip)
         row = QHBoxLayout()

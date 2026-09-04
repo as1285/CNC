@@ -2,7 +2,8 @@
 
 ``apply_app_style`` / ``apply_theme`` 在启动和 Ctrl+T 时调用，主题写入 config。
 各页应使用 ``PAD_PAGE``、``apply_compact_layout``、``make_scroll_text``、
-``tune_push_button`` 等，避免再写死颜色。``current_palette()`` 取当前语义色。
+``tune_push_button`` 等，避免再写死颜色或字号。控件高度看 ``CTRL_HEIGHT``，
+界面字号看 ``FONT_PT_UI``。``current_palette()`` 取当前语义色。
 """
 from __future__ import annotations
 
@@ -29,9 +30,16 @@ from PySide6.QtWidgets import (
 FORM_CHAR_PX = 7
 FORM_COMBO_ARROW_PX = 22
 
-BTN_HEIGHT = 24
-BTN_HEIGHT_TOOLBAR = 24
-BTN_HEIGHT_PRIMARY = 26
+# 全局控件尺寸：按钮 / 单行输入 / 下拉 / 勾选同一高度与字号
+FONT_PT_UI = 9
+FONT_PT_MONO = 9
+CTRL_HEIGHT = 24
+CTRL_HEIGHT_JOG = 28
+CTRL_PAD_X = 8
+
+BTN_HEIGHT = CTRL_HEIGHT
+BTN_HEIGHT_TOOLBAR = CTRL_HEIGHT
+BTN_HEIGHT_PRIMARY = CTRL_HEIGHT
 BTN_CHAR_WIDTH = 7
 
 
@@ -88,38 +96,31 @@ def tune_push_button(
     role: str = "default",
     min_width: int | None = None,
 ) -> QPushButton:
-    """统一按钮高度与宽度策略，避免网格/布局把按钮拉得过宽。"""
-    if role == "toolbar":
-        height = 22
-        btn.setFixedHeight(height)
+    """统一按钮高度；role 只影响宽度策略。点动键略高便于点按。"""
+    if role == "jog":
+        btn.setProperty("ctrl", "jog")
+        btn.setMinimumWidth(min_width or 52)
+        btn.setFixedHeight(CTRL_HEIGHT_JOG)
         btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         return btn
+    if role == "toolbar":
+        hp = QSizePolicy.Policy.Fixed
+        default_min = 0
     elif role == "primary":
-        height = BTN_HEIGHT_PRIMARY
         hp = QSizePolicy.Policy.Fixed
         default_min = 88
     elif role == "wide":
-        height = BTN_HEIGHT
         hp = QSizePolicy.Policy.Maximum
         default_min = 80
     elif role == "compact":
-        height = 22
         hp = QSizePolicy.Policy.Maximum
         default_min = 0
-    elif role == "jog":
-        height = 30
-        hp = QSizePolicy.Policy.Fixed
-        default_min = 52
-        btn.setMinimumWidth(min_width or default_min)
-        btn.setFixedHeight(height)
-        btn.setSizePolicy(hp, QSizePolicy.Policy.Fixed)
-        return btn
     else:
-        height = BTN_HEIGHT
         hp = QSizePolicy.Policy.Maximum
         default_min = 0
 
-    btn.setFixedHeight(height)
+    btn.setProperty("ctrl", role if role in ("primary", "toolbar", "wide", "compact") else "default")
+    btn.setFixedHeight(CTRL_HEIGHT)
     width = min_width if min_width is not None else default_min
     if width > 0:
         btn.setMinimumWidth(width)
@@ -154,7 +155,7 @@ def tune_form_control(
         widget.setMinimumWidth(min_w)
         widget.setMaximumWidth(max_w)
     if isinstance(widget, (QLineEdit, QComboBox)):
-        widget.setFixedHeight(22)
+        widget.setFixedHeight(CTRL_HEIGHT)
     return widget
 
 
@@ -163,22 +164,22 @@ def tune_spin_box(spin: QSpinBox, *, chars: int = 5) -> QSpinBox:
     extra = 28
     w = max(56, int(chars) * FORM_CHAR_PX + extra)
     spin.setFixedWidth(w)
-    spin.setFixedHeight(22)
+    spin.setFixedHeight(CTRL_HEIGHT)
     return spin
 
 
-def mono_font(size: int = 10, *, bold: bool = False) -> QFont:
+def mono_font(size: int | None = None, *, bold: bool = False) -> QFont:
     """创建指定字号与粗细的等宽字体。"""
     f = QFont(FONT_MONO)
-    f.setPointSize(size)
+    f.setPointSize(FONT_PT_MONO if size is None else size)
     f.setBold(bold)
     return f
 
 
-def ui_font(size: int = 10, *, bold: bool = False) -> QFont:
+def ui_font(size: int | None = None, *, bold: bool = False) -> QFont:
     """创建指定字号与粗细的界面字体。"""
     f = QFont(FONT_UI)
-    f.setPointSize(size)
+    f.setPointSize(FONT_PT_UI if size is None else size)
     f.setBold(bold)
     return f
 
@@ -207,7 +208,7 @@ def make_scroll_text(
     *,
     height_lines: int = 12,
     read_only: bool = True,
-    mono_size: int = 10,
+    mono_size: int | None = None,
     max_width: int = 0,
     pin_scroll_top: bool = False,
     follow_latest: bool | None = None,
@@ -388,7 +389,7 @@ def build_qss(p: Palette) -> str:
         background-color: {p.window_bg};
         color: {p.base_fg};
         font-family: "{UI_FAMILY}";
-        font-size: 10pt;
+        font-size: {FONT_PT_UI}pt;
     }}
     QToolTip {{
         background-color: {p.tooltip_bg};
@@ -398,7 +399,7 @@ def build_qss(p: Palette) -> str:
     }}
     QGroupBox {{
         font-weight: bold;
-        font-size: 9pt;
+        font-size: {FONT_PT_UI}pt;
         border: 1px solid {p.border_soft};
         border-radius: 4px;
         margin-top: 6px;
@@ -414,9 +415,12 @@ def build_qss(p: Palette) -> str:
         color: {p.button_fg};
         border: 1px solid {p.button_border};
         border-radius: 4px;
-        padding: 2px 8px;
-        min-height: 20px;
-        font-size: 9pt;
+        padding: 0px {CTRL_PAD_X}px;
+        min-height: {CTRL_HEIGHT}px;
+        font-size: {FONT_PT_UI}pt;
+    }}
+    QPushButton[ctrl="jog"] {{
+        min-height: {CTRL_HEIGHT_JOG}px;
     }}
     QPushButton:hover {{
         background-color: {p.hover_bg};
@@ -437,9 +441,9 @@ def build_qss(p: Palette) -> str:
         color: {p.surface_fg};
         border: 1px solid {p.border};
         border-radius: 4px;
-        padding: 2px 6px;
-        min-height: 20px;
-        font-size: 9pt;
+        padding: 0px 6px;
+        min-height: {CTRL_HEIGHT}px;
+        font-size: {FONT_PT_UI}pt;
     }}
     QComboBox::drop-down {{
         subcontrol-origin: padding;
@@ -519,7 +523,7 @@ def build_qss(p: Palette) -> str:
         background-color: {p.surface};
         color: {p.surface_fg};
         font-family: "{FONT_MONO}";
-        font-size: 9pt;
+        font-size: {FONT_PT_MONO}pt;
         border: 1px solid {p.border};
     }}
     QTabWidget::pane {{
@@ -528,7 +532,8 @@ def build_qss(p: Palette) -> str:
         top: -1px;
     }}
     QTabBar::tab {{
-        padding: 6px 12px;
+        padding: 4px 10px;
+        font-size: {FONT_PT_UI}pt;
         margin-right: 2px;
         border: 1px solid {p.border};
         border-bottom: none;
@@ -551,7 +556,7 @@ def build_qss(p: Palette) -> str:
     }}
     QTreeWidget {{
         font-family: "{FONT_MONO}";
-        font-size: 9pt;
+        font-size: {FONT_PT_MONO}pt;
         background-color: {p.surface};
         alternate-background-color: {p.surface};
     }}
@@ -589,7 +594,7 @@ def build_qss(p: Palette) -> str:
         background-color: {p.accent};
     }}
     QStatusBar {{
-        font-size: 9pt;
+        font-size: {FONT_PT_UI}pt;
         padding-left: 4px;
     }}
     QStatusBar::item {{
@@ -608,7 +613,13 @@ def build_qss(p: Palette) -> str:
         background-color: {p.accent_hover};
     }}
     QCheckBox, QRadioButton {{
-        spacing: 5px;
+        spacing: 6px;
+        min-height: {CTRL_HEIGHT}px;
+        font-size: {FONT_PT_UI}pt;
+    }}
+    QCheckBox::indicator, QRadioButton::indicator {{
+        width: 14px;
+        height: 14px;
     }}
     QMenu {{
         background-color: {p.surface};
@@ -695,7 +706,7 @@ def apply_theme(app: QApplication, mode: str = "light") -> str:
     p = _palette_for(mode)
     _CURRENT_MODE = p.mode
     app.setStyle("Fusion")
-    app.setFont(QFont(UI_FAMILY, 10))
+    app.setFont(QFont(UI_FAMILY, FONT_PT_UI))
 
     # Fusion 原生色板也跟 token，避免未覆盖控件落到纯黑
     pal = QPalette()
@@ -758,7 +769,7 @@ def apply_app_style(
     p = replace(LIGHT, **overrides) if overrides else LIGHT
     _CURRENT_MODE = p.mode
     app.setStyle("Fusion")
-    app.setFont(QFont(UI_FAMILY, 10))
+    app.setFont(QFont(UI_FAMILY, FONT_PT_UI))
     app.setStyleSheet(build_qss(p))
 
 

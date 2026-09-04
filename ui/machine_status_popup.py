@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.qt_style import UI_FAMILY
+from ui.qt_style import FONT_PT_UI, UI_FAMILY
 
 _PANEL_STYLE = """
 QWidget#MachineStatusPanel {
@@ -185,7 +185,7 @@ class MachineStatusPopup(QWidget):
         grip_row.addWidget(grip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         lay.addLayout(grip_row)
 
-        self.setFont(QFont(UI_FAMILY, 10))
+        self.setFont(QFont(UI_FAMILY, FONT_PT_UI))
         self.setMinimumSize(460, 340)
         self.resize(620, 520)
 

@@ -31,7 +31,6 @@ from ui.qt_style import (
     make_scroll_page,
     make_scroll_text,
     tune_push_button,
-    ui_font,
 )
 
 # (分组标题, [(hex, M字/符号, 功能说明), ...])
@@ -195,7 +194,6 @@ class RealtimeCmdTestModule:
         for i, (hx, m_ref, desc) in enumerate(items):
             r, c = divmod(i, cols)
             btn = QPushButton(desc)
-            btn.setFont(ui_font(8))
             tune_push_button(btn, role="compact")
             btn.setMaximumWidth(min(120, max(56, len(desc) * 13 + 16)))
             btn.clicked.connect(lambda checked=False, b=hx: self._send_byte(b))

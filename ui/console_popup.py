@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui.qt_style import UI_FAMILY
+from ui.qt_style import FONT_PT_UI, UI_FAMILY
 
 _STEP_OPTIONS = ("0.1mm", "0.5mm", "1mm", "5mm", "10mm", "50mm")
 _RATE_OPTIONS = ("100", "500", "1000", "2000", "5000", "10000")
@@ -370,7 +370,7 @@ class ConsolePopup(QWidget):
         action_row.addWidget(estop_btn)
         lay.addLayout(action_row)
 
-        font = QFont(UI_FAMILY, 10)
+        font = QFont(UI_FAMILY, FONT_PT_UI)
         self.setFont(font)
         self.adjustSize()
         self.setFixedSize(self.sizeHint().expandedTo(self.minimumSizeHint()))

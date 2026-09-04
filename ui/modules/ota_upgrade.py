@@ -18,7 +18,6 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -42,7 +41,6 @@ from PySide6.QtWidgets import (
 from core.database import DatabaseManager
 from core.ota_upgrade import OTAUpgrade
 from ui.qt_style import (
-    FONT_OTA_HEADING,
     PAD_PAGE,
     apply_compact_layout,
     make_scroll_page,
@@ -364,7 +362,6 @@ class OTAUpgradeModule:
         def _ota_btn(text, slot, *, role="compact", tip: str | None = None):
             """创建 OTA 页按钮；可选 tooltip 承载完整说明。"""
             b = QPushButton(text)
-            b.setFont(ui_font(8))
             tune_push_button(b, role=role)
             if tip:
                 b.setToolTip(tip)
@@ -418,19 +415,15 @@ class OTAUpgradeModule:
         bins_row.setContentsMargins(0, 0, 0, 0)
         bins_row.setSpacing(3)
         lbl_a = QLabel("固件 A:")
-        lbl_a.setFont(ui_font(8))
         bins_row.addWidget(lbl_a)
         self.bin_path_edit = QLineEdit()
-        self.bin_path_edit.setFont(ui_font(8))
         tune_form_control(self.bin_path_edit, chars=14, max_chars=36)
         bins_row.addWidget(self.bin_path_edit, 1)
         bins_row.addWidget(_ota_btn("浏览…", self.select_bin_file))
 
         lbl_b = QLabel("固件 B:")
-        lbl_b.setFont(ui_font(8))
         bins_row.addWidget(lbl_b)
         self.bin_path_edit_b = QLineEdit()
-        self.bin_path_edit_b.setFont(ui_font(8))
         tune_form_control(self.bin_path_edit_b, chars=14, max_chars=36)
         bins_row.addWidget(self.bin_path_edit_b, 1)
         bins_row.addWidget(_ota_btn("浏览…", lambda: self.select_bin_file(bin_type="b")))
@@ -442,7 +435,6 @@ class OTAUpgradeModule:
         self.start_transfer_btn = _ota_btn("开始传输", self.start_ymodem_transfer, role="primary")
         transfer_row.addWidget(self.start_transfer_btn)
         prog_lbl = QLabel("传输进度:")
-        prog_lbl.setFont(ui_font(8))
         transfer_row.addWidget(prog_lbl)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -450,7 +442,6 @@ class OTAUpgradeModule:
         self.progress_bar.setMinimumWidth(160)
         transfer_row.addWidget(self.progress_bar, 1)
         self.transfer_percent_label = QLabel("0.0%")
-        self.transfer_percent_label.setFont(ui_font(8))
         self.transfer_percent_label.setMinimumWidth(40)
         self.transfer_percent_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         transfer_row.addWidget(self.transfer_percent_label)
@@ -465,13 +456,11 @@ class OTAUpgradeModule:
         test_grid.setVerticalSpacing(2)
         test_grid.addWidget(QLabel("测试项:"), 0, 0)
         self.test_item_combo = QComboBox()
-        self.test_item_combo.setFont(ui_font(8))
         self.test_item_combo.addItems(["2. AB区反复升级"])
         tune_form_control(self.test_item_combo, chars=16, fixed=True)
         test_grid.addWidget(self.test_item_combo, 0, 1, align_l)
         test_grid.addWidget(QLabel("升级目标:"), 0, 2)
         self.ab_upgrade_target_combo = QComboBox()
-        self.ab_upgrade_target_combo.setFont(ui_font(8))
         for target in OTA_UPGRADE_TARGETS:
             self.ab_upgrade_target_combo.addItem(target["label"], target["key"])
         tune_form_control(self.ab_upgrade_target_combo, chars=12, fixed=True)
@@ -479,7 +468,6 @@ class OTAUpgradeModule:
         test_grid.addWidget(self.ab_upgrade_target_combo, 0, 3, align_l)
         test_grid.addWidget(QLabel("循环次数:"), 0, 4)
         self.loop_count_edit = QLineEdit("1")
-        self.loop_count_edit.setFont(ui_font(8))
         tune_form_control(self.loop_count_edit, chars=4, fixed=True)
         test_grid.addWidget(self.loop_count_edit, 0, 5, align_l)
 
@@ -489,10 +477,9 @@ class OTAUpgradeModule:
         test_grid.addWidget(self.stop_test_btn, 1, 1, align_l)
         test_grid.addWidget(_ota_btn("历史记录", self.show_history), 1, 2, align_l)
         self.mode_label = QLabel("当前模式: APP")
-        self.mode_label.setFont(ui_font(8))
         test_grid.addWidget(self.mode_label, 1, 3, align_l)
         self.stats_label = QLabel("平均时间: --秒 | 成功次数: 0")
-        self.stats_label.setFont(QFont(FONT_OTA_HEADING, 8, QFont.Weight.Bold))
+        self.stats_label.setFont(ui_font(bold=True))
         test_grid.addWidget(self.stats_label, 1, 4, 1, 2, align_l)
         test_grid.setColumnStretch(7, 1)
         inner_layout.addWidget(test_frame)
@@ -506,11 +493,9 @@ class OTAUpgradeModule:
         log_toolbar.setSpacing(4)
         log_toolbar.addStretch()
         font_lbl = QLabel("字体:")
-        font_lbl.setFont(ui_font(8))
         self.ota_log_font_spin = QSpinBox()
         self.ota_log_font_spin.setRange(8, 20)
         self.ota_log_font_spin.setValue(fs)
-        self.ota_log_font_spin.setFont(ui_font(8))
         tune_spin_box(self.ota_log_font_spin, chars=3)
         self.ota_log_font_spin.valueChanged.connect(self._apply_ota_log_font)
         log_toolbar.addWidget(font_lbl)

@@ -593,7 +593,7 @@ class ToolChangeSpecialTestModule:
         row2 = QHBoxLayout()
         row2.setSpacing(6)
         self._filter_untested = QCheckBox("仅未测")
-        self._filter_untested.setFont(QFont(FONT_UI_SMALL, 8))
+        self._filter_untested.setFont(QFont(FONT_UI_SMALL, 9))
         self._filter_untested.setToolTip("勾选后只显示尚未登记通过/失败/跳过的场景")
         self._filter_untested.toggled.connect(self._apply_untested_filter)
         row2.addWidget(self._filter_untested)
@@ -607,7 +607,7 @@ class ToolChangeSpecialTestModule:
         row2.addWidget(b_col)
         row2.addStretch(1)
         tip = QLabel("探针/紧松刀等见下方「更多辅助指令」")
-        tip.setFont(QFont(FONT_UI_SMALL, 8))
+        tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setObjectName("hintMuted")
         row2.addWidget(tip)
         lay.addLayout(row2)
@@ -634,7 +634,7 @@ class ToolChangeSpecialTestModule:
             grid.addWidget(btn, 0, i)
         lay.addLayout(grid)
         tip = QLabel("暂停/恢复用于还刀场景六：流程中暂停→塞刀→再恢复（快捷条已有）")
-        tip.setFont(QFont(FONT_UI_SMALL, 8))
+        tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setObjectName("hintMuted")
         lay.addWidget(tip)
         return host
@@ -662,13 +662,13 @@ class ToolChangeSpecialTestModule:
         ):
             row = QLabel(f"{label}：{text}")
             row.setWordWrap(True)
-            row.setFont(QFont(FONT_UI_SMALL, 8))
+            row.setFont(QFont(FONT_UI_SMALL, 9))
             row.setStyleSheet("border: none; background: transparent;")
             lay.addWidget(row)
         if sc.notes:
             note = QLabel(f"备注：{sc.notes}")
             note.setWordWrap(True)
-            note.setFont(QFont(FONT_UI_SMALL, 8))
+            note.setFont(QFont(FONT_UI_SMALL, 9))
             note.setStyleSheet(f"border: none; background: transparent; color: {current_palette().muted_fg};")
             lay.addWidget(note)
 
@@ -695,7 +695,7 @@ class ToolChangeSpecialTestModule:
         self._verdict_groups[sc.sid] = grp
         for v in (_Verdict.UNTESTED, _Verdict.PASS, _Verdict.FAIL, _Verdict.SKIP):
             rb = QRadioButton(v.value)
-            rb.setFont(QFont(FONT_UI_SMALL, 8))
+            rb.setFont(QFont(FONT_UI_SMALL, 9))
             if v is _Verdict.UNTESTED:
                 rb.setChecked(True)
             grp.addButton(rb)

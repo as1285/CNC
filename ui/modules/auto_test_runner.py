@@ -78,6 +78,7 @@ from ui.modules.suite_runners import (
     _StepListRunner,
 )
 from ui.qt_style import (
+    CTRL_HEIGHT,
     PAD_PAGE,
     current_palette,
     apply_compact_layout,
@@ -771,7 +772,7 @@ class AutoTestRunner(QObject):
             edit.setText(str(cur))
             edit.setValidator(QIntValidator(ps.minimum, ps.maximum, edit))
             edit.setFixedWidth(max(48, 12 + 10 * max(3, len(str(ps.maximum)))))
-            edit.setFixedHeight(22)
+            edit.setFixedHeight(CTRL_HEIGHT)
             edit.setAlignment(Qt.AlignmentFlag.AlignRight)
             tip = ps.tooltip or f"参数 {ps.key}"
             edit.setToolTip(

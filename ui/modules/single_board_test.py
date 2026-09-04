@@ -50,7 +50,6 @@ from ui.qt_style import (
     scroll_text_to_end,
     tune_form_control,
     tune_push_button,
-    ui_font,
 )
 
 from core.single_board_protocol import (
@@ -217,8 +216,6 @@ class SingleBoardTestModule:
     def _pbtn(self, text: str, slot, small: bool = True) -> QPushButton:
         """创建单板页统一样式按钮并绑定回调。"""
         b = QPushButton(text)
-        if small:
-            b.setFont(ui_font(8))
         tune_push_button(b, role="compact")
         b.clicked.connect(lambda checked=False: slot())
         return b
@@ -335,7 +332,7 @@ class SingleBoardTestModule:
         tune_form_control(self._tc_var_light_rounds, chars=3, fixed=True)
         r2.addWidget(self._tc_var_light_rounds)
         r2.addWidget(
-            QLabel("同色：灭→绿→红→蓝→白；不同色轮转；亮度/RFID功率=20", font=ui_font(8))
+            QLabel("同色：灭→绿→红→蓝→白；不同色轮转；亮度/RFID功率=20")
         )
         r2.addStretch(1)
         auto_l.addLayout(r2)

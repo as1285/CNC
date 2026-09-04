@@ -29,6 +29,7 @@ main.py → MainWindow
 - 两套 CRC：主控 `cnc4_protocol` ≠ 单板 `single_board_protocol`，勿混用
 - 后台线程不改 Qt 控件，走 `run_on_ui` 或 Signal
 - 滚动日志同类只保留最近 3 份（`utils/log_retention.py`）
+- 界面控件统一 9pt / 高 24px（`ui/qt_style.py` 的 `FONT_PT_UI`、`CTRL_HEIGHT`）
 
 ---
 
