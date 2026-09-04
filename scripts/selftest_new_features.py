@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 
 from common.executor import CommandExecutor, executor_is_connected
 from controllers import (
@@ -323,21 +324,60 @@ def test_ui_wiring_imports() -> None:
     xyz_file = ROOT / "ui" / "modules" / "production_test_xyz.py"
     assert "限位触发" in xyz_file.read_text(encoding="utf-8")
 
-    # 对刀设置现位于外设测试 → 刀库测试
+    # 对刀设置现位于外设测试 → 刀库测试 → 对刀设置 内层页
     peri_file = ROOT / "ui" / "modules" / "peripheral_test.py"
     peri_src = peri_file.read_text(encoding="utf-8")
     assert "_build_tool_setting_group" in peri_src
     assert "_ts_go_zero" in peri_src
     assert "_ts_reset_tool_setting" in peri_src
     assert "_ts_apply_coords_from_mapping" in peri_src
+    assert "_magazine_inner_tabs" in peri_src
+    assert '"刀库控制"' in peri_src
+    assert '"对刀设置"' in peri_src
     print("[PASS] UI wiring present (对刀设置 migrated to peripheral)")
 
+
+def test_peripheral_magazine_inner_tabs() -> None:
+    """构建外设页，核对左栏顺序与刀库内层子页。"""
+    from ui.modules.peripheral_test import PeripheralTestModule
+
+    class Parent(QWidget):
+        def schedule_ui(self, _ms, _fn):
+            return None
+
+        def send_command(self, *_a, **_k):
+            return None
+
+    nb = QTabWidget()
+    parent = Parent()
+    module = PeripheralTestModule(parent, nb, parent.send_command, lambda *_a, **_k: None)
+    module.create_peripheral_tab()
+    outer = [
+        module.peripheral_notebook.tabText(i)
+        for i in range(module.peripheral_notebook.count())
+    ]
+    assert outer == [
+        "主轴控制",
+        "刀库测试",
+        "对刀参数",
+        "虎钳",
+        "第四轴",
+        "副控制器",
+        "辅助设备",
+    ], outer
+    inner = module._magazine_inner_tabs
+    mag = [inner.tabText(i) for i in range(inner.count())]
+    assert mag == ["刀库控制", "对刀设置", "RFID"], mag
+    assert module.tool_number_entry is not None
+    assert module._ts_current_tool_combo is not None
+    assert "tool_setting" in module._ts_coord_labels
+    print("[PASS] peripheral magazine inner tabs + outer order")
 
 
 def main() -> int:
     _patch_connected()
     failed = 0
-    app = QCoreApplication.instance() or QCoreApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
 
     sync_tests = [
         test_rfid_erase_command,
@@ -347,6 +387,7 @@ def main() -> int:
         test_limit_trigger_reject_no_axis,
         test_ui_wiring_imports,
         test_wifi_ip_history,
+        test_peripheral_magazine_inner_tabs,
     ]
     for fn in sync_tests:
         try:

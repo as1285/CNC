@@ -3,14 +3,14 @@
 挂载：主窗口顶层「外设测试」。左侧子页，右侧共用「测试结果」框。
 发令走 ``_send_command_async``，与主控队列/实时协议同一条总线（不是单板直连）。
 
-子页：
+子页（左栏顺序）：
 - 主轴：紧松刀、启停、转速阶梯/倍率自动、主轴原理回归
+- 刀库：内层「刀库控制 / 对刀设置 / RFID」；控制页含刀库原理回归
+- 对刀参数：``$T`` 解析、刀库坐标粘贴/快照还原（``utils.tool_setting_snapshot``）
+- 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
-- 刀库：开门/换刀/RFID 相关指令、刀库原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发/堵转）与原理回归
 - 辅助：喷淋、吹渣、照明、风扇等，对照 MS 位
-- 虎钳：松紧、虎钳原理回归
-- 对刀：``$T`` 解析、刀库坐标粘贴/快照还原（``utils.tool_setting_snapshot``）
 
 「单板测试」由 ``single_board_test.py`` 挂在本页 notebook 下，走另一套 CRC/帧格式。
 切走外设页时会停自动循环，避免后台继续发令。
@@ -225,6 +225,7 @@ class PeripheralTestModule:
         self._ts_current_tool_combo: QComboBox | None = None
         self._peripheral_tab = None
         self._peripheral_splitter = None
+        self._magazine_inner_tabs = None
         self._rfid_write_tool_checks: list[QCheckBox] = []
         for i in range(1, 6):
             cb = QCheckBox(f"T{i}")
@@ -399,6 +400,15 @@ class PeripheralTestModule:
         tab_layout.addWidget(scroll)
         return inner, lay
 
+    def _scroll_into(self, page: QWidget):
+        """给已有页套滚动区，供刀库等内层子页使用。"""
+        scroll, inner, lay = make_scroll_page(page)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(scroll)
+        return inner, lay
+
     def create_peripheral_tab(self):
         """创建外设测试标签页"""
         self._peripheral_tab = QWidget()
@@ -432,12 +442,12 @@ class PeripheralTestModule:
         self.parent.schedule_ui(200, self._apply_peripheral_result_sash)
 
         self.create_spindle_tab()
-        self.create_fourth_axis_tab()
         self.create_tool_changer_tab()
+        self.create_tool_setting_tab()
+        self.create_vise_tab()
+        self.create_fourth_axis_tab()
         self.create_subcontroller_tab()
         self.create_auxiliary_tab()
-        self.create_vise_tab()
-        self.create_tool_setting_tab()
 
     def _btn_grid(
         self,
@@ -638,60 +648,108 @@ class PeripheralTestModule:
         self._add_principle_bar(layout, "vise")
 
     def create_tool_changer_tab(self):
-        """刀库测试（简化 Qt 布局，保留核心业务控件）"""
-        _inner, lay = self._scroll_tab("刀库测试")
+        """刀库测试：内层「刀库控制 / 对刀设置 / RFID」。"""
+        tab = QWidget()
+        self.peripheral_notebook.addTab(tab, "刀库测试")
+        shell = QVBoxLayout(tab)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        inner_nb = QTabWidget()
+        inner_nb.setDocumentMode(True)
+        self._magazine_inner_tabs = inner_nb
+        shell.addWidget(inner_nb)
+
+        ctrl_page = QWidget()
+        inner_nb.addTab(ctrl_page, "刀库控制")
+        _inner, lay = self._scroll_into(ctrl_page)
+        self._fill_magazine_control_page(lay)
+        self._add_principle_bar(lay, "magazine")
+        lay.addStretch()
+
+        ts_page = QWidget()
+        inner_nb.addTab(ts_page, "对刀设置")
+        _i2, lay2 = self._scroll_into(ts_page)
+        lay2.addWidget(self._build_tool_setting_group())
+        lay2.addStretch()
+
+        rfid_page = QWidget()
+        inner_nb.addTab(rfid_page, "RFID")
+        _i3, lay3 = self._scroll_into(rfid_page)
+        lay3.addWidget(self._build_rfid_write_group())
+        lay3.addStretch()
+        self._sync_rfid_write_line_from_fields()
+
+    def _fill_magazine_control_page(self, lay: QVBoxLayout) -> None:
+        """刀库控制：换刀/门控/读信息 + 开门关门与反复换刀自动测。"""
         tc = QGroupBox("刀库控制")
         tc_l = QVBoxLayout(tc)
+        tc_l.setContentsMargins(8, 12, 8, 8)
+        tc_l.setSpacing(4)
         row1 = QHBoxLayout()
+        row1.setSpacing(6)
         row1.addWidget(QLabel("刀号:"))
         self.tool_number_entry = QLineEdit("1")
-        self.tool_number_entry.setMaximumWidth(80)
+        self.tool_number_entry.setMaximumWidth(56)
         row1.addWidget(self.tool_number_entry)
-        row1.addWidget(self._pbtn("换刀", self.change_tool))
-        row1.addWidget(self._pbtn("还刀", self.return_tool))
-        row1.addWidget(self._pbtn("对刀", lambda: self.send_command("M124")))
+        row1.addWidget(self._pbtn("换刀", self.change_tool, max_width=52))
+        row1.addWidget(self._pbtn("还刀", self.return_tool, max_width=52))
+        row1.addWidget(self._pbtn("对刀", lambda: self.send_command("M124"), max_width=52))
         row1.addStretch()
         tc_l.addLayout(row1)
         row2 = QHBoxLayout()
+        row2.setSpacing(4)
         for t, c in (
-            ("开门", "M117"), ("关门", "M118"), ("获取刀库信息", "$T"),
-            ("读取全部刀信息", "$A"), ("重置刀库舵机零位", "M123"),
+            ("开门", "M117"),
+            ("关门", "M118"),
+            ("获取刀库信息", "$T"),
+            ("读取全部刀信息", "$A"),
+            ("重置刀库舵机零位", "M123"),
         ):
             row2.addWidget(self._pbtn(t, lambda cmd=c: self.send_command(cmd)))
+        row2.addStretch()
         tc_l.addLayout(row2)
+        lay.addWidget(tc)
+
+        auto = QGroupBox("自动测")
+        auto_l = QVBoxLayout(auto)
+        auto_l.setContentsMargins(8, 12, 8, 8)
+        auto_l.setSpacing(4)
         door = QHBoxLayout()
+        door.setSpacing(6)
         self._door_auto_repeat_count = QLineEdit("0")
-        door.addWidget(QLabel("开门关门自动测 次数(0=无限):"))
+        self._door_auto_repeat_count.setMaximumWidth(56)
+        door.addWidget(QLabel("开门关门 次数(0=无限):"))
         door.addWidget(self._door_auto_repeat_count)
-        door.addWidget(self._pbtn("开始", self._start_door_open_close_auto_test))
-        door.addWidget(self._pbtn("停止", self._stop_door_open_close_auto_test))
-        tc_l.addLayout(door)
+        door.addWidget(self._pbtn("开始", self._start_door_open_close_auto_test, max_width=52))
+        door.addWidget(self._pbtn("停止", self._stop_door_open_close_auto_test, max_width=52))
+        door.addStretch(1)
+        auto_l.addLayout(door)
 
         tool_chg = QHBoxLayout()
         tool_chg.setSpacing(6)
-        tool_chg.addWidget(QLabel("反复换刀自动测"))
+        tool_chg.addWidget(QLabel("反复换刀"))
         tool_chg.addWidget(QLabel("刀号:"))
         for cb in self._tool_change_auto_checks:
             tool_chg.addWidget(cb)
         tool_chg.addWidget(QLabel("间隔(ms):"))
-        self._tool_change_auto_interval_ms.setMinimumWidth(88)
-        self._tool_change_auto_interval_ms.setMaximumWidth(110)
+        self._tool_change_auto_interval_ms.setMinimumWidth(72)
+        self._tool_change_auto_interval_ms.setMaximumWidth(88)
         tool_chg.addWidget(self._tool_change_auto_interval_ms)
         tool_chg.addWidget(QLabel("次数:"))
-        self._tool_change_auto_repeat_count.setMinimumWidth(48)
-        self._tool_change_auto_repeat_count.setMaximumWidth(72)
+        self._tool_change_auto_repeat_count.setMinimumWidth(40)
+        self._tool_change_auto_repeat_count.setMaximumWidth(56)
         tool_chg.addWidget(self._tool_change_auto_repeat_count)
         tool_chg.addWidget(self._pbtn("开始", self._start_tool_change_auto_test, max_width=52))
         tool_chg.addWidget(self._pbtn("停止", self._stop_tool_change_auto_test, max_width=52))
         tool_chg.addStretch(1)
-        tc_l.addLayout(tool_chg)
-        lay.addWidget(tc)
+        auto_l.addLayout(tool_chg)
+        lay.addWidget(auto)
 
-        lay.addWidget(self._build_tool_setting_group())
-
+    def _build_rfid_write_group(self) -> QGroupBox:
+        """RFID：按刀号写指令行，并可写入读回校验。"""
         rfid_frame = QGroupBox("RFID 数据写入")
         rfid_l = QVBoxLayout(rfid_frame)
-        rfid_l.setContentsMargins(8, 14, 8, 8)
+        rfid_l.setContentsMargins(8, 12, 8, 8)
         rfid_l.setSpacing(4)
 
         rfid_tools = QHBoxLayout()
@@ -771,57 +829,49 @@ class PeripheralTestModule:
         tip_v.setFont(QFont(FONT_UI_SMALL, 9))
         tip_v.setWordWrap(True)
         rfid_l.addWidget(tip_v)
-        lay.addWidget(rfid_frame)
-        self._add_principle_bar(lay, "magazine")
-        lay.addStretch()
-        self._sync_rfid_write_line_from_fields()
+        return rfid_frame
 
     # ----- 对刀设置（由生产测试 → 刀库迁入）-----
-    def _build_tool_setting_group(self) -> QGroupBox:
-        """对刀设置：集中显示/设置对刀仪与 T1–T5 零位；读取 $T 刷新坐标。"""
-        gb = QGroupBox("对刀设置")
+    def _build_tool_setting_group(self) -> QWidget:
+        """对刀设置：读取 $T、设刀号、松紧刀、对刀仪与 T1–T5 重置/回零。"""
+        gb = QWidget()
         gl = QVBoxLayout(gb)
-        gl.setContentsMargins(8, 14, 8, 8)
-        gl.setSpacing(6)
+        gl.setContentsMargins(4, 4, 4, 4)
+        gl.setSpacing(4)
 
-        tip = QLabel(
-            "对刀设置：集中显示并设置对刀仪零位、T1～T5 刀位零位；"
-            "点击「读取刀库信息」可刷新当前刀库坐标。"
-        )
+        tip = QLabel("读取 $T 刷新坐标；回零先开门，再 XY、后 Z（刀位 Z 为零位+30）。")
         tip.setWordWrap(True)
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         gl.addWidget(tip)
 
-        row_read = QHBoxLayout()
-        row_read.addWidget(self._pbtn("读取刀库信息", self._ts_read_knife))
-        row_read.addStretch()
-        gl.addLayout(row_read)
-
-        row_tool = QHBoxLayout()
-        row_tool.setSpacing(6)
-        row_tool.addWidget(QLabel("设置当前刀号:"))
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        bar.addWidget(self._pbtn("读取刀库信息", self._ts_read_knife))
+        bar.addWidget(QLabel("当前刀号:"))
         self._ts_current_tool_combo = QComboBox()
         self._ts_current_tool_combo.addItems(["T0", "T1", "T2", "T3", "T4", "T5"])
         self._ts_current_tool_combo.setCurrentText("T1")
         self._ts_current_tool_combo.setMaximumWidth(72)
-        row_tool.addWidget(self._ts_current_tool_combo)
-        row_tool.addWidget(self._pbtn("设置当前刀号", self._ts_set_current_tool))
-        row_tool.addWidget(self._pbtn("松刀", lambda: self.send_command("M234")))
-        row_tool.addWidget(self._pbtn("紧刀", lambda: self.send_command("M233")))
-        row_tool.addStretch()
-        gl.addLayout(row_tool)
+        bar.addWidget(self._ts_current_tool_combo)
+        bar.addWidget(self._pbtn("设置", self._ts_set_current_tool, max_width=52))
+        bar.addWidget(self._pbtn("松刀", lambda: self.send_command("M234"), max_width=52))
+        bar.addWidget(self._pbtn("紧刀", lambda: self.send_command("M233"), max_width=52))
+        bar.addStretch()
+        gl.addLayout(bar)
 
-        # 对刀仪
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
         self._ts_coord_labels["tool_setting"] = QLabel("对刀仪 X: Y: Z:")
         self._ts_coord_labels["tool_setting"].setFont(QFont(FONT_MONO, 9))
-        r_ts = QHBoxLayout()
-        r_ts.addWidget(self._ts_coord_labels["tool_setting"])
-        r_ts.addStretch()
-        r_ts.addWidget(self._pbtn("对刀仪 重置零位", self._ts_reset_tool_setting))
-        r_ts.addWidget(self._pbtn("对刀仪 回零", lambda: self._ts_go_zero("tool_setting")))
-        gl.addLayout(r_ts)
+        grid.addWidget(self._ts_coord_labels["tool_setting"], 0, 0)
+        grid.addWidget(self._pbtn("重置零位", self._ts_reset_tool_setting), 0, 1)
+        grid.addWidget(
+            self._pbtn("回零", lambda: self._ts_go_zero("tool_setting"), max_width=52),
+            0,
+            2,
+        )
 
-        # T1–T5
         slot_params = {
             1: (("$228", "$229", "$230"), ("$210", "$211", "$212")),
             2: (("$231", "$232", "$233"), ("$213", "$214", "$215")),
@@ -834,17 +884,23 @@ class PeripheralTestModule:
             self._ts_coord_labels[key] = QLabel(f"{key} X: Y: Z:")
             self._ts_coord_labels[key].setFont(QFont(FONT_MONO, 9))
             horiz, vert = slot_params[slot]
-            r = QHBoxLayout()
-            r.addWidget(self._ts_coord_labels[key])
-            r.addStretch()
-            r.addWidget(
+            row = slot
+            grid.addWidget(self._ts_coord_labels[key], row, 0)
+            grid.addWidget(
                 self._pbtn(
-                    f"{key} 重置零位",
+                    "重置零位",
                     lambda s=slot, h=horiz, v=vert: self._ts_reset_t_slot(s, h, v),
-                )
+                ),
+                row,
+                1,
             )
-            r.addWidget(self._pbtn(f"{key} 回零", lambda k=key: self._ts_go_zero(k)))
-            gl.addLayout(r)
+            grid.addWidget(
+                self._pbtn("回零", lambda k=key: self._ts_go_zero(k), max_width=52),
+                row,
+                2,
+            )
+        grid.setColumnStretch(0, 1)
+        gl.addLayout(grid)
         return gb
 
     def _ts_read_knife(self) -> None:
@@ -1765,20 +1821,21 @@ class PeripheralTestModule:
 
     def create_tool_setting_tab(self):
         """创建对刀参数读取、编辑和写回测试页。"""
-        _inner, lay = self._scroll_tab("对刀测试")
+        _inner, lay = self._scroll_tab("对刀参数")
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self._pbtn("从设备读取 ($T)", self._request_tool_setting_from_device))
         top.addWidget(self._pbtn("保存到本地", self._save_tool_setting_snapshot))
         top.addWidget(self._pbtn("一键还原本地备份", self._restore_tool_setting_snapshot))
+        top.addStretch(1)
+        lay.addLayout(top)
         hint = QLabel(
             "先「从设备读取 ($T)」核对后可「保存到本地」；之后「一键还原」会填入并写回设备。"
-            "其它页发 $T 且当前子页为「对刀测试」时也会同步更新。"
+            "其它页发 $T 时也会同步更新本页参数。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
-        top.addWidget(hint, 1)
-        lay.addLayout(top)
+        lay.addWidget(hint)
         self._tool_setting_snapshot_label = QLabel("")
         self._tool_setting_snapshot_label.setFont(QFont(FONT_UI_SMALL, 9))
         self._tool_setting_snapshot_label.setWordWrap(True)
@@ -1807,27 +1864,20 @@ class PeripheralTestModule:
         self._tool_setting_batch_edit.setMinimumHeight(140)
         self._tool_setting_batch_edit.setMaximumHeight(240)
         batch_l.addWidget(self._tool_setting_batch_edit)
-        batch_btns = QHBoxLayout()
-        batch_btns.setSpacing(6)
-        batch_btns.addWidget(
-            self._pbtn("按1号刀换算其余", self._calc_magazine_from_tool1)
+        batch_btns = QGridLayout()
+        batch_btns.setHorizontalSpacing(6)
+        batch_btns.setVerticalSpacing(4)
+        batch_btn_specs = (
+            ("按1号刀换算其余", self._calc_magazine_from_tool1),
+            ("按1号刀换算并发送", self._calc_magazine_from_tool1_and_send),
+            ("一键发送粘贴框", self._send_tool_setting_batch_coords),
+            ("仅填入下方输入框", self._apply_tool_setting_batch_to_entries),
+            ("从下方输入框生成", self._fill_tool_setting_batch_from_entries),
+            ("恢复出厂默认坐标", self._set_default_magazine_coords),
         )
-        batch_btns.addWidget(
-            self._pbtn("按1号刀换算并发送", self._calc_magazine_from_tool1_and_send)
-        )
-        batch_btns.addWidget(
-            self._pbtn("一键发送粘贴框", self._send_tool_setting_batch_coords)
-        )
-        batch_btns.addWidget(
-            self._pbtn("仅填入下方输入框", self._apply_tool_setting_batch_to_entries)
-        )
-        batch_btns.addWidget(
-            self._pbtn("从下方输入框生成", self._fill_tool_setting_batch_from_entries)
-        )
-        batch_btns.addWidget(
-            self._pbtn("恢复出厂默认坐标", self._set_default_magazine_coords)
-        )
-        batch_btns.addStretch(1)
+        for i, (text, slot) in enumerate(batch_btn_specs):
+            r, c = divmod(i, 3)
+            batch_btns.addWidget(self._pbtn(text, slot), r, c)
         batch_l.addLayout(batch_btns)
         lay.addWidget(batch_gb)
 
