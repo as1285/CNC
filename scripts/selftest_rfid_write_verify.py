@@ -12,10 +12,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(name: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {name}")
 
 
 def test_parse_tool_data_matrix() -> None:
+    """断言旧版 toolData 矩阵解析刀号与寿命。"""
     from core.tool_data_format import parse_tool_data_matrix
 
     legacy = (
@@ -29,6 +31,7 @@ def test_parse_tool_data_matrix() -> None:
 
 
 def test_parse_rfid_write_command() -> None:
+    """断言写入指令解析、重建与换刀号。"""
     from controllers import (
         build_rfid_write_command,
         parse_rfid_write_command,
@@ -53,6 +56,7 @@ def test_parse_rfid_write_command() -> None:
 
 
 def test_run_rfid_write_verify_match() -> None:
+    """断言写入后 $A 回读匹配判定 OK。"""
     from utils.rfid_write_verify_auto import run_rfid_write_verify
 
     sent: list[str] = []
@@ -62,6 +66,7 @@ def test_run_rfid_write_verify_match() -> None:
     )
 
     def send(cmd):
+        """测试替身：$A 返回匹配 toolData。"""
         sent.append(str(cmd))
         if str(cmd).strip().upper() == "$A":
             return payload
@@ -85,6 +90,7 @@ def test_run_rfid_write_verify_match() -> None:
 
 
 def test_run_rfid_write_verify_manual_command() -> None:
+    """断言手工写入指令原样发出且回读匹配。"""
     from utils.rfid_write_verify_auto import run_rfid_write_verify
 
     sent: list[str] = []
@@ -96,6 +102,7 @@ def test_run_rfid_write_verify_manual_command() -> None:
     )
 
     def send(cmd):
+        """测试替身：$A 返回对应槽位 toolData。"""
         sent.append(str(cmd))
         if str(cmd).strip().upper() == "$A":
             return payload
@@ -132,6 +139,7 @@ def test_run_rfid_write_verify_manual_command() -> None:
 
 
 def test_wires() -> None:
+    """断言套件项、外设页与 runner 已接写入读回。"""
     from suite_registry import SUITE_BY_NAME
 
     spec = SUITE_BY_NAME["RFID读写测试"]
@@ -157,6 +165,7 @@ def test_wires() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_parse_tool_data_matrix()
     test_parse_rfid_write_command()
     test_run_rfid_write_verify_match()

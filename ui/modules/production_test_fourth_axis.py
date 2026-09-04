@@ -29,6 +29,7 @@ class FourthAxisPanel:
     """A 轴按角度/min 或 rpm 旋转，并显示实际速度。"""
 
     def __init__(self, host) -> None:
+        """保存宿主并初始化 A 轴旋转计时与速度输入。"""
         self.host = host
         self._timer: QTimer | None = None
         self._start_angle: float | None = None
@@ -40,6 +41,7 @@ class FourthAxisPanel:
         self.rpm_speed_var = QtStringVar(value="20")
 
     def build(self, parent: QWidget) -> QWidget:
+        """创建第四轴功能检测页。"""
         page = QWidget(parent)
         lay = QVBoxLayout(page)
         lay.addWidget(
@@ -112,11 +114,13 @@ class FourthAxisPanel:
         return page
 
     def halt(self) -> None:
+        """停止旋转完成检测定时器。"""
         if self._timer is not None:
             self._timer.stop()
 
     @staticmethod
     def _parse_multiply(text: str) -> float:
+        """解析「360」或「360*2」形式的角度/倍率文本。"""
         parts = [part.strip() for part in text.strip().split("*")]
         if not parts or any(part == "" for part in parts):
             raise ValueError("empty")
@@ -126,6 +130,7 @@ class FourthAxisPanel:
         return result
 
     def rotate(self) -> None:
+        """按所选速度发送 A 轴相对旋转并开始计时。"""
         if self.host._shutdown or not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -157,6 +162,7 @@ class FourthAxisPanel:
         self.host._send_simple(f"G91 G1 A{angle:g} F{speed_deg_min:g}")
 
     def _check_done(self) -> None:
+        """轮询 A 轴到位后计算实际角速度与误差。"""
         if self.host._shutdown:
             self.halt()
             return

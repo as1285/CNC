@@ -60,6 +60,7 @@ class XYZAxisPanel:
     """三轴子 Tab 集合。"""
 
     def __init__(self, host) -> None:
+        """保存宿主并初始化三轴子页与点动状态。"""
         self.host = host
         self._builders: dict[int, Callable[[QWidget], None]] = {}
         self._tabs: QTabWidget | None = None
@@ -76,6 +77,7 @@ class XYZAxisPanel:
         self._x_abs_stat_labels: list[QLabel] = []
 
     def build(self, parent: QWidget) -> QTabWidget:
+        """创建三轴子 Tab 并延迟构建各页。"""
         tabs = QTabWidget(parent)
         self._tabs = tabs
         for title, builder in (
@@ -94,6 +96,7 @@ class XYZAxisPanel:
         return tabs
 
     def _ensure_built(self, index: int) -> None:
+        """首次切换到子页时再构建控件。"""
         if index < 0 or self._tabs is None:
             return
         builder = self._builders.pop(index, None)
@@ -105,6 +108,7 @@ class XYZAxisPanel:
         builder(page)
 
     def halt(self) -> None:
+        """停止点动与长按定时器。"""
         self._stop_jog_move()
         if self._jog_press_timer is not None:
             self._jog_press_timer.stop()
@@ -112,6 +116,7 @@ class XYZAxisPanel:
     # ----- 控制台 -----
 
     def _build_console(self, page: QWidget) -> None:
+        """创建控制台点动与绝对移动页。"""
         lay = QVBoxLayout(page)
         jog_box = QGroupBox("XYZ相对移动（支持长按连续移动）")
         jog_lay = QVBoxLayout(jog_box)
@@ -194,16 +199,20 @@ class XYZAxisPanel:
         self._jog_press_timer.timeout.connect(self._start_long_press_jog)
 
     def _console_feed_mm(self) -> str:
+        """读取当前点动给进毫米数。"""
         return self.console_feed.currentText().replace("mm", "")
 
     def _console_speed_val(self) -> str:
+        """读取当前点动速率。"""
         return self.console_speed.currentText()
 
     def _jog_step_text(self, axis: str, direction: str) -> str:
+        """读取指定轴向点动步进文本。"""
         edit = self._jog_step_edits.get(f"{axis}{direction}")
         return edit.text().strip() if edit is not None else ""
 
     def _jog_pressed(self, axis: str, direction: str) -> None:
+        """按下点动键，短按单步、长按连续走。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -214,6 +223,7 @@ class XYZAxisPanel:
             self._jog_press_timer.start(300)
 
     def _jog_released(self) -> None:
+        """松开点动键，完成单步或停止连续移动。"""
         timer = self._jog_press_timer
         if timer is not None and timer.isActive():
             timer.stop()
@@ -225,12 +235,14 @@ class XYZAxisPanel:
         self._jog_long_press = False
 
     def _start_long_press_jog(self) -> None:
+        """超时后改为连续点动。"""
         if self._jog_axis is None or self._jog_direction is None:
             return
         self._jog_long_press = True
         self._start_jog_move(self._jog_axis, self._jog_direction)
 
     def _jog_single_step(self) -> None:
+        """发送一次相对点动。"""
         axis, direction = self._jog_axis, self._jog_direction
         if not axis or not direction:
             return
@@ -249,6 +261,7 @@ class XYZAxisPanel:
         self.host._send_simple(cmd)
 
     def _start_jog_move(self, axis: str, direction: str) -> None:
+        """按当前坐标发连续点动到行程边界。"""
         sign = "" if direction == "+" else "-"
         pos = {
             "X": machstate.mpos_x,
@@ -266,12 +279,14 @@ class XYZAxisPanel:
         self.host._send_simple(cmd)
 
     def _stop_jog_move(self) -> None:
+        """发送 0x85 停止连续点动。"""
         if not self._jog_long_press:
             return
         self.host._append_log("停止连续移动: 0x85")
         self.host.send_command_async(bytes([0x85]))
 
     def _console_absolute_move(self) -> None:
+        """按填写的 XYZ 做 G53 绝对移动。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -289,6 +304,7 @@ class XYZAxisPanel:
     # ----- 三模组测试：老化 Gcode + 行程摸底 + 限位触发 + 软限位 -----
 
     def _build_module(self, page: QWidget) -> None:
+        """创建三模组测试页（老化 Gcode、行程、限位）。"""
         lay = QVBoxLayout(page)
         row = QHBoxLayout()
         self.cycles_var = QtStringVar(value="100")
@@ -420,6 +436,7 @@ class XYZAxisPanel:
         lay.addStretch()
 
     def _gen_aging(self, axis: str) -> None:
+        """生成指定轴的限位老化 Gcode。"""
         cycles = parse_cycles(self.cycles_var.get())
         if cycles is None:
             QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
@@ -438,6 +455,7 @@ class XYZAxisPanel:
         self.host._append_log(f"已生成 {axis} G-code: {out}")
 
     def _gen_xyz_limit(self) -> None:
+        """生成 XYZ 限位老化 Gcode。"""
         cycles = parse_cycles(self.cycles_var.get())
         if cycles is None:
             QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
@@ -456,6 +474,7 @@ class XYZAxisPanel:
         self.host._append_log(f"已生成 XYZ限位 G-code: {out}")
 
     def _gen_emergency(self) -> None:
+        """生成急停冲击 Gcode。"""
         cycles = parse_cycles(self.cycles_var.get())
         if cycles is None:
             QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
@@ -470,6 +489,7 @@ class XYZAxisPanel:
         self.host._append_log(f"已生成急停冲击 G-code: {out}")
 
     def _gen_vise(self) -> None:
+        """生成虎钳老化 Gcode。"""
         cycles = parse_cycles(self.cycles_var.get())
         if cycles is None:
             QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
@@ -488,6 +508,7 @@ class XYZAxisPanel:
         self.host._append_log(f"已生成虎钳老化 G-code: {out}，来回 {cycles} 次")
 
     def _get_vise_time(self) -> None:
+        """估算并显示虎钳老化时长。"""
         cycles = parse_cycles(self.cycles_var.get())
         if cycles is None:
             QMessageBox.warning(self.host.parent, "提示", "来回次数须为正整数")
@@ -498,6 +519,7 @@ class XYZAxisPanel:
         QMessageBox.information(self.host.parent, "虎钳老化时间", f"{text}\n来回 {cycles} 次")
 
     def _gen_a_axis(self) -> None:
+        """生成第四轴老化 Gcode。"""
         try:
             minutes = float((self.a_axis_min_var.get() or "").strip())
         except ValueError:
@@ -516,6 +538,7 @@ class XYZAxisPanel:
         self.host._append_log(f"已生成第四轴老化 G-code: {out}（{minutes:g} 分钟）")
 
     def _start_drawbar_cycle(self) -> None:
+        """启动拉刀主轴循环测试。"""
         ctrl = self.host._controllers.get("drawbar")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "松紧主轴控制器未初始化")
@@ -531,6 +554,7 @@ class XYZAxisPanel:
         ctrl.start(50)
 
     def _stop_drawbar_cycle(self) -> None:
+        """停止拉刀主轴循环测试。"""
         ctrl = self.host._controllers.get("drawbar")
         if ctrl is not None and ctrl.running:
             ctrl.stop()
@@ -539,6 +563,7 @@ class XYZAxisPanel:
             self.drawbar_stop_btn.setEnabled(False)
 
     def on_drawbar_finished(self, result: dict) -> None:
+        """拉刀循环结束时恢复按钮并记日志。"""
         if getattr(self, "drawbar_start_btn", None) is not None:
             self.drawbar_start_btn.setEnabled(True)
             self.drawbar_stop_btn.setEnabled(False)
@@ -548,6 +573,7 @@ class XYZAxisPanel:
         )
 
     def _run_gcode_file(self) -> None:
+        """选择并下发 Gcode 文件。"""
         if not executor_is_connected(self.host._executor):
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -573,6 +599,7 @@ class XYZAxisPanel:
         self.host._append_log(f"开始运行 G-code: {path} ({len(lines)} 行)")
 
         def _watch():
+            """监视 Gcode 运行结束后停止轮询。"""
             if self.host._shutdown or self.host._executor is None or not self.host._gcode_running:
                 return
             if not self.host._executor.waiting and not self.host._executor.queue:
@@ -586,6 +613,7 @@ class XYZAxisPanel:
         QTimer.singleShot(500, self.host._timer_parent(), _watch)
 
     def _stop_gcode(self) -> None:
+        """停止正在运行的 Gcode。"""
         self.host._gcode_running = False
         if self.host._executor is not None:
             self.host._executor.clear()
@@ -595,6 +623,7 @@ class XYZAxisPanel:
         self.host._append_log("G-code 已停止")
 
     def _start_soft_limit_xy(self) -> None:
+        """启动软限位 XY 撞击测试。"""
         ctrl = self.host._controllers.get("soft_limit_xy")
         if ctrl is None:
             return
@@ -612,6 +641,7 @@ class XYZAxisPanel:
         ctrl.start()
 
     def _stop_soft_limit_xy(self) -> None:
+        """停止软限位 XY 撞击测试。"""
         ctrl = self.host._controllers.get("soft_limit_xy")
         if ctrl is not None and ctrl.running:
             ctrl.stop()
@@ -619,6 +649,7 @@ class XYZAxisPanel:
             self.on_soft_limit_xy_finished()
 
     def on_soft_limit_xy_finished(self) -> None:
+        """软限位测试结束时恢复按钮。"""
         if self.soft_limit_xy_start_btn is not None:
             self.soft_limit_xy_start_btn.setEnabled(True)
         if self.soft_limit_xy_stop_btn is not None:
@@ -628,6 +659,7 @@ class XYZAxisPanel:
 
     @staticmethod
     def _parse_repeat(var: QtStringVar) -> int | None:
+        """解析重复次数，非法则返回 None。"""
         text = var.get().strip()
         if not text:
             return 1
@@ -638,9 +670,11 @@ class XYZAxisPanel:
         return n if n >= 1 else None
 
     def _selected_travel_axes(self) -> list[str]:
+        """返回已勾选的行程摸底轴。"""
         return [a for a, cb in self.travel_checks.items() if cb.isChecked()]
 
     def _update_travel_tip(self, *_args) -> None:
+        """刷新行程摸底提示文本。"""
         axes = self._selected_travel_axes()
         if not axes:
             self.travel_tip.setText("请至少勾选一根轴。")
@@ -658,6 +692,7 @@ class XYZAxisPanel:
         )
 
     def _start_travel(self) -> None:
+        """启动行程摸底测试。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -672,6 +707,7 @@ class XYZAxisPanel:
         self.host._controllers["travel"].start(axes=axes, repeat_count=repeat)
 
     def _stop_travel(self) -> None:
+        """停止行程摸底测试。"""
         self.host._controllers["travel"].stop()
         self.travel_start_btn.setEnabled(True)
         self.travel_stop_btn.setEnabled(False)
@@ -679,6 +715,7 @@ class XYZAxisPanel:
             self.host._stop_poll()
 
     def on_travel_finished(self, result: dict) -> None:
+        """行程摸底结束时恢复按钮并记结果。"""
         if self.travel_start_btn is not None:
             self.travel_start_btn.setEnabled(True)
         if self.travel_stop_btn is not None:
@@ -688,9 +725,11 @@ class XYZAxisPanel:
             self.host._stop_poll()
 
     def _selected_limit_axes(self) -> list[str]:
+        """返回已勾选的限位触发轴。"""
         return [a for a, cb in self.limit_checks.items() if cb.isChecked()]
 
     def _update_limit_tip(self, *_args) -> None:
+        """刷新限位触发提示文本。"""
         axes = self._selected_limit_axes()
         if not axes:
             self.limit_tip.setText("请至少勾选一根轴。")
@@ -706,6 +745,7 @@ class XYZAxisPanel:
         )
 
     def _start_limit_trigger(self) -> None:
+        """启动限位反复触发测试。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -720,6 +760,7 @@ class XYZAxisPanel:
         self.host._controllers["limit_trigger"].start(axes=axes, repeat_count=repeat)
 
     def _stop_limit_trigger(self) -> None:
+        """停止限位反复触发测试。"""
         self.host._controllers["limit_trigger"].stop()
         self.limit_start_btn.setEnabled(True)
         self.limit_stop_btn.setEnabled(False)
@@ -727,6 +768,7 @@ class XYZAxisPanel:
             self.host._stop_poll()
 
     def on_limit_trigger_finished(self, result: dict) -> None:
+        """限位触发结束时恢复按钮并记结果。"""
         if self.limit_start_btn is not None:
             self.limit_start_btn.setEnabled(True)
         if self.limit_stop_btn is not None:
@@ -738,6 +780,7 @@ class XYZAxisPanel:
     # ----- 光栅尺 -----
 
     def _build_grating(self, page: QWidget) -> None:
+        """创建光栅尺串口与读数页。"""
         lay = QVBoxLayout(page)
         row = QHBoxLayout()
         self.grating_port = QComboBox(page)
@@ -781,11 +824,13 @@ class XYZAxisPanel:
         lay.addWidget(self.grating_log, 1)
 
     def _refresh_grating_ports(self) -> None:
+        """刷新光栅尺串口列表。"""
         self.grating_port.clear()
         for info in QSerialPortInfo.availablePorts():
             self.grating_port.addItem(info.portName())
 
     def _open_grating(self) -> None:
+        """打开所选光栅尺串口。"""
         port = self.grating_port.currentText()
         if not port:
             return
@@ -797,10 +842,12 @@ class XYZAxisPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def _grating_log(self, message: str) -> None:
+        """把光栅尺日志写入本页日志区。"""
         if hasattr(self, "grating_log"):
             self.grating_log.appendPlainText(message)
 
     def _close_grating(self) -> None:
+        """关闭光栅尺串口。"""
         self.host._grating.close()
         self.grating_status.setText("未连接")
         self.grating_x_label.setText("X: ---")
@@ -809,6 +856,7 @@ class XYZAxisPanel:
         self._grating_log("光栅尺已关闭")
 
     def _read_grating_xyz(self) -> None:
+        """读取并显示光栅尺 XYZ。"""
         try:
             tx, rx, x, y, z = self.host._grating.read_xyz()
             self.grating_x_label.setText(f"X: {x:.4f} mm")
@@ -820,6 +868,7 @@ class XYZAxisPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def _zero_grating(self, axis: str) -> None:
+        """将指定轴光栅读数清零。"""
         try:
             frame = self.host._grating.zero_axis(axis)
             self._grating_log(f"{axis} 已清零 TX={frame.hex()}")
@@ -828,6 +877,7 @@ class XYZAxisPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def _zero_grating_all(self) -> None:
+        """将光栅尺 XYZ 全部清零。"""
         for axis in "XYZ":
             try:
                 frame = self.host._grating.zero_axis(axis)
@@ -840,6 +890,7 @@ class XYZAxisPanel:
     # ----- XYZ精度 -----
 
     def _build_precision(self, page: QWidget) -> None:
+        """创建 XYZ 精度测试页。"""
         lay = QVBoxLayout(page)
         hint = QLabel(
             page,
@@ -886,6 +937,7 @@ class XYZAxisPanel:
         self._reset_xabs_stat_labels()
 
     def _start_xabs(self) -> None:
+        """启动 G53 绝对坐标重复精度测试。"""
         if not self.host._grating.is_open():
             QMessageBox.warning(self.host.parent, "提示", "请先打开光栅尺串口")
             return
@@ -904,6 +956,7 @@ class XYZAxisPanel:
     # ----- 回程间隙 -----
 
     def _build_backlash(self, page: QWidget) -> None:
+        """创建回程间隙测试页。"""
         lay = QVBoxLayout(page)
         hint = QLabel(
             page,
@@ -934,6 +987,7 @@ class XYZAxisPanel:
         lay.addWidget(self.backlash_table, 1)
 
     def _start_backlash(self) -> None:
+        """启动回程间隙测试。"""
         if not self.host._grating.is_open():
             QMessageBox.warning(self.host.parent, "提示", "请先打开光栅尺串口")
             return
@@ -950,6 +1004,7 @@ class XYZAxisPanel:
 
     @staticmethod
     def _init_table(table: QTableWidget, rows, row_labels, steps) -> None:
+        """按行标签与步距初始化结果表。"""
         steps = tuple(steps)
         table.setRowCount(rows)
         table.setColumnCount(len(steps))
@@ -960,17 +1015,20 @@ class XYZAxisPanel:
                 table.setItem(r, c, QTableWidgetItem(""))
 
     def fill_precision_cell(self, row: int, col: int, value: float) -> None:
+        """把精度测量值填入表格。"""
         if not hasattr(self, "precision_table"):
             return
         self._fill_cell(self.precision_table, row, col, value, 4)
 
     def fill_backlash_cell(self, row: int, col: int, value: float) -> None:
+        """把回程间隙测量值填入表格。"""
         if not hasattr(self, "backlash_table"):
             return
         self._fill_cell(self.backlash_table, row, col, value, 4)
 
     @staticmethod
     def _fill_cell(table: QTableWidget, row: int, col: int, value: float, digits: int) -> None:
+        """按指定小数位写入表格单元格。"""
         item = table.item(row, col)
         if item is None:
             item = QTableWidgetItem("")
@@ -978,6 +1036,7 @@ class XYZAxisPanel:
         item.setText(f"{value:.{digits}f}")
 
     def _reset_xabs_stat_labels(self) -> None:
+        """清空精度统计标签。"""
         for lab, spec in zip(
             self._x_abs_stat_labels, XAbsG53RepeatController.STAT_SUMMARY_SPECS, strict=True
         ):
@@ -985,6 +1044,7 @@ class XYZAxisPanel:
             lab.setText(f"{dcn} {mcn}（mm）：—")
 
     def on_xabs_finished(self, axis, full, stats) -> None:
+        """精度测试结束时填写统计并记日志。"""
         table = self.precision_table
         nrows = min(len(full), XAbsG53RepeatController.TOTAL_ROWS)
         for r in range(nrows):
@@ -1010,6 +1070,7 @@ class XYZAxisPanel:
             self.host._stop_poll()
 
     def on_backlash_finished(self, axis, full, _stats) -> None:
+        """回程间隙结束时填写结果并记日志。"""
         table = self.backlash_table
         nrows = min(len(full), BacklashGapController.TOTAL_ROWS)
         for r in range(nrows):
@@ -1030,6 +1091,7 @@ class XYZAxisPanel:
     # ----- 回零精度 -----
 
     def _build_homing(self, page: QWidget) -> None:
+        """创建回零精度测试页。"""
         lay = QVBoxLayout(page)
         hint = QLabel(
             page,
@@ -1055,6 +1117,7 @@ class XYZAxisPanel:
         self._rebuild_homing_table("X")
 
     def _rebuild_homing_table(self, axis: str) -> None:
+        """按所选轴重建回零结果表。"""
         steps = HomingAccuracyController.measure_steps_for_axis(axis)
         self.homing_table.setRowCount(HomingAccuracyController.TOTAL_ROWS)
         self.homing_table.setColumnCount(len(steps))
@@ -1069,6 +1132,7 @@ class XYZAxisPanel:
             )
 
     def _run_homing_point(self, col: int) -> None:
+        """对指定列启动回零精度测量。"""
         if not self.host._grating.is_open():
             QMessageBox.warning(self.host.parent, "提示", "请先打开光栅尺串口")
             return
@@ -1078,6 +1142,7 @@ class XYZAxisPanel:
         self.host._controllers["homing"].run_point(col, axis, feed)
 
     def on_homing_cell(self, row: int, col: int, value: float) -> None:
+        """把回零测量值写入对应单元格。"""
         if not hasattr(self, "homing_table"):
             return
         item = self.homing_table.item(row, col)

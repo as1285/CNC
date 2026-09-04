@@ -48,6 +48,7 @@ class SpindleCoolingPanel:
     )
 
     def __init__(self, host) -> None:
+        """保存宿主并初始化空转计时与边界坐标输入。"""
         self.host = host
         self._idle_timers: dict[int, QTimer] = {}
         self._idle_buttons: dict[int, NativePushButton] = {}
@@ -63,9 +64,11 @@ class SpindleCoolingPanel:
 
     @property
     def executor(self) -> CommandExecutor | None:
+        """转发宿主的指令执行器。"""
         return self.host._executor
 
     def build(self, parent: QWidget) -> QWidget:
+        """创建主轴空转与边界加工 Gcode 页。"""
         root = QWidget(parent)
         layout_v = QVBoxLayout(root)
 
@@ -194,22 +197,26 @@ class SpindleCoolingPanel:
         return root
 
     def halt(self) -> None:
+        """停止全部空转计时并关主轴。"""
         for speed in list(self._idle_buttons):
             self._stop_idle_test(speed, update_button=True)
 
     def _ensure_connected(self) -> bool:
+        """确认设备已连接，否则提示并返回 False。"""
         if not executor_is_connected(self.executor):
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return False
         return True
 
     def _toggle_idle_test(self, speed: int, duration_ms: int, checked: bool):
+        """按按钮开关启动或停止指定转速空转。"""
         if checked:
             self._start_idle_test(speed, duration_ms)
         else:
             self._stop_idle_test(speed, update_button=False)
 
     def _start_idle_test(self, speed: int, duration_ms: int):
+        """开主轴到指定转速并启动空转计时。"""
         if not self._ensure_connected():
             self._set_idle_button_checked(speed, False)
             return
@@ -222,10 +229,12 @@ class SpindleCoolingPanel:
         self.host._append_log(f"主轴散热空转开始：S{speed}，时长 {duration_ms} ms")
 
     def _finish_idle_test(self, speed: int):
+        """空转到时后停主轴并记日志。"""
         self._stop_idle_test(speed, update_button=True)
         self.host._append_log(f"主轴散热空转结束：S{speed}")
 
     def _stop_idle_test(self, speed: int, update_button: bool):
+        """停止空转计时、发 M05，可选复位按钮。"""
         timer = self._idle_timers.get(speed)
         if timer is not None and timer.isActive():
             timer.stop()
@@ -236,6 +245,7 @@ class SpindleCoolingPanel:
             self._set_idle_button_checked(speed, False)
 
     def _set_idle_button_checked(self, speed: int, checked: bool):
+        """无信号地设置空转按钮勾选状态。"""
         button = self._idle_buttons.get(speed)
         if button is None or button.isChecked() == checked:
             return
@@ -244,6 +254,7 @@ class SpindleCoolingPanel:
         button.blockSignals(False)
 
     def do_move_to_work_zero(self):
+        """按边界中心把机床移到工件零点。"""
         if not self._ensure_connected():
             return
         zero_pos = self._read_work_zero_position()
@@ -260,12 +271,14 @@ class SpindleCoolingPanel:
         self.executor.enqueue_list(cmds)
 
     def do_set_work_axis_zero(self, axis: str):
+        """把当前轴位置设为工件坐标零点。"""
         if not self._ensure_connected():
             return
         assert self.executor is not None
         self.executor.enqueue(f"G10 L20 P1 {axis}0")
 
     def _read_work_zero_position(self) -> tuple[float, float, float] | None:
+        """由左右 X、前后 Y 和表面 Z 计算工件零点。"""
         try:
             left_x = float(self.left_x_edit.text().strip())
             right_x = float(self.right_x_edit.text().strip())
@@ -282,6 +295,7 @@ class SpindleCoolingPanel:
         return zero_x, zero_y, zero_z
 
     def do_generate_gcode(self):
+        """按边界与粗加工参数生成散热 Gcode 文件。"""
         try:
             left_x = float(self.left_x_edit.text().strip())
             right_x = float(self.right_x_edit.text().strip())
@@ -347,6 +361,7 @@ class SpindleCoolingPanel:
         QMessageBox.information(self.host.parent, "提示", f"G-code文件已生成：{file_path}")
 
     def do_run_gcode(self):
+        """复用生产测试页选择并运行 Gcode。"""
         if not self._ensure_connected():
             return
         # 复用生产测试页的 G-code 运行逻辑
@@ -362,6 +377,7 @@ class SpindleCoolingPanel:
         machine_y_max: float,
         machine_surface_z: float,
     ) -> list[str]:
+        """按工件范围生成粗铣与精铣 Gcode 行。"""
         x_min = -work_width * 0.5
         x_max = work_width * 0.5
         y_min = -work_depth * 0.5
@@ -432,6 +448,7 @@ class SpindleCoolingPanel:
     def _depth_levels(
         self, start_z: float, target_z: float, step_down: float
     ) -> list[float]:
+        """按切深步距生成从起点到目标的 Z 层列表。"""
         levels: list[float] = []
         z = start_z
         while z - step_down > target_z:
@@ -453,6 +470,7 @@ class SpindleCoolingPanel:
         feed: float,
         safe_z: float,
     ):
+        """追加一层往复扫掠铣削路径。"""
         lines.append(f"G0 Z{safe_z:.3f}")
         lines.append(f"G0 X{x_min:.3f} Y{y_min:.3f}")
         lines.append(f"G1 Z{z:.3f} F300")
@@ -474,4 +492,5 @@ class SpindleCoolingPanel:
             direction *= -1
 
     def _format_gcode_number(self, value: float) -> str:
+        """把数值格式化为 Gcode 可用的紧凑文本。"""
         return f"{value:g}"

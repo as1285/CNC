@@ -11,11 +11,13 @@ class SerialCommandClient:
         send_command_async: Callable[..., bool],
         on_exchange: Callable[[str], None] | None = None,
     ):
+        """保存异步发送函数与可选的交换回调。"""
         self._send_command_async = send_command_async
         self._on_exchange = on_exchange
         self.ui_context = None
 
     def send_text(self, text: str) -> None:
+        """规范化文本后经异步通道发出；? 不写产测日志。"""
         cmd = str(text or "").strip()
         if cmd == "0x85":
             cmd = chr(0x85)

@@ -26,10 +26,13 @@ from limit_trigger_repeat import LimitTriggerRepeatController
 
 
 class FakeClient:
+    """测试替身：记录 send_text 发出的指令。"""
     def __init__(self) -> None:
+        """初始化已发送指令列表。"""
         self.sent: list[str] = []
 
     def send_text(self, cmd: str) -> None:
+        """测试替身：记录文本指令。"""
         self.sent.append(cmd)
 
 
@@ -37,6 +40,7 @@ class FakeConnectedExecutor(CommandExecutor):
     """绕过真机连接检查；不启动常驻定时器，避免自测进程挂起。"""
 
     def __init__(self, client: FakeClient):
+        """绕过真机连接检查，不启动常驻定时器。"""
         self.lock = __import__("threading").Lock()
         self.client = client
         self.auto_unlock_enabled = False
@@ -54,6 +58,7 @@ class FakeConnectedExecutor(CommandExecutor):
         # 不 start timer
 
     def enqueue(self, cmd: str):
+        """测试替身：立即发出指令以便断言。"""
         if self.client is None:
             return
         with self.lock:
@@ -68,6 +73,7 @@ class FakeConnectedExecutor(CommandExecutor):
         self.state = self.State.READY
 
     def clear(self):
+        """测试替身：清空队列并回到就绪。"""
         self.queue.clear()
         self.waiting = False
         self.current_cmd = None
@@ -76,11 +82,13 @@ class FakeConnectedExecutor(CommandExecutor):
 
 
 def _patch_connected() -> None:
+    """把各模块 executor_is_connected 打成恒真。"""
     import common.executor as ex
     import controllers as ctrl
     import limit_trigger_repeat as lim
 
     def _yes(_executor) -> bool:
+        """测试替身：恒返回已连接。"""
         return True
 
     ex.executor_is_connected = _yes  # type: ignore[assignment]
@@ -89,6 +97,7 @@ def _patch_connected() -> None:
 
 
 def test_rfid_erase_command() -> None:
+    """断言擦除指令以 $|N3| 开头且字段清零。"""
     cmd = build_rfid_erase_command(3)
     assert cmd.startswith("$|N3|"), cmd
     assert "|T0|" in cmd and "|U0|" in cmd and cmd.endswith("|"), cmd
@@ -96,6 +105,7 @@ def test_rfid_erase_command() -> None:
 
 
 def test_rfid_slot_is_erased() -> None:
+    """断言空槽 / 全零为已擦除，非零为未擦除。"""
     assert rfid_slot_is_erased(None) is True
     assert rfid_slot_is_erased([None]) is True
     assert rfid_slot_is_erased([0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is True
@@ -105,6 +115,7 @@ def test_rfid_slot_is_erased() -> None:
 
 
 def test_rfid_discovery_helpers() -> None:
+    """断言空刀判定、有 RFID 判定与槽位发现。"""
     assert rfid_slot_is_empty_tool(None) is True
     assert rfid_slot_is_empty_tool([None]) is True
     assert rfid_slot_has_rfid([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is True
@@ -119,6 +130,7 @@ def test_rfid_discovery_helpers() -> None:
 
 
 def test_limit_trigger_result_ok_ng() -> None:
+    """断言限位触发采样跨度在容差内为 OK、超差为 NG。"""
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
     ctrl = LimitTriggerRepeatController(exe)
@@ -144,6 +156,7 @@ def test_limit_trigger_result_ok_ng() -> None:
 
 
 def test_limit_trigger_reject_no_axis() -> None:
+    """断言未选轴时拒启限位触发。"""
     logs: list[str] = []
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
@@ -156,6 +169,7 @@ def test_limit_trigger_reject_no_axis() -> None:
 
 
 def test_rfid_erase_flow(app: QCoreApplication) -> None:
+    """断言 RFID 擦除发现+回读校验走通为 OK。"""
     logs: list[str] = []
     results: list[dict] = []
     client = FakeClient()
@@ -171,6 +185,7 @@ def test_rfid_erase_flow(app: QCoreApplication) -> None:
     ctrl.start(tool_numbers=[1, 2])
 
     def _inject_ok():
+        """测试替身：按阶段注入已擦除 RFID 回包。"""
         if ctrl.phase == RFIDEraseController.Phase.DISCOVERY and ctrl.waiting:
             tool_data = [row, row, [None], [None], [None]]
             ctrl.on_rfid_result(True, tool_data)
@@ -191,6 +206,7 @@ def test_rfid_erase_flow(app: QCoreApplication) -> None:
     deadline = {"t": 0}
 
     def _tick():
+        """轮询结果或超时后退出事件循环。"""
         deadline["t"] += 1
         if results or deadline["t"] > 200:
             app.quit()
@@ -216,6 +232,7 @@ def test_rfid_erase_flow(app: QCoreApplication) -> None:
 
 
 def test_rfid_erase_ng(app: QCoreApplication) -> None:
+    """断言回读仍有数据时擦除结果为 NG。"""
     results: list[dict] = []
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
@@ -228,6 +245,7 @@ def test_rfid_erase_ng(app: QCoreApplication) -> None:
     ctrl.start(tool_numbers=[1])
 
     def _inject_ng():
+        """测试替身：按阶段注入未擦除 RFID 回包。"""
         if ctrl.phase == RFIDEraseController.Phase.DISCOVERY and ctrl.waiting:
             ctrl.on_rfid_result(True, [row, [None], [None], [None], [None]])
         elif ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
@@ -241,6 +259,7 @@ def test_rfid_erase_ng(app: QCoreApplication) -> None:
     QTimer.singleShot(5, _inject_ng)
 
     def _tick(n=[0]):
+        """轮询结果或超时后退出事件循环。"""
         n[0] += 1
         if results or n[0] > 200:
             app.quit()
@@ -255,6 +274,7 @@ def test_rfid_erase_ng(app: QCoreApplication) -> None:
 
 
 def test_door_cycle(app: QCoreApplication) -> None:
+    """断言开合盖循环两对发出 M117/M118。"""
     results: list[dict] = []
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
@@ -265,6 +285,7 @@ def test_door_cycle(app: QCoreApplication) -> None:
     ctrl.start(pair_count=2)
 
     def _tick(n=[0]):
+        """轮询结果或超时后退出事件循环。"""
         n[0] += 1
         if results or n[0] > 200:
             app.quit()
@@ -284,6 +305,7 @@ def test_door_cycle(app: QCoreApplication) -> None:
 
 
 def test_wifi_ip_history() -> None:
+    """断言 WiFi IP 历史去重置顶及连接栏接线。"""
     from ui.main_window import merge_wifi_ip_history
 
     assert merge_wifi_ip_history(["192.168.1.2", "10.0.0.1"], "10.0.0.1") == [
@@ -302,6 +324,7 @@ def test_wifi_ip_history() -> None:
 
 
 def test_ui_wiring_imports() -> None:
+    """断言擦除/限位仍在生产测试，对刀设置已迁外设。"""
     from ui.modules.production_test import ProductionTestModule
     from ui.modules import production_test_tool_library as tl
 
@@ -342,10 +365,13 @@ def test_peripheral_magazine_inner_tabs() -> None:
     from ui.modules.peripheral_test import PeripheralTestModule
 
     class Parent(QWidget):
+        """测试替身：最小 QWidget 宿主。"""
         def schedule_ui(self, _ms, _fn):
+            """测试替身：忽略延迟调度。"""
             return None
 
         def send_command(self, *_a, **_k):
+            """测试替身：忽略指令。"""
             return None
 
     nb = QTabWidget()
@@ -375,6 +401,7 @@ def test_peripheral_magazine_inner_tabs() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     _patch_connected()
     failed = 0
     app = QApplication.instance() or QApplication(sys.argv)

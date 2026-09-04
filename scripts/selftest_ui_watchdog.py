@@ -12,6 +12,7 @@ from core.ui_watchdog import classify_heartbeat_gap
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     assert classify_heartbeat_gap(1.0, 18.0) == "ok"
     assert classify_heartbeat_gap(18.0, 18.0) == "ok"
     assert classify_heartbeat_gap(18.1, 18.0) == "stall"

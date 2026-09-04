@@ -32,6 +32,8 @@ from ui.qt_widget_shims import QLineEdit, QPushButton
 
 
 class MachineParamsModule:
+    """机器参数页：读 $$ 全表、写 $N=value，对照协议表展示。"""
+
     def __init__(self, parent, notebook, send_command_async, log):
         """初始化机器参数页的依赖、结果区和参数缓存。"""
         self.parent = parent

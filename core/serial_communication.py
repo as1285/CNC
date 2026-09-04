@@ -17,6 +17,7 @@ from core.cnc4_protocol import (
 
 # 配置日志
 class MillisecondFormatter(logging.Formatter):
+    """日志时间戳精确到毫秒。"""
     def formatTime(self, record, datefmt=None):
         """??????????????"""
         import datetime
@@ -72,6 +73,7 @@ def _response_buffer_has_incomplete_fe_fe(data: bytes) -> bool:
 
 
 class SerialCommunication:
+    """串口/WiFi 双通道命令发送与响应读取。"""
     def __init__(self):
         """???????????????????"""
         self.serial_port = None
@@ -102,6 +104,7 @@ class SerialCommunication:
         self._rx_interest_release = release
 
     def _begin_rx_interest(self) -> None:
+        """发令前通知 UI 打开 MONITOR 处理窗口。"""
         cb = self._rx_interest_acquire
         if cb is not None:
             try:
@@ -110,6 +113,7 @@ class SerialCommunication:
                 pass
 
     def _end_rx_interest(self) -> None:
+        """发令后通知 UI 关闭 MONITOR 处理窗口。"""
         cb = self._rx_interest_release
         if cb is not None:
             try:

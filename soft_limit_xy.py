@@ -32,6 +32,7 @@ class SoftLimitXYHitController(QObject):
     DEFAULT_TRAVEL_Y = 180.0
 
     def __init__(self, executor: CommandExecutor):
+        """初始化 XY 软限位往返状态与默认行程。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -53,6 +54,7 @@ class SoftLimitXYHitController(QObject):
         )
 
     def start(self, max_cycles: int | None = None):
+        """读 $$ 取行程后回零，再循环撞击软限位。"""
         if self.running:
             self.progress.emit("XY 软限位撞击测试正在进行中")
             return
@@ -105,6 +107,7 @@ class SoftLimitXYHitController(QObject):
         self._try_apply_travel_params()
 
     def _try_apply_travel_params(self) -> bool:
+        """用 $130/$131 更新负向目标并转入回零。"""
         if self.phase != "query_params":
             return False
         if 130 not in self._params or 131 not in self._params:
@@ -127,6 +130,7 @@ class SoftLimitXYHitController(QObject):
         return True
 
     def stop(self):
+        """急停解锁并按已完成来回报停止。"""
         if not self.running:
             return
         self.running = False
@@ -146,9 +150,11 @@ class SoftLimitXYHitController(QObject):
         self.finished.emit()
 
     def _client(self):
+        """取出执行器上的串口客户端，未就绪返回 None。"""
         return None if self.executor is None else self.executor.client
 
     def _send(self, cmd: str):
+        """经客户端下发一条指令；断连则中止测试。"""
         client = self._client()
         if client is None:
             self._abort("连接已断开")
@@ -157,15 +163,19 @@ class SoftLimitXYHitController(QObject):
         client.send_text(cmd)
 
     def _arm_deadline(self, timeout_ms: int):
+        """按毫秒超时刷新当前阶段截止时刻。"""
         self._stage_deadline = time.time() + timeout_ms / 1000.0
 
     def _is_alarm(self) -> bool:
+        """设备是否处于 Alarm。"""
         return machstate.idle_status.strip().lower() == "alarm"
 
     def _is_ready(self) -> bool:
+        """设备是否处于 Ready。"""
         return machstate.idle_status.strip().lower() == "ready"
 
     def _abort(self, reason: str):
+        """失败收尾：标 NG 并发出 finished。"""
         self.progress.emit(f"XY 软限位撞击失败：{reason}")
         self.running = False
         self.phase = "idle"
@@ -175,6 +185,7 @@ class SoftLimitXYHitController(QObject):
         self.finished.emit()
 
     def _complete_ok(self):
+        """达到计划来回后正常结束。"""
         self.progress.emit(
             f"XY 软限位撞击完成：共 {self._cycle} 个来回，"
             f"报警撞击约 {self._hit_count} 次"
@@ -187,6 +198,7 @@ class SoftLimitXYHitController(QObject):
         self.finished.emit()
 
     def _tick(self):
+        """轮询超时与阶段，缺参数时回退默认行程。"""
         if not self.running:
             return
         if time.time() > self._stage_deadline and self._stage not in (
@@ -227,6 +239,7 @@ class SoftLimitXYHitController(QObject):
 
     def _tick_homing(self):
         # $H 已发出即进入等待，避免 gRPC 下状态一直 Ready 时卡在 send_home
+        """等待回零完成后再发 $20=1 开软限位。"""
         if self._stage == "send_home":
             if not self._is_ready():
                 self._homing_busy_seen = True
@@ -257,6 +270,7 @@ class SoftLimitXYHitController(QObject):
                 self._wait_ready_since = 0.0
 
     def _tick_enable(self):
+        """软限位生效后发出第一段往返。"""
         if self._stage == "send_enable":
             if self._is_ready():
                 if self._wait_ready_since <= 0:
@@ -275,10 +289,12 @@ class SoftLimitXYHitController(QObject):
                 self._wait_ready_since = 0.0
 
     def _move_cmd(self, toward_neg: bool) -> str:
+        """生成前往负向软限或原点的 G53 直线指令。"""
         x, y = self._neg_target if toward_neg else self.POS_TARGET
         return f"G53 G90 G1 X{x:g} Y{y:g} F{self.FEED}"
 
     def _send_next_move(self):
+        """发出下一段往返并开始等运动。"""
         self.phase = "move"
         self._stage = "wait_motion_start"
         self._was_alarm = self._is_alarm()
@@ -291,6 +307,7 @@ class SoftLimitXYHitController(QObject):
         self._arm_deadline(self.MOVE_TIMEOUT_MS)
 
     def _tick_move(self):
+        """运动中若报警则解锁，到位则记一个来回。"""
         alarm = self._is_alarm()
         if alarm and not self._was_alarm:
             self._hit_count += 1
@@ -326,6 +343,7 @@ class SoftLimitXYHitController(QObject):
                 self._wait_ready_since = 0.0
 
     def _tick_unlock(self):
+        """等 $X 后 Ready 再继续下一段。"""
         if self._is_ready():
             if self._wait_ready_since <= 0:
                 self._wait_ready_since = time.time()
@@ -339,6 +357,7 @@ class SoftLimitXYHitController(QObject):
             self._wait_ready_since = 0.0
 
     def _on_move_done(self):
+        """切换方向并累计来回，达上限则结束。"""
         if self._toward_neg:
             self._toward_neg = False
         else:

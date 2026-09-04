@@ -12,10 +12,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(name: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {name}")
 
 
 def test_alarm_table_complete() -> None:
+    """断言 Alarm 0–39 释义表完整且关键码文案正确。"""
     from core.cnc4_alarm_status import (
         ALARM_CODE_DESCRIPTION,
         ALARM_CODE_TRIGGER,
@@ -37,6 +39,7 @@ def test_alarm_table_complete() -> None:
 
 
 def test_enrich_and_explain() -> None:
+    """断言日志 enrich 与 Alarm:24 子码解释。"""
     from core.cnc4_alarm_status import (
         describe_alarm_24_subcodes,
         enrich_cnc4_alarm_lines,
@@ -59,6 +62,7 @@ def test_enrich_and_explain() -> None:
 
 
 def test_menu_wiring() -> None:
+    """断言主窗口故障码表菜单与 enrich 接线。"""
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_show_alarm_code_table" in src
     assert "Alarm 故障码表" in src
@@ -70,6 +74,7 @@ def test_menu_wiring() -> None:
 
 
 def test_grbl_error_product_table() -> None:
+    """断言 GRBL error 产品表与链接格式。"""
     from utils.grbl_errors import (
         format_grbl_error_table_text,
         get_grbl_error_explanation,
@@ -87,6 +92,7 @@ def test_grbl_error_product_table() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_alarm_table_complete()
     test_enrich_and_explain()
     test_menu_wiring()

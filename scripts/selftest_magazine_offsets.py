@@ -19,6 +19,7 @@ from utils.magazine_coords import (
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     t1_v = (
         DEFAULT_MAGAZINE_COORDS[210],
         DEFAULT_MAGAZINE_COORDS[211],

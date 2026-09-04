@@ -46,6 +46,7 @@ class FourthAxisAgingReport:
 
     @property
     def ok(self) -> bool:
+        """有轮次且无丢步/失败标记才算通过。"""
         if self.lost_steps > 0:
             return False
         d = str(self.detail)
@@ -54,6 +55,7 @@ class FourthAxisAgingReport:
         return self.rounds_done > 0
 
     def summary(self) -> str:
+        """格式化轮次、丢步与最大误差。"""
         if self.lost_steps > 0:
             st = "NG"
         elif str(self.detail).startswith("TIMEOUT"):
@@ -121,11 +123,13 @@ def parse_busy_from_status(text: str) -> bool:
 
 
 def _send_log(send: SendFn, log: LogFn, label: str, cmd: str) -> None:
+    """先打日志再下发一条文本指令。"""
     log(f"  {label}: {cmd}")
     send(cmd)
 
 
 def _wait(stop_wait: StopWaitFn, sec: float) -> bool:
+    """等待指定秒数，停止请求则返回 True。"""
     return bool(stop_wait(max(0.0, sec)))
 
 
@@ -140,6 +144,7 @@ def _a_move_wait_sec(angle_deg: float, feed_deg_min: float) -> float:
 
 
 def _xy_move_wait_sec(step_mm: float, feed: float) -> float:
+    """估算一段 XY 运动的最长等待秒数。"""
     return max(0.5, abs(step_mm) / max(feed, 1.0) * 60.0 + 0.5)
 
 
@@ -147,6 +152,7 @@ def _read_a(
     query_status: QueryStatusFn | None,
     get_a: GetAFn | None,
 ) -> float | None:
+    """优先从状态行解析 A，其次用回调取值。"""
     if query_status is not None:
         try:
             text = query_status()
@@ -319,6 +325,7 @@ def run_fourth_axis_aging(
     )
 
     def one_xy_square() -> bool:
+        """可选同步走一圈 XY 正方形。"""
         if not xy_sync:
             return True
         d = xy_step_mm

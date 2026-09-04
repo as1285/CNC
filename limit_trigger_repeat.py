@@ -39,6 +39,7 @@ class LimitTriggerRepeatController(QObject):
     }
 
     def __init__(self, executor: CommandExecutor):
+        """初始化限位触发状态机、采样缓冲与超时参数。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -63,6 +64,7 @@ class LimitTriggerRepeatController(QObject):
         repeat_count: int | None = None,
         tolerance_mm: float | None = None,
     ):
+        """校验连接与轴选择后回零，再按轴两侧循环触发限位。"""
         if self.running:
             self.progress.emit("限位触发测试正在进行中")
             return
@@ -121,6 +123,7 @@ class LimitTriggerRepeatController(QObject):
         QTimer.singleShot(self.POLL_MS, self._tick)
 
     def stop(self):
+        """停止测试、急停解锁，并向套件回报 STOPPED。"""
         if not self.running:
             return
         self.running = False
@@ -144,9 +147,11 @@ class LimitTriggerRepeatController(QObject):
         )
 
     def _client(self):
+        """取出执行器上的串口客户端，未就绪返回 None。"""
         return None if self.executor is None else self.executor.client
 
     def _send(self, cmd: str):
+        """经客户端下发一条指令；断连则中止测试。"""
         client = self._client()
         if client is None:
             self._abort("连接已断开")
@@ -155,9 +160,11 @@ class LimitTriggerRepeatController(QObject):
         client.send_text(cmd)
 
     def _arm_deadline(self, timeout_ms: int):
+        """按毫秒超时刷新当前阶段截止时刻。"""
         self._stage_deadline = time.time() + timeout_ms / 1000.0
 
     def _mpos(self, axis: str) -> float:
+        """读取指定轴当前机械坐标。"""
         return {
             "X": machstate.mpos_x,
             "Y": machstate.mpos_y,
@@ -165,15 +172,18 @@ class LimitTriggerRepeatController(QObject):
         }[axis]
 
     def _is_alarm1(self) -> bool:
+        """当前是否为硬限位 Alarm:1。"""
         return (
             machstate.idle_status.strip().lower() == "alarm"
             and int(machstate.alarm_code or 0) == 1
         )
 
     def _is_ready(self) -> bool:
+        """设备是否处于 Ready。"""
         return machstate.idle_status.strip().lower() == "ready"
 
     def _abort(self, reason: str):
+        """失败收尾：恢复自动解锁并回报 NG 结果。"""
         self.progress.emit(f"限位触发失败：{reason}")
         self.running = False
         self.phase = "idle"
@@ -182,9 +192,11 @@ class LimitTriggerRepeatController(QObject):
         self.finished.emit(self._build_result(ok=False, detail=reason))
 
     def _axis(self) -> str:
+        """返回当前正在测试的轴名。"""
         return self._axes[self._axis_index]
 
     def _tick(self):
+        """轮询超时与阶段，分发回零/轴测/收尾。"""
         if not self.running:
             return
         if time.time() > self._stage_deadline and self._stage not in (
@@ -207,6 +219,7 @@ class LimitTriggerRepeatController(QObject):
 
     def _tick_homing(self):
         # $H 已发出即进入等待，避免 gRPC 下状态一直 Ready 时卡在 send_home
+        """等待 $H 真正忙过再回到 Ready，然后进入轴测。"""
         if self._stage == "send_home":
             if not self._is_ready():
                 self._homing_busy_seen = True
@@ -233,6 +246,7 @@ class LimitTriggerRepeatController(QObject):
                 self._begin_axis()
 
     def _begin_axis(self):
+        """开始一根轴：Z 先让刀，其余直接测正向。"""
         axis = self._axis()
         self._side = "pos"
         self._hit_index = 0
@@ -247,6 +261,7 @@ class LimitTriggerRepeatController(QObject):
         self._start_side("pos")
 
     def _start_side(self, side: str):
+        """重置该侧计数并先逼近软限位附近。"""
         self._side = side
         self._hit_index = 0
         self.progress.emit(
@@ -255,6 +270,7 @@ class LimitTriggerRepeatController(QObject):
         self._approach_soft()
 
     def _approach_soft(self):
+        """以较快进给走到该侧软限位目标。"""
         axis = self._axis()
         soft = self.AXIS_SOFT[axis]
         target = soft["pos"] if self._side == "pos" else soft["neg"]
@@ -265,6 +281,7 @@ class LimitTriggerRepeatController(QObject):
         self._arm_deadline(self.APPROACH_TIMEOUT_MS)
 
     def _tick_axis(self):
+        """按阶段处理让刀、逼近、超程、解锁与回退。"""
         stage = self._stage
         if stage == "prep_z":
             if self._is_ready():
@@ -332,6 +349,7 @@ class LimitTriggerRepeatController(QObject):
                 self._wait_ready_since = 0.0
 
     def _start_overshoot(self):
+        """以 F50 小超程去触发硬限位。"""
         axis = self._axis()
         soft = self.AXIS_SOFT[axis]
         delta = soft["overshoot"] if self._side == "pos" else -soft["overshoot"]
@@ -345,6 +363,7 @@ class LimitTriggerRepeatController(QObject):
         )
 
     def _on_limit_hit(self):
+        """记录触发坐标后发 $X 等待解锁。"""
         axis = self._axis()
         pos = self._mpos(axis)
         self._samples[axis][self._side].append(pos)
@@ -359,6 +378,7 @@ class LimitTriggerRepeatController(QObject):
         self._send("$X")
 
     def _after_unlock(self):
+        """解锁后回到该轴行程中点。"""
         axis = self._axis()
         mid = self.AXIS_SOFT[axis]["mid"]
         self._stage = "retract"
@@ -367,6 +387,7 @@ class LimitTriggerRepeatController(QObject):
         self._arm_deadline(self.APPROACH_TIMEOUT_MS)
 
     def _after_retract(self):
+        """次数未满则再逼近，两侧完成后收轴。"""
         if self._hit_index < self._repeat_total:
             self._approach_soft()
             return
@@ -376,6 +397,7 @@ class LimitTriggerRepeatController(QObject):
         self._finish_axis()
 
     def _finish_axis(self):
+        """核算该轴两侧极差，再进入下一轴或收尾。"""
         axis = self._axis()
         for side in ("pos", "neg"):
             samples = self._samples[axis][side]
@@ -399,11 +421,13 @@ class LimitTriggerRepeatController(QObject):
         self._begin_axis()
 
     def _span(self, samples: list[float]) -> float | None:
+        """计算样本极差，空列表返回 None。"""
         if not samples:
             return None
         return max(samples) - min(samples)
 
     def _build_result(self, ok: bool, detail: str = "") -> dict:
+        """汇总各轴样本、极差与 OK/NG。"""
         spans: dict[str, dict[str, float | None]] = {}
         side_ok: dict[str, dict[str, bool]] = {}
         for axis in self._axes:
@@ -442,6 +466,7 @@ class LimitTriggerRepeatController(QObject):
         }
 
     def _emit_finish(self):
+        """恢复自动解锁并发送完成结果。"""
         self.running = False
         self.phase = "idle"
         self._stage = "idle"

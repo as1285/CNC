@@ -11,10 +11,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_rf200_codec_and_frames() -> None:
+    """断言 RF200 编解码、EBV 与帧头尾。"""
     from rf200 import (
         CMD_SINGLE_READ_DATA,
         RF200_TOOL_DATA_SIZE,
@@ -77,6 +79,7 @@ def test_rf200_codec_and_frames() -> None:
 
 
 def test_vise_and_a_axis_gcode() -> None:
+    """断言虎钳/A 轴老化 Gcode 与耗时格式。"""
     from limit_aging import (
         estimate_vise_time_seconds,
         format_hms,
@@ -98,35 +101,45 @@ def test_vise_and_a_axis_gcode() -> None:
 
 
 def test_drawbar_and_z_offset(app) -> None:
+    """断言拉刀循环发 M234/M233 且 Z 偏差按 WPos 改写 $35。"""
     from PySide6.QtCore import QCoreApplication
 
     from common.state import machstate, update_machstate_from_parsed
     from controllers import DrawbarSpindleCycleController, ZProbeOffsetController
 
     class FakeClient:
+        """测试替身：记录 send_text 发出的指令。"""
         def __init__(self) -> None:
+            """初始化已发送指令列表。"""
             self.sent: list[str] = []
 
         def send_text(self, cmd: str) -> None:
+            """测试替身：记录文本指令。"""
             self.sent.append(str(cmd))
 
     class FakeExecutor:
+        """测试替身：立即转发 enqueue 到 FakeClient。"""
         class State:
+            """伪造执行器状态常量。"""
             READY = "ready"
 
         def __init__(self, client: FakeClient) -> None:
+            """绑定 FakeClient 并初始化空队列。"""
             self.client = client
             self.waiting = False
             self.queue: list[str] = []
 
         def enqueue(self, cmd: str) -> None:
+            """测试替身：立即转发单条指令。"""
             self.client.send_text(cmd)
 
         def enqueue_list(self, cmds: list[str]) -> None:
+            """测试替身：依次转发指令列表。"""
             for cmd in cmds:
                 self.enqueue(cmd)
 
         def clear(self) -> None:
+            """测试替身：清空队列。"""
             self.queue.clear()
 
     import common.executor as ex
@@ -178,6 +191,7 @@ def test_drawbar_and_z_offset(app) -> None:
 
 
 def test_ui_contains_rf200() -> None:
+    """断言刀库页含 RF200 按钮且生产测试接控制器。"""
     tool = (ROOT / "ui" / "modules" / "production_test_tool_library.py").read_text(
         encoding="utf-8"
     )
@@ -198,6 +212,7 @@ def test_ui_contains_rf200() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     from PySide6.QtWidgets import QApplication
 
     test_rf200_codec_and_frames()

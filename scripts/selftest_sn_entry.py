@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
 
 
 def test_extract_sn_from_hwtd() -> None:
+    """断言从 HWTD 命令提取 SN，非法串返回 None。"""
     from ui.main_window import MainWindow
 
     cmd = "HWTD:1|8|0|5|4|0|H01260601A0051A|0|20260709"
@@ -21,6 +22,7 @@ def test_extract_sn_from_hwtd() -> None:
 
 
 def test_parse_report_sn_hwversion() -> None:
+    """断言 REPORT_SN_HWVERSION 解析硬件版本与 SN。"""
     from utils.machine_profile import parse_report_sn_hwversion
 
     resp = 'REPORT_SN_HWVERSION{"boardHwVersion":"0.5.3","sn":"H01260601A0051A"}'
@@ -31,6 +33,7 @@ def test_parse_report_sn_hwversion() -> None:
 
 
 def test_sn_match_judge() -> None:
+    """断言录入 SN 与回读 SN 的相等判定。"""
     expected = "H01260601A0051A"
     resp_sn = "H01260601A0051A"
     assert expected and resp_sn == expected  # 成功
@@ -40,6 +43,7 @@ def test_sn_match_judge() -> None:
 
 
 def test_wiring() -> None:
+    """断言主窗口 SN 录入小屏接线。"""
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_sn_entry_worker" in src
     assert "_maybe_capture_sn_entry_response" in src
@@ -50,10 +54,12 @@ def test_wiring() -> None:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_extract_sn_from_hwtd()
     test_parse_report_sn_hwversion()
     test_sn_match_judge()

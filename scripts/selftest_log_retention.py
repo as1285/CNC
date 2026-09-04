@@ -12,10 +12,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_prune_keeps_newest(tmp_path: Path | None = None) -> None:
+    """断言滚动清理保留最新 N 份并尊重 protect。"""
     from utils.log_retention import prune_log_files, prune_rotating_logs
 
     root = tmp_path or (ROOT / "log" / "_selftest_retention")
@@ -64,6 +66,7 @@ def test_prune_keeps_newest(tmp_path: Path | None = None) -> None:
 
 
 def test_main_window_wires_prune() -> None:
+    """断言主窗口与监控模块已接日志清理。"""
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "prune_rotating_logs" in src
     assert "prune_log_files" in src
@@ -75,6 +78,7 @@ def test_main_window_wires_prune() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_prune_keeps_newest()
     test_main_window_wires_prune()
     print("all ok")

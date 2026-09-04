@@ -11,22 +11,26 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_interlock_simulate() -> None:
+    """断言换刀互锁模拟发出 T2/M7/M234 且有 PASS 行。"""
     from utils.branch53_regression_auto import run_toolchange_interlock
 
     sent: list[str] = []
     state = {"n": 0}
 
     def query():
+        """测试替身：先 Moving 再 Ready。"""
         state["n"] += 1
         if state["n"] < 4:
             return "<Moving|MPos:0,0,0>"
         return "<Ready|MPos:0,0,0>"
 
     def send(cmd):
+        """测试替身：记录发出的指令。"""
         if isinstance(cmd, (bytes, bytearray)):
             sent.append(" ".join(f"0x{b:02X}" for b in cmd))
         else:
@@ -46,6 +50,7 @@ def test_interlock_simulate() -> None:
 
 
 def test_preset_registered() -> None:
+    """断言 5.3 换刀分支回归预设已注册且项可解析。"""
     from suite_registry import PRESETS, SUITE_BY_NAME, validate_presets
 
     validate_presets()
@@ -56,6 +61,7 @@ def test_preset_registered() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_interlock_simulate()
     test_preset_registered()
     print("all ok")

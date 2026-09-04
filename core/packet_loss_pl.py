@@ -65,6 +65,7 @@ class PacketLossModuleStat:
 
     @property
     def computed_probability(self) -> float:
+        """按发送/丢失次数重算丢包率。"""
         if self.send_count <= 0:
             return 0.0 if self.loss_count <= 0 else 1.0
         return self.loss_count / self.send_count
@@ -80,6 +81,7 @@ class PacketLossModuleStat:
 
 
 def _response_to_bytes(resp: object) -> bytes:
+    """把各类 send_command 返回值压成原始字节。"""
     if isinstance(resp, (bytes, bytearray)):
         return bytes(resp)
     if resp is None:
@@ -102,6 +104,7 @@ def _candidate_texts(data: bytes) -> list[str]:
         return texts
 
     def _add(s: str) -> None:
+        """去空白后把非空候选文本加入列表（去重）。"""
         s = (s or "").strip()
         if s and s not in texts:
             texts.append(s)
@@ -130,6 +133,7 @@ def _candidate_texts(data: bytes) -> list[str]:
 
 
 def _parse_stats_from_text(text: str) -> list[PacketLossModuleStat]:
+    """从文本中按行正则解析各子模块丢包统计。"""
     stats: list[PacketLossModuleStat] = []
     for i, m in enumerate(_PL_ROW_RE.finditer(text or "")):
         name = (

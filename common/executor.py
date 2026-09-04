@@ -12,6 +12,8 @@ class CommandExecutor:
     """G 代码命令队列执行器（基于 machstate 判定完成）。"""
 
     class State:
+        """执行器内部状态枚举（与 machstate.idle_status 对应）。"""
+
         READY = "READY"
         MOVING = "MOVING"
         PAUSE = "PAUSE"
@@ -31,6 +33,7 @@ class CommandExecutor:
     _BLOCKED_IDLE_STATUSES = frozenset({"pause", "alarm"})
 
     def __init__(self, client):
+        """初始化命令队列、状态机和周期判定定时器。"""
         self.lock = threading.Lock()
         self.client = client
         self.auto_unlock_enabled = False
@@ -50,6 +53,7 @@ class CommandExecutor:
         self.timer.start()
 
     def enqueue(self, cmd: str):
+        """将单条指令加入队列并尝试立即发送。"""
         if self.client is None:
             return
         with self.lock:
@@ -57,6 +61,7 @@ class CommandExecutor:
         self._try_send_next()
 
     def enqueue_list(self, cmds: list[str]):
+        """将多条指令编号后入队并尝试发送。"""
         if self.client is None:
             return
         cleaned = [str(cmd).strip() for cmd in cmds if str(cmd).strip()]
@@ -66,16 +71,19 @@ class CommandExecutor:
         self._try_send_next()
 
     def clear(self):
+        """清空队列并复位为 READY，停止等待当前指令。"""
         self.queue.clear()
         self.waiting = False
         self.current_cmd = None
         self.state = self.State.READY
 
     def _normalize_idle_status(self, raw: str | None = None) -> str:
+        """把 idle_status 规范为小写去空白字符串。"""
         value = machstate.idle_status if raw is None else raw
         return value.strip().lower()
 
     def _sync_state_from_machstate(self) -> bool:
+        """按 machstate 空闲状态同步内部 State，未知则返回 False。"""
         state = self._IDLE_STATUS_TO_STATE.get(self._normalize_idle_status())
         if state is None:
             return False
@@ -83,9 +91,11 @@ class CommandExecutor:
         return True
 
     def _is_device_busy(self) -> bool:
+        """设备处于运动/回零/换刀时视为忙。"""
         return self._normalize_idle_status() in self._BUSY_IDLE_STATUSES
 
     def _handle_alarm(self):
+        """进入 ALARM；若开启自动解锁则发 $X，否则停等。"""
         self.state = self.State.ALARM
         if self.auto_unlock_enabled:
             if self.current_cmd != "$X":
@@ -100,6 +110,7 @@ class CommandExecutor:
             self.waiting = True
 
     def _try_send_next(self):
+        """空闲时从队列取出下一条指令并发送。"""
         with self.lock:
             if self.waiting:
                 return
@@ -115,9 +126,11 @@ class CommandExecutor:
         self.last_msg_time = now
 
     def _can_judge_completion(self, now: float) -> bool:
+        """发送后宽限期已过才允许判定完成。"""
         return now - self.cmd_sent_time >= self.post_send_grace
 
     def _tick(self):
+        """定时根据 machstate 判定当前指令是否完成或超时。"""
         now = time.time()
         current_raw = machstate.idle_status.strip()
         prev_idle = self._normalize_idle_status(self._last_idle_status)
@@ -148,12 +161,14 @@ class CommandExecutor:
                 self._finish_current()
 
     def _finish_current(self):
+        """结束当前指令并尝试发送下一条。"""
         self.waiting = False
         self.current_cmd = None
         self._try_send_next()
 
 
 def executor_is_connected(executor: CommandExecutor | None) -> bool:
+    """执行器及其串口客户端均已就绪时返回 True。"""
     if executor is None:
         return False
     return getattr(executor, "client", None) is not None

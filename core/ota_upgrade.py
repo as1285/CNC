@@ -112,6 +112,7 @@ def format_serial_chunk_with_parse(label: str, raw: bytes, *, max_hex_chars: int
 
 
 class OTAUpgrade:
+    """经串口进入 Bootloader/Ymodem 完成固件升级。"""
     def __init__(self, serial_comm):
         """???????????? OTA ???"""
         self.serial_comm = serial_comm

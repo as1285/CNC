@@ -85,6 +85,7 @@ def stall_spec_summary() -> str:
 
 
 def _screw_by_key(key: str) -> dict:
+    """按 key 取螺杆定义，找不到则抛 KeyError。"""
     for s in SCREW_DEFS:
         if s["key"] == key:
             return s
@@ -138,16 +139,19 @@ class StallTestReport:
 
     @property
     def ok(self) -> bool:
+        """全部路结果以 PASS 开头才算通过。"""
         return bool(self.results) and all(
             r.verdict.startswith("PASS") for r in self.results
         )
 
     def summary(self) -> str:
+        """汇总各路判定为一行摘要。"""
         parts = [f"{r.name}:{r.verdict}" for r in self.results]
         return ("OK" if self.ok else "NG") + " | " + ", ".join(parts)
 
 
 def _send_and_log(send: SendFn, log: LogFn, label: str, cmd: str | bytes) -> None:
+    """先打日志再下发队列或实时指令。"""
     if isinstance(cmd, (bytes, bytearray)):
         txt = " ".join(f"0x{b:02X}" for b in cmd)
     else:

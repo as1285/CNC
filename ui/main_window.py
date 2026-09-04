@@ -778,6 +778,7 @@ class MainWindow(QMainWindow):
                 return
 
             def on_done(success, message, _was_wifi):
+                """串口异常断开完成后更新 UI 或记录失败。"""
                 if success:
                     self._apply_serial_disconnected_ui(
                         f"串口异常，主动断开: {detail} — {message}"
@@ -838,6 +839,7 @@ class MainWindow(QMainWindow):
             button.setText("连接中…")
 
         def worker() -> None:
+            """后台枚举串口并尝试打开连接。"""
             ports: list[str] = []
             port = ""
             try:
@@ -867,6 +869,7 @@ class MainWindow(QMainWindow):
                 success, message = False, str(exc)
 
             def finish() -> None:
+                """主线程回填串口列表并更新连接结果 UI。"""
                 self._serial_connect_in_progress = False
                 if button is not None:
                     button.setEnabled(True)
@@ -1825,6 +1828,7 @@ class MainWindow(QMainWindow):
             button.setEnabled(False)
 
         def worker() -> None:
+            """后台枚举可用串口。"""
             try:
                 ports = [
                     str(p) for p in (self.serial_comm.get_available_ports() or [])
@@ -1835,6 +1839,7 @@ class MainWindow(QMainWindow):
                 error = str(exc)
 
             def finish() -> None:
+                """主线程回填串口下拉并记录刷新结果。"""
                 self._port_refresh_in_progress = False
                 if button is not None:
                     button.setEnabled(True)
@@ -1969,6 +1974,7 @@ class MainWindow(QMainWindow):
                 success, message = False, str(e)
 
             def done():
+                """断开完成后回到主线程回调或刷新断开态 UI。"""
                 self._disconnect_busy = False
                 if on_done is not None:
                     on_done(success, message, was_wifi)
@@ -1999,6 +2005,7 @@ class MainWindow(QMainWindow):
                 btn.setEnabled(False)
 
             def on_done(success, message, was_wifi):
+                """恢复连接按钮并按断开结果更新 UI。"""
                 if btn is not None:
                     btn.setEnabled(True)
                 if success:
@@ -2348,6 +2355,7 @@ class MainWindow(QMainWindow):
             error_text = str(e)
 
             def show_error(message: str = error_text) -> None:
+                """主线程提示实时日志写入失败并关闭保存。"""
                 var = getattr(self, "log_realtime_save_var", None)
                 if var is not None:
                     var.set(False)
@@ -2724,6 +2732,7 @@ class MainWindow(QMainWindow):
         copy_btn = QPushButton("复制全文", dlg)
 
         def _copy_tables() -> None:
+            """把报警码与 GRBL 错误表复制到剪贴板。"""
             text = format_alarm_code_table_text() + "\n" + format_grbl_error_table_text()
             QApplication.clipboard().setText(text)
 
@@ -2934,6 +2943,7 @@ class MainWindow(QMainWindow):
         summary = "\n".join(lines)
 
         def show() -> None:
+            """主线程弹出 SN 录入小屏结果。"""
             QMessageBox.information(self, "SN录入小屏 结果", summary)
 
         run_on_ui = getattr(self, "run_on_ui", None)
@@ -3379,6 +3389,7 @@ class MainWindow(QMainWindow):
                     parts.append(f"\n下次使用的{ch}序号: 0x{sequence:02X}\n")
 
                     def apply_ui():
+                        """主线程刷新批量发送结果并更新序号。"""
                         self.main_control_result_text.clear()
                         self.main_control_result_text.appendPlainText("".join(parts))
                         self._set_main_control_sequence_value(sequence)
@@ -3388,6 +3399,7 @@ class MainWindow(QMainWindow):
                     self.log(f"批量发送失败: {str(e)}")
 
                     def show_err():
+                        """主线程弹出批量发送失败对话框。"""
                         QMessageBox.critical(self, "错误", f"批量发送失败: {str(e)}")
 
                     self._mc_ui(show_err)
@@ -3682,6 +3694,7 @@ class MainWindow(QMainWindow):
                             parts.append(f"收到 {len(responses)} 条响应\n")
 
                     def apply_ui():
+                        """主线程刷新输入指令发送结果并同步序号。"""
                         self.main_control_result_text.clear()
                         self.main_control_result_text.appendPlainText("".join(parts))
                         if (
@@ -3702,6 +3715,7 @@ class MainWindow(QMainWindow):
                     self.log(f"发送输入指令失败: {str(e)}")
 
                     def show_err():
+                        """主线程弹出输入指令发送失败对话框。"""
                         QMessageBox.critical(self, "错误", f"发送输入指令失败: {str(e)}")
 
                     self._mc_ui(show_err)
@@ -3821,6 +3835,7 @@ class MainWindow(QMainWindow):
         self._mainctl_io_busy = True
 
         def runner():
+            """执行主控 IO 任务并在结束时清除忙标志。"""
             try:
                 worker_fn()
             finally:
@@ -3903,6 +3918,7 @@ class MainWindow(QMainWindow):
             return
 
         def apply() -> None:
+            """主线程按 $49 同步安全模式按钮。"""
             self._apply_safety_mode_ui(on)
 
         if threading.current_thread() is threading.main_thread():
@@ -3925,6 +3941,7 @@ class MainWindow(QMainWindow):
             return
 
         def apply() -> None:
+            """主线程按状态 SA 位同步安全模式按钮。"""
             self._apply_safety_mode_ui(on)
 
         if threading.current_thread() is threading.main_thread():
@@ -3938,6 +3955,7 @@ class MainWindow(QMainWindow):
             return
 
         def worker() -> None:
+            """后台发送 $$ 并用 $49 刷新安全模式。"""
             try:
                 resp = self.send_command(
                     "$$", quick_debug_ui=False, log_level="DEBUG"
@@ -3980,6 +3998,7 @@ class MainWindow(QMainWindow):
             return
 
         def _send_pl(cmd: str):
+            """丢包监控回调：发 $PL 且不刷快捷调试 UI。"""
             return self.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         self._pl_monitor = PacketLossMonitor(
@@ -4015,6 +4034,7 @@ class MainWindow(QMainWindow):
         setattr(self, busy_attr, True)
 
         def worker():
+            """后台发送实时停机指令并清除忙标志。"""
             try:
                 self._send_main_control_realtime_stop_worker(payload, title=title)
             finally:
@@ -4133,6 +4153,7 @@ class MainWindow(QMainWindow):
                         parts.append("未收到响应\n")
 
                         def apply_empty():
+                            """主线程显示未收到机器信息响应。"""
                             self.main_control_result_text.clear()
                             self.main_control_result_text.appendPlainText("".join(parts))
 
@@ -4195,6 +4216,7 @@ class MainWindow(QMainWindow):
                             index += 1
 
                     def apply_ui():
+                        """主线程刷新获取机器信息结果。"""
                         self.main_control_result_text.clear()
                         self.main_control_result_text.appendPlainText("".join(parts))
 
@@ -4203,6 +4225,7 @@ class MainWindow(QMainWindow):
                     self.log(f"获取机器信息失败: {str(e)}")
 
                     def show_err():
+                        """主线程弹出获取机器信息失败对话框。"""
                         QMessageBox.critical(self, "错误", f"获取机器信息失败: {str(e)}")
 
                     self._mc_ui(show_err)
@@ -4263,6 +4286,7 @@ class MainWindow(QMainWindow):
                             parts.append("未收到响应\n")
 
                             def apply_no_resp():
+                                """主线程显示机器参数查询无响应。"""
                                 self.main_control_result_text.clear()
                                 self.main_control_result_text.appendPlainText("".join(parts))
 
@@ -4298,6 +4322,7 @@ class MainWindow(QMainWindow):
                             self._mc_set_var(self.real_time_sequence_var, f"{next_s:X}")
 
                         def apply_ok():
+                            """主线程刷新机器参数查询成功结果。"""
                             self.main_control_result_text.clear()
                             self.main_control_result_text.appendPlainText("".join(parts))
                             scroll_text_to_end(self.main_control_result_text)
@@ -4309,6 +4334,7 @@ class MainWindow(QMainWindow):
                     )
 
                     def apply_fail():
+                        """主线程显示机器参数查询重试耗尽。"""
                         self.main_control_result_text.clear()
                         self.main_control_result_text.appendPlainText("".join(parts))
                         scroll_text_to_end(self.main_control_result_text)
@@ -4318,6 +4344,7 @@ class MainWindow(QMainWindow):
                     self.log(f"机器参数查询失败: {str(e)}")
 
                     def show_err():
+                        """主线程弹出机器参数查询失败对话框。"""
                         QMessageBox.critical(
                             self, "错误", f"机器参数查询失败: {str(e)}"
                         )
@@ -5155,6 +5182,7 @@ class MainWindow(QMainWindow):
         self._run_next_deferred_module_step()
 
     def _run_next_deferred_module_step(self) -> None:
+        """弹出并执行下一步延迟模块初始化，余下步骤让出事件循环以免首屏卡顿。"""
         steps = getattr(self, "_deferred_module_steps", None)
         if not steps:
             return
@@ -5213,6 +5241,7 @@ class MainWindow(QMainWindow):
         self.auto_test_runner_module.create_tab(sub, tab_title="自动化测试")
 
     def _init_peripheral_module(self) -> None:
+        """延迟初始化外设测试页并挂到顶层标签。"""
         from ui.modules.peripheral_test import PeripheralTestModule
 
         self.peripheral_test_module = PeripheralTestModule(
@@ -5221,6 +5250,7 @@ class MainWindow(QMainWindow):
         self.peripheral_test_module.create_peripheral_tab()
 
     def _init_realtime_cmd_module(self) -> None:
+        """延迟初始化实时指令测试页并挂到顶层标签。"""
         from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
 
         self.realtime_cmd_test_module = RealtimeCmdTestModule(
@@ -5259,6 +5289,7 @@ class MainWindow(QMainWindow):
         self.machine_params_module.create_tab(sub)
 
     def _init_single_board_module(self) -> None:
+        """延迟初始化单板测试页并挂到外设子标签。"""
         from ui.modules.single_board_test import SingleBoardTestModule
 
         self.single_board_module = SingleBoardTestModule(
@@ -5267,6 +5298,7 @@ class MainWindow(QMainWindow):
         self.single_board_module.create_tab()
 
     def _init_ota_module(self) -> None:
+        """延迟初始化 OTA 升级页并挂到顶层标签。"""
         from ui.modules.ota_upgrade import OTAUpgradeModule
 
         self.ota_upgrade_module = OTAUpgradeModule(
@@ -5274,9 +5306,11 @@ class MainWindow(QMainWindow):
         )
 
     def _init_console_module(self) -> None:
+        """延迟创建控制台页（点动 / GCODE / 日志）。"""
         self.create_console_tab()
 
     def _init_efficiency_module(self) -> None:
+        """延迟初始化效率工具页并挂到顶层标签。"""
         from ui.modules.efficiency_tools import EfficiencyToolsModule
 
         self.efficiency_tools_module = EfficiencyToolsModule(
@@ -5285,6 +5319,7 @@ class MainWindow(QMainWindow):
         self.efficiency_tools_module.create_tab()
 
     def _init_production_module(self) -> None:
+        """延迟初始化生产测试页，并加「芯片类型」一级页。"""
         from ui.modules.production_test import ProductionTestModule
         from ui.modules.production_test_auto_burn import AutoBurnPanel
         from ui.qt_style import PAD_PAGE, apply_compact_layout
@@ -6057,6 +6092,7 @@ class MainWindow(QMainWindow):
         """更新控制台反复开始/结束测试的按钮与状态。"""
 
         def _ui() -> None:
+            """主线程切换反复开始/结束测试按钮与空闲状态。"""
             btn_start = getattr(self, "_console_cycle_start_btn", None)
             btn_stop = getattr(self, "_console_cycle_stop_btn", None)
             if btn_start is not None:
@@ -6109,6 +6145,7 @@ class MainWindow(QMainWindow):
         self.console_pause_resume_status_var.set(f"状态: 运行中（间隔 {interval_ms} ms）")
 
         def worker() -> None:
+            """后台按间隔交替发送队列 $BS / $BE。"""
             round_i = 0
             stopped_early = False
             try:
@@ -7511,6 +7548,7 @@ class MainWindow(QMainWindow):
         # gRPC close 可能 join 约 2s：放到后台，避免关闭窗口时主线程卡死
         if hasattr(self, "serial_comm") and self.serial_comm.is_connected():
             def _disconnect_on_close():
+                """关窗时后台断开串口/gRPC，避免主线程 join 卡死。"""
                 try:
                     self.serial_comm.disconnect()
                 except Exception:

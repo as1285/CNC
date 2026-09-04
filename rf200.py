@@ -39,6 +39,7 @@ _U16_INT_FIELDS = ("use_time",)
 
 
 def _encode_ebv(value: int) -> bytes:
+    """把长度编成 RF200 EBV（高位续位）字节。"""
     if value < 0 or value > 0x0FFFFFFF:
         raise ValueError("RF200 帧长度超出 EBV 范围")
     if value < 0x80:
@@ -57,6 +58,7 @@ def _encode_ebv(value: int) -> bytes:
 
 
 def _decode_ebv(data: bytes, offset: int = 0) -> tuple[int, int]:
+    """从偏移处解码 EBV，返回 (值, 占用字节数)。"""
     if offset >= len(data):
         raise ValueError("RF200 LEN 字段不完整")
     value = 0
@@ -75,6 +77,7 @@ def _decode_ebv(data: bytes, offset: int = 0) -> tuple[int, int]:
 
 
 def _stuff(data: bytes) -> bytes:
+    """对 AA/55 做字节填充，避免与帧头尾冲突。"""
     out = bytearray()
     for byte in data:
         if byte in (SOF, EOF):
@@ -86,6 +89,7 @@ def _stuff(data: bytes) -> bytes:
 
 
 def _unstuff(data: bytes) -> bytes:
+    """还原填充后的载荷字节。"""
     out = bytearray()
     i = 0
     n = len(data)
@@ -102,12 +106,14 @@ def _unstuff(data: bytes) -> bytes:
 
 
 def build_frame(command: int, payload: bytes = b"") -> bytes:
+    """组装 AA + EBV + 命令 + 载荷 + 55 发送帧。"""
     body = bytes([command & 0xFF]) + payload
     inner = _encode_ebv(len(body)) + body
     return bytes([SOF]) + _stuff(inner) + bytes([EOF])
 
 
 def parse_frame(frame: bytes) -> tuple[int, bytes]:
+    """校验头尾并拆出命令号与载荷。"""
     if len(frame) < 4 or frame[0] != SOF or frame[-1] != EOF:
         raise ValueError("RF200 响应解析失败：帧头尾无效")
     inner = _unstuff(frame[1:-1])
@@ -123,6 +129,7 @@ def parse_frame(frame: bytes) -> tuple[int, bytes]:
 
 
 def _integer(values: dict[str, Any], name: str, minimum: int, maximum: int) -> int:
+    """从表单取值并夹到整数范围。"""
     raw = values.get(name, 0)
     try:
         number = int(float(str(raw).strip().split()[0]))
@@ -134,6 +141,7 @@ def _integer(values: dict[str, Any], name: str, minimum: int, maximum: int) -> i
 
 
 def _fixed_1000(values: dict[str, Any], name: str) -> int:
+    """把毫米类字段乘 1000 后编成 uint16。"""
     raw = values.get(name, 0)
     try:
         scaled = int(round(float(str(raw).strip().split()[0]) * 1000.0))
@@ -158,6 +166,7 @@ def encode_rf200_tool_data(values: dict[str, Any]) -> bytes:
 
 
 def decode_rf200_tool_data(data: bytes) -> dict[str, str]:
+    """把 16 字节刀具数据还原为表单字段。"""
     if len(data) < RF200_TOOL_DATA_SIZE:
         raise ValueError(f"RF200 刀具数据不足：需要{RF200_TOOL_DATA_SIZE}字节")
     blob = data[:RF200_TOOL_DATA_SIZE]
@@ -174,10 +183,12 @@ def decode_rf200_tool_data(data: bytes) -> dict[str, str]:
 
 
 def _pc_bytes() -> bytes:
+    """返回标签 PC 固定值 40 00。"""
     return UII_PC.to_bytes(2, "big")
 
 
 def _format_pc(raw: bytes) -> str:
+    """把 PC 两字节格式化为十六进制文本。"""
     return " ".join(f"{byte:02X}" for byte in raw[:2])
 
 
@@ -189,6 +200,7 @@ class RF200Client(QObject):
     log = Signal(str)
 
     def __init__(self, parent=None) -> None:
+        """初始化串口、接收缓冲与应答超时定时器。"""
         super().__init__(parent)
         self._serial: QSerialPort | None = None
         self._rx = bytearray()
@@ -201,12 +213,15 @@ class RF200Client(QObject):
 
     @staticmethod
     def available_ports() -> list[str]:
+        """列出本机可用串口名。"""
         return [info.portName() for info in QSerialPortInfo.availablePorts()]
 
     def is_open(self) -> bool:
+        """读写器串口已打开时返回 True。"""
         return self._serial is not None and self._serial.isOpen()
 
     def open(self, port_name: str) -> None:
+        """按 57600 8N1 打开端口并探测状态。"""
         self.close()
         serial = QSerialPort(self)
         serial.setPortName(port_name)
@@ -231,6 +246,7 @@ class RF200Client(QObject):
             self.log.emit(str(exc))
 
     def close(self) -> None:
+        """停止超时、关闭串口并通知断开。"""
         self._timeout.stop()
         self._pending = None
         serial = self._serial
@@ -243,11 +259,13 @@ class RF200Client(QObject):
             self.connected_changed.emit(False)
 
     def read_tool_data(self) -> None:
+        """单次读取 UII 区刀具数据。"""
         self._ensure_open()
         payload = bytes([BANK_UII, UII_START_WORD, UII_WORD_COUNT])
         self._send_command(CMD_SINGLE_READ_DATA, payload, "read")
 
     def write_tool_data(self, values: dict[str, Any]) -> None:
+        """把表单字段写入标签 UII 区。"""
         data = encode_rf200_tool_data(values)
         if len(data) != RF200_TOOL_DATA_SIZE:
             raise ValueError(f"RF200 写入数据必须为{RF200_TOOL_DATA_SIZE}字节")
@@ -257,6 +275,7 @@ class RF200Client(QObject):
         self._send_command(CMD_SINGLE_BLOCK_WRITE_DATA, payload, "write")
 
     def erase_tool_data(self) -> None:
+        """用全零字段擦除标签刀具数据。"""
         zeros = {
             "type": "0",
             "coating": "0",
@@ -272,10 +291,12 @@ class RF200Client(QObject):
         self.write_tool_data(zeros)
 
     def _ensure_open(self) -> None:
+        """未连接时抛出运行时错误。"""
         if not self.is_open():
             raise RuntimeError("RF200 未连接")
 
     def _send_command(self, command: int, payload: bytes, operation: str) -> None:
+        """组帧发送并进入等待应答。"""
         self._ensure_open()
         if self._pending is not None:
             raise RuntimeError("RF200 正在等待应答")
@@ -289,6 +310,7 @@ class RF200Client(QObject):
         self.log.emit(f"RF200 指令已发送：命令0x{command:02X}")
 
     def _on_timeout(self) -> None:
+        """应答超时：清空挂起操作并记日志。"""
         op = self._pending
         self._pending = None
         self._write_payload = None
@@ -297,6 +319,7 @@ class RF200Client(QObject):
             self.log.emit("RF200 读取失败：超时")
 
     def _on_serial_error(self, error) -> None:
+        """忽略 NoError，其余记串口异常。"""
         if error == QSerialPort.SerialPortError.NoError:
             return
         serial = self._serial
@@ -304,12 +327,14 @@ class RF200Client(QObject):
         self.log.emit(f"RF200 串口异常：{detail}")
 
     def _on_ready_read(self) -> None:
+        """把新到字节并入缓冲并尝试抽帧。"""
         if self._serial is None:
             return
         self._rx.extend(bytes(self._serial.readAll()))
         self._extract_frames()
 
     def _extract_frames(self) -> None:
+        """从接收缓冲切出完整 AA…55 帧。"""
         while True:
             start = self._rx.find(SOF)
             if start < 0:
@@ -332,6 +357,7 @@ class RF200Client(QObject):
             self._handle_frame(command, payload)
 
     def _handle_frame(self, command: int, payload: bytes) -> None:
+        """按挂起操作处理状态/读写应答。"""
         op = self._pending
         self._timeout.stop()
         self._pending = None
@@ -357,6 +383,7 @@ class RF200Client(QObject):
         self.log.emit(f"RF200 响应解析失败：未预期命令0x{command:02X}")
 
     def _on_read_payload(self, data: bytes) -> None:
+        """校验 PC 并解码刀具数据后发信号。"""
         if len(data) < 2 + RF200_TOOL_DATA_SIZE:
             self.log.emit(
                 f"RF200 读取失败：需要{2 + RF200_TOOL_DATA_SIZE}字节，收到{len(data)}字节"

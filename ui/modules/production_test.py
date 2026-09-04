@@ -75,6 +75,7 @@ class ProductionTestModule:
     _POLL_MS = 100
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log) -> None:
+        """初始化生产测试模块的依赖、子面板和控制器容器。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
@@ -103,21 +104,26 @@ class ProductionTestModule:
 
     @property
     def soft_limit_xy_start_btn(self) -> QPushButton | None:
+        """转发三轴页软限位 XY 开始按钮。"""
         return self._xyz.soft_limit_xy_start_btn
 
     @property
     def soft_limit_xy_stop_btn(self) -> QPushButton | None:
+        """转发三轴页软限位 XY 停止按钮。"""
         return self._xyz.soft_limit_xy_stop_btn
 
     @property
     def travel_start_btn(self) -> QPushButton | None:
+        """转发三轴页行程摸底开始按钮。"""
         return self._xyz.travel_start_btn
 
     @property
     def travel_stop_btn(self) -> QPushButton | None:
+        """转发三轴页行程摸底停止按钮。"""
         return self._xyz.travel_stop_btn
 
     def create_tab(self) -> None:
+        """创建生产测试顶层页及各子标签占位。"""
         tab = QWidget(self.notebook)
         self._root_tab = tab
         self.notebook.addTab(tab, "生产测试")
@@ -158,6 +164,7 @@ class ProductionTestModule:
         self.parent.schedule_ui(0, self._finish_production_init)
 
     def _finish_production_init(self) -> None:
+        """补齐执行器、分发注册并构建当前子页。"""
         if self._shutdown or self._executor is not None:
             return
         self._setup_executor()
@@ -181,6 +188,7 @@ class ProductionTestModule:
         builder(page)
 
     def _append_log(self, message: str) -> None:
+        """把日志追加到结果区，非 UI 线程则切回主线程。"""
         if threading.current_thread() is not threading.main_thread():
             self.parent.run_on_ui(self._append_log, message)
             return
@@ -195,6 +203,7 @@ class ProductionTestModule:
         self.result_text.setTextCursor(cursor)
 
     def _setup_executor(self) -> None:
+        """创建串口执行器并装配各产测控制器。"""
         self._client = SerialCommandClient(
             self.send_command_async,
             on_exchange=lambda cmd: self._append_log(f"发送: {cmd}"),
@@ -259,6 +268,7 @@ class ProductionTestModule:
         )
 
     def _register_dispatch_handlers(self) -> None:
+        """把探针与 RFID 回包分发给对应控制器。"""
         production_test_dispatch.clear()
         production_test_dispatch.register_probe_z(
             self._controllers["probe"].on_probe_result
@@ -303,6 +313,7 @@ class ProductionTestModule:
         return b"\xfe\xfe" in rx.lower()
 
     def handle_serial_rx(self, rx: bytes) -> None:
+        """把串口回包转给整机页、分发器和运行中的控制器。"""
         if self._shutdown or not rx:
             return
         self._complete_machine.handle_rx(rx)
@@ -321,6 +332,7 @@ class ProductionTestModule:
             zoff.on_response(rx.decode("utf-8", errors="ignore"))
 
     def _inject_machine_params_from_rx(self, rx: bytes, soft) -> None:
+        """从回包解析 $$ 参数并注入软限位控制器。"""
         text = rx.decode("utf-8", errors="ignore")
         matches = re.findall(r"\$(\d+)=([^\s\r\n'$]+)", text)
         if not matches:
@@ -329,9 +341,11 @@ class ProductionTestModule:
         soft.on_machine_params(values)
 
     def _timer_parent(self) -> QWidget:
+        """返回定时器应挂靠的存活控件。"""
         return self._root_tab or self.parent
 
     def _start_poll(self) -> None:
+        """启动状态轮询并占用串口接收兴趣。"""
         if self._shutdown:
             return
         parent = self._timer_parent()
@@ -351,6 +365,7 @@ class ProductionTestModule:
         self._poll_status()
 
     def _stop_poll(self) -> None:
+        """停止状态轮询并释放串口接收兴趣。"""
         if self._poll_timer is not None:
             self._poll_timer.stop()
         if self._client is not None:
@@ -362,6 +377,7 @@ class ProductionTestModule:
             self._poll_rx_held = False
 
     def _poll_status(self) -> None:
+        """定时发送 ? 查询机床状态。"""
         if self._shutdown or not self._any_test_running():
             self._stop_poll()
             return
@@ -373,12 +389,14 @@ class ProductionTestModule:
         )
 
     def _any_test_running(self) -> bool:
+        """判断是否有控制器或 G-code 仍在运行。"""
         for ctrl in self._controllers.values():
             if getattr(ctrl, "running", False):
                 return True
         return self._gcode_running
 
     def halt_for_serial_disconnect(self) -> None:
+        """串口断开时停止全部产测。"""
         self._halt_all_tests()
 
     def shutdown(self) -> None:
@@ -396,6 +414,7 @@ class ProductionTestModule:
             self._default_params_worker = None
 
     def _halt_all_tests(self) -> None:
+        """停止轮询、子页与全部控制器。"""
         self._stop_poll()
         self._xyz.halt()
         self._tool_library.halt()
@@ -422,10 +441,12 @@ class ProductionTestModule:
             self.soft_limit_xy_stop_btn.setEnabled(False)
 
     def _send_simple(self, cmd: str) -> None:
+        """通过串口客户端发送一条文本指令。"""
         if self._client is not None:
             self._client.send_text(cmd)
 
     def _on_centering_finished(self, result: dict) -> None:
+        """记录自动分中各面极差与判定。"""
         faces = result.get("faces") or {}
         face_names = {"z": "上", "xl": "左", "xr": "右", "yu": "前", "yd": "后"}
         lines = [f"分中总判定：{result.get('result', '—')}", "—— 各面慢探极差 ——"]
@@ -442,6 +463,7 @@ class ProductionTestModule:
             self._stop_poll()
 
     def _on_spindle_cal_finished(self, result: dict) -> None:
+        """记录主轴探针 XY 校准结果。"""
         dx = result.get("dx")
         dy = result.get("dy")
         if dx is None or dy is None:
@@ -454,51 +476,61 @@ class ProductionTestModule:
             self._stop_poll()
 
     def _on_z_probe_offset_finished(self, result: dict) -> None:
+        """记录探针 Z 偏差测试结果。"""
         self._append_log(f"探针 Z 偏差：{result.get('result', '—')}")
         if not self._any_test_running():
             self._stop_poll()
 
     def _build_complete_machine_tab(self, page: QWidget) -> None:
+        """构建整机产测子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._complete_machine.build(page), 1)
 
     def _build_xyz_tab(self, page: QWidget) -> None:
+        """构建三轴产测子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._xyz.build(page), 1)
 
     def _build_tool_tab(self, page: QWidget) -> None:
+        """构建刀库产测子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._tool_library.build(page), 1)
 
     def _build_z_probe_tab(self, page: QWidget) -> None:
+        """构建 Z 轴探针产测子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._z_probe.build(page), 1)
 
     def _build_fourth_axis_tab(self, page: QWidget) -> None:
+        """构建第四轴产测子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._fourth_axis.build(page), 1)
 
     def _build_electric_vise_tab(self, page: QWidget) -> None:
+        """构建电动虎钳子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._electric_vise.build(page), 1)
 
     def _build_spindle_cooling_tab(self, page: QWidget) -> None:
+        """构建主轴散热子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._spindle_cooling.build(page), 1)
 
     def _build_auto_burn_tab(self, page: QWidget) -> None:
+        """构建自动烧录子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._auto_burn.build(page), 1)
 
     def _build_maintenance_tab(self, page: QWidget) -> None:
+        """构建维护页（恢复默认参数）。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             QPushButton(page, text="恢复主控默认参数", command=self._restore_default_params),
@@ -507,6 +539,7 @@ class ProductionTestModule:
         lay.addStretch()
 
     def _restore_default_params(self) -> None:
+        """后台下发主控默认参数。"""
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return

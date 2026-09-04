@@ -11,10 +11,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_scenario_catalog() -> None:
+    """断言排渣螺杆场景目录含 full_suite 等项。"""
     from utils.chip_auger_auto_scenarios import SCENARIO_IDS, SCENARIO_META, SCENARIO_TITLE
 
     assert len(SCENARIO_META) >= 6
@@ -24,6 +26,7 @@ def test_scenario_catalog() -> None:
 
 
 def test_build_steps_cover_commands() -> None:
+    """断言各场景步骤覆盖启停、换向、转速与实时指令。"""
     from utils.chip_auger_auto_scenarios import build_chip_auger_steps, format_cmd_for_log
 
     basic = build_chip_auger_steps("basic_on_off")
@@ -64,6 +67,7 @@ def test_build_steps_cover_commands() -> None:
 
 
 def test_peripheral_and_runner_wire() -> None:
+    """断言外设页与 runner/注册表已接线堵转与多场景。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "build_chip_auger_steps" in peri
     assert "螺杆自动测试（多场景）" in peri
@@ -87,6 +91,7 @@ def test_peripheral_and_runner_wire() -> None:
 
 
 def test_stall_specs_and_simulate() -> None:
+    """断言堵转规格并模拟三次反转恢复序列。"""
     from utils.chip_auger_stall_test import (
         MAX_RECOVER_TRIES,
         REVERSE_HOLD_SEC,
@@ -109,6 +114,7 @@ def test_stall_specs_and_simulate() -> None:
     sent: list[str] = []
 
     def send(cmd):
+        """测试替身：记录发出的指令。"""
         sent.append(cmd if isinstance(cmd, str) else repr(cmd))
 
     report = run_simulate_recover(
@@ -133,6 +139,7 @@ def test_stall_specs_and_simulate() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_scenario_catalog()
     test_build_steps_cover_commands()
     test_peripheral_and_runner_wire()

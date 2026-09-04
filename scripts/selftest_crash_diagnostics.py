@@ -37,16 +37,19 @@ def _say(msg: str) -> None:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     _say(f"[PASS] {msg}")
 
 
 def _check(cond: bool, msg: str) -> None:
+    """条件不成立则记录失败并打印 [FAIL]。"""
     if not cond:
         _FAILS.append(msg)
         _say(f"[FAIL] {msg}")
 
 
 def test_native_crash_log_enables_faulthandler() -> None:
+    """断言 native 崩溃日志落盘并启用 faulthandler。"""
     import faulthandler
 
     from core.gui_diagnostic_log import (
@@ -96,6 +99,7 @@ def test_native_crash_actually_captured() -> None:
 
 
 def test_record_process_exit() -> None:
+    """断言仅非 0 退出码入库。"""
     from core.gui_diagnostic_log import _resolve_db_file, record_process_exit
 
     with tempfile.TemporaryDirectory() as td:
@@ -118,6 +122,7 @@ def test_record_process_exit() -> None:
 
 
 def test_main_wires_exit_recording() -> None:
+    """断言 main.py / 诊断模块已接退出码与 C 层落盘。"""
     src = (ROOT / "main.py").read_text(encoding="utf-8")
     _check("record_process_exit" in src, "main.py 应记录退出码")
     _check("code = app.exec()" in src, "应先取 exec() 返回值再记录")
@@ -133,6 +138,7 @@ def test_main_wires_exit_recording() -> None:
 
 
 def test_viewer_script_runs() -> None:
+    """断言 show_crash_diagnostics.py 可直接运行。"""
     script = ROOT / "scripts" / "show_crash_diagnostics.py"
     _check(script.exists(), "查看脚本应存在")
     env = dict(os.environ)
@@ -155,6 +161,7 @@ def test_viewer_script_runs() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     for fn in (
         test_native_crash_log_enables_faulthandler,
         test_native_crash_actually_captured,

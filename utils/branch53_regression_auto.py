@@ -25,6 +25,7 @@ QueryStatusFn = Callable[[], str | None]
 
 
 def _status(query: QueryStatusFn) -> str:
+    """安全调用状态查询，异常时返回错误标记文本。"""
     try:
         return query() or ""
     except Exception as e:
@@ -32,6 +33,7 @@ def _status(query: QueryStatusFn) -> str:
 
 
 def _busy(text: str) -> bool:
+    """状态行是否处于回零/运动等忙碌态。"""
     low = (text or "").lower()
     return any(
         s in low
@@ -40,6 +42,7 @@ def _busy(text: str) -> bool:
 
 
 def _idle(text: str) -> bool:
+    """状态行是否 Idle/Ready。"""
     low = (text or "").lower()
     return "<ready" in low or "<idle" in low
 
@@ -47,6 +50,7 @@ def _idle(text: str) -> bool:
 def _wait_idle(
     query: QueryStatusFn, stop_wait: StopWaitFn, *, timeout: float = 180.0
 ) -> tuple[bool, str]:
+    """等到曾忙碌再回到 Idle；Alarm:23 可忽略。"""
     t0 = time.time()
     saw_busy = False
     while time.time() - t0 < timeout:
@@ -68,6 +72,7 @@ def _wait_idle(
 
 
 def _parse_mpos_abs(text: str, axis: str) -> float | None:
+    """从状态行取指定轴 MPos 绝对值。"""
     m = re.search(r"MPos:([^|>\r\n]+)", text or "", re.IGNORECASE)
     if not m:
         return None

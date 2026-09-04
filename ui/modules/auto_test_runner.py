@@ -170,6 +170,7 @@ _AUX_DEVICE_STEPS: tuple[tuple[str, str], ...] = (
 
 
 def _suite_result_is_pass(res: str | None) -> bool:
+    """判断套件结果串是否算通过（含 OK/DONE/PASS）。"""
     if not res:
         return False
     u = str(res).upper()
@@ -179,7 +180,10 @@ def _suite_result_is_pass(res: str | None) -> bool:
 
 
 class _TestItem:
+    """套件列表中的一项：勾选、参数控件与运行结果。"""
+
     def __init__(self, name: str, category: str, start_kw: dict | None = None):
+        """按注册表项名、分类和启动参数初始化。"""
         self.name = name
         self.category = category
         self.start_kw = start_kw or {}
@@ -194,6 +198,8 @@ class _TestItem:
 
 
 class _CollapsibleGroupBox(QWidget):
+    """可折叠分类框：全选复选 + 展开按钮 + 内容区。"""
+
     category_toggled = Signal(str, bool)
 
     def __init__(
@@ -202,6 +208,7 @@ class _CollapsibleGroupBox(QWidget):
         expanded: bool = True,
         parent=None,
     ):
+        """创建分类标题行与可折叠内容区。"""
         super().__init__(parent)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -244,6 +251,7 @@ class _CollapsibleGroupBox(QWidget):
         self._layout.addWidget(self._content)
 
     def content_layout(self) -> QVBoxLayout:
+        """返回分类内容区布局，供挂测试项行。"""
         return self._content_layout
 
     def set_category_check_state(self, checked: bool) -> None:
@@ -258,9 +266,11 @@ class _CollapsibleGroupBox(QWidget):
         self._toggle(bool(expanded))
 
     def set_title(self, text: str) -> None:
+        """更新分类展开按钮标题。"""
         self._btn.setText(text)
 
     def _apply_button_style(self, checked: bool) -> None:
+        """按展开状态切换标题按钮圆角与底色。"""
         radius = "3px 3px 0 0" if checked else "3px"
         bottom = "border-bottom: none; " if checked else ""
         _p = current_palette()
@@ -273,11 +283,14 @@ class _CollapsibleGroupBox(QWidget):
         )
 
     def _toggle(self, checked: bool):
+        """展开或收起分类内容区。"""
         self._content.setVisible(checked)
         self._apply_button_style(checked)
 
 
 class AutoTestRunner(QObject):
+    """自动化测试页：勾选套件项后串行调度并汇总导出。"""
+
     _POLL_MS = 100
     # 兜底超时；实际按 suite_registry.item_timeout_sec(项名) 逐项设定
     _TEST_TIMEOUT_MS = 600000
@@ -287,6 +300,7 @@ class AutoTestRunner(QObject):
     _request_log_flush = Signal()
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log):
+        """保存主窗口回调并初始化套件队列与统计状态。"""
         super().__init__()
         self._request_log_flush.connect(
             self._flush_pending_log_ui, Qt.ConnectionType.QueuedConnection
@@ -502,6 +516,7 @@ class AutoTestRunner(QObject):
         self.parent.schedule_ui(0, self._finish_init)
 
     def _finish_init(self):
+        """延迟完成执行器、测试列表与设置恢复。"""
         if self._shutdown or self._executor is not None:
             return
         self._setup_executor()
@@ -510,6 +525,7 @@ class AutoTestRunner(QObject):
         self._validate_registry()
 
     def _setup_executor(self):
+        """创建串口客户端、执行器并接线各控制器。"""
         self._client = SerialCommandClient(
             self.send_command_async,
             on_exchange=self._on_client_exchange,
@@ -676,6 +692,7 @@ class AutoTestRunner(QObject):
             self._dispatch.register_tool_change(tool_chg.on_rfid_result)
 
     def _ctrl_result_str(self, result) -> str:
+        """把控制器 finished 载荷压成结果串。"""
         if isinstance(result, dict):
             res = str(result.get("result", "OK"))
             detail = str(result.get("detail") or "").strip()
@@ -685,6 +702,7 @@ class AutoTestRunner(QObject):
         return str(result)
 
     def _on_ctrl_finished(self, result):
+        """单项结束：登记结果、失败即停或调度下一项。"""
         if self._shutdown:
             return
         # 套件已结束（停止/断连/失败即停）后迟到的信号一律丢弃，避免污染统计
@@ -920,6 +938,7 @@ class AutoTestRunner(QObject):
         return bool(row is not None and row.isHidden())
 
     def _build_test_list(self, parent):
+        """按分类折叠框铺出全部套件项。"""
         categories: dict[str, list[_TestItem]] = {}
         for item in self._test_items:
             categories.setdefault(item.category, []).append(item)
@@ -997,19 +1016,23 @@ class AutoTestRunner(QObject):
             self._run_status_label.setText(f"运行中 {label}")
 
     def _on_check_toggle(self, item: _TestItem):
+        """单项勾选变化后刷新计数并持久化。"""
         item.enabled = item.checkbox is not None and item.checkbox.isChecked()
         self._update_count()
         self._persist_settings()
 
     def _on_fail_fast_toggle(self):
+        """同步「失败即停」开关并写入设置。"""
         self._fail_fast = bool(self._fail_fast_cb.isChecked())
         self._persist_settings()
 
     def _on_rounds_changed(self) -> None:
+        """轮次变化后刷新预估耗时并持久化。"""
         self._refresh_estimate_label()
         self._persist_settings()
 
     def _update_count(self):
+        """刷新已选计数、分类标题与预估耗时。"""
         if self._count_label is not None:
             n = sum(1 for i in self._test_items if i.enabled)
             total = len(self._test_items)
@@ -1052,6 +1075,7 @@ class AutoTestRunner(QObject):
             self._apply_selected_preset()
 
     def _apply_selected_preset(self) -> None:
+        """按当前下拉预设勾选对应测试项。"""
         key = self._preset_combo.currentData()
         if not key or key not in PRESETS:
             QMessageBox.information(self.parent, "提示", "请先选择场景预设")
@@ -1095,6 +1119,7 @@ class AutoTestRunner(QObject):
         self._append_log(f"已勾选上次未通过的 {len(names)} 项: {', '.join(names)}")
 
     def _refresh_rerun_button(self) -> None:
+        """有未通过项且未在跑时才启用「重跑失败项」。"""
         btn = getattr(self, "rerun_failed_btn", None)
         if btn is None:
             return
@@ -1155,6 +1180,7 @@ class AutoTestRunner(QObject):
         lab.setText(f"预估: 约 {format_duration_cn(est)}{suffix}")
 
     def _persist_settings(self) -> None:
+        """把勾选、轮次、失败即停和逐项参数写入 QSettings。"""
         try:
             selected = [i.name for i in self._test_items if i.enabled]
             self._settings.setValue("selected_items", selected)
@@ -1174,6 +1200,7 @@ class AutoTestRunner(QObject):
             pass
 
     def _restore_settings(self) -> None:
+        """从 QSettings 恢复勾选、轮次与失败即停。"""
         try:
             fail_fast = self._settings.value("fail_fast", True)
             if isinstance(fail_fast, str):
@@ -1336,6 +1363,7 @@ class AutoTestRunner(QObject):
         return path
 
     def _export_results(self) -> None:
+        """把末次汇总导出为 TXT。"""
         lines = list(self._last_summary_lines)
         if not lines and self.result_text is not None:
             lines = [self.result_text.toPlainText()]
@@ -1481,6 +1509,7 @@ class AutoTestRunner(QObject):
             self._suite_log_path = None
 
     def _write_suite_log_line(self, message: str) -> None:
+        """向实时日志文件追加一行并立即 flush。"""
         if self._suite_log_file is None:
             return
         line = f"[{datetime.now().strftime('%H:%M:%S')}] {message}\n"
@@ -1492,6 +1521,7 @@ class AutoTestRunner(QObject):
                 self._close_suite_log_file()
 
     def _close_suite_log_file(self) -> str | None:
+        """关闭实时日志文件并返回已写路径。"""
         path = self._suite_log_path
         with self._suite_log_lock:
             f = self._suite_log_file
@@ -1530,6 +1560,7 @@ class AutoTestRunner(QObject):
                 self._request_log_flush.emit()
 
     def _append_log(self, message: str):
+        """写文件并线程安全追加到右侧结果区。"""
         if self._shutdown:
             return
         self._write_suite_log_line(message)
@@ -1554,6 +1585,7 @@ class AutoTestRunner(QObject):
             self._request_log_flush.emit()
 
     def _start_poll(self):
+        """启动约 100ms 的 ? 状态轮询。"""
         if self._shutdown:
             return
         parent = self._root_tab or self.parent
@@ -1567,18 +1599,21 @@ class AutoTestRunner(QObject):
         self._poll_timer.start()
 
     def _stop_poll(self):
+        """停止状态轮询定时器。"""
         if self._poll_timer is not None:
             self._poll_timer.stop()
         if self._client is not None:
             self._client.ui_context = None
 
     def _poll_status(self):
+        """定时发送 ? 刷新 machstate。"""
         if self._shutdown:
             self._stop_poll()
             return
         self.send_command_async("?", log_level="INFO", quick_debug_ui=False, clear_result=False)
 
     def _start_all(self):
+        """按勾选与轮次入队，开始串行执行套件。"""
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
@@ -1666,6 +1701,7 @@ class AutoTestRunner(QObject):
         self._set_item_badge(item, result)
 
     def _run_next_test(self, gen: int | None = None):
+        """取出队列下一项并启动对应控制器。"""
         if self._shutdown:
             return
         if gen is not None and gen != self._run_gen:
@@ -1731,6 +1767,7 @@ class AutoTestRunner(QObject):
         )
 
     def _check_start_grace(self, gen: int, index: int) -> None:
+        """宽限期后仍未 running 则记 SKIP 并继续。"""
         if self._shutdown or gen != self._run_gen:
             return
         if self._running_index != index or not self._suite_active:
@@ -1758,12 +1795,14 @@ class AutoTestRunner(QObject):
         self._timeout_timer = t
 
     def _cancel_timeout(self):
+        """取消当前项的卡死超时定时器。"""
         if self._timeout_timer is not None:
             self._timeout_timer.stop()
             self._timeout_timer.deleteLater()
             self._timeout_timer = None
 
     def _on_test_timeout(self, gen: int | None = None):
+        """单项超时：停控制器并以 TIMEOUT 收尾。"""
         if self._shutdown:
             return
         if gen is not None and gen != self._run_gen:
@@ -1797,6 +1836,7 @@ class AutoTestRunner(QObject):
         self._on_ctrl_finished({"result": "SKIP:用户跳过"})
 
     def _schedule_next(self, ms: int):
+        """延迟后调度下一项，过期代号会被丢弃。"""
         gen = self._run_gen
         t = QTimer(self._root_tab or self.parent)
         t.setSingleShot(True)
@@ -1804,6 +1844,7 @@ class AutoTestRunner(QObject):
         t.start(ms)
 
     def _finish_all(self):
+        """结束套件：停轮询、写汇总并恢复按钮。"""
         self._stop_poll()
         self._cancel_timeout()
         # 冻结总耗时，之后刷新统计/导出都用这个值，避免结束后继续增长
@@ -1822,6 +1863,7 @@ class AutoTestRunner(QObject):
         summary: list[str] = []
 
         def _out(msg: str) -> None:
+            """同时写入汇总缓存和结果区。"""
             summary.append(msg)
             self._append_log(msg)
 
@@ -1920,6 +1962,7 @@ class AutoTestRunner(QObject):
             self._append_log(f"自动保存汇总失败: {e}")
 
     def _any_dispatch_test_running(self) -> bool:
+        """是否有依赖 RX 分发的 RFID/分中项正在跑。"""
         names = (
             "RFID读写测试",
             "RFID擦除测试",
@@ -1933,6 +1976,7 @@ class AutoTestRunner(QObject):
         return False
 
     def needs_serial_rx(self, rx: bytes) -> bool:
+        """分发项运行中才声明需要串口 RX。"""
         if not rx or self._shutdown:
             return False
         if self._any_dispatch_test_running():
@@ -1940,12 +1984,14 @@ class AutoTestRunner(QObject):
         return False
 
     def handle_serial_rx(self, rx: bytes) -> None:
+        """把 RX 交给本页 RFID/分中 dispatch。"""
         if not rx or self._shutdown:
             return
         if self._any_dispatch_test_running():
             self._dispatch.handle_rx(rx)
 
     def _stop_all(self):
+        """用户停止：记下当前项并收队结束。"""
         if not self._suite_active:
             return
         self._append_log("\n!!! 用户停止测试 !!!")
@@ -1967,6 +2013,7 @@ class AutoTestRunner(QObject):
         self._finish_all()
 
     def _halt_all_controllers(self):
+        """停轮询并逐个 stop 仍在跑的控制器。"""
         self._stop_poll()
         self._cancel_timeout()
         for name, ctrl in self._controllers.items():
@@ -1981,6 +2028,7 @@ class AutoTestRunner(QObject):
             self._executor.clear()
 
     def halt_for_serial_disconnect(self):
+        """串口断开时停队并恢复按钮，未在跑则只停控制器。"""
         # 未在跑套件时不要输出汇总，否则每次断开都刷一段假的「完成 0 项」
         if not self._suite_active:
             self._halt_all_controllers()
@@ -2025,6 +2073,7 @@ class AutoTestRunner(QObject):
             th.join(timeout=remain)
 
     def shutdown(self):
+        """关闭页面：停套件、等线程并清日志缓冲。"""
         if self._shutdown:
             return
         self._shutdown = True

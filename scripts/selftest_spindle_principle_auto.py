@@ -11,10 +11,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_parsers() -> None:
+    """断言转速 / 模态 / 风扇 / Alarm 状态解析。"""
     from utils.spindle_principle_auto import parse_alarm_code, parse_sf_flag
     from utils.spindle_speed_auto import parse_m_modal, parse_s_rpm, s_within_tol
 
@@ -30,12 +32,14 @@ def test_parsers() -> None:
 
 
 def test_principle_simulate() -> None:
+    """断言主轴原理模拟发出松紧刀、正反转与风扇指令。"""
     from utils.spindle_principle_auto import run_spindle_principle_auto
 
     sent: list[str] = []
     cm = {"v": 1}
 
     def send(cmd):
+        """测试替身：记录指令并同步伪造夹紧位。"""
         if isinstance(cmd, (bytes, bytearray)):
             sent.append(" ".join(f"0x{b:02X}" for b in cmd))
         else:
@@ -49,6 +53,7 @@ def test_principle_simulate() -> None:
     state = {"alarm": False}
 
     def query():
+        """测试替身：按最后指令返回伪造主轴状态。"""
         if state["alarm"]:
             return "<Alarm:23|MPos:0,0,0|S:0.0|M:5|SF:0>"
         s = 3000.0
@@ -73,6 +78,7 @@ def test_principle_simulate() -> None:
         return f"<Ready|MPos:0,0,0|S:{s}|M:{m}|SF:{sf}>"
 
     def wait_ms(_bit, targets, _timeout):
+        """测试替身：夹紧位命中目标则立刻返回。"""
         return 0.1 if cm["v"] in targets else -1.0
 
     report = run_spindle_principle_auto(
@@ -94,6 +100,7 @@ def test_principle_simulate() -> None:
 
 
 def test_ui_wire() -> None:
+    """断言外设页原理回归与转速校验接线。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "原理回归" in peri
     assert "_start_spindle_principle_auto_test" in peri
@@ -107,6 +114,7 @@ def test_ui_wire() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_parsers()
     test_principle_simulate()
     test_ui_wire()

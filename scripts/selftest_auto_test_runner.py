@@ -13,10 +13,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(name: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {name}")
 
 
 def test_soft_limit_max_cycles_api() -> None:
+    """断言 SoftLimitXYHitController.start 接受 max_cycles。"""
     from soft_limit_xy import SoftLimitXYHitController
 
     sig = inspect.signature(SoftLimitXYHitController.start)
@@ -25,21 +27,26 @@ def test_soft_limit_max_cycles_api() -> None:
 
 
 def test_dispatch_rfid_and_probe() -> None:
+    """断言 PROBE / toolData 分发到探针与 RFID 回调。"""
     from dispatch import ProductionTestDispatch
 
     d = ProductionTestDispatch()
     seen: dict[str, object] = {}
 
     def on_z(z: float) -> None:
+        """测试回调：记录探针 Z。"""
         seen["z"] = z
 
     def on_xyz(x: float, y: float, z: float) -> None:
+        """测试回调：记录探针 XYZ。"""
         seen["xyz"] = (x, y, z)
 
     def on_rfid(ok: bool, data) -> None:
+        """测试回调：记录 RFID 结果。"""
         seen["rfid"] = (ok, data)
 
     def on_tool(data) -> None:
+        """测试回调：记录换刀数据。"""
         seen["tool"] = data
 
     d.register_probe_z(on_z)
@@ -72,6 +79,7 @@ def test_dispatch_rfid_and_probe() -> None:
 
 
 def test_suite_registry() -> None:
+    """断言套件注册表项、分类、预设与去重规则。"""
     from suite_registry import (
         CATEGORY_EXPAND_DEFAULT,
         CATEGORY_ORDER,
@@ -173,6 +181,7 @@ def test_suite_registry() -> None:
 
 
 def test_registry_wiring_in_runner() -> None:
+    """断言 runner / 外设页按注册表接线。"""
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     runners_src = (ROOT / "ui" / "modules" / "suite_runners.py").read_text(
         encoding="utf-8"
@@ -300,13 +309,16 @@ def test_zprobe_controller_reports_result() -> None:
     assert hasattr(ZProbeStressTestController, "stop")
 
     class _Ex:
+        """测试替身：空执行器，供探针控制器构造。"""
         client = object()
         waiting = False
 
         def enqueue(self, *_a, **_k):
+            """测试替身：忽略入队。"""
             pass
 
         def clear(self):
+            """测试替身：忽略清空。"""
             pass
 
     c = ZProbeStressTestController(_Ex())
@@ -353,6 +365,7 @@ def test_aggregate_selftest_runner_exists() -> None:
 
 
 def test_precision_module_removed_from_runner() -> None:
+    """断言精度控制器已从自动化套件移除。"""
     src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
     assert "XAbsG53RepeatController" not in src
     assert "BacklashGapController" not in src
@@ -363,6 +376,7 @@ def test_precision_module_removed_from_runner() -> None:
 
 
 def test_ms_bit_runner_api() -> None:
+    """断言 MS 循环 / 步进 / 主轴堵转 Runner 的构造参数。"""
     from ui.modules.auto_test_runner import (
         _ChipStallRunner,
         _MsBitCycleRunner,
@@ -391,10 +405,12 @@ def test_vise_ms_cycle_sends_when_vcs6_or_missing() -> None:
     from ui.modules.suite_runners import _MsBitCycleRunner
 
     def _run(ms: str) -> list[str]:
+        """在给定 MS 串下跑一轮虎钳循环并收集发出指令。"""
         machstate.ms_bits = ms
         sent: list[str] = []
 
         def send(cmd):
+            """测试替身：记录指令并回放固定 MS 状态。"""
             sent.append(str(cmd))
             return "<Ready|MS:" + ms + ">"
 
@@ -428,6 +444,7 @@ def test_ms_cycle_specs_construct() -> None:
     from ui.modules.suite_runners import _MsBitCycleRunner
 
     def send(_cmd):
+        """测试替身：忽略指令并返回空响应。"""
         return ""
 
     for name, _tag, spec in _MS_CYCLE_SPECS:
@@ -461,6 +478,7 @@ def test_fail_fast_logic() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_soft_limit_max_cycles_api()
     test_dispatch_rfid_and_probe()
     test_suite_registry()

@@ -209,6 +209,7 @@ def format_analyze_report_zh(a: dict[str, Any]) -> str:
 
 @dataclass
 class GCodeValidationResult:
+    """pygcode 逐行校验的通过与否及错误列表。"""
     ok: bool
     errors: list[str] = field(default_factory=list)
     lines_checked: int = 0

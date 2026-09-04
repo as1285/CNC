@@ -11,10 +11,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_parse_and_run_simulate() -> None:
+    """断言转速列表解析及启停 / 倍率 / XYZ 同步模拟。"""
     from utils.spindle_speed_auto import (
         OVERRIDE_PCTS,
         START_STOP_RPM_MAX,
@@ -32,6 +34,7 @@ def test_parse_and_run_simulate() -> None:
     sent: list[str] = []
 
     def send(cmd):
+        """测试替身：记录文本或实时字节指令。"""
         if isinstance(cmd, (bytes, bytearray)):
             sent.append(" ".join(f"0x{b:02X}" for b in cmd))
         else:
@@ -112,6 +115,7 @@ def test_parse_and_run_simulate() -> None:
 
 
 def test_ui_wire() -> None:
+    """断言外设页与 runner 已接主轴转速自动测试。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "自动测试（原理回归 / 刀柄 / 探针 / 主轴转速）" in peri
     assert "_start_spindle_page_auto_test" in peri
@@ -134,6 +138,7 @@ def test_ui_wire() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_parse_and_run_simulate()
     test_ui_wire()
     print("all ok")

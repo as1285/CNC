@@ -82,6 +82,7 @@ def _first_error_line(text: str) -> str:
 
 
 def main() -> int:
+    """按筛选条件逐个运行离线自测并汇总。"""
     ap = argparse.ArgumentParser(description="运行全部离线自测")
     ap.add_argument("-k", "--filter", default=None, help="按文件名子串筛选")
     ap.add_argument("--list", action="store_true", help="只列出将要执行的脚本")

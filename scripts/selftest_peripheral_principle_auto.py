@@ -11,10 +11,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_module_meta() -> None:
+    """断言外设原理模块 META 与 RUNNERS 对齐。"""
     from utils.peripheral_principle_auto import MODULE_META, RUNNERS
 
     for mid in (
@@ -30,11 +32,13 @@ def test_module_meta() -> None:
 
 
 def test_aux_simulate() -> None:
+    """断言辅助设备原理模拟有 PASS 行。"""
     from utils.peripheral_principle_auto import run_aux_principle
 
     bits = {5: 0, 6: 0, 30: 0, 31: 0}  # L AF C B
 
     def send(cmd):
+        """测试替身：按指令翻转伪造 MS 位。"""
         c = str(cmd)
         if c == "M138":
             bits[5] = 1
@@ -66,6 +70,7 @@ def test_aux_simulate() -> None:
 
 
 def test_magazine_offline_skip() -> None:
+    """断言刀库离线（版本 0.0.0）记 SKIP。"""
     from utils.peripheral_principle_auto import run_magazine_principle
 
     report = run_magazine_principle(
@@ -81,6 +86,7 @@ def test_magazine_offline_skip() -> None:
 
 
 def test_tool_setting_reads_t_response() -> None:
+    """断言对刀原理能解析 $T 回包。"""
     from utils.peripheral_principle_auto import run_tool_setting_principle
 
     t_payload = (
@@ -91,6 +97,7 @@ def test_tool_setting_reads_t_response() -> None:
     calls: list[str] = []
 
     def send(cmd):
+        """测试替身：$T 返回刀库坐标载荷。"""
         calls.append(str(cmd))
         if str(cmd) == "$T":
             return t_payload
@@ -108,6 +115,7 @@ def test_tool_setting_reads_t_response() -> None:
 
 
 def test_chip_auger_principle_simulate() -> None:
+    """断言三螺杆原理模拟发出正反转指令且有 PASS。"""
     from utils.peripheral_principle_auto import run_chip_auger_principle
 
     # MS: FSW LSW RSW at index 20-22 (0-based in string)
@@ -117,10 +125,12 @@ def test_chip_auger_principle_simulate() -> None:
     sent: list[str] = []
 
     def _sync_ms() -> None:
+        """把螺杆状态写回伪造 MS 串。"""
         for key, idx in bit.items():
             ms[idx] = str(state[key])
 
     def send(cmd):
+        """测试替身：按指令更新螺杆转向状态。"""
         c = str(cmd) if not isinstance(cmd, (bytes, bytearray)) else ""
         if isinstance(cmd, (bytes, bytearray)):
             sent.append("bytes")
@@ -154,6 +164,7 @@ def test_chip_auger_principle_simulate() -> None:
         return None
 
     def query_ms(i: int) -> int | None:
+        """测试替身：按位返回伪造 MS 值。"""
         _sync_ms()
         if i < 0 or i >= len(ms):
             return None
@@ -173,6 +184,7 @@ def test_chip_auger_principle_simulate() -> None:
 
 
 def test_ui_wire() -> None:
+    """断言外设页各模块原理回归条已接线。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "_add_principle_bar" in peri
     assert "_start_peripheral_principle" in peri
@@ -191,6 +203,7 @@ def test_ui_wire() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_module_meta()
     test_aux_simulate()
     test_magazine_offline_skip()

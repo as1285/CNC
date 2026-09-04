@@ -299,12 +299,14 @@ ITEM_EST_SEC: dict[str, float] = {
 }
 
 def _spindle_speed_choices() -> tuple[tuple[str, str], ...]:
+    """从主轴转速自动测元数据生成套件下拉选项。"""
     from utils.spindle_speed_auto import SCENARIO_META
 
     return tuple((sid, title) for sid, title, _h in SCENARIO_META)
 
 
 def _chip_auger_choices() -> tuple[tuple[str, str], ...]:
+    """从排渣螺杆自动测元数据生成套件下拉选项。"""
     from utils.chip_auger_auto_scenarios import SCENARIO_META
 
     return tuple((sid, title) for sid, title, _h in SCENARIO_META)

@@ -67,6 +67,7 @@ MODULE_META: dict[str, tuple[str, str]] = {
 
 
 def _status(query: QueryStatusFn) -> str:
+    """安全调用状态查询，异常时返回错误标记文本。"""
     try:
         return query() or ""
     except Exception as e:
@@ -76,6 +77,7 @@ def _status(query: QueryStatusFn) -> str:
 def _wait_idleish(
     query: QueryStatusFn, stop_wait: StopWaitFn, *, timeout: float = 60.0
 ) -> tuple[bool, str]:
+    """轮询直到接近 Idle/Ready 或超时。"""
     t_left = timeout
     last = ""
     while t_left > 0:
@@ -106,6 +108,7 @@ def run_fourth_axis_principle(
     feed: float = 2000.0,
     tol_deg: float = 0.5,
 ) -> PrincipleReport:
+    """第四轴在线则 $HA 并核对 A 步进；离线可 SKIP。"""
     report = PrincipleReport(title="第四轴原理回归")
     log(f"开始 [{report.title}] 步长={step_deg:g}° F={feed:g}")
     send_log(send, log, "解锁", "$X")
@@ -215,6 +218,7 @@ def run_magazine_principle(
     query_ms_bit: QueryMsBitFn | None = None,
     wait_ms_bit: WaitMsBitFn | None = None,
 ) -> PrincipleReport:
+    """刀库门控与换刀相关 MS/版本核对。"""
     report = PrincipleReport(title="刀库原理回归")
     log(f"开始 [{report.title}]")
     send_log(send, log, "解锁", "$X")
@@ -280,6 +284,7 @@ def run_magazine_principle(
 
 
 def _response_to_bytes(resp: object) -> bytes:
+    """把 $T 回包压成可解析的原始字节。"""
     if isinstance(resp, (bytes, bytearray)):
         return bytes(resp)
     if resp is None:
@@ -348,6 +353,7 @@ def run_tool_setting_principle(
         return report
 
     def _read_map() -> dict[int, float]:
+        """用回调或 $T 重试读取对刀参数映射。"""
         if fetch_dollar_map is not None:
             return dict(fetch_dollar_map() or {})
         log("  读$T: $T")
@@ -446,6 +452,7 @@ def run_vise_principle(
     wait_ms_bit: WaitMsBitFn | None = None,
     do_realtime: bool = True,
 ) -> PrincipleReport:
+    """虎钳在线后做夹紧/松开到位或开环发令。"""
     report = PrincipleReport(title="虎钳原理回归")
     log(f"开始 [{report.title}]")
     send_log(send, log, "解锁", "$X")
@@ -466,6 +473,7 @@ def run_vise_principle(
     record(report, log, "虎钳在线", True, f"version={ver or '?'} EV={ev}")
 
     def _clamp_loose(cmd: str | bytes, label: str, tgt: int) -> None:
+        """发夹紧/松开并按 VCS 等到位或降级。"""
         send_log(send, log, label, cmd)
         if wait_ms_bit is not None:
             # 固件 MS 长度可能尚无 VCS：超时则降级为发令成功
@@ -507,6 +515,7 @@ def run_aux_principle(
     query_ms_bit: QueryMsBitFn | None = None,
     hold_sec: float = 0.6,
 ) -> PrincipleReport:
+    """照明/喷淋/风扇/吹渣发令后对照对应 MS 位。"""
     report = PrincipleReport(title="辅助设备原理回归")
     log(f"开始 [{report.title}]")
     send_log(send, log, "解锁", "$X")
@@ -515,6 +524,7 @@ def run_aux_principle(
         return report
 
     def pulse(cmd_on: str, cmd_off: str, bit: int, name: str, on_val: int = 1, off_val: int = 0) -> None:
+        """开→等→关并核对指定 MS 位。"""
         send_log(send, log, f"{name}开", cmd_on)
         if stop_wait(hold_sec):
             record(report, log, name, None, "已停止")
@@ -593,6 +603,7 @@ def run_chip_auger_principle(
         return report
 
     def _ms_vals(keys: list[str]) -> dict[str, int | None]:
+        """读取所选螺杆当前 MS 开关值。"""
         out: dict[str, int | None] = {}
         for key in keys:
             bit = ms_by_key.get(key)
@@ -600,6 +611,7 @@ def run_chip_auger_principle(
         return out
 
     def _fmt_ms(vals: dict[str, int | None]) -> str:
+        """把各路 MS 值格式成日志文本。"""
         parts = []
         for s in screws:
             if s["key"] in vals:
@@ -609,6 +621,7 @@ def run_chip_auger_principle(
     def _check_ms(
         keys: list[str], want: int, label: str, *, off_ok: bool = False
     ) -> bool | None:
+        """核对运行/关停后的 MS 是否符合期望。"""
         vals = _ms_vals(keys)
         if all(v is None for v in vals.values()):
             record(report, log, label, None, "无 MS 位反馈，已发令")
@@ -623,6 +636,7 @@ def run_chip_auger_principle(
         return ok
 
     def _set_dir(screw_list: list[dict], rev: bool, tag: str) -> bool:
+        """给所列螺杆下发正转或反转。"""
         for s in screw_list:
             cmd = s["rev"] if rev else s["fwd"]
             send_log(send, log, f"{tag}-{s['name']}{'反转' if rev else '正转'}", cmd)
@@ -634,6 +648,7 @@ def run_chip_auger_principle(
     def _open_close(
         screw_list: list[dict], open_: bool, tag: str
     ) -> bool:
+        """给所列螺杆依次开或关。"""
         for s in screw_list:
             if open_:
                 send_log(send, log, f"{tag}-{s['name']}开", open_cmd(s["open"], 100.0))
@@ -650,6 +665,7 @@ def run_chip_auger_principle(
         rev: bool,
         label: str,
     ) -> bool:
+        """一段：定向→开→运行→核对→关停。"""
         keys = [s["key"] for s in screw_list]
         want = 2 if rev else 1
         if not _set_dir(screw_list, rev, label):

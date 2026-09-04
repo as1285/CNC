@@ -64,6 +64,7 @@ class CompleteMachinePanel:
     """整机子 Tab：固件/XYZ/主轴/外设开关等，由 ProductionTestModule 注入发送接口。"""
 
     def __init__(self, host) -> None:
+        """保存宿主并初始化整机子页、摄像头与版本等待状态。"""
         self.host = host
         self._tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tabs: QTabWidget | None = None
@@ -87,6 +88,7 @@ class CompleteMachinePanel:
         self._ensure_camera_callback()
 
     def build(self, parent: QWidget) -> QTabWidget:
+        """创建整机子 Tab 并延迟构建各页。"""
         tabs = QTabWidget(parent)
         self._tabs = tabs
         for title, builder in (
@@ -108,6 +110,7 @@ class CompleteMachinePanel:
         return tabs
 
     def halt(self) -> None:
+        """停止风扇/螺杆定时器并取消版本等待。"""
         if self._fan_timer is not None and self._fan_timer.isActive():
             self._fan_timer.stop()
         for timer in self._screw_timers.values():
@@ -119,6 +122,7 @@ class CompleteMachinePanel:
             self._version_settle.stop()
 
     def _ensure_built(self, index: int) -> None:
+        """首次切换到子页时再构建控件。"""
         builder = self._tab_builders.pop(index, None)
         if builder is None:
             return
@@ -130,6 +134,7 @@ class CompleteMachinePanel:
     # ----- helpers -----
 
     def _send(self, cmd: str) -> None:
+        """发送文本指令并写入整机日志。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -140,6 +145,7 @@ class CompleteMachinePanel:
         self.host._append_log(f"整机发送: {cmd}")
 
     def _send_realtime(self, hx: int) -> None:
+        """发送单字节实时指令。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -147,6 +153,7 @@ class CompleteMachinePanel:
         self.host._append_log(f"整机实时: 0x{hx:02X}")
 
     def _btn_row(self, page: QWidget, items: list[tuple[str, str]]) -> QHBoxLayout:
+        """按文案与指令生成一排发送按钮。"""
         row = QHBoxLayout()
         for text, cmd in items:
             row.addWidget(
@@ -156,6 +163,7 @@ class CompleteMachinePanel:
         return row
 
     def _tip(self, page: QWidget, text: str, *, danger: bool = False) -> QLabel:
+        """创建可换行提示标签，可选标红。"""
         lab = QLabel(page, text=text)
         lab.setWordWrap(True)
         if danger:
@@ -165,6 +173,7 @@ class CompleteMachinePanel:
     # ----- pages -----
 
     def _build_version(self, page: QWidget) -> None:
+        """创建固件版本与 SN 查询页。"""
         lay = QVBoxLayout(page)
         self._mcu_labels = {}
         grid = QGridLayout()
@@ -205,9 +214,11 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def needs_rx(self) -> bool:
+        """判断是否正在等待版本或 SN 回包。"""
         return self._waiting_version or self._waiting_sn
 
     def handle_rx(self, rx: bytes | str) -> None:
+        """解析版本/$V 与 SN 回包并刷新标签。"""
         if not self.needs_rx():
             return
         text = rx.decode("utf-8", errors="ignore") if isinstance(rx, (bytes, bytearray)) else str(rx)
@@ -221,6 +232,7 @@ class CompleteMachinePanel:
             self._on_version_chunk(text)
 
     def _query_version(self) -> None:
+        """发送 $V 并等待各 MCU 版本分段。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -232,6 +244,7 @@ class CompleteMachinePanel:
         self._arm_version_settle()
 
     def _query_sn_and_screen(self) -> None:
+        """请求 SN 与小屏硬件版本。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -241,6 +254,7 @@ class CompleteMachinePanel:
         self._send("REQUEST_SN_HWVERSION")
 
     def _arm_version_settle(self) -> None:
+        """启动版本回包收齐定时器。"""
         if self._version_settle is None:
             self._version_settle = QTimer(self.host._timer_parent())
             self._version_settle.setSingleShot(True)
@@ -248,6 +262,7 @@ class CompleteMachinePanel:
         self._version_settle.start(1200)
 
     def _on_version_chunk(self, text: str) -> None:
+        """合并一段 $V 回包并刷新 MCU 标签。"""
         parts = parse_version_report(text)
         changed = False
         for key, value in parts.items():
@@ -263,6 +278,7 @@ class CompleteMachinePanel:
         self._arm_version_settle()
 
     def _refresh_mcu_labels(self) -> None:
+        """按已收版本刷新各模组标签。"""
         for title, fw_key, hw_key in _MCU_VERSION_ROWS:
             lab = self._mcu_labels.get(fw_key)
             if lab is None:
@@ -272,6 +288,7 @@ class CompleteMachinePanel:
             lab.setText(f"固件 {fw}  /  硬件 {hw}")
 
     def _finish_version_wait(self) -> None:
+        """结束版本等待并汇总日志。"""
         if not self._waiting_version:
             return
         self._waiting_version = False
@@ -282,6 +299,7 @@ class CompleteMachinePanel:
         self.host._append_log("固件及硬件版本读取完成：" + "；".join(bits))
 
     def _on_small_screen_version(self, board_hw_version: str, sn: str) -> None:
+        """显示小屏硬件版本与 SN。"""
         self._waiting_sn = False
         hw = board_hw_version or "—"
         serial = sn or "—"
@@ -293,6 +311,7 @@ class CompleteMachinePanel:
         self.host._append_log(f"小屏版本读取完成：硬件版本 {hw}，SN {serial}")
 
     def _build_xyz_run(self, page: QWidget) -> None:
+        """创建 XYZ 回零与撞限位运行页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
@@ -312,6 +331,7 @@ class CompleteMachinePanel:
         )
 
         def limit_move(x: float = 0, y: float = 0, z: float = 0) -> None:
+            """按机台坐标发 G53 限位撞击移动。"""
             self._send(f"G53 G90 G1 X{x:g} Y{y:g} Z{z:g} F5000")
 
         lim = QHBoxLayout()
@@ -336,6 +356,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_spindle_run(self, page: QWidget) -> None:
+        """创建主轴正反转与调速页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(self._tip(page, "开始前请用手拨动主轴，确认能正常转动。", danger=True))
         speed_row = QHBoxLayout()
@@ -374,6 +395,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _spindle_start(self) -> None:
+        """按滑条转速发送正转或反转。"""
         speed = int(self.spindle_speed_slider.value())
         if self.spindle_fwd.isChecked():
             self._send(f"M03 S{speed}")
@@ -381,6 +403,7 @@ class CompleteMachinePanel:
             self._send(f"M04 S{speed}")
 
     def _build_spindle_probe(self, page: QWidget) -> None:
+        """创建探针分中与激光测距页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
@@ -467,6 +490,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _start_centering(self, mode: str = "fixed") -> None:
+        """按治具尺寸启动随机或固定分中。"""
         ctrl = self.host._controllers.get("centering")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "分中控制器未就绪")
@@ -484,18 +508,22 @@ class CompleteMachinePanel:
         ctrl.start(w, h, repeat_count=int(self.probe_repeat.value()), mode=mode)
 
     def _refresh_laser_then(self, callback) -> None:
+        """先发 ? 再延时回调当前激光测距。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
         self.host.send_command_async("?", log_level="INFO", quick_debug_ui=False, clear_result=False)
 
         def _read() -> None:
+            """读取当前激光测距并交给回调。"""
             callback(float(machstate.laser_ranging_value))
 
         QTimer.singleShot(350, _read)
 
     def _get_platform_height(self) -> None:
+        """读取并记录平台激光高度。"""
         def on_value(ld: float) -> None:
+            """保存平台高度并刷新标签。"""
             self._platform_height = ld
             self.platform_height_label.setText(f"{ld:.1f}")
             self.host._append_log(f"平台高度(激光测距): {ld:.3f} mm")
@@ -503,11 +531,13 @@ class CompleteMachinePanel:
         self._refresh_laser_then(on_value)
 
     def _get_object_height(self) -> None:
+        """用平台高度减去测距得到物体高度。"""
         if self._platform_height is None:
             QMessageBox.warning(self.host.parent, "提示", "请先获取平台高度")
             return
 
         def on_value(ld: float) -> None:
+            """计算物体高度并刷新标签。"""
             height = float(self._platform_height) - ld
             self.object_height_label.setText(f"{height:.1f}")
             self.host._append_log(
@@ -517,6 +547,7 @@ class CompleteMachinePanel:
         self._refresh_laser_then(on_value)
 
     def _build_fan_slag(self, page: QWidget) -> None:
+        """创建风扇、吸盘、喷雾与吹渣组合页。"""
         lay = QVBoxLayout(page)
         for title, builder in (
             ("主轴风道", self._build_spindle_fan),
@@ -531,6 +562,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_cameras(self, page: QWidget) -> None:
+        """创建分中与监控摄像头预览页。"""
         lay = QHBoxLayout(page)
         left = QWidget(page)
         right = QWidget(page)
@@ -540,6 +572,7 @@ class CompleteMachinePanel:
         lay.addWidget(right, 1)
 
     def _build_spindle_fan(self, page: QWidget) -> None:
+        """创建主轴风扇 30 秒点检区。"""
         lay = QVBoxLayout(page)
         lay.addWidget(self._tip(page, "主轴风扇开后维持 30s 自动关闭（M108.100 / M110）。"))
         row = QHBoxLayout()
@@ -554,6 +587,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _fan_on(self) -> None:
+        """开主轴风扇并在 30 秒后自动关闭。"""
         self._send("M108.100")
         if self._fan_timer is None:
             self._fan_timer = QTimer(self.host._timer_parent())
@@ -562,11 +596,13 @@ class CompleteMachinePanel:
         self._fan_timer.start(30_000)
 
     def _fan_off(self) -> None:
+        """停止风扇定时并发送关闭指令。"""
         if self._fan_timer is not None and self._fan_timer.isActive():
             self._fan_timer.stop()
         self._send("M110")
 
     def _build_vacuum(self, page: QWidget) -> None:
+        """创建真空吸盘开关区。"""
         lay = QVBoxLayout(page)
         lay.addLayout(
             self._btn_row(page, [("开真空吸盘", "M125"), ("关真空吸盘", "M126")])
@@ -574,6 +610,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_spindle_light(self, page: QWidget) -> None:
+        """创建照明灯与状态灯点检页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(self._tip(page, "通过人工观察照明灯是否和上位机按键一致，由人工判定 OK/NG。"))
         lay.addWidget(
@@ -597,6 +634,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_spindle_spray(self, page: QWidget) -> None:
+        """创建主轴喷淋开关区。"""
         lay = QVBoxLayout(page)
         lay.addLayout(
             self._btn_row(
@@ -607,6 +645,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_slag_blow(self, page: QWidget) -> None:
+        """创建各路吹渣开关区。"""
         lay = QVBoxLayout(page)
         lay.addLayout(
             self._btn_row(
@@ -624,6 +663,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_clean_air(self, page: QWidget) -> None:
+        """创建净风器风扇开关区。"""
         lay = QVBoxLayout(page)
         lay.addLayout(
             self._btn_row(page, [("净风器风扇开", "M102"), ("净风器风扇关", "M103")])
@@ -631,6 +671,7 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_spindle_camera(self, page: QWidget) -> None:
+        """创建分中摄像头预览区。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
@@ -660,6 +701,7 @@ class CompleteMachinePanel:
         )
 
     def _build_monitor_camera(self, page: QWidget) -> None:
+        """创建监控摄像头预览区。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
@@ -690,6 +732,7 @@ class CompleteMachinePanel:
     def _btn_row_cmds(
         self, page: QWidget, items: list[tuple[str, Callable[[], None]]]
     ) -> QHBoxLayout:
+        """按文案与回调生成一排按钮。"""
         row = QHBoxLayout()
         for text, cmd in items:
             row.addWidget(QPushButton(page, text=text, command=cmd, compact=True))
@@ -697,10 +740,12 @@ class CompleteMachinePanel:
         return row
 
     def _serial_comm(self):
+        """取主窗口串口通信对象。"""
         parent = getattr(self.host, "parent", None)
         return getattr(parent, "serial_comm", None)
 
     def _ensure_camera_callback(self) -> None:
+        """把 gRPC 图像帧接到 UI 信号。"""
         sc = self._serial_comm()
         if sc is None:
             return
@@ -709,11 +754,13 @@ class CompleteMachinePanel:
         )
 
     def _set_camera_status(self, kind: str, text: str) -> None:
+        """更新指定摄像头状态文本。"""
         lab = self._camera_status.get(kind)
         if lab is not None:
             lab.setText(text)
 
     def _open_camera(self, kind: str) -> None:
+        """后台打开指定摄像头并更新预览。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -728,9 +775,11 @@ class CompleteMachinePanel:
         self._set_camera_status(kind, "状态：正在打开…")
 
         def worker() -> None:
+            """在后台线程打开摄像头。"""
             ok, msg = sc.open_camera(kind)
 
             def finish() -> None:
+                """回 UI 线程刷新打开结果与预览。"""
                 self._camera_busy.discard(kind)
                 self._set_camera_status(kind, f"状态：{msg}")
                 self.host._append_log(f"摄像头 {kind}: {msg}")
@@ -754,6 +803,7 @@ class CompleteMachinePanel:
         ).start()
 
     def _close_camera(self, kind: str) -> None:
+        """后台关闭指定摄像头。"""
         sc = self._serial_comm()
         if sc is None:
             return
@@ -763,9 +813,11 @@ class CompleteMachinePanel:
         self._set_camera_status(kind, "状态：正在关闭…")
 
         def worker() -> None:
+            """在后台线程关闭摄像头。"""
             ok, msg = sc.close_camera(kind)
 
             def finish() -> None:
+                """回 UI 线程刷新关闭结果并清空预览。"""
                 self._camera_busy.discard(kind)
                 self._set_camera_status(kind, f"状态：{msg}")
                 self.host._append_log(f"摄像头 {kind}: {msg}")
@@ -789,6 +841,7 @@ class CompleteMachinePanel:
         ).start()
 
     def _on_camera_frame(self, kind: str, jpeg: bytes) -> None:
+        """把 JPEG 帧显示到对应预览区。"""
         label = self._topview_label if kind == "TOPVIEW" else self._overall_label
         if label is None or not jpeg:
             return
@@ -809,6 +862,7 @@ class CompleteMachinePanel:
         self._set_camera_status(kind, f"状态：预览中（{kind}）")
 
     def _build_door_hall(self, page: QWidget) -> None:
+        """创建开门霍尔急停点检页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             self._tip(
@@ -823,10 +877,12 @@ class CompleteMachinePanel:
         lay.addStretch(1)
 
     def _build_slag_discharge(self, page: QWidget) -> None:
+        """创建排渣螺杆正反转点检页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(self._tip(page, "排渣螺杆：先选方向再开；切换正反转前请先停止。", danger=True))
 
         def add_screw(title: str, key: str, pos_m: str, neg_m: str, stop_m: str, start_m: str) -> None:
+            """添加一组螺杆方向与启停控件。"""
             box = QGroupBox(title)
             bl = QVBoxLayout(box)
             dir_row = QHBoxLayout()
@@ -843,6 +899,7 @@ class CompleteMachinePanel:
             act = QHBoxLayout()
 
             def run_dir() -> None:
+                """按所选方向启动并 60 秒后自动停止。"""
                 self._send(pos_m if pos.isChecked() else neg_m)
                 timer = self._screw_timers.get(key)
                 if timer is None:
@@ -853,10 +910,12 @@ class CompleteMachinePanel:
                 timer.start(60_000)
 
             def run_on() -> None:
+                """按所选方向发送启停码启动。"""
                 self._send(pos_m if pos.isChecked() else neg_m)
                 self._send(start_m)
 
             def stop() -> None:
+                """停止该螺杆并取消自动停定时器。"""
                 t = self._screw_timers.get(key)
                 if t is not None and t.isActive():
                     t.stop()

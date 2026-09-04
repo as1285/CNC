@@ -36,6 +36,7 @@ class SpindlePrincipleReport:
     rows: list[tuple[str, str, str]] = field(default_factory=list)
 
     def add(self, name: str, ok: bool | None, detail: str) -> None:
+        """追加一行 PASS/FAIL/SKIP。"""
         if ok is True:
             mark = "PASS"
         elif ok is False:
@@ -46,11 +47,13 @@ class SpindlePrincipleReport:
 
     @property
     def ok(self) -> bool:
+        """有 PASS 且无 FAIL 才算通过。"""
         return any(m == "PASS" for _, m, _ in self.rows) and not any(
             m == "FAIL" for _, m, _ in self.rows
         )
 
     def summary(self) -> str:
+        """统计 PASS/FAIL/SKIP 并给出总评。"""
         p = sum(1 for _, m, _ in self.rows if m == "PASS")
         f = sum(1 for _, m, _ in self.rows if m == "FAIL")
         s = sum(1 for _, m, _ in self.rows if m == "SKIP")
@@ -59,6 +62,7 @@ class SpindlePrincipleReport:
 
 
 def parse_alarm_code(text: str) -> int | None:
+    """从状态文本解析 Alarm 编号。"""
     if not text:
         return None
     m = re.search(r"(?i)alarm:\s*(\d+)", text)
@@ -82,6 +86,7 @@ def parse_sf_flag(text: str) -> int | None:
 
 
 def _send_log(send: SendFn, log: LogFn, label: str, cmd: str | bytes) -> None:
+    """先打日志再下发队列或实时指令。"""
     if isinstance(cmd, (bytes, bytearray)):
         txt = " ".join(f"0x{b:02X}" for b in cmd)
     else:
@@ -111,18 +116,22 @@ def run_spindle_principle_auto(
     hold_sec = max(0.3, min(float(hold_sec), 30.0))
 
     def stopped() -> bool:
+        """立即探测是否已请求停止。"""
         return bool(stop_wait(0))
 
     def wait(sec: float) -> bool:
+        """等待指定秒数，停止请求则返回 True。"""
         return bool(stop_wait(max(0.0, sec)))
 
     def status() -> str:
+        """安全读取状态行，异常时返回错误标记。"""
         try:
             return query_status() or ""
         except Exception as e:
             return f"__err__:{e}"
 
     def record(name: str, ok: bool | None, detail: str) -> None:
+        """写入报告一行并同步打到日志。"""
         report.add(name, ok, detail)
         mark = "PASS" if ok is True else ("FAIL" if ok is False else "SKIP")
         log(f"  [{mark}] {name}: {detail}")

@@ -190,6 +190,7 @@ def iter_grbl_error_table() -> list[tuple[str, str]]:
     """错误码表行：(编号, 说明)，按数字编号排序。"""
 
     def _key(item: tuple[str, str]) -> tuple[int, str]:
+        """把错误码编成数字优先的排序键。"""
         num, _desc = item
         return (int(num), num) if num.isdigit() else (10**9, num)
 

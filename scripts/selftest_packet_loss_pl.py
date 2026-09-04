@@ -19,10 +19,12 @@ _SAMPLE = """[[4,498053,0,0.000000]
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_parse_sample() -> None:
+    """断言 $PL 样例解析条数、计数与概率。"""
     from core.packet_loss_pl import parse_pl_response
 
     stats = parse_pl_response(_SAMPLE)
@@ -36,6 +38,7 @@ def test_parse_sample() -> None:
 
 
 def test_parse_fe_fe_payload() -> None:
+    """断言从 FE FE 分帧重组后仍能解析 $PL。"""
     from core.packet_loss_pl import parse_pl_response
     from utils.crc_utils import calculate_crc
 
@@ -46,6 +49,7 @@ def test_parse_fe_fe_payload() -> None:
     p2 = ("\n".join(lines[3:]) + "\n").encode("utf-8")
 
     def _frame(pl: bytes) -> bytes:
+        """测试替身：给载荷加上 FE FE 帧头与 CRC。"""
         body = bytes([0xFE, 0xFE, 0x01, 0x01, len(pl)]) + pl
         crc = calculate_crc(body)
         return body + crc.to_bytes(2, "big") + b"\xFA"
@@ -58,11 +62,13 @@ def test_parse_fe_fe_payload() -> None:
 
 
 def test_stability_pass() -> None:
+    """断言稳定性检测对样例给出 PASS 与 FAIL 行。"""
     from utils.packet_loss_stability_auto import run_packet_loss_stability
 
     calls = 0
 
     def send(cmd):
+        """测试替身：$PL 返回样例，其余返回 ok。"""
         nonlocal calls
         if str(cmd) == "$PL":
             calls += 1
@@ -83,11 +89,13 @@ def test_stability_pass() -> None:
 
 
 def test_stability_continues_after_empty_sample() -> None:
+    """断言空采样失败后仍凑满采样次数。"""
     from utils.packet_loss_stability_auto import run_packet_loss_stability
 
     calls = {"n": 0}
 
     def send(cmd):
+        """测试替身：中间几次 $PL 返回空。"""
         if str(cmd) != "$PL":
             return b"ok"
         calls["n"] += 1
@@ -110,6 +118,7 @@ def test_stability_continues_after_empty_sample() -> None:
 
 
 def test_suite_registered() -> None:
+    """断言子模块通信丢包率已注册。"""
     from suite_registry import SUITE_BY_NAME, validate_presets
 
     validate_presets()
@@ -118,6 +127,7 @@ def test_suite_registered() -> None:
 
 
 def test_packet_loss_monitor_summary(tmp_path: Path | None = None) -> None:
+    """断言监控启停写总结文件。"""
     from utils.packet_loss_monitor import PacketLossMonitor
 
     root = tmp_path if tmp_path is not None else ROOT / "log"
@@ -126,6 +136,7 @@ def test_packet_loss_monitor_summary(tmp_path: Path | None = None) -> None:
     logs: list[str] = []
 
     def send(cmd):
+        """测试替身：$PL 返回样例。"""
         assert str(cmd) == "$PL"
         return _SAMPLE.encode()
 
@@ -148,6 +159,7 @@ def test_packet_loss_monitor_summary(tmp_path: Path | None = None) -> None:
 
 
 def test_main_window_has_pl_button() -> None:
+    """断言主窗口已接丢包率开关。"""
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_toggle_packet_loss_monitor" in src
     assert "丢包率:关" in src
@@ -155,6 +167,7 @@ def test_main_window_has_pl_button() -> None:
 
 
 def test_module_labels() -> None:
+    """断言 $PL 模块序号中文标签。"""
     from core.packet_loss_pl import PL_MODULE_LABELS
 
     assert PL_MODULE_LABELS[0] == "刀库"
@@ -166,6 +179,7 @@ def test_module_labels() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     import time as _time
 
     global time

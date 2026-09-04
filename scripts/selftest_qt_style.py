@@ -29,10 +29,12 @@ from ui.qt_style import (
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_tokens() -> None:
+    """断言控件高度 / 字号 token 取值一致。"""
     assert CTRL_HEIGHT == 24
     assert BTN_HEIGHT == BTN_HEIGHT_PRIMARY == BTN_HEIGHT_TOOLBAR == CTRL_HEIGHT
     assert CTRL_HEIGHT_JOG > CTRL_HEIGHT
@@ -41,6 +43,7 @@ def test_tokens() -> None:
 
 
 def test_qss_uses_tokens() -> None:
+    """断言 QSS 使用 FONT_PT_UI 与 CTRL_HEIGHT。"""
     qss = build_qss(LIGHT)
     assert f"font-size: {FONT_PT_UI}pt" in qss
     assert f"min-height: {CTRL_HEIGHT}px" in qss
@@ -50,6 +53,7 @@ def test_qss_uses_tokens() -> None:
 
 
 def test_tune_heights(app: QApplication) -> None:
+    """断言 tune_* 后的最小高度匹配 token。"""
     del app
     compact = tune_push_button(QPushButton("a"), role="compact")
     default = tune_push_button(QPushButton("b"), role="default")
@@ -68,6 +72,7 @@ def test_tune_heights(app: QApplication) -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     app = QApplication.instance() or QApplication(sys.argv)
     failed = 0
     for fn in (test_tokens, test_qss_uses_tokens):

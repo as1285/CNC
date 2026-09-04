@@ -6,10 +6,12 @@ GRATING_DEVICE_ID = 0
 
 
 def grating_bytes_hex(data: bytes) -> str:
+    """把字节序列格式化为空格分隔的十六进制。"""
     return " ".join(f"{x:02X}" for x in data)
 
 
 def grating_crc_rtu(data: bytes) -> bytes:
+    """计算 Modbus RTU CRC16 并返回高字节在前的两字节。"""
     crc = 0xFFFF
     for byte in data:
         crc ^= byte
@@ -25,9 +27,11 @@ class GratingScaleDevice:
     """光栅尺 Modbus RTU 串口设备。"""
 
     def __init__(self):
+        """创建未打开的光栅尺串口句柄。"""
         self.ser = None
 
     def open(self, port: str) -> None:
+        """按 57600 8N1 打开指定串口，失败抛出异常。"""
         self.close()
         self.ser = QSerialPort()
         self.ser.setPortName(port)
@@ -43,6 +47,7 @@ class GratingScaleDevice:
             raise RuntimeError(f"串口打开失败：{error}")
 
     def close(self) -> None:
+        """关闭并释放串口对象。"""
         if self.ser:
             if self.ser.isOpen():
                 self.ser.close()
@@ -50,10 +55,12 @@ class GratingScaleDevice:
             self.ser = None
 
     def _ensure_open(self) -> None:
+        """未连接时抛出运行时错误。"""
         if not self.ser or not self.ser.isOpen():
             raise RuntimeError("光栅尺串口未连接")
 
     def _read_exactly(self, size: int, timeout_ms: int = 500) -> bytes:
+        """在超时内尽量读满指定字节数。"""
         data = bytearray()
         while len(data) < size:
             chunk = bytes(self.ser.read(size - len(data)))
@@ -65,6 +72,7 @@ class GratingScaleDevice:
         return bytes(data)
 
     def send(self, payload: bytes):
+        """追加 CRC 后发送并读回完整应答帧。"""
         self._ensure_open()
         frame = payload + grating_crc_rtu(payload)
         self.ser.clear(QSerialPort.Direction.Input)
@@ -79,6 +87,7 @@ class GratingScaleDevice:
         return frame, rx
 
     def read_xyz(self):
+        """读取 XYZ 光栅值（毫米）。"""
         payload = bytes([GRATING_DEVICE_ID, 0x41, 0x64, 0x00])
         tx, rx = self.send(payload)
         if len(rx) < 22:
@@ -89,6 +98,7 @@ class GratingScaleDevice:
         return tx, rx, x_raw / 1000.0, y_raw / 1000.0, z_raw / 1000.0
 
     def zero_axis(self, axis: str) -> bytes:
+        """对指定轴发送清零指令。"""
         self._ensure_open()
         payload = bytes([GRATING_DEVICE_ID, 0x42, ord(axis), 0x00])
         frame = payload + grating_crc_rtu(payload)
@@ -98,9 +108,11 @@ class GratingScaleDevice:
         return frame
 
     def is_open(self) -> bool:
+        """串口已打开时返回 True。"""
         return self.ser is not None and self.ser.isOpen()
 
     def read_axis(self, axis: str) -> float:
+        """读取单轴光栅值（毫米）。"""
         axis = axis.strip().upper()
         if axis not in ("X", "Y", "Z"):
             raise ValueError(f"无效轴: {axis}")

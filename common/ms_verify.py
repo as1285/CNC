@@ -83,6 +83,7 @@ def ingest_ms_bits_from_text(text: str) -> bool:
 
 
 def _rx_to_text(response: object) -> str:
+    """把发送回包统一转成文本，供 MS 位解析。"""
     if response is None:
         return ""
     if isinstance(response, (bytes, bytearray)):

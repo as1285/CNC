@@ -19,6 +19,7 @@ from core.gcode_screen_transfer import (  # noqa: E402
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     body = b"G0 X0\nG1 Y10 F100\n"
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "demo.nc"

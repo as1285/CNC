@@ -35,6 +35,7 @@ machstate = MachineState()
 
 
 def _parse_coord_axis(raw: Any, index: int) -> float:
+    """从逗号分隔坐标串中取指定轴浮点值，失败为 0。"""
     text = str(raw or "")
     parts = [p.strip() for p in text.split(",")]
     if index >= len(parts) or not parts[index]:
@@ -57,6 +58,7 @@ def get_ms_bit(bit_index: int) -> int | None:
 
 
 def update_machstate_from_parsed(data: dict[str, Any]) -> None:
+    """用解析后的状态字典刷新全局 machstate。"""
     if not data:
         return
     status = str(data.get("status") or machstate.idle_status)

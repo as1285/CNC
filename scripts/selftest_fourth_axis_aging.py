@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
@@ -20,6 +21,7 @@ class _FakeAxis:
     """模拟：发令后短暂 Run，再 Idle；支持回程人为丢步。"""
 
     def __init__(self, *, lose_on_return: float = 0.0) -> None:
+        """初始化模拟 A 轴位置、忙态与可选回程丢步。"""
         self.a = 0.0
         self._state = "Idle"
         self._busy_until = 0.0
@@ -28,6 +30,7 @@ class _FakeAxis:
         self.sent: list[str] = []
 
     def send(self, cmd) -> None:
+        """测试替身：解析 G91 A 增量并进入短暂 Run。"""
         c = str(cmd)
         self.sent.append(c)
         if "G91 G1 A" not in c or "X" in c or "Y" in c:
@@ -46,22 +49,26 @@ class _FakeAxis:
         self._busy_until = time.time() + 0.03
 
     def _tick(self) -> None:
+        """忙时到期后累加角度并回到 Idle。"""
         if self._state == "Run" and time.time() >= self._busy_until:
             self.a += self._pending_delta
             self._pending_delta = 0.0
             self._state = "Idle"
 
     def query_status(self) -> str:
+        """测试替身：返回含 A 轴 MPos 的伪造状态行。"""
         self._tick()
         return f"<{self._state}|MPos:0.000,0.000,0.000,{self.a:.4f}|FS:0,0>"
 
     def stop_wait(self, sec: float) -> bool:
+        """测试替身：短暂休眠且不请求停止。"""
         if sec and sec > 0:
             time.sleep(min(sec, 0.05))
         return False
 
 
 def test_parse_and_run() -> None:
+    """断言角度解析、A±往返、XY 同步且无丢步。"""
     from utils.fourth_axis_aging import (
         parse_a_from_status,
         parse_angle_list,
@@ -98,6 +105,7 @@ def test_parse_and_run() -> None:
 
 
 def test_detect_lost_steps() -> None:
+    """断言检测到丢步且 fail_on_lost 时立即停。"""
     from utils.fourth_axis_aging import run_fourth_axis_aging
 
     axis = _FakeAxis(lose_on_return=0.2)
@@ -122,6 +130,7 @@ def test_detect_lost_steps() -> None:
 
 
 def test_continue_after_lost() -> None:
+    """断言丢步后仍跑完轮次但报告失败。"""
     from utils.fourth_axis_aging import run_fourth_axis_aging
 
     axis = _FakeAxis(lose_on_return=0.2)
@@ -153,6 +162,7 @@ def test_no_false_lost_on_mid_motion() -> None:
     old_send = axis.send
 
     def slow_send(cmd):
+        """测试替身：拉长 Run，模拟加减速中间角。"""
         old_send(cmd)
         if axis._state == "Run":
             axis._busy_until = time.time() + 0.15
@@ -175,6 +185,7 @@ def test_no_false_lost_on_mid_motion() -> None:
 
 
 def test_ui_wire() -> None:
+    """断言外设页接线且生产测试已去掉第四轴老化。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "create_fourth_axis_tab" in peri
     assert "检查丢步" in peri
@@ -189,6 +200,7 @@ def test_ui_wire() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_parse_and_run()
     test_detect_lost_steps()
     test_continue_after_lost()

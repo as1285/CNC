@@ -19,10 +19,12 @@ from utils.machine_profile import (
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_parse_dollar() -> None:
+    """断言 $$ 数值解析 $27/$130/$132。"""
     text = "$27=5.000\n$130=240.000\n$131=206.000\n$132=127.000\nok\n"
     d = parse_dollar_settings_numeric(text)
     assert abs(d[27] - 5.0) < 1e-6
@@ -32,6 +34,7 @@ def test_parse_dollar() -> None:
 
 
 def test_parse_version() -> None:
+    """断言 $V 字段与打包版本串解析。"""
     text = "[main-version:1.0.17],[vice-version:0.5.3],[extended-axis-version:0.0.0]"
     v = parse_version_report(text)
     assert v["main-version"] == "1.0.17"
@@ -48,6 +51,7 @@ def test_parse_version() -> None:
 
 
 def test_parse_report_sn_hwversion() -> None:
+    """断言 REPORT_SN_HWVERSION 解析硬件版本与 SN。"""
     from utils.machine_profile import parse_report_sn_hwversion
 
     parsed = parse_report_sn_hwversion(
@@ -59,6 +63,7 @@ def test_parse_report_sn_hwversion() -> None:
 
 
 def test_pulloff_modes() -> None:
+    """断言回抽期望随 auto/plus2 与旧版门控变化。"""
     p = build_machine_profile(
         dollar_text="$27=5\n$130=240\n$131=206\n$132=127\n",
         version_text="[main-version:1.0.17],[vice-version:1.0.0]",
@@ -82,6 +87,7 @@ def test_pulloff_modes() -> None:
 
 
 def test_geometry() -> None:
+    """断言轴几何由行程推导且不含 mid。"""
     p = fallback_profile()
     g = p.axis_geometry("X", expect_mm=5.0, tol_mm=1.0)
     assert g["probe"] >= 15.0
@@ -140,6 +146,7 @@ def test_no_half_travel_motion_left() -> None:
 
 
 def test_homing_ui_wire() -> None:
+    """断言回零页已接 machine_profile。"""
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
     assert "回零回抽验证" in src
     assert "_fetch_machine_profile" in src
@@ -149,6 +156,7 @@ def test_homing_ui_wire() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_parse_dollar()
     test_parse_version()
     test_parse_report_sn_hwversion()

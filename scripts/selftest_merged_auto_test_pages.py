@@ -19,10 +19,13 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QTabWidget, 
 
 
 class FakeClient:
+    """测试替身：记录 send_text 发出的指令。"""
     def __init__(self) -> None:
+        """初始化已发送指令列表。"""
         self.sent: list[str] = []
 
     def send_text(self, cmd: str) -> None:
+        """测试替身：记录文本指令。"""
         self.sent.append(cmd)
 
 
@@ -30,10 +33,12 @@ class FakeConnectedExecutor:
     """最小 executor，供 SoftLimit / 散热空转自测。"""
 
     class State:
+        """伪造执行器状态常量。"""
         READY = "ready"
         WAITING = "waiting"
 
     def __init__(self, client: FakeClient):
+        """初始化最小执行器队列与就绪态。"""
         self.client = client
         self.auto_unlock_enabled = False
         self.queue: list[str] = []
@@ -42,14 +47,17 @@ class FakeConnectedExecutor:
         self.state = self.State.READY
 
     def enqueue(self, cmd: str) -> None:
+        """测试替身：立即转发单条指令到 FakeClient。"""
         self.client.send_text(cmd)
         self.current_cmd = cmd
 
     def enqueue_list(self, cmds: list[str]) -> None:
+        """测试替身：依次转发指令列表。"""
         for cmd in cmds:
             self.enqueue(cmd)
 
     def clear(self) -> None:
+        """测试替身：清空队列并回到就绪。"""
         self.queue.clear()
         self.waiting = False
         self.current_cmd = None
@@ -57,10 +65,12 @@ class FakeConnectedExecutor:
 
 
 def _patch_connected() -> None:
+    """把 executor_is_connected 打成恒真，避免要真机。"""
     import common.executor as ex
     import soft_limit_xy as soft
 
     def _yes(_executor) -> bool:
+        """测试替身：恒返回已连接。"""
         return True
 
     ex.executor_is_connected = _yes  # type: ignore[assignment]
@@ -68,6 +78,7 @@ def _patch_connected() -> None:
 
 
 def test_imports() -> None:
+    """断言合入模块与面板均可导入。"""
     from soft_limit_xy import SoftLimitXYHitController
     from win_software import find_software_install_path, list_installed_software
     from ui.modules.production_test_auto_burn import AutoBurnPanel, HandwheelBurnThread
@@ -95,6 +106,7 @@ def test_imports() -> None:
 
 
 def test_ui_wiring_merged_tabs() -> None:
+    """断言生产测试各合入页与主窗口转发接线。"""
     pt_file = ROOT / "ui" / "modules" / "production_test.py"
     text = pt_file.read_text(encoding="utf-8")
     for needle in (
@@ -209,10 +221,12 @@ def test_serial_response_wait_is_cancellable() -> None:
     from core.serial_communication import SerialCommunication
 
     class EmptyPort:
+        """测试替身：空串口，read 永不返回数据。"""
         is_open = True
         in_waiting = 0
 
         def read(self, _size: int) -> bytes:
+            """测试替身：始终返回空字节。"""
             return b""
 
     comm = SerialCommunication()
@@ -309,6 +323,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
 
 
 def test_soft_limit_xy_start_and_params() -> None:
+    """断言软限位启动查 $$、回零顺序与停止发 0x85。"""
     from soft_limit_xy import SoftLimitXYHitController
     from common.state import machstate
 
@@ -353,6 +368,7 @@ def test_soft_limit_xy_inject_from_rx_helper() -> None:
 
 
 def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
+    """断言 $$ 超时后改用默认行程并进入回零。"""
     from soft_limit_xy import SoftLimitXYHitController
     from common.state import machstate
 
@@ -368,6 +384,7 @@ def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
     done = {"ok": False}
 
     def _check():
+        """轮询相位，超时后确认已进入 homing。"""
         if ctrl.phase == "homing" or (not ctrl.running and ctrl.phase == "idle"):
             done["ok"] = ctrl.phase == "homing" and "$H" in client.sent
             app.quit()
@@ -383,16 +400,20 @@ def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
 
 
 def test_spindle_cooling_gcode() -> None:
+    """断言主轴散热 Gcode 含粗精加工转速与 M30。"""
     from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
 
     class Host:
+        """测试替身：空宿主，供散热面板构造。"""
         _executor = None
         parent = None
 
         def _append_log(self, _msg: str) -> None:
+            """测试替身：忽略日志。"""
             pass
 
         def _run_gcode_file(self) -> None:
+            """测试替身：忽略 Gcode 下发。"""
             pass
 
     panel = SpindleCoolingPanel(Host())
@@ -416,19 +437,23 @@ def test_spindle_cooling_gcode() -> None:
 
 
 def test_spindle_cooling_idle_and_zero(app: QApplication) -> None:
+    """断言散热页对刀清零、回零与空转启停指令。"""
     from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
 
     client = FakeClient()
     exe = FakeConnectedExecutor(client)
 
     class Host:
+        """测试替身：带 FakeExecutor 的散热页宿主。"""
         parent = None
         _executor = exe
 
         def _append_log(self, _msg: str) -> None:
+            """测试替身：忽略日志。"""
             pass
 
         def _run_gcode_file(self) -> None:
+            """测试替身：忽略 Gcode 下发。"""
             pass
 
     host = Host()
@@ -457,12 +482,15 @@ def test_spindle_cooling_idle_and_zero(app: QApplication) -> None:
 
 
 def test_auto_burn_helpers() -> None:
+    """断言烧录分区映射与固件文件查找。"""
     from ui.modules.production_test_auto_burn import AutoBurnPanel
 
     class Host:
+        """测试替身：空宿主，供烧录面板构造。"""
         parent = None
 
         def _append_log(self, _msg: str) -> None:
+            """测试替身：忽略日志。"""
             pass
 
     panel = AutoBurnPanel(Host())
@@ -511,12 +539,15 @@ def test_auto_burn_helpers() -> None:
 
 
 def test_auto_burn_ui_build(app: QApplication) -> None:
+    """断言烧录页构建分区下拉与芯片型号只读框。"""
     from ui.modules.production_test_auto_burn import AutoBurnPanel
 
     class Host:
+        """测试替身：空宿主，供烧录面板构造。"""
         parent = None
 
         def _append_log(self, _msg: str) -> None:
+            """测试替身：忽略日志。"""
             pass
 
     panel = AutoBurnPanel(Host())
@@ -537,19 +568,24 @@ def test_auto_burn_ui_build(app: QApplication) -> None:
 
 
 def test_complete_machine_ui_build(app: QApplication) -> None:
+    """断言整机子页标题，并解析 $V / SN 回包。"""
     from ui.modules.production_test_complete_machine import CompleteMachinePanel
 
     class Host:
+        """测试替身：未连接宿主，供整机面板构建。"""
         parent = None
         _client = None
 
         def is_connected(self) -> bool:
+            """测试替身：返回未连接。"""
             return False
 
         def send_command_async(self, *_a, **_k) -> None:
+            """测试替身：忽略异步指令。"""
             pass
 
         def _append_log(self, _msg: str) -> None:
+            """测试替身：忽略日志。"""
             pass
 
     panel = CompleteMachinePanel(Host())
@@ -576,13 +612,17 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     logs: list[str] = []
 
     class LiveHost(Host):
+        """测试替身：已连接宿主，收集日志并提供定时器父对象。"""
         def _append_log(self, msg: str) -> None:
+            """测试替身：收集日志文本。"""
             logs.append(msg)
 
         def _timer_parent(self):
+            """测试替身：返回定时器父控件。"""
             return root
 
         def is_connected(self) -> bool:
+            """测试替身：返回已连接。"""
             return True
 
     live = CompleteMachinePanel(LiveHost())
@@ -687,21 +727,27 @@ def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
 
 
 def test_production_test_tab_list(app: QApplication) -> None:
+    """断言生产测试顶层/三轴子页与关键控制器齐全。"""
     from ui.modules.production_test import ProductionTestModule
     from PySide6.QtWidgets import QTabWidget
 
     class Parent(QWidget):
+        """测试替身：同步执行 schedule_ui / run_on_ui。"""
         def schedule_ui(self, _ms, func, *args, **kwargs):
             # 同步执行，避免自测依赖事件循环
+            """测试替身：立即执行延迟回调。"""
             return func(*args, **kwargs) if not kwargs else func(*args, **kwargs)
 
         def acquire_rx_interest(self) -> None:
+            """测试替身：忽略 RX 订阅。"""
             pass
 
         def release_rx_interest(self) -> None:
+            """测试替身：忽略 RX 退订。"""
             pass
 
         def run_on_ui(self, func, *args, **kwargs):
+            """测试替身：立即执行 UI 回调。"""
             return func(*args, **kwargs)
 
     parent = Parent()
@@ -781,6 +827,7 @@ def test_production_test_tab_list(app: QApplication) -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     _patch_connected()
     failed = 0
     app = QApplication.instance() or QApplication(sys.argv)

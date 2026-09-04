@@ -12,6 +12,7 @@ TEMPLATE_PATH = _ROOT / "config" / "auto_test.template.json"
 
 
 def _empty_config() -> dict:
+    """返回产测运行时配置的空骨架。"""
     return {
         "default_main_controller_params": [],
         "limit_aging_cycles": {},
@@ -20,6 +21,7 @@ def _empty_config() -> dict:
 
 
 def load_config() -> dict:
+    """依次尝试正式配置与模板，失败则返回空配置副本。"""
     for path in (CONFIG_PATH, TEMPLATE_PATH):
         if not path.exists():
             continue
@@ -33,6 +35,7 @@ def load_config() -> dict:
 
 
 def _axis_map_from_json(data) -> dict[str, list[str]]:
+    """把 JSON 轴→行列表规范成大写轴名映射。"""
     if not isinstance(data, dict):
         return {}
     result: dict[str, list[str]] = {}
@@ -43,6 +46,7 @@ def _axis_map_from_json(data) -> dict[str, list[str]]:
 
 
 def get_default_main_controller_params(config: dict | None = None) -> tuple[str, ...]:
+    """读取默认主控参数元组。"""
     cfg = config or load_config()
     params = cfg.get("default_main_controller_params")
     if isinstance(params, list):
@@ -51,11 +55,13 @@ def get_default_main_controller_params(config: dict | None = None) -> tuple[str,
 
 
 def get_limit_aging_cycles(config: dict | None = None) -> dict[str, list[str]]:
+    """读取各轴限位老化循环行。"""
     cfg = config or load_config()
     return _axis_map_from_json(cfg.get("limit_aging_cycles"))
 
 
 def get_limit_aging_filenames(config: dict | None = None) -> dict[str, str]:
+    """读取各轴限位老化默认文件名。"""
     cfg = config or load_config()
     names = cfg.get("limit_aging_filenames")
     if not isinstance(names, dict):
@@ -64,6 +70,7 @@ def get_limit_aging_filenames(config: dict | None = None) -> dict[str, str]:
 
 
 def _refresh_runtime_constants(config: dict | None = None):
+    """用当前配置刷新模块级运行时常量。"""
     global DEFAULT_MAIN_CONTROLLER_PARAMS, LIMIT_AGING_CYCLES, LIMIT_AGING_FILENAMES
     cfg = config or load_config()
     DEFAULT_MAIN_CONTROLLER_PARAMS = get_default_main_controller_params(cfg)

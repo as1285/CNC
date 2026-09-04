@@ -44,6 +44,8 @@ def build_get_machine_info_frame(sequence: int) -> bytes:
 
 
 class MachineInfoModule:
+    """机器信息页：发实时 0x3F 取状态，拆 MS 位，并可查 $PL 丢包。"""
+
     def __init__(self, parent, notebook, send_command_async, log):
         """初始化机器信息页的依赖、结果区和状态控件引用。"""
         self.parent = parent
@@ -253,6 +255,7 @@ class MachineInfoModule:
             )
 
     def _apply_pl_table(self, stats) -> None:
+        """把解析后的 $PL 统计填入丢包表，并更新备注。"""
         if self._pl_tree is None:
             return
         self._pl_tree.clear()

@@ -12,20 +12,24 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(name: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {name}")
 
 
 def test_run_homing_principle_smoke() -> None:
+    """断言回零原理模拟发出 $H 且有 PASS 行。"""
     from utils.homing_principle_auto import run_homing_principle_auto
 
     sent: list[str] = []
     phase = {"n": 0}
 
     def send(cmd):
+        """测试替身：记录发出的指令。"""
         sent.append(str(cmd) if not isinstance(cmd, (bytes, bytearray)) else cmd.hex())
         return "ok"
 
     def query_status():
+        """测试替身：依次返回 Idle/Home/已回零状态。"""
         phase["n"] += 1
         n = phase["n"]
         if n < 3:
@@ -49,6 +53,7 @@ def test_run_homing_principle_smoke() -> None:
 
 
 def test_suite_wires_homing_suite() -> None:
+    """断言套件不再注册回零回归项。"""
     from suite_registry import HOME_ITEM_NAME, SUITE_BY_NAME
 
     assert HOME_ITEM_NAME not in SUITE_BY_NAME
@@ -58,11 +63,13 @@ def test_suite_wires_homing_suite() -> None:
 
 
 def test_run_homing_suite_smoke() -> None:
+    """断言 run_homing_suite 标题与 PASS 行。"""
     from utils.homing_principle_auto import run_homing_suite
 
     phase = {"n": 0}
 
     def query_status():
+        """测试替身：返回已回零 Idle 状态。"""
         phase["n"] += 1
         n = phase["n"]
         if n < 5:
@@ -85,6 +92,7 @@ def test_run_homing_suite_smoke() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_run_homing_principle_smoke()
     test_run_homing_suite_smoke()
     test_suite_wires_homing_suite()

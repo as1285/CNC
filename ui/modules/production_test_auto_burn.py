@@ -36,14 +36,17 @@ from ui.qt_widget_shims import QPushButton
 
 
 class HandwheelBurnThread(QThread):
+    """后台线程：用 esptool 烧录手轮 ESP32 固件。"""
     burn_finished = Signal(bool, str)
 
     def __init__(self, args: list[str], port: str, parent=None):
+        """保存 esptool 参数与目标串口。"""
         super().__init__(parent)
         self.args = args
         self.port = port
 
     def run(self):
+        """在后台执行 esptool，缺 stub 时自动加 --no-stub。"""
         try:
             import esptool
 
@@ -80,12 +83,15 @@ class HandwheelBurnThread(QThread):
         self.burn_finished.emit(True, f"手轮烧录完成：port={self.port}")
 
     def _run_esptool(self, esptool, args: list[str]):
+        """调用 esptool.main 执行烧录参数。"""
         esptool.main(args)
 
     def _is_missing_stub_error(self, exc: Exception) -> bool:
+        """判断异常是否为缺少 flasher stub。"""
         return "flasher stub data is missing" in str(exc).lower()
 
     def _args_with_no_stub(self, args: list[str]) -> list[str]:
+        """在 write-flash 前插入 --no-stub 参数。"""
         if "--no-stub" in args:
             return args
         updated_args = list(args)
@@ -131,6 +137,7 @@ class AutoBurnPanel:
     }
 
     def __init__(self, host) -> None:
+        """保存宿主并定位仓库根目录下的 hex 固件。"""
         self.host = host
         project_root = Path(__file__).resolve().parents[2]
         self.project_root = project_root
@@ -199,6 +206,7 @@ class AutoBurnPanel:
         QGuiApplication.clipboard().setText(text)
 
     def _build_burn_page(self, parent: QWidget) -> QWidget:
+        """创建各分区固件选择与烧录操作页。"""
         root = QWidget(parent)
         layout_v = QVBoxLayout(root)
 
@@ -261,9 +269,11 @@ class AutoBurnPanel:
         return root
 
     def _append(self, message: str) -> None:
+        """把烧录日志追加到生产测试结果区。"""
         self.host._append_log(message)
 
     def _load_partition_files(self, partition: str, file_combobox: QComboBox):
+        """把分区目录下的固件文件填入下拉框。"""
         partition_dir = self._partition_dir(partition)
         if not partition_dir.is_dir():
             file_combobox.addItem("未找到文件")
@@ -282,6 +292,7 @@ class AutoBurnPanel:
         file_combobox.setCurrentIndex(0)
 
     def _load_handwheel_ports(self, port_combobox: QComboBox):
+        """扫描本机串口并填入手轮端口下拉框。"""
         port_combobox.clear()
         port_combobox.setEnabled(True)
         ports = [port.portName() for port in QSerialPortInfo.availablePorts()]
@@ -293,10 +304,12 @@ class AutoBurnPanel:
         port_combobox.setCurrentIndex(0)
 
     def refresh_handwheel_ports(self):
+        """刷新手轮烧录串口列表。"""
         if self.handwheel_port_combobox is not None:
             self._load_handwheel_ports(self.handwheel_port_combobox)
 
     def _on_burn_clicked(self, partition: str):
+        """按分区分发到手轮或 J-Link 烧录。"""
         if partition == "手轮":
             self._burn_handwheel()
             return
@@ -307,6 +320,7 @@ class AutoBurnPanel:
         self._burn_partition(partition, file_combobox.currentText())
 
     def _burn_partition(self, partition: str, file_name: str):
+        """用 J-Link 先烧 bootloader 再烧 app。"""
         partition_dir = self._partition_dir(partition)
         selected_path = partition_dir / file_name
         if not selected_path.is_file():
@@ -381,6 +395,7 @@ class AutoBurnPanel:
         )
 
     def _burn_handwheel(self):
+        """后台启动手轮 esptool 烧录。"""
         if (
             self.handwheel_port_combobox is None
             or not self.handwheel_port_combobox.isEnabled()
@@ -437,6 +452,7 @@ class AutoBurnPanel:
         self.handwheel_burn_thread.start()
 
     def _on_handwheel_burn_finished(self, success: bool, message: str):
+        """手轮烧录结束时恢复按钮并提示结果。"""
         if self.handwheel_burn_btn is not None:
             self.handwheel_burn_btn.setEnabled(True)
         if success:
@@ -445,6 +461,7 @@ class AutoBurnPanel:
             QMessageBox.warning(self.host.parent, "提示", message)
 
     def _find_handwheel_firmware_files(self) -> dict[str, Path]:
+        """定位手轮 bootloader/分区表/app 等 bin。"""
         directory = self._partition_dir("手轮")
         return {
             "bootloader": self._find_named_bin_file(directory, "bootloader"),
@@ -454,6 +471,7 @@ class AutoBurnPanel:
         }
 
     def _find_handwheel_app_bin_file(self, directory: Path) -> Path:
+        """在目录中查找手轮 app.bin。"""
         if not directory.is_dir():
             return directory / "app.bin"
         candidates = [
@@ -469,6 +487,7 @@ class AutoBurnPanel:
         return directory / "app.bin"
 
     def _find_named_bin_file(self, directory: Path, keyword: str) -> Path:
+        """按关键字在目录中查找对应 bin。"""
         if not directory.is_dir():
             return directory / f"{keyword}.bin"
         normalized_keyword = keyword.replace("-", "").replace("_", "").lower()
@@ -484,6 +503,7 @@ class AutoBurnPanel:
         return directory / f"{keyword}.bin"
 
     def _find_jlink_exe(self) -> Path:
+        """查找本机已安装的 JLink.exe。"""
         jlink_name = self._find_jlink_software_name()
         if not jlink_name:
             return Path("JLink.exe")
@@ -493,12 +513,14 @@ class AutoBurnPanel:
         return Path(install_path) / "JLink.exe"
 
     def _find_jlink_software_name(self) -> str:
+        """从已装软件列表中匹配 J-Link 名称。"""
         for name in list_installed_software():
             if "j-link" in name.lower() or "jlink" in name.lower():
                 return name
         return ""
 
     def _find_bootloader_file(self, directory: Path) -> Path | None:
+        """在分区目录中查找 bootloader hex。"""
         if not directory.is_dir():
             return None
         candidates = [
@@ -525,6 +547,7 @@ class AutoBurnPanel:
         )
 
     def _find_app_file(self, directory: Path, selected_path: Path) -> Path | None:
+        """在分区目录中查找 app hex。"""
         if (
             selected_path.is_file()
             and selected_path.suffix.lower() == ".hex"
@@ -563,10 +586,13 @@ class AutoBurnPanel:
         )
 
     def _is_bootloader_file(self, path: Path) -> bool:
+        """判断文件名是否为 bootloader。"""
         return "bootloader" in self._normalized_stem(path)
 
     def _normalized_stem(self, path: Path) -> str:
+        """规范化文件主名以便匹配。"""
         return path.stem.lower().replace(" ", "").replace("_", "").replace("-", "")
 
     def _partition_dir(self, partition: str) -> Path:
+        """返回分区对应的 hex 子目录。"""
         return self.bin_root / self.PARTITION_DIRS.get(partition, partition)

@@ -40,6 +40,7 @@ class ToolLibraryPanel:
     """刀库子 Tab 集合，由 ProductionTestModule 注入 executor 与控制器。"""
 
     def __init__(self, host) -> None:
+        """保存宿主并初始化刀库子页与 RF200 读写器。"""
         self.host = host
         self._rfid_write_combos: dict[str, QComboBox] = {}
         self._rfid_rd_tool_checks: dict[int, QCheckBox] = {}
@@ -56,6 +57,7 @@ class ToolLibraryPanel:
         self.rf200_status_label: QLabel | None = None
 
     def build(self, parent: QWidget) -> QTabWidget:
+        """创建刀库子 Tab 并延迟构建各页。"""
         tabs = QTabWidget(parent)
         self._tool_tabs = tabs
         for title, builder in (
@@ -72,6 +74,7 @@ class ToolLibraryPanel:
         return tabs
 
     def _ensure_tool_tab_built(self, index: int) -> None:
+        """首次切换到刀库子页时再构建控件。"""
         if index < 0 or self._tool_tabs is None:
             return
         builder = self._tool_tab_builders.pop(index, None)
@@ -85,6 +88,7 @@ class ToolLibraryPanel:
     # ----- pages -----
 
     def _build_probe_combo_page(self, page: QWidget) -> None:
+        """创建对刀开盖组合测试页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -115,6 +119,7 @@ class ToolLibraryPanel:
         lay.addStretch()
 
     def _build_rfid_write_page(self, page: QWidget) -> None:
+        """创建 RFID 写入、擦除与 RF200 对照页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(
             QLabel(
@@ -248,6 +253,7 @@ class ToolLibraryPanel:
         lay.addStretch()
 
     def _build_rfid_read_page(self, page: QWidget) -> None:
+        """创建 RFID 连续读取与装取刀测试页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(QLabel("连续读取 10 次要求全部 OK；装取刀 10 来回测试 RFID 稳定性。"))
         sel = QHBoxLayout()
@@ -285,6 +291,7 @@ class ToolLibraryPanel:
         lay.addStretch()
 
     def _build_light_page(self, page: QWidget) -> None:
+        """创建刀库灯带人工点检页。"""
         lay = QVBoxLayout(page)
         lay.addWidget(QLabel("刀库灯带显示亮度测试，刀库灯带功能状态显示（人工判定）。"))
         lay.addStretch()
@@ -292,18 +299,21 @@ class ToolLibraryPanel:
     # ----- callbacks from host -----
 
     def on_probe_finished(self, _result: dict) -> None:
+        """对刀组合结束时恢复开始/停止按钮。"""
         if not hasattr(self, "probe_start_btn"):
             return
         self.probe_start_btn.setEnabled(True)
         self.probe_stop_btn.setEnabled(False)
 
     def on_rfid_wr_finished(self, _result: dict) -> None:
+        """RFID 读写测试结束时恢复按钮。"""
         if not hasattr(self, "rfid_wr_start_btn"):
             return
         self.rfid_wr_start_btn.setEnabled(True)
         self.rfid_wr_stop_btn.setEnabled(False)
 
     def on_rfid_erase_finished(self, result: dict) -> None:
+        """RFID 擦除结束时恢复按钮并记结果。"""
         if hasattr(self, "rfid_erase_start_btn"):
             self.rfid_erase_start_btn.setEnabled(True)
             self.rfid_erase_stop_btn.setEnabled(False)
@@ -312,16 +322,19 @@ class ToolLibraryPanel:
             self.host._stop_poll()
 
     def on_tool_change_finished(self, _result: dict) -> None:
+        """装取刀 RFID 测试结束时恢复按钮。"""
         if not hasattr(self, "tool_change_start_btn"):
             return
         self.tool_change_start_btn.setEnabled(True)
         self.tool_change_stop_btn.setEnabled(False)
 
     def halt(self) -> None:
+        """关闭 RF200 串口并停止刀库侧资源。"""
         if self._rf200.is_open():
             self._rf200.close()
 
     def refresh_rf200_ports(self) -> None:
+        """刷新 RF200 可用串口列表。"""
         combo = self.rf200_port_combo
         if combo is None:
             return
@@ -335,6 +348,7 @@ class ToolLibraryPanel:
             combo.setCurrentIndex(0)
 
     def do_toggle_rf200_connection(self) -> None:
+        """连接或断开 RF200 读写器。"""
         if self._rf200.is_open():
             self._rf200.close()
             return
@@ -349,12 +363,14 @@ class ToolLibraryPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def _ensure_rf200_connected(self) -> bool:
+        """确认 RF200 已连接，否则提示并返回 False。"""
         if self._rf200.is_open():
             return True
         QMessageBox.warning(self.host.parent, "提示", "请先连接RF200串口")
         return False
 
     def do_read_rf200(self) -> None:
+        """从 RF200 读取刀具数据。"""
         if not self._ensure_rf200_connected():
             return
         try:
@@ -363,6 +379,7 @@ class ToolLibraryPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def do_write_rf200(self) -> None:
+        """把当前表单刀具参数写入 RF200。"""
         if not self._ensure_rf200_connected():
             return
         if not self._rfid_write_combos:
@@ -374,6 +391,7 @@ class ToolLibraryPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def do_erase_rf200(self) -> None:
+        """擦除 RF200 标签上的刀具数据。"""
         if not self._ensure_rf200_connected():
             return
         try:
@@ -382,6 +400,7 @@ class ToolLibraryPanel:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
 
     def _on_rf200_log(self, message: str) -> None:
+        """把 RF200 日志写入结果区并更新状态。"""
         self.host._append_log(message)
         if self.rf200_status_label is not None and (
             message.startswith("RF200 已") or "未连接" in message or "失败" in message
@@ -389,12 +408,14 @@ class ToolLibraryPanel:
             self.rf200_status_label.setText(message)
 
     def _on_rf200_connected_changed(self, connected: bool) -> None:
+        """按连接状态刷新 RF200 按钮与状态标签。"""
         if self.rf200_connect_btn is not None:
             self.rf200_connect_btn.setText("断开RF200" if connected else "连接RF200")
         if self.rf200_status_label is not None:
             self.rf200_status_label.setText("RF200 已连接" if connected else "RF200 未连接")
 
     def _on_rf200_tool_data_read(self, values: dict) -> None:
+        """把 RF200 读到的刀具数据回填表单。"""
         for key, value in values.items():
             if key == "pc":
                 continue
@@ -402,6 +423,7 @@ class ToolLibraryPanel:
         self.host._append_log(f"RF200刀具信息已回填表单：{values}")
 
     def _set_rfid_combo_value(self, key: str, value: str) -> None:
+        """按字段值选中或写入对应下拉框。"""
         combo = self._rfid_write_combos.get(key)
         if combo is None:
             return
@@ -417,15 +439,18 @@ class ToolLibraryPanel:
     # ----- actions -----
 
     def _ensure_connected(self) -> bool:
+        """确认机床已连接，否则提示并返回 False。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return False
         return True
 
     def _combo_val(self, key: str) -> str:
+        """读取 RFID 写入下拉框的纯数值。"""
         return self._rfid_write_combos[key].currentText().strip().split()[0]
 
     def _rfid_profile(self) -> dict[str, str]:
+        """汇总当前 RFID 写入表单为刀具参数字典。"""
         return {
             "type": self._combo_val("type"),
             "coating": self._combo_val("coating"),
@@ -442,6 +467,7 @@ class ToolLibraryPanel:
         }
 
     def _write_rfid(self) -> None:
+        """按表单参数发送一条 RFID 写入指令。"""
         if not self._ensure_connected() or self.host._client is None:
             return
         cmd = build_rfid_write_command(int(self._combo_val("number")), self._rfid_profile())
@@ -449,9 +475,11 @@ class ToolLibraryPanel:
         self.host._append_log(f"RFID写入指令已发送：{cmd}")
 
     def _selected_tools(self, checks: dict[int, QCheckBox]) -> list[int]:
+        """返回已勾选的刀号列表。"""
         return [n for n, cb in checks.items() if cb.isChecked()]
 
     def _parse_wr_rounds(self) -> int | None:
+        """解析 RFID 读写测试轮数，非法则返回 None。"""
         text = self.rfid_wr_rounds_var.get().strip()
         if not text:
             return RFIDWriteReadTestController.DEFAULT_ROUND_COUNT
@@ -462,6 +490,7 @@ class ToolLibraryPanel:
         return n if n >= 1 else None
 
     def _update_rfid_wr_tip(self, *_args) -> None:
+        """刷新 RFID 读写测试提示文本。"""
         selected = self._selected_tools(self._rfid_wr_tool_checks)
         if not selected:
             self.rfid_wr_tip.setText("读写测试：请先勾选至少一把刀（T1~T5）。")
@@ -481,6 +510,7 @@ class ToolLibraryPanel:
         )
 
     def _start_rfid_wr(self) -> None:
+        """启动 RFID 写入并读回校验测试。"""
         ctrl = self.host._controllers.get("rfid_wr")
         if not self._ensure_connected() or ctrl is None:
             return
@@ -501,6 +531,7 @@ class ToolLibraryPanel:
         ctrl.start(tool_numbers=tools, round_count=rounds)
 
     def _stop_rfid_wr(self) -> None:
+        """停止 RFID 读写测试。"""
         ctrl = self.host._controllers.get("rfid_wr")
         if ctrl is not None:
             ctrl.stop()
@@ -508,6 +539,7 @@ class ToolLibraryPanel:
         self.rfid_wr_stop_btn.setEnabled(False)
 
     def _start_rfid_erase(self) -> None:
+        """启动 RFID 擦除测试。"""
         ctrl = self.host._controllers.get("rfid_erase")
         if not self._ensure_connected() or ctrl is None:
             return
@@ -524,6 +556,7 @@ class ToolLibraryPanel:
         ctrl.start(tool_numbers=tools)
 
     def _stop_rfid_erase(self) -> None:
+        """停止 RFID 擦除测试。"""
         ctrl = self.host._controllers.get("rfid_erase")
         if ctrl is not None:
             ctrl.stop()
@@ -533,6 +566,7 @@ class ToolLibraryPanel:
             self.host._stop_poll()
 
     def _start_rfid_read(self) -> None:
+        """启动 RFID 连续读取校验。"""
         ctrl = self.host._controllers.get("rfid_rd")
         if not self._ensure_connected() or ctrl is None:
             return
@@ -544,6 +578,7 @@ class ToolLibraryPanel:
         ctrl.start(tool_numbers=tools)
 
     def _start_probe_combo(self) -> None:
+        """启动对刀开盖组合重复测试。"""
         ctrl = self.host._controllers.get("probe")
         if not self._ensure_connected() or ctrl is None:
             return
@@ -561,6 +596,7 @@ class ToolLibraryPanel:
         ctrl.start_test(times)
 
     def _stop_probe_combo(self) -> None:
+        """停止对刀开盖组合测试。"""
         ctrl = self.host._controllers.get("probe")
         if ctrl is None or not ctrl.running:
             self.probe_start_btn.setEnabled(True)
@@ -575,6 +611,7 @@ class ToolLibraryPanel:
         self.host._append_log("对刀测试已停止")
 
     def _start_tool_change(self) -> None:
+        """启动装取刀过程中的 RFID 稳定性测试。"""
         ctrl = self.host._controllers.get("tool_change")
         if not self._ensure_connected() or ctrl is None:
             return
@@ -593,6 +630,7 @@ class ToolLibraryPanel:
         ctrl.start(tool_no, count)
 
     def _stop_tool_change(self) -> None:
+        """停止装取刀 RFID 测试。"""
         ctrl = self.host._controllers.get("tool_change")
         if ctrl is None or not ctrl.running:
             self.tool_change_start_btn.setEnabled(True)

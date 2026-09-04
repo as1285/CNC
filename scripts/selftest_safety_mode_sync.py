@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(name: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {name}")
 
 
@@ -32,6 +33,7 @@ def _dollar_value_as_on(raw: str | None) -> bool | None:
 
 
 def test_dollar_value_as_on() -> None:
+    """断言 $49 数值 / 开关文案解析为开或关。"""
     assert _dollar_value_as_on("0") is False
     assert _dollar_value_as_on("0.0") is False
     assert _dollar_value_as_on("1") is True
@@ -41,6 +43,7 @@ def test_dollar_value_as_on() -> None:
 
 
 def test_wiring() -> None:
+    """断言主窗口与参数页已接安全模式同步。"""
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_sync_safety_mode_from_dollar_settings" in src
     assert "_refresh_safety_mode_from_device" in src
@@ -55,6 +58,7 @@ def test_wiring() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_dollar_value_as_on()
     test_wiring()
     print("\nAll safety_mode sync selftests passed.")

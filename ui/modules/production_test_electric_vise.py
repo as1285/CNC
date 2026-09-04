@@ -21,9 +21,11 @@ class ElectricVisePanel:
     """松开/夹紧长按堵转，松手发停止。"""
 
     def __init__(self, host) -> None:
+        """保存宿主模块引用，供按钮发 M 码。"""
         self.host = host
 
     def build(self, parent: QWidget) -> QWidget:
+        """创建电动虎钳长按松开/夹紧检测页。"""
         page = QWidget(parent)
         lay = QVBoxLayout(page)
         lay.addWidget(

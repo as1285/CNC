@@ -114,6 +114,8 @@ _TC_AUTO_LIGHT_PATTERNS_MIXED: tuple[tuple[int, int, int, int, int], ...] = (
 
 
 class SingleBoardTestModule:
+    """单板测试页：直连外设固件组轮询帧、解析回包，不经主控 G 代码。"""
+
     def __init__(self, parent, notebook, send_command, log):
         """初始化单板测试页的依赖、控件引用和自动测试状态。"""
         self.parent = parent

@@ -31,6 +31,7 @@ _KIND_CN = {
 
 
 def show_db(limit: int, full: bool) -> None:
+    """打印 gui_diagnostics.db 中最近的诊断记录。"""
     if not DB.exists():
         print(f"（无 {DB.name}，说明从未记录过异常）")
         return
@@ -67,6 +68,7 @@ def show_db(limit: int, full: bool) -> None:
 
 
 def show_native(full: bool) -> None:
+    """打印 C 层 native_crash.log 尾部。"""
     print("\n【C 层崩溃日志】", NATIVE_LOG)
     if not NATIVE_LOG.exists():
         print("（不存在：说明没发生过 C 层崩溃，或本版本尚未启动过）")
@@ -89,6 +91,7 @@ def show_native(full: bool) -> None:
 
 
 def main() -> int:
+    """查看并打印崩溃诊断记录。"""
     ap = argparse.ArgumentParser(description="查看 GUI 崩溃诊断")
     ap.add_argument("-n", "--limit", type=int, default=5, help="显示条数")
     ap.add_argument("--full", action="store_true", help="打印完整内容")

@@ -35,12 +35,14 @@ class MachineProfile:
 
     @property
     def homing_pulloff_mm(self) -> float:
+        """读取 $27 回抽量，缺省用默认 5mm。"""
         v = self.settings.get(27)
         if v is None or v <= 0:
             return DEFAULT_HOMING_PULLOFF_MM
         return float(v)
 
     def travel_mm(self, axis: str) -> float:
+        """按轴读取 $130–$133 行程，缺省用内置默认。"""
         key = {"X": 130, "Y": 131, "Z": 132, "A": 133}.get((axis or "").upper())
         if key is None:
             return DEFAULT_TRAVEL.get((axis or "X").upper(), 200.0)
@@ -114,6 +116,7 @@ class MachineProfile:
         }
 
     def summary(self) -> str:
+        """一行摘要 $27/行程与主副控版本。"""
         return (
             f"$27={self.homing_pulloff_mm:g} "
             f"$130={self.travel_mm('X'):g} "
@@ -126,6 +129,7 @@ class MachineProfile:
 
 
 def _settings_to_float(raw: dict[int, str | float]) -> dict[int, float]:
+    """把 $N 映射规范成 int→float。"""
     out: dict[int, float] = {}
     for k, v in (raw or {}).items():
         try:

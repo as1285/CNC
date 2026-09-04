@@ -99,6 +99,7 @@ def build_frame(payload: bytes, channel: int = DEFAULT_CHANNEL, sequence: int = 
 
 
 def format_hex(data: bytes) -> str:
+  """把字节格式化为空格分隔的大写十六进制。"""
   return data.hex(" ").upper()
 
 
@@ -108,6 +109,7 @@ def choose_port() -> str:
     raise RuntimeError("缺少 pyserial，请先执行：python3 -m pip install pyserial")
 
   def natural_key(device: str) -> list[object]:
+    """按数字片段自然排序串口设备名。"""
     return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", device)]
 
   ports = sorted(list_ports.comports(), key=lambda port: natural_key(port.device))
@@ -152,6 +154,7 @@ def prompt_hwtd() -> tuple[str, bytes]:
 
 
 def create_parser() -> argparse.ArgumentParser:
+  """构建 HWTD 串口发送命令行参数解析器。"""
   parser = argparse.ArgumentParser(description="解析 HWTD 信息并通过串口发送 NestPad 协议帧")
   parser.add_argument("port", nargs="?", help="串口设备；省略时进入交互选择")
   parser.add_argument("--baud", type=int, default=115200, help="波特率，默认：115200")
@@ -173,6 +176,7 @@ def create_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+  """解析参数、组帧并发送（或仅打印）NestPad 协议帧。"""
   args = create_parser().parse_args()
   if not args.dry_run and serial is None:
     print("错误：缺少 pyserial，请先执行：python3 -m pip install pyserial", file=sys.stderr)

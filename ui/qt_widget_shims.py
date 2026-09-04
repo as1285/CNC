@@ -35,6 +35,8 @@ _SHIMS_INSTALLED = False
 
 
 class QtStringVar:
+    """Tk 风格字符串变量，绑定后同步到 Qt 文本类控件。"""
+
     def __init__(self, value: str = ""):
         """初始化字符串变量桥接器并保存绑定控件列表。"""
         self._value = str(value)
@@ -90,6 +92,8 @@ class QtStringVar:
 
 
 class QtBooleanVar:
+    """Tk 风格布尔变量，绑定后同步到复选框。"""
+
     def __init__(self, value: bool = False):
         """初始化布尔变量桥接器并保存绑定复选框。"""
         self._value = bool(value)
@@ -115,6 +119,8 @@ class QtBooleanVar:
 
 
 class QtDoubleVar:
+    """Tk 风格浮点变量，绑定后同步到进度条。"""
+
     def __init__(self, value: float = 0.0):
         """初始化浮点变量桥接器并保存绑定进度条。"""
         self._value = float(value)
@@ -302,6 +308,8 @@ def _make_line_edit(parent, textvariable=None, width=0, font=None, **kw) -> _QLi
 
 
 class _ShimComboBox(_QComboBox):
+    """兼容 Tk 下拉框 values 读写的 ComboBox 子类。"""
+
     def __getitem__(self, key):
         """读取兼容 Tk 的下拉框配置项。"""
         if key == "values":

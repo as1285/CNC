@@ -201,6 +201,8 @@ def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tupl
 
 
 class PeripheralTestModule:
+    """外设测试页：主轴、刀库、虎钳、第四轴、副控与辅助设备联调。"""
+
     def __init__(self, parent, notebook, send_command, log):
         """初始化外设测试页的依赖、控件引用和自动测试状态。"""
         self.parent = parent
@@ -476,6 +478,7 @@ class PeripheralTestModule:
         tab_layout.setContentsMargins(4, 4, 4, 4)
 
         def _compact_group(title: str, items, cols: int, max_width: int) -> QGroupBox:
+            """按列数铺按钮网格，做成紧凑分组框。"""
             group = QGroupBox(title)
             group.setSizePolicy(
                 QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
@@ -906,6 +909,7 @@ class PeripheralTestModule:
         self.send_command("$T")
 
     def _ts_set_current_tool(self) -> None:
+        """把下拉框选中的刀号写成 $200。"""
         if self._ts_current_tool_combo is None:
             return
         try:
@@ -916,6 +920,7 @@ class PeripheralTestModule:
         self.log(f"对刀设置: 已发送当前刀号 $200={n}", "INFO")
 
     def _ts_reset_tool_setting(self) -> None:
+        """用当前机械坐标覆写对刀仪零点参数。"""
         from common.state import machstate
         x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
         self._ts_zero_positions["tool_setting"] = (x, y, z)
@@ -925,6 +930,7 @@ class PeripheralTestModule:
             self.send_command(f"{p}={v}")
 
     def _ts_reset_t_slot(self, slot: int, horiz: tuple[str, str, str], vert: tuple[str, str, str]) -> None:
+        """用当前机械坐标覆写指定刀位的刀库坐标参数。"""
         from common.state import machstate
         x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
         key = f"T{slot}"
@@ -935,6 +941,7 @@ class PeripheralTestModule:
             self.send_command(f"{p}={v}")
 
     def _ts_go_zero(self, key: str) -> None:
+        """先开门，再按已缓存坐标走到对刀仪或刀位上方。"""
         pos = self._ts_zero_positions.get(key)
         if pos is None:
             QMessageBox.warning(self.parent, "提示", "请先点击读取刀库信息获取坐标")
@@ -1377,12 +1384,15 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
 
         def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时，供原理回归中断。"""
             return self._peri_principle_stop.wait(sec)
 
         def send(cmd: str | bytes) -> object:
+            """同步下发原理回归指令。"""
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         def query_status() -> str | None:
+            """查询实时状态并解码为文本。"""
             try:
                 resp = self.parent.send_command(
                     "?", quick_debug_ui=False, log_level="DEBUG"
@@ -1397,11 +1407,13 @@ class PeripheralTestModule:
             return str(resp) if resp is not None else None
 
         def wait_ms(bit: int, targets: tuple[int, ...], timeout: float) -> float:
+            """轮询直至指定 MS 位落到目标值。"""
             return self._wait_for_ms_bit_in(
                 bit, targets, self._peri_principle_stop, timeout_sec=timeout
             )
 
         def fetch_dollar_map() -> dict[int, float]:
+            """从设备或对刀输入框收集 $T 参数映射。"""
             from utils.peripheral_principle_auto import fetch_t_dollar_map_from_device
 
             out = fetch_t_dollar_map_from_device(
@@ -1422,6 +1434,7 @@ class PeripheralTestModule:
             return out
 
         def log_line(msg: str) -> None:
+            """把原理回归日志写入主日志和结果区。"""
             text = str(msg or "").rstrip()
             if not text:
                 return
@@ -1460,6 +1473,7 @@ class PeripheralTestModule:
             kwargs.pop("wait_ms_bit", None)
 
         def worker() -> None:
+            """后台执行外设原理回归并回写汇总。"""
             try:
                 report = run_peripheral_principle(mid, **kwargs)
                 flush_lines()
@@ -1554,12 +1568,15 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
 
         def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时，供第四轴老化中断。"""
             return self._fa_aging_stop.wait(sec)
 
         def send(cmd: str | bytes) -> object:
+            """同步下发第四轴老化指令。"""
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         def query_status() -> str | None:
+            """查询实时状态并解码为文本。"""
             try:
                 resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
             except Exception:
@@ -1569,6 +1586,7 @@ class PeripheralTestModule:
             return str(resp) if resp is not None else None
 
         def get_a() -> float | None:
+            """读取当前 A 轴机械坐标。"""
             try:
                 from common.state import machstate
 
@@ -1577,6 +1595,7 @@ class PeripheralTestModule:
                 return None
 
         def log_line(msg: str) -> None:
+            """把第四轴老化日志写入主日志和结果区。"""
             text = str(msg or "").rstrip()
             if not text:
                 return
@@ -1586,6 +1605,7 @@ class PeripheralTestModule:
                 flush_lines()
 
         def worker() -> None:
+            """后台执行第四轴往返老化并回写结果。"""
             try:
                 report = run_fourth_axis_aging(
                     angles_deg=[step],
@@ -2497,16 +2517,20 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=3)
 
         def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时，供 RFID 校验中断。"""
             return self._rfid_verify_stop.wait(sec)
 
         def send(cmd: str | bytes) -> object:
+            """同步下发 RFID 写入读回指令。"""
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         def log_fn(msg: str) -> None:
+            """把 RFID 校验日志写入主日志和结果区。"""
             self.log(msg, "INFO")
             append_line(msg if msg.endswith("\n") else f"{msg}\n")
 
         def worker() -> None:
+            """后台逐刀执行 RFID 写入读回校验。"""
             from utils.rfid_write_verify_auto import run_rfid_write_verify
 
             try:
@@ -2575,6 +2599,7 @@ class PeripheralTestModule:
         buf: list[str] = []
 
         def append_line(line: str) -> None:
+            """缓存一行结果，满 every_n 行再刷出。"""
             if not text_widget or not line:
                 return
             buf.append(line)
@@ -2582,6 +2607,7 @@ class PeripheralTestModule:
                 flush()
 
         def flush() -> None:
+            """把缓存结果行一次性写入测试结果框。"""
             if not text_widget or not buf:
                 return
             chunk = "".join(buf)
@@ -2641,10 +2667,12 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def worker() -> None:
+            """后台循环执行刀库门开关自动测试。"""
             nonlocal total_a, total_b, ok_rounds, fail_rounds
             from common.ms_verify import ms_bit_label
 
             def _fail_round(round_no: int, reason: str) -> None:
+                """记录本轮失败原因并计入失败次数。"""
                 nonlocal fail_rounds
                 fail_rounds += 1
                 self._log_ms_auto_fault(
@@ -2958,6 +2986,7 @@ class PeripheralTestModule:
         )
 
     def _stop_vise_auto_test(self) -> None:
+        """停止虎钳自动循环。"""
         self._vise_auto_stop.set()
         self.log("虎钳自动测试: 已请求停止", "INFO")
 
@@ -3015,6 +3044,7 @@ class PeripheralTestModule:
         vcs_bit = 37
 
         def worker() -> None:
+            """后台循环执行虎钳松紧自动测试。"""
             nonlocal total_a, total_b, ok_rounds
             from common.ms_verify import (
                 MS_VCS_SETTLED,
@@ -3222,6 +3252,7 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
 
         def result_log(msg: str, *, flush: bool = False) -> None:
+            """把辅助设备自动测试日志写入主日志和结果区。"""
             text = str(msg or "").rstrip()
             if not text:
                 return
@@ -3389,6 +3420,7 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=6)
 
         def result_log(msg: str, *, flush: bool = False) -> None:
+            """把排渣螺杆自动测试日志写入主日志和结果区。"""
             text = str(msg or "").rstrip()
             if not text:
                 return
@@ -3536,16 +3568,20 @@ class PeripheralTestModule:
         self._chip_stall_auto_stop.clear()
 
         def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时，供堵转测试中断。"""
             return self._chip_stall_auto_stop.wait(sec)
 
         def send(cmd: str | bytes) -> object:
+            """同步静默下发堵转测试指令。"""
             # 工作线程同步静默发令，避免每步刷结果框导致 UI 心跳中断
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         def log_line(msg: str) -> None:
+            """把堵转保护日志写入主日志。"""
             self.log(f"堵转保护: {msg}", "INFO")
 
         def worker() -> None:
+            """后台执行堵转观察或模拟恢复流程。"""
             try:
                 if mode == "observe_protect":
                     report = run_observe_protect(
@@ -3703,12 +3739,15 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
 
         def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时，供主轴原理回归中断。"""
             return self._spindle_speed_auto_stop.wait(sec)
 
         def send(cmd: str | bytes) -> object:
+            """同步下发主轴原理回归指令。"""
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         def query_status() -> str | None:
+            """查询实时状态并解码为文本。"""
             try:
                 resp = self.parent.send_command(
                     "?", quick_debug_ui=False, log_level="DEBUG"
@@ -3723,11 +3762,13 @@ class PeripheralTestModule:
             return str(resp) if resp is not None else None
 
         def wait_ms(bit: int, targets: tuple[int, ...], timeout: float) -> float:
+            """轮询直至指定 MS 位落到目标值。"""
             return self._wait_for_ms_bit_in(
                 bit, targets, self._spindle_speed_auto_stop, timeout_sec=timeout
             )
 
         def log_line(msg: str) -> None:
+            """把主轴原理回归日志写入主日志和结果区。"""
             text = str(msg or "").rstrip()
             if not text:
                 return
@@ -3737,6 +3778,7 @@ class PeripheralTestModule:
                 flush_lines()
 
         def worker() -> None:
+            """后台执行主轴原理回归并回写汇总。"""
             try:
                 report = run_spindle_principle_auto(
                     send=send,
@@ -3862,12 +3904,15 @@ class PeripheralTestModule:
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
 
         def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时，供主轴转速测试中断。"""
             return self._spindle_speed_auto_stop.wait(sec)
 
         def send(cmd: str | bytes) -> object:
+            """同步下发主轴转速测试指令。"""
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
         def query_status() -> str | None:
+            """查询实时状态并解码为文本。"""
             try:
                 resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
             except Exception:
@@ -3877,6 +3922,7 @@ class PeripheralTestModule:
             return str(resp) if resp is not None else None
 
         def log_line(msg: str) -> None:
+            """把主轴转速测试日志写入主日志和结果区。"""
             text = str(msg or "").rstrip()
             if not text:
                 return
@@ -3887,6 +3933,7 @@ class PeripheralTestModule:
                 flush_lines()
 
         def worker() -> None:
+            """后台执行主轴转速阶梯/倍率扫描。"""
             try:
                 report = run_spindle_speed_auto(
                     scenario,
@@ -4049,6 +4096,7 @@ class PeripheralTestModule:
         cm_bit = 28
 
         def worker() -> None:
+            """后台循环执行主轴刀柄松紧自动测试。"""
             nonlocal total_a, total_b, ok_rounds
             try:
                 self._seed_ms_bits_if_empty()
@@ -4232,6 +4280,7 @@ class PeripheralTestModule:
         pm_bit = 29
 
         def worker() -> None:
+            """后台循环执行探针升降自动测试。"""
             nonlocal total_a, total_b, ok_rounds
             try:
                 self._seed_ms_bits_if_empty()

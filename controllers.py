@@ -43,6 +43,7 @@ class CenteringController(QObject):
     finished = Signal(dict)
 
     class State:
+        """分中状态机阶段常量。"""
         IDLE = "IDLE"
 
         Z = "Z"
@@ -56,10 +57,12 @@ class CenteringController(QObject):
         FINISH = "FINISH"
 
     class Stage:
+        """双段探针快探/慢探阶段常量。"""
         FAST = "FAST"
         SLOW = "SLOW"
 
     def __init__(self, executor:CommandExecutor):
+        """初始化分中控制器与探针参数。"""
         super().__init__()
 
         # 与界面共用的命令执行器
@@ -521,6 +524,7 @@ class CenteringController(QObject):
         self.state = self.State.FINISH
 
     def _wait_and_begin_next_round(self):
+        """等执行器空闲后再启动下一轮分中。"""
         if not self.running:
             return
         if self.executor.waiting:
@@ -595,10 +599,12 @@ class ToolProbeTestController(QObject):
     finished = Signal(dict)
 
     class State:
+        """对刀测试状态常量。"""
         IDLE = "IDLE"
         WAIT_PROBE = "WAIT_PROBE"
 
     def __init__(self, executor: CommandExecutor):
+        """初始化刀库对刀重复性测试控制器。"""
         super().__init__()
         self.executor = executor
 
@@ -619,6 +625,7 @@ class ToolProbeTestController(QObject):
     # 启动测试（非阻塞）
     # =============================
     def start_test(self, times=20):
+        """启动指定次数的对刀重复测试。"""
         if self.running:
             return
 
@@ -635,6 +642,7 @@ class ToolProbeTestController(QObject):
     # 执行下一次
     # =============================
     def _run_next(self):
+        """发送下一轮 M124 对刀指令。"""
         if not self.running:
             return
 
@@ -656,6 +664,7 @@ class ToolProbeTestController(QObject):
     # 收到 PROBE
     # =============================
     def on_probe_result(self, z):
+        """只采纳每轮第 2 次探针触发的 Z 坐标。"""
         if self.state != self.State.WAIT_PROBE:
             return
 
@@ -686,6 +695,7 @@ class ToolProbeTestController(QObject):
     # 等待执行器空闲
     # =============================
     def _wait_executor_idle(self):
+        """轮询执行器空闲后进入下一轮。"""
         if self.executor.waiting:
             QTimer.singleShot(50, self._wait_executor_idle)
             return
@@ -696,6 +706,7 @@ class ToolProbeTestController(QObject):
     # 结束
     # =============================
     def _finish(self):
+        """结束测试并计算重复误差后发出 finished。"""
         self.running = False
 
         result = self._calculate()
@@ -707,6 +718,7 @@ class ToolProbeTestController(QObject):
     # 计算误差
     # =============================
     def _calculate(self):
+        """由多次 Z 读数计算极差与判定结果。"""
         if not self.results:
             return {}
 
@@ -732,6 +744,7 @@ class RFIDReadTestController(QObject):
     finished = Signal(dict)
 
     def __init__(self, executor: CommandExecutor):
+        """初始化 RFID 读取测试控制器。"""
         super().__init__()
         self.executor = executor
 
@@ -747,6 +760,7 @@ class RFIDReadTestController(QObject):
     # 启动
     # =============================
     def start(self, tool_numbers: list[int] | None = None):
+        """按所选刀位启动固定次数的 RFID 读取测试。"""
         if self.running:
             return
 
@@ -767,6 +781,7 @@ class RFIDReadTestController(QObject):
 
     # =============================
     def _next(self):
+        """发送下一次 $A 读取指令。"""
         if not self.running:
             return
 
@@ -784,6 +799,7 @@ class RFIDReadTestController(QObject):
     # 接收结果
     # =============================
     def on_rfid_result(self, ok: bool, tool_data=None):
+        """处理读回结果并统计所选刀位是否有数据。"""
         if not self.running or not self.waiting:
             return
 
@@ -805,6 +821,7 @@ class RFIDReadTestController(QObject):
         QTimer.singleShot(200, self._next)
 
     def _slots_ok(self, tool_data) -> tuple[bool, str]:
+        """校验所选刀位均有 RFID 数据。"""
         if not isinstance(tool_data, list) or len(tool_data) < max(self.tool_numbers):
             return False, f"返回刀位数据异常：{tool_data!r}"
         for tool_no in self.tool_numbers:
@@ -816,6 +833,7 @@ class RFIDReadTestController(QObject):
 
     # =============================
     def _finish(self):
+        """汇总读取成功次数并发出 finished。"""
         self.running = False
 
         result = {
@@ -830,6 +848,7 @@ class RFIDReadTestController(QObject):
 
 
 def build_rfid_write_command(tool_no: int, profile: dict[str, str]) -> str:
+    """按刀号组 RFID 写入指令行。"""
     return (
         f"$|N{tool_no}"
         f"|T{profile['type']}"
@@ -917,6 +936,7 @@ RFID_ERASE_PROFILE: dict[str, str] = {
 
 
 def build_rfid_erase_command(tool_no: int) -> str:
+    """按刀号组全字段写 0 的 RFID 擦除指令。"""
     return build_rfid_write_command(tool_no, RFID_ERASE_PROFILE)
 
 
@@ -965,6 +985,7 @@ def rfid_slot_is_erased(actual) -> bool:
 
 
 def rfid_profile_to_read_row(profile: dict[str, str]) -> list[float | int]:
+    """将写入 profile 转为读回比对用的数值行。"""
     return [
         int(profile["type"]),
         int(profile["coating"]),
@@ -982,6 +1003,7 @@ def rfid_profile_to_read_row(profile: dict[str, str]) -> list[float | int]:
 
 
 def rfid_rows_match(actual, expected) -> bool:
+    """比较读回行与期望行是否在容差内一致。"""
     if actual is None or actual == [None]:
         return False
     if len(actual) != len(expected):
@@ -1008,12 +1030,14 @@ class RFIDEraseController(QObject):
     READ_TIMEOUT_MS = 10000
 
     class Phase:
+        """RFID 擦除流程阶段常量。"""
         IDLE = "IDLE"
         DISCOVERY = "DISCOVERY"
         WRITING = "WRITING"
         READING = "READING"
 
     def __init__(self, executor: CommandExecutor):
+        """初始化 RFID 擦除控制器。"""
         super().__init__()
         self.executor = executor
         self.phase = self.Phase.IDLE
@@ -1029,6 +1053,7 @@ class RFIDEraseController(QObject):
         self._read_timeout_token = 0
 
     def start(self, tool_numbers: list[int] | None = None):
+        """对候选刀位先探测有卡槽再写 0 擦除。"""
         if self.running:
             return
         numbers = sorted(
@@ -1059,6 +1084,7 @@ class RFIDEraseController(QObject):
         self._discovery_read_next()
 
     def stop(self):
+        """停止正在进行的 RFID 擦除流程。"""
         if not self.running:
             return
         self.running = False
@@ -1068,9 +1094,11 @@ class RFIDEraseController(QObject):
         self.progress.emit("RFID 擦除已停止")
 
     def _client(self):
+        """返回执行器上的通信客户端，未就绪则为 None。"""
         return None if self.executor is None else self.executor.client
 
     def _arm_read_timeout(self) -> int:
+        """武装一次读超时定时器并返回令牌。"""
         token = self._read_timeout_token + 1
         self._read_timeout_token = token
         QTimer.singleShot(
@@ -1079,6 +1107,7 @@ class RFIDEraseController(QObject):
         return token
 
     def _discovery_read_next(self):
+        """发送下一次探测用 $A 读取。"""
         if not self.running:
             return
         if self.discovery_index >= self.DISCOVERY_READ_COUNT:
@@ -1093,6 +1122,7 @@ class RFIDEraseController(QObject):
         self._arm_read_timeout()
 
     def _finish_discovery(self):
+        """根据探测快照筛选有卡刀位并开始擦除写入。"""
         self.tool_numbers = discover_rfid_slots(
             self.discovery_snapshots, self.candidate_tool_numbers
         )
@@ -1117,6 +1147,7 @@ class RFIDEraseController(QObject):
         self._write_next()
 
     def _write_next(self):
+        """写入下一把刀的擦除指令，全部写完后读回校验。"""
         if not self.running:
             return
         if self.write_index >= len(self.tool_numbers):
@@ -1140,6 +1171,7 @@ class RFIDEraseController(QObject):
         QTimer.singleShot(delay, self._write_next)
 
     def _on_read_timeout(self, token: int):
+        """处理探测或校验阶段的读取超时。"""
         if not self.running or token != self._read_timeout_token:
             return
         if not self.waiting:
@@ -1157,6 +1189,7 @@ class RFIDEraseController(QObject):
         self._finish(ok=False, detail="擦除后读取超时，未收到 toolData")
 
     def on_rfid_result(self, ok: bool, tool_data=None):
+        """接收探测或擦除校验的 toolData。"""
         if not self.running or not self.waiting:
             return
         if self.phase == self.Phase.DISCOVERY:
@@ -1201,6 +1234,7 @@ class RFIDEraseController(QObject):
         self._finish(ok=not self.fail_tools)
 
     def _finish(self, ok: bool, detail: str = "", *, skip: bool = False):
+        """结束擦除流程并发出判定结果。"""
         self.running = False
         self.waiting = False
         self.phase = self.Phase.IDLE
@@ -1236,6 +1270,7 @@ class ToolDoorCycleController(QObject):
     CLOSE_HOLD_MS = 1500
 
     def __init__(self, executor: CommandExecutor):
+        """初始化开合盖循环控制器。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -1244,6 +1279,7 @@ class ToolDoorCycleController(QObject):
         self._step = "idle"
 
     def start(self, pair_count: int | None = None):
+        """启动指定次数的开盖-关盖循环。"""
         if self.running:
             self.progress.emit("开合盖测试正在进行中")
             return
@@ -1266,6 +1302,7 @@ class ToolDoorCycleController(QObject):
         self._do_open()
 
     def stop(self):
+        """停止开合盖循环。"""
         if not self.running:
             return
         self.running = False
@@ -1273,9 +1310,11 @@ class ToolDoorCycleController(QObject):
         self.progress.emit("开合盖测试已停止")
 
     def _client(self):
+        """返回执行器上的通信客户端，未就绪则为 None。"""
         return None if self.executor is None else self.executor.client
 
     def _send(self, cmd: str):
+        """向设备发送一条文本指令。"""
         client = self._client()
         if client is None:
             self._finish(ok=False, detail="连接已断开")
@@ -1285,6 +1324,7 @@ class ToolDoorCycleController(QObject):
         return True
 
     def _do_open(self):
+        """发送开盖 M117 并预约关盖。"""
         if not self.running:
             return
         self._pair_index += 1
@@ -1297,6 +1337,7 @@ class ToolDoorCycleController(QObject):
         QTimer.singleShot(self.OPEN_HOLD_MS, self._do_close)
 
     def _do_close(self):
+        """发送关盖 M118 并预约下一轮。"""
         if not self.running:
             return
         self._step = "close"
@@ -1308,6 +1349,7 @@ class ToolDoorCycleController(QObject):
         QTimer.singleShot(self.CLOSE_HOLD_MS, self._after_close)
 
     def _after_close(self):
+        """一轮开关完成后决定继续或结束。"""
         if not self.running:
             return
         if self._pair_index >= self._pair_total:
@@ -1316,6 +1358,7 @@ class ToolDoorCycleController(QObject):
         self._do_open()
 
     def _finish(self, ok: bool, detail: str = ""):
+        """结束开合盖循环并发出结果。"""
         self.running = False
         self._step = "idle"
         result = {
@@ -1361,11 +1404,13 @@ class RFIDWriteReadTestController(QObject):
     TOOL_USE_TIMES = ("6000", "6100", "6200", "6300", "6400")
 
     class Phase:
+        """RFID 读写测试阶段常量。"""
         IDLE = "IDLE"
         WRITING = "WRITING"
         READING = "READING"
 
     def __init__(self, executor: CommandExecutor):
+        """初始化 RFID 写后读校验控制器。"""
         super().__init__()
         self.executor = executor
         self.phase = self.Phase.IDLE
@@ -1392,6 +1437,7 @@ class RFIDWriteReadTestController(QObject):
     def build_profiles_for_tools(
         cls, tool_numbers: list[int]
     ) -> list[tuple[int, dict[str, str]]]:
+        """按刀号生成带不同使用时间的写入 profile。"""
         jobs: list[tuple[int, dict[str, str]]] = []
         for offset, tool_no in enumerate(tool_numbers):
             profile = dict(cls.BASE_PROFILE)
@@ -1409,6 +1455,7 @@ class RFIDWriteReadTestController(QObject):
         reads_per_round: int | None = None,
         rounds: int | None = None,
     ):
+        """启动多轮写入-读回-字段比对测试。"""
         if self.running:
             return
 
@@ -1478,6 +1525,7 @@ class RFIDWriteReadTestController(QObject):
         self._start_next_round()
 
     def stop(self):
+        """停止 RFID 读写测试并清空队列。"""
         if not self.running:
             return
         self.running = False
@@ -1489,9 +1537,11 @@ class RFIDWriteReadTestController(QObject):
         self.progress.emit("RFID 读写测试已停止")
 
     def _client(self):
+        """返回执行器上的通信客户端，未就绪则为 None。"""
         return None if self.executor is None else self.executor.client
 
     def _start_next_round(self):
+        """开始下一轮写入，全部轮次完成后收尾。"""
         if not self.running:
             return
         if self.round_index >= self.round_count:
@@ -1513,6 +1563,7 @@ class RFIDWriteReadTestController(QObject):
         self._send_next_write()
 
     def _send_next_write(self):
+        """发送下一把刀的刀号选择与写入预约。"""
         if not self.running or self.phase != self.Phase.WRITING:
             return
 
@@ -1547,6 +1598,7 @@ class RFIDWriteReadTestController(QObject):
         )
 
     def _send_write_payload(self, write_cmd: str):
+        """发送 RFID 写入指令正文。"""
         if not self.running or self.phase != self.Phase.WRITING:
             return
         client = self._client()
@@ -1556,6 +1608,7 @@ class RFIDWriteReadTestController(QObject):
         QTimer.singleShot(self.WRITE_INTERVAL_MS, self._send_next_write)
 
     def _start_reading(self):
+        """进入本轮连续 $A 读取阶段。"""
         if not self.running:
             return
         self.phase = self.Phase.READING
@@ -1567,6 +1620,7 @@ class RFIDWriteReadTestController(QObject):
         self._next_read()
 
     def _next_read(self):
+        """发送下一次 $A 读取。"""
         if not self.running or self.phase != self.Phase.READING:
             return
 
@@ -1595,6 +1649,7 @@ class RFIDWriteReadTestController(QObject):
         )
 
     def _on_read_timeout(self, token: int):
+        """读取超时则记失败并继续下一次。"""
         if (
             not self.running
             or self.phase != self.Phase.READING
@@ -1612,6 +1667,7 @@ class RFIDWriteReadTestController(QObject):
         QTimer.singleShot(self.READ_INTERVAL_MS, self._next_read)
 
     def on_rfid_result(self, ok: bool, tool_data):
+        """校验读回字段并累计成功次数。"""
         if not self.running or self.phase != self.Phase.READING or not self.waiting:
             return
 
@@ -1634,6 +1690,7 @@ class RFIDWriteReadTestController(QObject):
         QTimer.singleShot(self.READ_INTERVAL_MS, self._next_read)
 
     def _record_tool_checks(self, ok_tools: list[int], fail_tools: list[int]):
+        """按刀累计本次校验成功/失败次数。"""
         for tool_no in ok_tools:
             self.tool_check_total += 1
             self.tool_check_success += 1
@@ -1644,6 +1701,7 @@ class RFIDWriteReadTestController(QObject):
     def _validate_tool_data(
         self, tool_data
     ) -> tuple[bool, str, list[int], list[int]]:
+        """比对各刀读回数据与期望行。"""
         ok_tools: list[int] = []
         fail_tools: list[int] = []
         if not isinstance(tool_data, list) or len(tool_data) < max(self.tool_numbers):
@@ -1676,6 +1734,7 @@ class RFIDWriteReadTestController(QObject):
         return False, "；".join(fail_details), ok_tools, fail_tools
 
     def _finish_round(self):
+        """汇总本轮读取结果并进入下一轮。"""
         round_ok = self.round_read_success == self.reads_per_round
         if round_ok:
             self.round_ok_count += 1
@@ -1687,6 +1746,7 @@ class RFIDWriteReadTestController(QObject):
         QTimer.singleShot(self.READ_INTERVAL_MS, self._start_next_round)
 
     def _finish(self):
+        """汇总全部轮次统计并发出 finished。"""
         self.running = False
         self.phase = self.Phase.IDLE
         read_total = self.round_count * self.reads_per_round
@@ -1754,6 +1814,7 @@ class ToolChangeRFIDTestController(QObject):
     finished = Signal(dict)
 
     class State:
+        """换刀 RFID 测试状态常量。"""
         IDLE = "IDLE"
 
         RETURN_TOOL = "RETURN_TOOL"
@@ -1765,6 +1826,7 @@ class ToolChangeRFIDTestController(QObject):
         FINISH = "FINISH"
 
     def __init__(self, executor:CommandExecutor):
+        """初始化换刀过程 RFID 稳定性测试控制器。"""
         super().__init__()
 
         self.executor = executor
@@ -1787,7 +1849,7 @@ class ToolChangeRFIDTestController(QObject):
     # 开始测试
     # =========================================================
     def start(self, tool_no, total_count=10):
-
+        """启动装刀/还刀循环的 RFID 校验。"""
         if self.running:
             return
 
@@ -1824,7 +1886,7 @@ class ToolChangeRFIDTestController(QObject):
     # 装刀
     # =========================================================
     def _load_tool(self):
-
+        """装指定刀并读取 RFID。"""
         self.state = self.State.WAIT_LOAD_RFID
 
         self.progress.emit(
@@ -1841,7 +1903,7 @@ class ToolChangeRFIDTestController(QObject):
     # 还刀
     # =========================================================
     def _unload_tool(self):
-
+        """还刀至 T0 并读取 RFID。"""
         self.state = self.State.WAIT_UNLOAD_RFID
 
         self.progress.emit(
@@ -1858,7 +1920,7 @@ class ToolChangeRFIDTestController(QObject):
     # parse_rd_rfid_result -> 调这里
     # =========================================================
     def on_rfid_result(self, rfid_dict:dict):
-
+        """按当前状态校验装刀或还刀 RFID。"""
         if not self.running:
             return
 
@@ -1919,7 +1981,7 @@ class ToolChangeRFIDTestController(QObject):
     # 判断装刀RFID
     # =========================================================
     def _check_load_rfid(self, rfid_dict):
-
+        """判断装刀后目标刀位 RFID 是否符合预期。"""
         if rfid_dict[self.tool_no-1]==[None]:
             return True
         else:
@@ -1929,7 +1991,7 @@ class ToolChangeRFIDTestController(QObject):
     # 判断还刀RFID
     # =========================================================
     def _check_unload_rfid(self, rfid_dict):
-
+        """判断还刀后目标刀位 RFID 是否符合预期。"""
         if rfid_dict[self.tool_no-1]==[None]:
             return False
         else:
@@ -1939,7 +2001,7 @@ class ToolChangeRFIDTestController(QObject):
     # 停止
     # =========================================================
     def stop(self):
-
+        """停止换刀 RFID 测试。"""
         self.running = False
 
         self.state = self.State.IDLE
@@ -1950,7 +2012,7 @@ class ToolChangeRFIDTestController(QObject):
     # 完成
     # =========================================================
     def _finish(self):
-
+        """汇总装还刀判定并发出 finished。"""
         self.running = False
 
         self.state = self.State.FINISH
@@ -1979,6 +2041,7 @@ class ZProbeStressTestController(QObject):
     finished = Signal(dict)
 
     class State:
+        """Z 轴探针往复测试状态常量。"""
         IDLE = "IDLE"
         PREPARE = "PREPARE"
         LOOP_DOWN = "LOOP_DOWN"
@@ -1986,6 +2049,7 @@ class ZProbeStressTestController(QObject):
         WAIT_IDLE = "WAIT_IDLE"
 
     def __init__(self, executor: CommandExecutor):
+        """初始化 Z 轴探针往复疲劳测试控制器。"""
         super().__init__()
         self.executor = executor
 
@@ -2000,6 +2064,7 @@ class ZProbeStressTestController(QObject):
     # 启动测试
     # =============================
     def start(self, times=30):
+        """启动指定次数的 Z 轴下探-回退循环。"""
         if self.running:
             return
         if not executor_is_connected(self.executor):
@@ -2022,6 +2087,7 @@ class ZProbeStressTestController(QObject):
     # 等待执行器空闲
     # =============================
     def _wait_idle(self):
+        """等执行器空闲后推进下一步。"""
         if self.executor.waiting:
             QTimer.singleShot(50, self._wait_idle)
             return
@@ -2032,6 +2098,7 @@ class ZProbeStressTestController(QObject):
     # 状态推进
     # =============================
     def _next_step(self):
+        """按状态在下探、回退与结束之间切换。"""
         if not self.running:
             return
 
@@ -2063,6 +2130,7 @@ class ZProbeStressTestController(QObject):
     # 下探
     # =============================
     def _do_down(self):
+        """下发 G38.2 下探指令。"""
         self.executor.enqueue("G38.2 G91 Z-50 F120")
         QTimer.singleShot(50, self._wait_idle)
 
@@ -2070,6 +2138,7 @@ class ZProbeStressTestController(QObject):
     # 回退
     # =============================
     def _do_up(self):
+        """下发回退抬刀指令。"""
         self.executor.enqueue("G91 G1 Z5 F600")
         QTimer.singleShot(50, self._wait_idle)
 
@@ -2077,6 +2146,7 @@ class ZProbeStressTestController(QObject):
     # 结束
     # =============================
     def _finish(self, result: str | None = None):
+        """结束往复测试并发出结果。"""
         if not self.running and self.last_result:
             return
         self.running = False
@@ -2096,6 +2166,7 @@ class ZProbeStressTestController(QObject):
         )
 
     def stop(self):
+        """中止测试并按已停止收尾。"""
         if not self.running:
             return
         self.executor.clear()
@@ -2197,6 +2268,7 @@ class XAbsG53RepeatController(QObject):
     )
 
     def __init__(self, executor: CommandExecutor):
+        """初始化 G53 行程重复定位测试控制器。"""
         super().__init__()
         # 下发 G 代码的执行器（与设备队列对接）
         self.executor = executor
@@ -2554,6 +2626,7 @@ class BacklashGapController(QObject):
     MAX_NUM_COLS = XAbsG53RepeatController.MAX_NUM_COLS
 
     def __init__(self, executor: CommandExecutor):
+        """初始化回程间隙测试控制器。"""
         super().__init__()
         # 下发 G 代码的执行器（与设备队列对接）
         self.executor = executor
@@ -2720,6 +2793,7 @@ class BacklashGapController(QObject):
         self.finished.emit(self._axis, [], {})
 
     def _read_scale(self, label: str) -> float | None:
+        """读取当前轴光栅尺；失败则中止测试。"""
         try:
             return read_linear_scale_mm(self._axis)
         except Exception as e:
@@ -2854,6 +2928,7 @@ class HomingAccuracyController(QObject):
     MAX_MEASURE_COLS = XAbsG53RepeatController.MAX_NUM_COLS - FIRST_MEASURE_COL_IDX
 
     def __init__(self, executor: CommandExecutor):
+        """初始化回零精度测试控制器。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -2867,6 +2942,7 @@ class HomingAccuracyController(QObject):
 
     @classmethod
     def steps_for_axis(cls, axis: str) -> tuple[int, ...]:
+        """按轴返回表头行程刻度元组。"""
         return XAbsG53RepeatController.steps_for_axis(axis)
 
     @classmethod
@@ -2877,12 +2953,15 @@ class HomingAccuracyController(QObject):
 
     @property
     def settle_dwell_ms(self) -> int:
+        """返回 G4 停稳时长（毫秒）。"""
         return int(XAbsG53RepeatController.SETTLE_DWELL_MS)
 
     def _homing_cmd(self) -> str:
+        """返回当前轴的单轴回零指令。"""
         return self.HOMING_CMD.get(self._axis, "$HX")
 
     def _cmd_g53_axis(self, coord: float) -> str:
+        """拼一条单轴 G53 G90 G1 定位指令。"""
         return (
             f"G53 G90 G21 G1 {self._axis}{coord:.4f} "
             f"F{self._feed_mm_min:.0f}"
@@ -2929,10 +3008,12 @@ class HomingAccuracyController(QObject):
         self._issue_g53_move(coord)
 
     def _set_running(self, on: bool):
+        """更新运行标志并通知界面。"""
         self.running = on
         self.running_changed.emit(on)
 
     def _wait_idle(self):
+        """轮询执行器空闲后推进状态。"""
         if not self.running:
             return
         if self.executor.waiting:
@@ -2941,11 +3022,13 @@ class HomingAccuracyController(QObject):
         self._advance()
 
     def _issue_g53_move(self, coord: float):
+        """下发 G53 定位并等待停稳。"""
         self._settle_phase = "await_motion"
         self.executor.enqueue(self._cmd_g53_axis(coord))
         QTimer.singleShot(50, self._wait_idle)
 
     def _begin_homing(self):
+        """发送当前轴单轴回零指令。"""
         self._stage = "homing"
         cmd = self._homing_cmd()
         self.progress.emit(
@@ -2955,12 +3038,14 @@ class HomingAccuracyController(QObject):
         QTimer.singleShot(50, self._wait_idle)
 
     def _begin_read_dwell(self):
+        """回零后发 G4 停稳再读光栅。"""
         self._stage = "read_dwell"
         self._settle_phase = "await_motion"
         self.executor.enqueue(f"G4 P{self.settle_dwell_ms}")
         QTimer.singleShot(50, self._wait_idle)
 
     def _read_and_finish_point(self):
+        """读光栅填入结果行并结束本刻度。"""
         try:
             v = read_linear_scale_mm(self._axis)
         except Exception as e:
@@ -2976,6 +3061,7 @@ class HomingAccuracyController(QObject):
         self._set_running(False)
 
     def _advance(self):
+        """按定位/回零/读数阶段推进单点流程。"""
         if not self.running:
             return
 
@@ -2995,6 +3081,7 @@ class HomingAccuracyController(QObject):
             return
 
     def _handle_settle(self):
+        """处理 G1 到位后的 G4 停稳节拍。"""
         if self._settle_phase == "await_motion":
             self._settle_phase = "await_dwell"
             self.executor.enqueue(f"G4 P{self.settle_dwell_ms}")
@@ -3015,11 +3102,13 @@ class DefaultMainControllerParamsWorker(QThread):
     SEND_INTERVAL_SEC = 0.1
 
     def __init__(self, client, commands: tuple[str, ...] = DEFAULT_MAIN_CONTROLLER_PARAMS, parent=None):
+        """初始化后台发送主控默认参数的工作线程。"""
         super().__init__(parent)
         self.client = client
         self.commands = commands
 
     def run(self):
+        """逐条发送默认 $ 参数，支持中途停止。"""
         total = len(self.commands)
         try:
             self.progress.emit(f"开始恢复主控默认参数，共 {total} 条")
@@ -3078,6 +3167,7 @@ class TravelSurveyController(QObject):
     }
 
     def __init__(self, executor: CommandExecutor):
+        """初始化行程摸底测试控制器。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -3100,6 +3190,7 @@ class TravelSurveyController(QObject):
         self._round_limits: list[dict[str, dict[str, float | None]]] = []
 
     def start(self, axes: list[str] | None = None, repeat_count: int | None = None):
+        """启动所选轴的多次回零-撞限位行程测量。"""
         if self.running:
             self.progress.emit("行程摸底测试正在进行中")
             return
@@ -3142,6 +3233,7 @@ class TravelSurveyController(QObject):
         self._start_next_round()
 
     def _start_next_round(self):
+        """开始下一轮回零与各轴两侧限位测量。"""
         if not self.running:
             return
         if self._repeat_index >= self._repeat_total:
@@ -3174,6 +3266,7 @@ class TravelSurveyController(QObject):
         QTimer.singleShot(self.POLL_MS, self._tick)
 
     def stop(self):
+        """停止行程摸底并恢复自动解锁设置。"""
         if not self.running:
             return
         self.running = False
@@ -3188,9 +3281,11 @@ class TravelSurveyController(QObject):
         self.progress.emit("行程摸底测试已停止")
 
     def _client(self):
+        """返回执行器上的通信客户端，未就绪则为 None。"""
         return None if self.executor is None else self.executor.client
 
     def _send(self, cmd: str):
+        """向设备发送一条文本指令。"""
         client = self._client()
         if client is None:
             self._abort("连接已断开")
@@ -3199,9 +3294,11 @@ class TravelSurveyController(QObject):
         client.send_text(cmd)
 
     def _arm_deadline(self, timeout_ms: int):
+        """设置当前阶段超时截止时刻。"""
         self._stage_deadline = time.time() + timeout_ms / 1000.0
 
     def _mpos(self, axis: str) -> float:
+        """读取指定轴当前机械坐标。"""
         return {
             "X": machstate.mpos_x,
             "Y": machstate.mpos_y,
@@ -3209,12 +3306,14 @@ class TravelSurveyController(QObject):
         }[axis]
 
     def _is_alarm1(self) -> bool:
+        """判断当前是否为硬限位 Alarm 1。"""
         return (
             machstate.idle_status.strip().lower() == "alarm"
             and int(machstate.alarm_code or 0) == 1
         )
 
     def _is_ready(self) -> bool:
+        """判断机床是否处于 Ready。"""
         return machstate.idle_status.strip().lower() == "ready"
 
     def _is_homing_busy(self) -> bool:
@@ -3222,6 +3321,7 @@ class TravelSurveyController(QObject):
         return machstate.idle_status.strip().lower() != "ready"
 
     def _mpos_near_home(self) -> bool:
+        """判断三轴机械坐标是否已接近零点。"""
         eps = float(self.HOMING_MPOS_EPS)
         return (
             abs(float(machstate.mpos_x)) <= eps
@@ -3244,6 +3344,7 @@ class TravelSurveyController(QObject):
         return True
 
     def _abort(self, reason: str):
+        """中止测试并按失败发出结果。"""
         self.progress.emit(f"行程摸底失败：{reason}")
         self.running = False
         self.phase = "idle"
@@ -3252,9 +3353,11 @@ class TravelSurveyController(QObject):
         self.finished.emit(self._build_result(ok=False, detail=reason))
 
     def _axis(self) -> str:
+        """返回当前正在测量的轴名。"""
         return self._axes[self._axis_index]
 
     def _tick(self):
+        """定时轮询推进回零、测轴或收尾。"""
         if not self.running:
             return
         try:
@@ -3292,6 +3395,7 @@ class TravelSurveyController(QObject):
     def _tick_homing(self):
         # $H 已发出即进入等待；不再要求先看到非 Ready（gRPC 下状态刷新可能滞后，
         # 旧逻辑会永远卡在 send_home）。
+        """处理回零阶段的状态等待与回退判定。"""
         if self._stage == "send_home":
             if self._is_homing_busy():
                 self._homing_busy_seen = True
@@ -3325,6 +3429,7 @@ class TravelSurveyController(QObject):
                 self._wait_ready_since = 0.0
 
     def _begin_axis(self):
+        """开始测量当前轴两侧行程。"""
         axis = self._axis()
         self._side = "pos"
         self._was_alarm1 = False
@@ -3338,6 +3443,7 @@ class TravelSurveyController(QObject):
         self._start_side("pos")
 
     def _start_side(self, side: str):
+        """向指定侧软限位接近。"""
         axis = self._axis()
         soft = self.AXIS_SOFT[axis]
         self._side = side
@@ -3349,6 +3455,7 @@ class TravelSurveyController(QObject):
         self._wait_ready_since = 0.0
 
     def _tick_axis(self):
+        """推进单轴接近、超程、解锁与回中。"""
         stage = self._stage
         if stage == "prep_z":
             if self._is_ready():
@@ -3419,6 +3526,7 @@ class TravelSurveyController(QObject):
                 self._wait_ready_since = 0.0
 
     def _start_overshoot(self):
+        """以低速超程触发硬限位。"""
         axis = self._axis()
         soft = self.AXIS_SOFT[axis]
         delta = soft["overshoot"] if self._side == "pos" else -soft["overshoot"]
@@ -3431,6 +3539,7 @@ class TravelSurveyController(QObject):
         )
 
     def _on_limit_hit(self):
+        """记录限位触发时刻的机械坐标并解锁。"""
         axis = self._axis()
         pos = self._mpos(axis)
         self._limits[axis][self._side] = pos
@@ -3443,6 +3552,7 @@ class TravelSurveyController(QObject):
         self._send("$X")
 
     def _after_unlock(self):
+        """解锁后回中等待下一侧或结束本轴。"""
         axis = self._axis()
         mid = self.AXIS_SOFT[axis]["mid"]
         self._stage = "retract"
@@ -3452,6 +3562,7 @@ class TravelSurveyController(QObject):
         self.progress.emit(f"{axis} 轴回中：G53 {axis}{mid:g}")
 
     def _finish_axis(self):
+        """计算本轴行程并进入下一轴。"""
         axis = self._axis()
         pos = self._limits[axis]["pos"]
         neg = self._limits[axis]["neg"]
@@ -3471,6 +3582,7 @@ class TravelSurveyController(QObject):
         self._begin_axis()
 
     def _finish_round(self):
+        """保存本轮行程样本并决定是否继续。"""
         for axis in self._axes:
             travel = self._travels.get(axis)
             if travel is not None:
@@ -3491,16 +3603,19 @@ class TravelSurveyController(QObject):
         QTimer.singleShot(500, self._start_next_round)
 
     def _criteria_ok(self, axis: str, travel: float) -> bool:
+        """按轴判定行程是否满足门槛。"""
         op, limit = self.CRITERIA[axis]
         if op == "ge":
             return travel >= limit
         return travel > limit
 
     def _criteria_text(self, axis: str) -> str:
+        """返回该轴行程判定门槛的文字描述。"""
         op, limit = self.CRITERIA[axis]
         return f">={limit:g}" if op == "ge" else f">{limit:g}"
 
     def _average_travels(self) -> dict[str, float | None]:
+        """计算各轴多次行程的平均值。"""
         averages: dict[str, float | None] = {}
         for axis in self._axes:
             samples = self._samples.get(axis) or []
@@ -3511,6 +3626,7 @@ class TravelSurveyController(QObject):
         return averages
 
     def _build_result(self, ok: bool, detail: str = "") -> dict:
+        """组装行程摸底的汇总结果字典。"""
         averages = self._average_travels()
         axis_ok = {}
         for axis in self._axes:
@@ -3538,6 +3654,7 @@ class TravelSurveyController(QObject):
         }
 
     def _emit_finish(self):
+        """输出各轴平均行程与判定并发出 finished。"""
         self.running = False
         self.phase = "idle"
         self._stage = "idle"
@@ -3568,9 +3685,11 @@ class CalibrationCenteringPass(CenteringController):
     """校准流程中的单次分中：只抬刀，不上移到中心-56，并通过 finished 回传中心点。"""
 
     def start(self, width, height, repeat_count: int = 1, mode: str = "fixed"):
+        """启动单次校准分中（固定位置一轮）。"""
         super().start(width, height, repeat_count=1, mode="fixed")
 
     def stop(self) -> None:
+        """停止校准分中并急停清空队列。"""
         if not self.running:
             return
         self.running = False
@@ -3581,6 +3700,7 @@ class CalibrationCenteringPass(CenteringController):
             self.executor.clear()
 
     def _finish(self):
+        """一轮分中结束：只抬刀并回传探测中心。"""
         self.current_round += 1
         center = self._compute_detected_center()
         result = self._compute_repeat_errors()
@@ -3612,6 +3732,7 @@ class DrawbarSpindleCycleController(QObject):
     DEFAULT_ACTIONS = 50
 
     def __init__(self, executor: CommandExecutor):
+        """初始化拉刀主轴松紧循环控制器。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -3623,6 +3744,7 @@ class DrawbarSpindleCycleController(QObject):
         self._timer.timeout.connect(self._check_status)
 
     def start(self, times: int | None = None) -> None:
+        """启动指定次数的松刀/紧刀交替动作。"""
         if self.running:
             return
         if not executor_is_connected(self.executor):
@@ -3638,6 +3760,7 @@ class DrawbarSpindleCycleController(QObject):
         self._check_status()
 
     def stop(self) -> None:
+        """停止拉刀主轴松紧测试。"""
         if not self.running:
             return
         self._timer.stop()
@@ -3647,12 +3770,14 @@ class DrawbarSpindleCycleController(QObject):
         self.finished.emit(self._result("STOP", "已停止"))
 
     def _current_status(self) -> int | None:
+        """读取拉刀主轴当前松紧状态位。"""
         bit = get_ms_bit(DRAWBAR_MS_BIT_INDEX)
         if bit is not None:
             return bit
         return int(getattr(machstate, "drawbar_spindle_status", -1))
 
     def _check_status(self) -> None:
+        """轮询状态并在到位后发送下一动作。"""
         if not self.running:
             return
         if self.executor.waiting:
@@ -3673,6 +3798,7 @@ class DrawbarSpindleCycleController(QObject):
         self._send_next_command(status)
 
     def _send_next_command(self, current_status: int) -> None:
+        """按当前松紧状态发送相反的松/紧指令。"""
         if current_status == self.TIGHT_STATUS:
             cmd = self.LOOSE_COMMAND
             target = self.LOOSE_STATUS
@@ -3684,6 +3810,7 @@ class DrawbarSpindleCycleController(QObject):
         self._awaiting_target = target
 
     def _finish(self) -> None:
+        """结束循环并按完成发出结果。"""
         self._timer.stop()
         self.running = False
         self._awaiting_target = None
@@ -3691,6 +3818,7 @@ class DrawbarSpindleCycleController(QObject):
         self.finished.emit(self._result("OK", ""))
 
     def _result(self, code: str, detail: str) -> dict:
+        """组装松紧测试结果字典。"""
         return {
             "result": code,
             "completed": self._completed,
@@ -3715,6 +3843,7 @@ class SpindleProbeCalibrationController(QObject):
     LEFT_OFFSET_X = PROBE_LEFT_OFFSET_X
 
     def __init__(self, executor: CommandExecutor):
+        """初始化主轴探针校准控制器。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -3726,6 +3855,7 @@ class SpindleProbeCalibrationController(QObject):
         self._height = 50.0
 
     def start(self, width: float, height: float) -> None:
+        """启动主轴探针与左侧探针两次分中校准。"""
         if self.running:
             return
         if not executor_is_connected(self.executor):
@@ -3741,6 +3871,7 @@ class SpindleProbeCalibrationController(QObject):
         self._start_pass()
 
     def stop(self) -> None:
+        """停止校准并急停清空队列。"""
         if not self.running:
             return
         self._disconnect_pass()
@@ -3753,10 +3884,12 @@ class SpindleProbeCalibrationController(QObject):
         self.finished.emit({"result": "STOP", "dx": None, "dy": None})
 
     def on_probe(self, x, y, z) -> None:
+        """把探针触发坐标转发给当前分中子流程。"""
         if self._pass is not None and self._pass.running:
             self._pass.on_probe(x, y, z)
 
     def _start_pass(self) -> None:
+        """创建并启动一次校准分中。"""
         self._disconnect_pass()
         probe_pass = CalibrationCenteringPass(self.executor)
         probe_pass.setParent(self)
@@ -3766,6 +3899,7 @@ class SpindleProbeCalibrationController(QObject):
         probe_pass.start(self._width, self._height, repeat_count=1, mode="fixed")
 
     def _disconnect_pass(self) -> None:
+        """断开并停止当前分中子流程。"""
         probe_pass = self._pass
         self._pass = None
         if probe_pass is None:
@@ -3778,6 +3912,7 @@ class SpindleProbeCalibrationController(QObject):
             probe_pass.stop()
 
     def _on_pass_finished(self, result: dict) -> None:
+        """保存本阶段中心点并切换到下一阶段。"""
         if not self.running:
             return
         center = result.get("center")
@@ -3799,6 +3934,7 @@ class SpindleProbeCalibrationController(QObject):
         self._compute_error()
 
     def _switch_to_left_probe(self) -> None:
+        """移动到左侧探针位置并开主轴。"""
         cx, cy, cz = self.center_spindle or (0.0, 0.0, 0.0)
         target_x = cx + self.LEFT_OFFSET_X
         lift_z = cz + 10.0
@@ -3813,6 +3949,7 @@ class SpindleProbeCalibrationController(QObject):
         QTimer.singleShot(self.SPINDLE_SPIN_MS, self._wait_and_start_phase2)
 
     def _wait_and_start_phase2(self) -> None:
+        """等移动完成后关主轴并进入第二阶段。"""
         if not self.running:
             return
         if self.executor.waiting:
@@ -3824,6 +3961,7 @@ class SpindleProbeCalibrationController(QObject):
         QTimer.singleShot(50, self._wait_idle_then_phase2)
 
     def _wait_idle_then_phase2(self) -> None:
+        """等停主轴完成后开始左侧探针分中。"""
         if not self.running:
             return
         if self.executor.waiting:
@@ -3832,6 +3970,7 @@ class SpindleProbeCalibrationController(QObject):
         self._start_pass()
 
     def _compute_error(self) -> None:
+        """计算两次分中中心的 XY 误差并结束。"""
         c1 = self.center_spindle
         c2 = self.center_left
         if not c1 or not c2:
@@ -3867,6 +4006,7 @@ class ZProbeOffsetController(QObject):
     RESPONSE_TIMEOUT_MS = 4000
 
     def __init__(self, executor: CommandExecutor):
+        """初始化探针 Z 偏移设置控制器。"""
         super().__init__()
         self.executor = executor
         self.running = False
@@ -3877,6 +4017,7 @@ class ZProbeOffsetController(QObject):
         self._timeout.timeout.connect(self._on_timeout)
 
     def start(self) -> None:
+        """读取 $$ 中的 $35 以便按当前工件 Z 改写偏移。"""
         if self.running:
             return
         if not executor_is_connected(self.executor):
@@ -3891,6 +4032,7 @@ class ZProbeOffsetController(QObject):
         self._timeout.start()
 
     def stop(self) -> None:
+        """停止等待 $35 响应。"""
         if not self.running:
             return
         self._timeout.stop()
@@ -3898,6 +4040,7 @@ class ZProbeOffsetController(QObject):
         self.progress.emit("探针 Z 偏差设置已停止")
 
     def on_response(self, text: str) -> None:
+        """从 $$ 回包解析 $35 并写回减去工件 Z 后的新值。"""
         if not self.running:
             return
         match = self.PARAM_35_PATTERN.search(text or "")
@@ -3921,6 +4064,7 @@ class ZProbeOffsetController(QObject):
         )
 
     def _on_timeout(self) -> None:
+        """读取 $35 超时则按失败结束。"""
         if not self.running:
             return
         self.running = False

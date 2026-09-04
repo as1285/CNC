@@ -72,6 +72,7 @@ class HomingTestModule:
     """回零专项测试：可先反向移动一小段（或移至最远行程）再执行 $H / $HX…$HA。"""
 
     def __init__(self, parent, notebook, send_command, is_connected, log):
+        """保存主窗口回调并初始化回零/行程摸底状态。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command = send_command
@@ -365,6 +366,7 @@ class HomingTestModule:
     def _append(self, text: str) -> None:
         """线程安全追加结果。"""
         def apply() -> None:
+            """在 UI 线程把一行结果追加到文本框。"""
             if self.result_text is not None:
                 self.result_text.appendPlainText(text)
 
@@ -374,7 +376,10 @@ class HomingTestModule:
             self.log(text)
 
     def _clear(self) -> None:
+        """清空本页测试结果文本框。"""
+
         def apply() -> None:
+            """在 UI 线程清空结果文本框。"""
             if self.result_text is not None:
                 self.result_text.clear()
 
@@ -384,11 +389,15 @@ class HomingTestModule:
             pass
 
     def _reset_home_stats(self) -> None:
+        """清空回零耗时统计并重置状态条。"""
         self._home_times = []
         self._set_stats_text("回零耗时: 暂无")
 
     def _set_stats_text(self, text: str) -> None:
+        """线程安全刷新回零耗时统计条。"""
+
         def apply() -> None:
+            """在 UI 线程更新统计标签文案。"""
             if self._stats_label is not None:
                 self._stats_label.setText(text)
 
@@ -410,11 +419,13 @@ class HomingTestModule:
         )
 
     def _fmt_sec(self, elapsed_sec: float | None) -> str:
+        """把耗时格式化为「耗时 x.xxs」后缀。"""
         if elapsed_sec is None:
             return ""
         return f" 耗时 {elapsed_sec:.2f}s"
 
     def _rx_text(self, response) -> str:
+        """把串口/Wi-Fi 回包转成可读文本。"""
         if response is None:
             return ""
         if isinstance(response, (bytes, bytearray)):
@@ -430,6 +441,7 @@ class HomingTestModule:
         return m.group(1) if m else ""
 
     def _is_busy_status(self, text: str) -> bool:
+        """判断状态行是否仍在运动/回零/暂停。"""
         low = (text or "").lower()
         return any(
             s in low
@@ -437,10 +449,12 @@ class HomingTestModule:
         )
 
     def _is_idle_status(self, text: str) -> bool:
+        """判断状态行是否已回到 Idle/Ready。"""
         low = (text or "").lower()
         return "<ready" in low or "<idle" in low
 
     def _fault_from_text(self, text: str, *, status_poll: bool = False) -> str | None:
+        """从回包提取 Alarm/error；状态轮询时忽略噪声 error。"""
         if not text:
             return None
         low = text.lower()
@@ -751,6 +765,7 @@ class HomingTestModule:
         t0 = time.time()
 
         def _elapsed() -> float:
+            """返回本次回零已用秒数。"""
             return max(0.0, time.time() - t0)
 
         try:
@@ -1028,6 +1043,7 @@ class HomingTestModule:
         return True
 
     def _stop_auto(self) -> None:
+        """请求停止回零循环及行程摸底。"""
         self._stop.set()
         self._run_gen += 1
         self._stop_travel_survey()
@@ -1040,9 +1056,11 @@ class HomingTestModule:
             self._thread = None
 
     def _travel_selected_axes(self) -> list[str]:
+        """返回行程摸底已勾选的轴。"""
         return [a for a, cb in self._travel_checks.items() if cb.isChecked()]
 
     def _parse_travel_repeat(self) -> int | None:
+        """解析行程摸底次数；非法输入返回 None。"""
         raw = (self._travel_repeat.text() if self._travel_repeat else "1").strip()
         if not raw:
             return 1
@@ -1053,6 +1071,7 @@ class HomingTestModule:
         return n if n >= 1 else None
 
     def _update_travel_tip(self, *_args) -> None:
+        """按勾选轴和次数刷新行程摸底提示。"""
         if self._travel_tip is None:
             return
         from controllers import TravelSurveyController
@@ -1074,6 +1093,7 @@ class HomingTestModule:
         )
 
     def _ensure_travel_controller(self):
+        """懒创建行程摸底控制器并接线进度/结束信号。"""
         if self._travel_ctrl is not None:
             return self._travel_ctrl
         from common.executor import CommandExecutor
@@ -1085,6 +1105,7 @@ class HomingTestModule:
             raise RuntimeError("主窗口无 _send_command_async")
 
         def on_exchange(cmd: str) -> None:
+            """把行程摸底发出的指令记入结果区。"""
             self._append(f"行程摸底 发送: {cmd}")
 
         client = SerialCommandClient(send_async, on_exchange=on_exchange)
@@ -1105,6 +1126,7 @@ class HomingTestModule:
         return ctrl
 
     def _start_travel_poll(self) -> None:
+        """启动行程摸底状态轮询并保持 RX 窗口。"""
         if self._travel_poll is None:
             timer = QTimer(self.parent)
             timer.setInterval(100)
@@ -1118,6 +1140,7 @@ class HomingTestModule:
         self._travel_poll.start()
 
     def _stop_travel_poll(self) -> None:
+        """停止行程摸底轮询并释放 RX 窗口。"""
         if self._travel_poll is not None:
             self._travel_poll.stop()
         if self._travel_rx_held:
@@ -1127,6 +1150,7 @@ class HomingTestModule:
             self._travel_rx_held = False
 
     def _poll_travel_status(self) -> None:
+        """摸底运行中周期性发送 ? 刷新机台状态。"""
         ctrl = self._travel_ctrl
         if ctrl is None or not getattr(ctrl, "running", False):
             self._stop_travel_poll()
@@ -1136,6 +1160,7 @@ class HomingTestModule:
             send_async("?", log_level="INFO", quick_debug_ui=False, clear_result=False)
 
     def _start_travel_survey(self) -> None:
+        """校验参数后启动行程摸底控制器。"""
         if not self.is_connected():
             QMessageBox.warning(self.parent, "提示", "请先连接设备")
             return
@@ -1167,6 +1192,7 @@ class HomingTestModule:
         ctrl.start(axes=axes, repeat_count=repeat)
 
     def _stop_travel_survey(self) -> None:
+        """请求停止行程摸底并恢复按钮。"""
         ctrl = self._travel_ctrl
         if ctrl is not None and getattr(ctrl, "running", False):
             ctrl.stop()
@@ -1179,6 +1205,7 @@ class HomingTestModule:
             self._travel_stop_btn.setEnabled(False)
 
     def _on_travel_finished(self, result: dict) -> None:
+        """行程摸底结束：停轮询、恢复按钮并写结果。"""
         self._stop_travel_poll()
         if self._travel_start_btn is not None:
             self._travel_start_btn.setEnabled(True)
@@ -1196,6 +1223,7 @@ class HomingTestModule:
     }
 
     def _pulloff_selected_axes(self) -> list[str]:
+        """返回回抽验证已勾选的 X/Y/Z 轴。"""
         axes: list[str] = []
         if self._pulloff_axis_x.isChecked():
             axes.append("X")
@@ -1206,6 +1234,7 @@ class HomingTestModule:
         return axes
 
     def _pulloff_mode_key(self) -> str:
+        """解析回抽模式：auto / plus2 / dollar27。"""
         data = self._pulloff_mode.currentData()
         if isinstance(data, str) and data:
             return data
@@ -1217,6 +1246,7 @@ class HomingTestModule:
         return "auto"
 
     def _pulloff_params(self) -> tuple[float, float, float]:
+        """读取回抽期望、容差与逼近进给并钳制范围。"""
         try:
             expect = float((self._pulloff_expect.text() or "5").strip())
         except ValueError:
@@ -1279,6 +1309,7 @@ class HomingTestModule:
         expect_txt = f"{expect:g}"
 
         def apply() -> None:
+            """在 UI 线程把计算出的期望回抽写回输入框。"""
             self._pulloff_expect.setText(expect_txt)
 
         try:
@@ -1288,6 +1319,7 @@ class HomingTestModule:
         return expect, note
 
     def _axis_soft(self, axis: str) -> dict[str, float]:
+        """取该轴回抽逼近/退让几何，缺省用兜底表。"""
         soft = self._pulloff_geom.get(axis) or self._PULLOFF_SOFT.get(axis)
         if soft:
             return soft
@@ -1298,6 +1330,7 @@ class HomingTestModule:
         }
 
     def _mpos_axis(self, axis: str, text: str) -> float | None:
+        """从状态文本解析指定轴的 MPos。"""
         coords = self._parse_mpos(text)
         if not coords:
             return None
@@ -1307,6 +1340,7 @@ class HomingTestModule:
         return float(coords[idx])
 
     def _is_alarm1_text(self, text: str) -> bool:
+        """判断回包是否为限位 Alarm:1。"""
         low = (text or "").lower()
         if "<alarm" not in low and "alarm:" not in low:
             return False
@@ -1467,6 +1501,7 @@ class HomingTestModule:
         )
 
         def worker() -> None:
+            """后台按轴执行回零回抽验证。"""
             release_rx = self._hold_rx_interest()
             ok_n = 0
             fail_n = 0
@@ -1543,6 +1578,7 @@ class HomingTestModule:
         )
 
     def _reg_tol_feed(self) -> tuple[float, float]:
+        """读取原理回归的回抽容差与逼近进给。"""
         try:
             tol = float((self._reg_tol.text() or "1").strip())
         except ValueError:
@@ -1569,6 +1605,7 @@ class HomingTestModule:
         self.log(f"回零回归 {mark} {name}: {detail}", level)
 
     def _reg_stopped(self, gen: int) -> bool:
+        """本轮回归是否已被新一轮或停止请求作废。"""
         return gen != self._run_gen or self._stop.is_set()
 
     def _start_principle_regression(self) -> None:
@@ -1602,6 +1639,7 @@ class HomingTestModule:
         )
 
         def worker() -> None:
+            """后台执行回零原理回归各步骤并汇总。"""
             release_rx = self._hold_rx_interest()
             rows: list[tuple[str, str, str]] = []
             try:
@@ -1791,6 +1829,7 @@ class HomingTestModule:
         self.log("回零原理回归已启动", "INFO")
 
     def _start_oneshot(self, key: str) -> None:
+        """启动单轴或全轴单次回零。"""
         if not self._prepare_start():
             return
         if not self.is_connected():
@@ -1806,6 +1845,7 @@ class HomingTestModule:
         self._append(f"=== 单次回零: {key} → {cmd} ===\n")
 
         def worker() -> None:
+            """后台执行一次回零并写通过/失败。"""
             release_rx = self._hold_rx_interest()
             try:
                 if gen != self._run_gen or self._stop.is_set():
@@ -1854,6 +1894,7 @@ class HomingTestModule:
         self._thread.start()
 
     def _start_auto(self) -> None:
+        """按模式启动多轮反复回零测试。"""
         if not self._prepare_start():
             return
         if not self.is_connected():
@@ -1896,6 +1937,7 @@ class HomingTestModule:
             self._append("反向预移: 关闭\n")
 
         def worker() -> None:
+            """后台按轮执行反复回零并统计成败。"""
             ok_n = 0
             fail_n = 0
             release_rx = self._hold_rx_interest()

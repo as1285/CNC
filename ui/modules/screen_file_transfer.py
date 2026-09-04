@@ -158,6 +158,7 @@ class ScreenFileTransferModule:
         """注册小屏 Gcode 回包，写入本页日志。"""
 
         def on_gcode(raw: bytes) -> None:
+            """收到小屏 Gcode 回包后写入本页日志。"""
             preview = raw[:400].decode("utf-8", errors="replace")
             self._append_log(
                 f"收到 Gcode 回包 {len(raw)} 字节: {preview[:200]}"
@@ -194,6 +195,7 @@ class ScreenFileTransferModule:
         """线程安全地追加一行传输日志，并写入主日志。"""
 
         def apply() -> None:
+            """主线程追加传输日志并镜像到主日志。"""
             if self._log_text is not None:
                 self._log_text.appendPlainText(message)
             self.log(f"[小屏文件] {message}")
@@ -268,6 +270,7 @@ class ScreenFileTransferModule:
         self._bind_gcode_rx_callback()
 
         def worker() -> None:
+            """后台经 gRPC 把选中的 G-code 文件发到小屏。"""
             try:
                 ok, msg = self.serial_comm.send_gcode_file_to_screen(
                     path, encoding=encoding, wrap_mode=wrap_mode
@@ -275,6 +278,7 @@ class ScreenFileTransferModule:
                 self._append_log(("成功: " if ok else "失败: ") + msg)
 
                 def done() -> None:
+                    """主线程结束发送并刷新连接状态。"""
                     self._busy = False
                     self._status_var.set(msg)
                     self.refresh_connection_state()
@@ -286,6 +290,7 @@ class ScreenFileTransferModule:
                 self._append_log(f"异常: {e}")
 
                 def fail() -> None:
+                    """主线程处理发送异常并恢复空闲状态。"""
                     self._busy = False
                     self.refresh_connection_state()
                     QMessageBox.critical(self.parent, "错误", str(e))

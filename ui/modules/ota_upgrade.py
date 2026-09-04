@@ -130,6 +130,8 @@ def extract_version_text(response: str, version_field: str) -> str:
 
 
 class OTAUpgradeModule:
+    """OTA 升级页：选本地固件、进入 OTA，并展示进度与版本回读。"""
+
     def __init__(self, parent, notebook, serial_comm, log_callback):
         """初始化 OTA 升级页的通信、日志、数据库和状态缓存。"""
         self.parent = parent
@@ -217,6 +219,7 @@ class OTAUpgradeModule:
     def _run_ui(self, func, *args, **kwargs) -> None:
         """后台线程经主窗口 QueuedConnection 更新 UI。"""
         def apply():
+            """在主线程调用传入的 UI 更新函数。"""
             try:
                 if kwargs:
                     func(*args, **kwargs)
@@ -230,6 +233,7 @@ class OTAUpgradeModule:
         self.parent.run_on_ui(apply)
 
     def _set_mode_text(self, text: str) -> None:
+        """更新当前 OTA 模式标签。"""
         def apply():
             """在 UI 线程更新当前模式标签。"""
             if hasattr(self, "mode_label") and self.mode_label is not None:
@@ -238,6 +242,7 @@ class OTAUpgradeModule:
         self._run_ui(apply)
 
     def _set_stats_text(self, text: str) -> None:
+        """更新 OTA 统计标签。"""
         def apply():
             """在 UI 线程更新 OTA 统计标签。"""
             if hasattr(self, "stats_label") and self.stats_label is not None:

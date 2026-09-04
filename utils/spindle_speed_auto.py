@@ -80,6 +80,7 @@ class SpindleSpeedReport:
 
     @property
     def ok(self) -> bool:
+        """有轮次、无失败/停止且校验全过才算通过。"""
         if self.rounds_done <= 0:
             return False
         if self.detail.startswith("STOPPED") or self.detail.startswith("FAIL"):
@@ -89,6 +90,7 @@ class SpindleSpeedReport:
         return True
 
     def summary(self) -> str:
+        """格式化场景、轮次与校验计数。"""
         if self.detail.startswith("STOPPED"):
             st = "STOPPED"
         elif self.ok:
@@ -158,6 +160,7 @@ def s_within_tol(got: float, expect: float) -> bool:
 
 
 def _send_log(send: SendFn, log: LogFn, label: str, cmd: str | bytes) -> None:
+    """先打日志再下发队列或实时指令。"""
     if isinstance(cmd, (bytes, bytearray)):
         txt = " ".join(f"0x{b:02X}" for b in cmd)
     else:
@@ -167,6 +170,7 @@ def _send_log(send: SendFn, log: LogFn, label: str, cmd: str | bytes) -> None:
 
 
 def _wait(stop_wait: StopWaitFn, sec: float) -> bool:
+    """等待指定秒数，停止请求则返回 True。"""
     return bool(stop_wait(max(0.0, sec)))
 
 
@@ -317,6 +321,7 @@ def run_spindle_speed_auto(
         return True
 
     def check(tag: str, *, expect_s: float | None = None, expect_m: int | None = None) -> bool:
+        """按期望 S/M 核对状态行（可关闭校验）。"""
         if not do_verify:
             return True
         return _verify_spindle_status(
@@ -329,6 +334,7 @@ def run_spindle_speed_auto(
         )
 
     def one_start_stop() -> bool:
+        """随机转速正转保持后 M05 停止。"""
         rpm = random.randint(START_STOP_RPM_MIN, rpm_hi)
         _send_log(send, log, f"正转 S{rpm}", f"M03 S{rpm}")
         if _wait(stop_wait, hold_sec):
@@ -344,6 +350,7 @@ def run_spindle_speed_auto(
         return True
 
     def one_speed_steps() -> bool:
+        """按阶梯转速依次正转并停止。"""
         for rpm in steps:
             _send_log(send, log, f"正转 S{rpm}", f"M03 S{rpm}")
             if _wait(stop_wait, hold_sec):
@@ -358,6 +365,7 @@ def run_spindle_speed_auto(
         return True
 
     def one_override_queue() -> bool:
+        """队列倍率阶梯并穿插 XYZ 观测。"""
         _send_log(send, log, "正转(基准)", f"M03 S{base_rpm}")
         if _wait(stop_wait, hold_sec):
             return False
@@ -382,6 +390,7 @@ def run_spindle_speed_auto(
         return True
 
     def one_override_rt() -> bool:
+        """实时倍率阶梯并穿插 XYZ 观测。"""
         _send_log(send, log, "正转(基准)", f"M03 S{base_rpm}")
         if _wait(stop_wait, hold_sec):
             return False
@@ -406,6 +415,7 @@ def run_spindle_speed_auto(
         return True
 
     def one_full() -> bool:
+        """依次跑启停、转速阶梯与实时倍率。"""
         log("── 启停 ──")
         if not one_start_stop():
             return False

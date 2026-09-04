@@ -2,6 +2,7 @@ import sqlite3
 from datetime import datetime
 
 class DatabaseManager:
+    """OTA 测试记录与串口/固件路径的 SQLite 存取。"""
     def __init__(self, db_path="ota_test.db"):
         """???????????????????"""
         self.db_path = db_path

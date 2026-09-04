@@ -117,6 +117,8 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
 
 
 class RealtimeCmdTestModule:
+    """实时指令测试页：按分组发送主控 0x04 单字节实时指令。"""
+
     def __init__(self, parent, notebook, send_command_async, log, is_connected=None):
         """初始化实时指令测试页的依赖和结果区引用。"""
         self.parent = parent

@@ -112,12 +112,14 @@ def default_speed_fn(percent: float = 100.0) -> SpeedFn:
     """固定速度百分比的开指令工厂。"""
 
     def _fn(m_on: int) -> str:
+        """按固定百分比生成该路开指令。"""
         return open_cmd(m_on, percent)
 
     return _fn
 
 
 def _filter_screws(keys: Sequence[str] | None) -> list[dict]:
+    """按 key 筛选螺杆定义，空选则返回全部。"""
     if not keys:
         return list(SCREW_DEFS)
     want = {k.strip().lower() for k in keys}
@@ -126,10 +128,12 @@ def _filter_screws(keys: Sequence[str] | None) -> list[dict]:
 
 
 def _close_all(screws: Iterable[dict], tag: str = "收尾关停") -> list[Step]:
+    """生成所选螺杆的收尾关停步骤。"""
     return [(f"{tag}-{s['name']}关", f"M{s['close']}") for s in screws]
 
 
 def _steps_basic_on_off(screws: list[dict], speed_fn: SpeedFn) -> list[Step]:
+    """生成各路依次开→关的基础步骤。"""
     steps: list[Step] = []
     for s in screws:
         steps.append((f"{s['name']}开", speed_fn(s["open"])))
@@ -138,6 +142,7 @@ def _steps_basic_on_off(screws: list[dict], speed_fn: SpeedFn) -> list[Step]:
 
 
 def _steps_dir_switch_safe(screws: list[dict], speed_fn: SpeedFn) -> list[Step]:
+    """生成先停再换向的正反转步骤。"""
     steps: list[Step] = []
     for s in screws:
         name = s["name"]
@@ -155,6 +160,7 @@ def _steps_dir_switch_safe(screws: list[dict], speed_fn: SpeedFn) -> list[Step]:
 
 
 def _steps_speed_steps(screws: list[dict]) -> list[Step]:
+    """生成 0/50/100% 速度阶梯开停步骤。"""
     steps: list[Step] = []
     for s in screws:
         name = s["name"]
@@ -179,6 +185,7 @@ def _steps_triple_concurrent(screws: list[dict], speed_fn: SpeedFn) -> list[Step
 
 
 def _steps_realtime(screws: list[dict]) -> list[Step]:
+    """生成实时单字节正反转开停步骤。"""
     steps: list[Step] = []
     for s in screws:
         name = s["name"]

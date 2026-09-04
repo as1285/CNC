@@ -43,6 +43,7 @@ class PacketLossMonitor:
         log_dir: str | Path,
         interval_sec: float = DEFAULT_INTERVAL_SEC,
     ) -> None:
+        """保存发令/日志回调、间隔与采样缓冲。"""
         self._send = send
         self._log = log
         self._log_dir = Path(log_dir)
@@ -56,9 +57,11 @@ class PacketLossMonitor:
 
     @property
     def running(self) -> bool:
+        """监控线程是否仍在运行。"""
         return self._running
 
     def start(self) -> None:
+        """清空采样并启动后台 $PL 轮询线程。"""
         if self._running:
             return
         self._stop.clear()
@@ -95,6 +98,7 @@ class PacketLossMonitor:
 
     def _worker(self) -> None:
         # 启动后先采一次，再按间隔循环
+        """启动后先采一次，再按间隔循环采样。"""
         while not self._stop.is_set():
             self._sample_once()
             if self._stop.wait(self._interval):
@@ -102,6 +106,7 @@ class PacketLossMonitor:
         self._running = False
 
     def _sample_once(self) -> None:
+        """发送 $PL，解析统计并写入主日志。"""
         at = datetime.now()
         try:
             raw = self._send("$PL")
@@ -138,10 +143,12 @@ class PacketLossMonitor:
         self._log(f"[丢包率监控]   {compact}", "DEBUG")
 
     def _append_sample(self, sample: PacketLossSample) -> None:
+        """加锁追加一次采样记录。"""
         with self._lock:
             self._samples.append(sample)
 
     def _write_summary_file(self) -> str | None:
+        """把全程采样写成汇总文本并裁剪旧文件。"""
         with self._lock:
             samples = list(self._samples)
             started = self._started_at
@@ -196,6 +203,7 @@ class PacketLossMonitor:
     def _build_summary_bullets(
         self, samples: list[PacketLossSample], ok_n: int, fail_n: int
     ) -> list[str]:
+        """按模块汇总成功率与最大丢包率要点。"""
         bullets: list[str] = []
         if not samples:
             bullets.append("未采到任何样本（开启后很快关闭或通信异常）。")

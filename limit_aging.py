@@ -34,6 +34,7 @@ EMERGENCY_IMPACT_CYCLE_LINES = (
 
 
 def parse_cycles(text: str) -> int | None:
+    """把文本解析为正整数循环次数，无效返回 None。"""
     text = (text or "").strip()
     if not text:
         return None
@@ -47,6 +48,7 @@ def parse_cycles(text: str) -> int | None:
 
 
 def generate_limit_aging_gcode(axis: str, cycles: int) -> list[str]:
+    """按配置展开指定轴的限位老化 G-code。"""
     axis = axis.upper()
     cycle_lines = LIMIT_AGING_CYCLES.get(axis)
     if not cycle_lines:
@@ -60,6 +62,7 @@ def generate_limit_aging_gcode(axis: str, cycles: int) -> list[str]:
 
 
 def generate_xyz_limit_aging_gcode(cycles: int) -> list[str]:
+    """按循环次数交错展开 XYZ 三轴限位老化。"""
     axes = ("X", "Y", "Z")
     missing = [axis for axis in axes if not LIMIT_AGING_CYCLES.get(axis)]
     if missing:
@@ -72,6 +75,7 @@ def generate_xyz_limit_aging_gcode(cycles: int) -> list[str]:
 
 
 def generate_emergency_impact_gcode(cycles: int) -> list[str]:
+    """按循环次数展开急停冲击 G-code。"""
     lines: list[str] = []
     for _ in range(cycles):
         lines.extend(EMERGENCY_IMPACT_CYCLE_LINES)
@@ -79,6 +83,7 @@ def generate_emergency_impact_gcode(cycles: int) -> list[str]:
 
 
 def generate_vise_gcode(cycles: int) -> list[str]:
+    """生成虎钳开合老化 G-code。"""
     return generate_limit_aging_gcode("VISE", cycles)
 
 
@@ -97,10 +102,12 @@ def vise_cycle_seconds() -> float:
 
 
 def estimate_vise_time_seconds(cycles: int) -> float:
+    """按循环次数估算虎钳老化总秒数。"""
     return max(0, int(cycles)) * vise_cycle_seconds()
 
 
 def format_hms(total_seconds: float) -> str:
+    """把秒数格式化为时分秒中文文本。"""
     seconds = max(0, int(round(total_seconds)))
     hours, rem = divmod(seconds, 3600)
     minutes, secs = divmod(rem, 60)
@@ -118,6 +125,7 @@ def generate_a_axis_gcode(minutes: float, feed_deg_min: float = 3600.0) -> list[
 
 
 def default_filename(axis: str) -> str:
+    """按轴类型返回默认输出文件名。"""
     axis = axis.upper()
     if axis == "XYZ":
         return LIMIT_AGING_FILENAMES.get("XYZ", "普通老化.txt")
@@ -131,6 +139,7 @@ def default_filename(axis: str) -> str:
 
 
 def write_gcode_file(path: Path, lines: list[str]) -> Path:
+    """把 G-code 行写入 .txt 并返回实际路径。"""
     file_path = path if path.suffix.lower() == ".txt" else path.with_suffix(".txt")
     file_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return file_path

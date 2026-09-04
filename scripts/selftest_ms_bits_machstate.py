@@ -19,6 +19,7 @@ from core.machine_status_parse import (
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     machstate.ms_bits = ""
     # 构造含 MS 的状态行：PM 在 index 29
     ms = ["0"] * 40
@@ -99,6 +100,7 @@ def main() -> int:
 
     # 状态行 CM: → CMc「夹紧电机状态码」含义
     def _cm_meaning(code: int) -> str:
+        """根据 CM 状态码查表返回夹紧电机含义。"""
         rows = {
             r[0]: r[2]
             for r in build_machine_status_table_rows(

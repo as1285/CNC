@@ -57,6 +57,8 @@ from ui.qt_style import (
 
 
 class _Verdict(str, Enum):
+    """场景人工判定：未测 / 通过 / 失败 / 跳过。"""
+
     UNTESTED = "未测"
     PASS = "通过"
     FAIL = "失败"
@@ -94,6 +96,7 @@ def _parse_trigger_cmds(raw: str) -> list[str]:
 
 
 def _trigger_button_label(cmd: str) -> str:
+    """把触发指令映射为按钮文案，未登记的仍用「执行触发」。"""
     key = cmd.strip()
     if key in _TRIGGER_LABELS:
         return _TRIGGER_LABELS[key]
@@ -116,6 +119,8 @@ def _coerce_send_payload(cmd: str) -> str | bytes:
 
 @dataclass
 class _Scenario:
+    """一张换刀场景卡：前置、操作、预期与人工判定。"""
+
     sid: str
     title: str
     setup: str
@@ -126,6 +131,7 @@ class _Scenario:
     verdict: _Verdict = field(default=_Verdict.UNTESTED)
 
     def trigger_cmds(self) -> list[str]:
+        """拆分本场景要下发的触发指令列表。"""
         return _parse_trigger_cmds(self.trigger_cmd)
 
 
@@ -424,6 +430,7 @@ class _CollapsibleSection(QWidget):
     """简易可折叠分组。"""
 
     def __init__(self, title: str, expanded: bool = True, parent=None):
+        """创建可折叠分组标题与内容区。"""
         super().__init__(parent)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -447,9 +454,11 @@ class _CollapsibleSection(QWidget):
         root.addWidget(self._body)
 
     def _on_toggle(self, checked: bool) -> None:
+        """折叠按钮切换时显示或隐藏内容区。"""
         self._body.setVisible(checked)
 
     def set_expanded(self, expanded: bool) -> None:
+        """外部展开或收起本分组。"""
         self._btn.setChecked(expanded)
 
 
@@ -457,6 +466,7 @@ class ToolChangeSpecialTestModule:
     """换刀专项：场景清单 + 辅助发令 + 通过/失败登记。"""
 
     def __init__(self, parent, notebook, send_command_async, is_connected, log):
+        """保存主窗口回调并展开全部换刀场景。"""
         self.parent = parent
         self.notebook = notebook
         self.send_command_async = send_command_async
@@ -560,6 +570,7 @@ class ToolChangeSpecialTestModule:
         self._refresh_summary()
 
     def _build_sticky_toolbar(self, parent: QWidget) -> QWidget:
+        """构建顶部快捷发令条与筛选/展开按钮。"""
         host = QFrame(parent)
         host.setFrameShape(QFrame.Shape.StyledPanel)
         _p = current_palette()
@@ -614,6 +625,7 @@ class ToolChangeSpecialTestModule:
         return host
 
     def _build_helper_extra(self, parent: QWidget) -> QWidget:
+        """构建探针/紧松刀等折叠区辅助按钮。"""
         host = QWidget(parent)
         lay = QVBoxLayout(host)
         apply_compact_layout(lay, margins=(4, 4, 4, 4), spacing=4)
@@ -640,6 +652,7 @@ class ToolChangeSpecialTestModule:
         return host
 
     def _build_scenario_card(self, sc: _Scenario) -> QFrame:
+        """生成一张场景卡：说明、触发按钮与判定单选。"""
         card = QFrame()
         card.setFrameShape(QFrame.Shape.StyledPanel)
         _p = current_palette()
@@ -712,12 +725,14 @@ class ToolChangeSpecialTestModule:
     # ------------------------------------------------------------------
 
     def _ensure_connected(self) -> bool:
+        """未连接时弹提示并返回 False。"""
         if self.is_connected and self.is_connected():
             return True
         QMessageBox.warning(self.parent, "提示", "请先连接串口或小屏 gRPC")
         return False
 
     def _send(self, cmd: str) -> None:
+        """校验连接后下发队列或实时指令。"""
         if not cmd:
             return
         if not self._ensure_connected():
@@ -732,6 +747,7 @@ class ToolChangeSpecialTestModule:
         self.send_command_async(payload, ui_context=(self.result_text, False))
 
     def _send_target_tool(self) -> None:
+        """按输入框刀号发送 Tn 换刀。"""
         raw = (self._tool_edit.text() if self._tool_edit else "1").strip()
         try:
             n = int(raw)
@@ -742,6 +758,7 @@ class ToolChangeSpecialTestModule:
         self._send(f"T{n}")
 
     def _run_scenario_trigger(self, sc: _Scenario, cmd: str) -> None:
+        """记录场景前置/预期后下发触发指令。"""
         self._append(f"—— {sc.sid} {sc.title} ——")
         self._append(f"前置: {sc.setup}")
         self._append(f"预期: {sc.expect}")
@@ -749,6 +766,7 @@ class ToolChangeSpecialTestModule:
         self._scroll_log_to_end()
 
     def _set_verdict_via_ui(self, sc: _Scenario, verdict: _Verdict) -> None:
+        """快捷按钮同步选中对应判定单选。"""
         grp = self._verdict_groups.get(sc.sid)
         if grp is None:
             self._on_verdict(sc, verdict)
@@ -760,6 +778,7 @@ class ToolChangeSpecialTestModule:
         self._on_verdict(sc, verdict)
 
     def _on_verdict(self, sc: _Scenario, verdict: _Verdict) -> None:
+        """登记场景判定并刷新汇总与筛选。"""
         sc.verdict = verdict
         ts = datetime.now().strftime("%H:%M:%S")
         self._append(f"[{ts}] 登记 {sc.sid}: {verdict.value}")
@@ -767,6 +786,7 @@ class ToolChangeSpecialTestModule:
         self._apply_untested_filter()
 
     def _refresh_summary(self) -> None:
+        """统计通过/失败/跳过/未测并更新右侧汇总。"""
         counts = {v: 0 for v in _Verdict}
         for sc in self._scenarios:
             counts[sc.verdict] = counts.get(sc.verdict, 0) + 1
@@ -790,6 +810,7 @@ class ToolChangeSpecialTestModule:
             self._summary_label.setText(text)
 
     def _apply_untested_filter(self, *_args) -> None:
+        """勾选「仅未测」时隐藏已登记场景卡。"""
         only = bool(self._filter_untested and self._filter_untested.isChecked())
         for sc in self._scenarios:
             card = self._scenario_cards.get(sc.sid)
@@ -813,12 +834,14 @@ class ToolChangeSpecialTestModule:
             sec.setVisible(any_visible)
 
     def _set_all_sections_expanded(self, expanded: bool) -> None:
+        """展开或折叠全部场景分组。"""
         for sec in self._category_sections:
             sec.set_expanded(expanded)
         if self._opt_section is not None:
             self._opt_section.set_expanded(expanded)
 
     def _reset_all_verdicts(self) -> None:
+        """把全部场景判定恢复为未测。"""
         for sc in self._scenarios:
             sc.verdict = _Verdict.UNTESTED
             grp = self._verdict_groups.get(sc.sid)
@@ -833,6 +856,7 @@ class ToolChangeSpecialTestModule:
         self._apply_untested_filter()
 
     def _build_export_markdown(self) -> str:
+        """生成换刀专项测试记录的 Markdown 文本。"""
         lines = [
             "# 换刀专项测试记录",
             "",
@@ -852,6 +876,7 @@ class ToolChangeSpecialTestModule:
         return "\n".join(lines)
 
     def _export_results(self) -> None:
+        """导出场景判定到文件，或追加到右侧记录区。"""
         body = self._build_export_markdown()
         if self.result_text is not None:
             try:
@@ -880,6 +905,7 @@ class ToolChangeSpecialTestModule:
             self.log("[换刀专项] 已导出场景判定到结果区", "INFO")
 
     def _clear_log(self) -> None:
+        """清空右侧测试记录文本。"""
         if self.result_text is not None:
             try:
                 self.result_text.clear()
@@ -887,6 +913,7 @@ class ToolChangeSpecialTestModule:
                 pass
 
     def _scroll_log_to_end(self) -> None:
+        """把记录区光标滚到末尾。"""
         if self.result_text is None:
             return
         try:
@@ -898,6 +925,7 @@ class ToolChangeSpecialTestModule:
             pass
 
     def _append(self, message: str) -> None:
+        """向右侧记录区追加一行并滚到底。"""
         if self.result_text is None:
             return
         try:

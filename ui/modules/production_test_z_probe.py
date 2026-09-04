@@ -21,6 +21,7 @@ class ZProbePanel:
     """Z 轴探针持续触发 + 探针 XY 校准 / 自动分中 / Z 偏差。"""
 
     def __init__(self, host) -> None:
+        """保存宿主并初始化往复次数与治具尺寸输入。"""
         self.host = host
         self.times_var = QtStringVar(value="20")
         self.jig_len_var = QtStringVar(value="50")
@@ -29,12 +30,14 @@ class ZProbePanel:
         self.cal_wid_var = QtStringVar(value="25")
 
     def build(self, parent: QWidget) -> QWidget:
+        """创建探针 XY 校准与 Z 向持续触发子页。"""
         tabs = QTabWidget(parent)
         tabs.addTab(self._build_calibrate_page(tabs), "探针XY方向的校准")
         tabs.addTab(self._build_stress_page(tabs), "Z轴探针持续触发")
         return tabs
 
     def _build_stress_page(self, parent: QWidget) -> QWidget:
+        """创建 Z 轴探针往复触发测试页。"""
         page = QWidget(parent)
         lay = QVBoxLayout(page)
         lay.addWidget(
@@ -75,6 +78,7 @@ class ZProbePanel:
         return page
 
     def _build_calibrate_page(self, parent: QWidget) -> QWidget:
+        """创建探针 XY 校准、分中与 Z 偏差页。"""
         page = QWidget(parent)
         lay = QVBoxLayout(page)
         tip = QLabel(
@@ -134,6 +138,7 @@ class ZProbePanel:
         return page
 
     def start(self) -> None:
+        """启动 Z 轴探针往复触发测试。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return
@@ -149,12 +154,14 @@ class ZProbePanel:
         self.host._controllers["z_probe"].start(times)
 
     def stop(self) -> None:
+        """停止 Z 轴探针往复测试。"""
         ctrl = self.host._controllers.get("z_probe")
         if ctrl is not None and hasattr(ctrl, "stop"):
             ctrl.stop()
         self.host._append_log("Z轴探针测试正在停止")
 
     def _fixture_size(self, length_var: QtStringVar, width_var: QtStringVar) -> tuple[float, float] | None:
+        """读取并校验治具长宽，非法时提示并返回 None。"""
         try:
             width = float(width_var.get())
             length = float(length_var.get())
@@ -167,6 +174,7 @@ class ZProbePanel:
         return width, length
 
     def _auto_center(self) -> None:
+        """按治具尺寸启动自动分中。"""
         ctrl = self.host._controllers.get("centering")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "分中控制器未就绪")
@@ -183,6 +191,7 @@ class ZProbePanel:
         ctrl.start(width, length, repeat_count=1, mode="fixed")
 
     def _calibrate_xy(self) -> None:
+        """启动主轴探针相对 XY 偏差校准。"""
         ctrl = self.host._controllers.get("spindle_cal")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "控制器未初始化")
@@ -199,6 +208,7 @@ class ZProbePanel:
         ctrl.start(width, length)
 
     def _set_z_offset(self) -> None:
+        """启动探针 Z 偏差读取与写回。"""
         ctrl = self.host._controllers.get("z_probe_offset")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "控制器未初始化")
@@ -211,6 +221,7 @@ class ZProbePanel:
         ctrl.start()
 
     def _work_home(self) -> None:
+        """将工件坐标回零到 G54 原点。"""
         if not self.host.is_connected():
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return

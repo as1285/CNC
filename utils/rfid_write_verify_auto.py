@@ -37,6 +37,7 @@ _DEFAULT_PROFILE: dict[str, str] = {
 
 
 def _resp_text(resp: object) -> str:
+    """把 $A 等回包转成可解析文本。"""
     if resp is None:
         return ""
     if isinstance(resp, (bytes, bytearray)):
@@ -50,6 +51,7 @@ def _resp_text(resp: object) -> str:
 
 
 def _default_profile() -> dict[str, str]:
+    """返回默认 RFID 写入字段副本。"""
     return dict(_DEFAULT_PROFILE)
 
 

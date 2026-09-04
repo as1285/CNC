@@ -22,10 +22,12 @@ from core.machine_param_settings import (
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_spec_has_50_and_defaults() -> None:
+    """断言协议表含 $50 且默认值与编号一一对应。"""
     rows = dict(iter_machine_param_spec_rows())
     assert 50 in rows, "协议表缺少 $50"
     assert "A轴" in rows[50] and "360" in rows[50]
@@ -47,6 +49,7 @@ def test_spec_has_50_and_defaults() -> None:
 
 
 def test_parse_dollar_including_50() -> None:
+    """断言 $$ 文本解析包含 $50。"""
     text = "$0=20\n$13=0\n$20=0\n$50=1\n$100=640\nok\n"
     d = parse_dollar_settings_from_lines(text.splitlines())
     assert d[0] == "20"
@@ -57,6 +60,7 @@ def test_parse_dollar_including_50() -> None:
 
 
 def test_format_includes_desc_and_default() -> None:
+    """断言格式化行含 $50 说明与默认值。"""
     body = format_machine_param_lines(["$50=0", "ok"])
     assert "$50 = 0" in body
     assert "A轴" in body
@@ -66,6 +70,7 @@ def test_format_includes_desc_and_default() -> None:
 
 
 def test_dbg_parse_and_format() -> None:
+    """断言 $DBG 解析与释义格式。"""
     parsed = parse_dbg_setting("$DBG=41=1")
     assert parsed == (41, "1")
     assert parse_dbg_setting("$0=20") is None
@@ -83,6 +88,7 @@ def test_dbg_parse_and_format() -> None:
 
 
 def test_desc_covers_user_table() -> None:
+    """断言用户可见参数号均有中文说明。"""
     assert 49 in MACHINE_PARAM_DOLLAR_DESC
     assert 50 in MACHINE_PARAM_DOLLAR_DESC
     assert 51 in MACHINE_PARAM_DOLLAR_DESC
@@ -96,6 +102,7 @@ def test_desc_covers_user_table() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_spec_has_50_and_defaults()
     test_parse_dollar_including_50()
     test_format_includes_desc_and_default()

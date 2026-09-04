@@ -6,6 +6,7 @@ import winreg
 
 
 def list_installed_software() -> list[str]:
+    """枚举本机卸载表中的已安装软件显示名。"""
     uninstall_keys = [
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -30,6 +31,7 @@ def list_installed_software() -> list[str]:
 
 
 def find_software_install_path(software_name: str) -> str:
+    """按名称模糊查找已安装软件的安装路径。"""
     uninstall_keys = [
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",

@@ -35,10 +35,12 @@ _FAILS: list[str] = []
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def _check(cond: bool, msg: str) -> None:
+    """条件不成立则记录失败并打印 [FAIL]。"""
     if not cond:
         _FAILS.append(msg)
         print(f"[FAIL] {msg}")
@@ -51,6 +53,7 @@ class FakeCtrl(QObject):
     finished = Signal(dict)
 
     def __init__(self, result: str = "OK", *, autostart: bool = True):
+        """记录预期结果与是否自动进入运行态。"""
         super().__init__()
         self.result = result
         self.running = False
@@ -59,6 +62,7 @@ class FakeCtrl(QObject):
         self.stopped = False
 
     def start(self, **kw):
+        """记录启动参数；autostart 时进入运行态。"""
         self.started_kw = dict(kw)
         if not self.autostart:
             # 模拟「前置条件不满足直接 return」的控制器
@@ -66,10 +70,12 @@ class FakeCtrl(QObject):
         self.running = True
 
     def emit_done(self, result: str | None = None):
+        """模拟控制器结束并发射 finished。"""
         self.running = False
         self.finished.emit({"result": result or self.result})
 
     def stop(self):
+        """标记已停止并退出运行态。"""
         self.stopped = True
         self.running = False
 
@@ -78,21 +84,26 @@ class FakeParent:
     """替代 MainWindow 的最小宿主。"""
 
     def __init__(self):
+        """初始化日志与已发指令列表。"""
         self.logs: list[str] = []
         self.sent: list[str] = []
 
     def schedule_ui(self, _ms, fn):
+        """测试替身：立即执行 UI 回调。"""
         fn()
 
     def send_command(self, cmd, **_kw):
+        """测试替身：记录发出的指令。"""
         self.sent.append(str(cmd))
         return None
 
     def log(self, *_a, **_k):
+        """测试替身：忽略日志。"""
         pass
 
 
 def _build_page():
+    """构建隔离 QSettings 的自动化测试页。"""
     from ui.modules.auto_test_runner import AutoTestRunner
 
     # 不让本地 QSettings 影响断言
@@ -125,6 +136,7 @@ def _replace_controllers(runner, result_map: dict[str, str] | None = None):
 
 
 def _select(runner, names: list[str]) -> None:
+    """按名称勾选测试项并刷新计数。"""
     for item in runner._test_items:
         on = item.name in names
         item.enabled = on
@@ -134,6 +146,7 @@ def _select(runner, names: list[str]) -> None:
 
 
 def test_page_build() -> None:
+    """断言页面项数、徽标与参数 SpinBox 对齐注册表。"""
     runner, _parent, _nb = _build_page()
     _check(len(runner._test_items) == len(SUITE_ITEMS), "测试项数量应与注册表一致")
     _check(len(runner._controllers) == len(SUITE_ITEMS), "每项都应有控制器")
@@ -280,6 +293,7 @@ def test_real_runners_accept_registry_kw() -> None:
 
 
 def test_param_spin_writes_start_kw() -> None:
+    """断言参数框改动写回 start_kw 并传入控制器。"""
     from suite_registry import item_param_specs
 
     runner, _p, _nb = _build_page()
@@ -300,6 +314,7 @@ def test_param_spin_writes_start_kw() -> None:
 
 
 def test_preset_and_filter_and_headers() -> None:
+    """断言预设即选、筛选与分类标题计数。"""
     runner, _p, _nb = _build_page()
     # 预设条目应带项数与预估
     labels = [runner._preset_combo.itemText(i) for i in range(runner._preset_combo.count())]
@@ -341,6 +356,7 @@ def test_preset_and_filter_and_headers() -> None:
 
 
 def test_queue_run_and_badges() -> None:
+    """断言假控制器队列跑完后徽标与统计正确。"""
     runner, _p, _nb = _build_page()
     fakes = _replace_controllers(runner)
     names = ["刀库原理回归", "虎钳原理回归", "对刀原理回归"]
@@ -368,6 +384,7 @@ def test_queue_run_and_badges() -> None:
 
 
 def test_fail_fast_and_rerun_failed() -> None:
+    """断言失败即停截断队列且可只重跑失败项。"""
     runner, _p, _nb = _build_page()
     fakes = _replace_controllers(runner, {"虎钳原理回归": "NG"})
     names = ["刀库原理回归", "虎钳原理回归", "对刀原理回归"]
@@ -392,6 +409,7 @@ def test_fail_fast_and_rerun_failed() -> None:
 
 
 def test_skip_current_item() -> None:
+    """断言跳过当前项记账且不触发失败即停。"""
     runner, _p, _nb = _build_page()
     fakes = _replace_controllers(runner)
     names = ["刀库原理回归", "虎钳原理回归"]
@@ -430,6 +448,7 @@ def test_start_grace_marks_skip() -> None:
 
 
 def test_per_item_timeout_from_registry() -> None:
+    """断言逐项超时应取自注册表而非默认值。"""
     runner, _p, _nb = _build_page()
     _replace_controllers(runner)
     _select(runner, ["装取刀RFID测试"])
@@ -463,6 +482,7 @@ def test_late_finished_ignored() -> None:
 
 
 def test_elapsed_frozen_after_finish() -> None:
+    """断言套件结束后刷新统计不再累加耗时。"""
     runner, _p, _nb = _build_page()
     fakes = _replace_controllers(runner)
     _select(runner, ["刀库原理回归"])
@@ -482,6 +502,7 @@ def test_elapsed_frozen_after_finish() -> None:
 
 
 def test_disconnect_without_run_is_quiet() -> None:
+    """断言未跑套件时断连不刷假汇总。"""
     runner, _p, _nb = _build_page()
     _replace_controllers(runner)
     before = runner.result_text.toPlainText()
@@ -493,6 +514,7 @@ def test_disconnect_without_run_is_quiet() -> None:
 
 
 def test_disconnect_during_run_records_fail() -> None:
+    """断言运行中断连记账失败并恢复 UI。"""
     runner, _p, _nb = _build_page()
     _replace_controllers(runner)
     _select(runner, ["刀库原理回归", "虎钳原理回归"])
@@ -509,6 +531,7 @@ def test_disconnect_during_run_records_fail() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     app = QApplication.instance() or QApplication([])
     tests = (
         test_page_build,

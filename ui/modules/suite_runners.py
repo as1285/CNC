@@ -43,6 +43,7 @@ class _SuiteRunnerBase(QObject):
         on_log=None,
         thread_name: str = "SuiteRunner",
     ):
+        """初始化发送回调、停止事件与后台线程槽位。"""
         super().__init__(parent)
         self._send_sync = send_sync
         self._on_log = on_log
@@ -53,6 +54,7 @@ class _SuiteRunnerBase(QObject):
 
     # ---- 生命周期 ----
     def start(self, **kw):
+        """解析参数并启动后台线程；已在跑则忽略。"""
         if self.running:
             return
         self._configure(**kw)
@@ -64,15 +66,18 @@ class _SuiteRunnerBase(QObject):
         self._thread.start()
 
     def stop(self):
+        """置停止事件，让后台线程尽快收尾。"""
         self._stop.set()
 
     def _configure(self, **_kw) -> None:
         """解析 start(**kw) 参数；默认忽略全部键，子类按需覆写。"""
 
     def _run(self) -> dict:
+        """子类实现具体测试，返回 finished 载荷。"""
         raise NotImplementedError
 
     def _run_and_report(self) -> None:
+        """执行 _run 并以 finished 信号回报结果。"""
         try:
             payload = self._run()
         except Exception as e:
@@ -85,12 +90,14 @@ class _SuiteRunnerBase(QObject):
     # ---- 公共工具 ----
     @staticmethod
     def _coerce_int(value, fallback: int, minimum: int = 1) -> int:
+        """把启动参数转成不小于 minimum 的整数。"""
         try:
             return max(minimum, int(value))
         except (TypeError, ValueError):
             return fallback
 
     def _log(self, msg: str) -> None:
+        """把一行进度交给套件页日志回调。"""
         if callable(self._on_log):
             try:
                 self._on_log(msg)
@@ -128,6 +135,7 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         parent=None,
         on_log=None,
     ):
+        """保存 MS 位、正反指令与循环参数。"""
         super().__init__(send_sync, parent=parent, on_log=on_log, thread_name="MsBitCycle")
         self._bit_index = bit_index
         self._cmd_set_1 = cmd_set_1
@@ -143,13 +151,16 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         self._allow_missing_bit = bool(allow_missing_bit)
 
     def _configure(self, cycles=None, **_kw) -> None:
+        """按 start_kw 更新循环次数。"""
         if cycles is not None:
             self._cycles = self._coerce_int(cycles, self._cycles)
 
     def _log_error(self, msg: str) -> None:
+        """写带 [ERROR] 前缀的失败日志。"""
         self._log(f"[ERROR] {msg}")
 
     def _query_ms_bit(self) -> int | None:
+        """读取本 runner 对应的当前 MS 位。"""
         from common.state import get_ms_bit
 
         return get_ms_bit(self._bit_index)
@@ -157,6 +168,7 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
     def _wait_bit_in(
         self, targets: tuple[int, ...], timeout_sec: float | None = None
     ) -> float:
+        """等到 MS 位落入目标集合，超时返回 -1。"""
         from common.ms_verify import ms_bit_label, verify_ms_bit, wait_ms_bit_in
 
         limit = self._timeout_sec if timeout_sec is None else timeout_sec
@@ -179,6 +191,7 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         return elapsed
 
     def _wait_bit(self, target: int) -> float:
+        """等到 MS 位等于单个目标值。"""
         return self._wait_bit_in((target,))
 
     def _open_loop_pause(self) -> float:
@@ -189,11 +202,13 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         return pause
 
     def _wait_action(self, target: int, *, closed_loop: bool) -> float:
+        """闭环等到位，开环则按间隔暂停。"""
         if closed_loop:
             return self._wait_bit(target)
         return self._open_loop_pause()
 
     def _run(self) -> dict:
+        """按当前位反向发令，循环完成正反各一次。"""
         from common.ms_verify import seed_ms_bits_from_query
 
         ok_rounds = 0
@@ -269,6 +284,7 @@ class _StepListRunner(_SuiteRunnerBase):
         on_log=None,
         steps_factory=None,
     ):
+        """保存步骤序列、轮次与可选场景工厂。"""
         super().__init__(send_async, parent=parent, on_log=on_log, thread_name="StepList")
         self._steps = list(steps)
         # 场景可切换时由 factory(scenario) 重建步骤（排渣螺杆多场景）
@@ -277,6 +293,7 @@ class _StepListRunner(_SuiteRunnerBase):
         self._interval = max(50, int(interval_ms))
 
     def _configure(self, cycles=None, scenario=None, **_kw) -> None:
+        """更新轮次，必要时按场景重建步骤。"""
         if cycles is not None:
             self._cycles = self._coerce_int(cycles, self._cycles)
         if scenario and callable(self._steps_factory):
@@ -287,11 +304,13 @@ class _StepListRunner(_SuiteRunnerBase):
 
     @staticmethod
     def _fmt_cmd(cmd: str | bytes) -> str:
+        """把步骤指令格式化为日志可读文本。"""
         if isinstance(cmd, (bytes, bytearray)):
             return " ".join(f"0x{b:02X}" for b in cmd)
         return str(cmd) if cmd else "(标记)"
 
     def _run(self) -> dict:
+        """按轮发送步骤序列，空指令仅作段落标记。"""
         done = 0
         for i in range(self._cycles):
             if self._stop.is_set():
@@ -324,18 +343,21 @@ class _SpindleSpeedRunner(_SuiteRunnerBase):
     """主轴转速：启停 / 阶梯 / 倍率扫描综合套件。"""
 
     def __init__(self, send_sync, *, parent=None, on_log=None, base_rpm: int = 3000):
+        """初始化主轴转速套件的基准转速与场景。"""
         super().__init__(send_sync, parent=parent, on_log=on_log, thread_name="SpindleSpeed")
         self._base_rpm = max(0, int(base_rpm))
         self._scenario = "full_suite"
         self._rounds = 1
 
     def _configure(self, scenario=None, rounds=None, **_kw) -> None:
+        """更新转速场景与轮次。"""
         if scenario:
             self._scenario = str(scenario)
         if rounds is not None:
             self._rounds = self._coerce_int(rounds, self._rounds)
 
     def stop(self):
+        """停止测试并立刻发 M05 停主轴。"""
         super().stop()
         try:
             self._send_sync("M05")
@@ -343,6 +365,7 @@ class _SpindleSpeedRunner(_SuiteRunnerBase):
             pass
 
     def _run(self) -> dict:
+        """调用主轴转速综合套件并回报 OK/NG/STOPPED。"""
         from utils.spindle_speed_auto import DEFAULT_SPEED_STEPS, run_spindle_speed_auto
 
         try:
@@ -378,14 +401,17 @@ class _FnReportRunner(_SuiteRunnerBase):
     """
 
     def __init__(self, send_sync, *, run_fn, parent=None, on_log=None, name="Principle"):
+        """绑定返回 PrincipleReport 的回归函数。"""
         super().__init__(send_sync, parent=parent, on_log=on_log, thread_name=name)
         self._run_fn = run_fn
         self._start_kw: dict = {}
 
     def _configure(self, **kw) -> None:
+        """缓存注册表 start_kw，供 _run 注入。"""
         self._start_kw = dict(kw or {})
 
     def _query_ms_bit(self, bit_index: int) -> int | None:
+        """先用 ? 刷新 MS 缓存再读指定位。"""
         from common.state import get_ms_bit
 
         # 先用 ? 刷新缓存
@@ -400,6 +426,7 @@ class _FnReportRunner(_SuiteRunnerBase):
     def _wait_ms_bit(
         self, bit_index: int, targets: tuple[int, ...], timeout: float
     ) -> float:
+        """轮询直至指定 MS 位落入目标集合。"""
         want = set(targets)
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -413,6 +440,7 @@ class _FnReportRunner(_SuiteRunnerBase):
         return -1.0
 
     def _run(self) -> dict:
+        """按 run_fn 签名注入回调并执行原理回归。"""
         cand = {
             "send": self._send_sync,
             "log": self._log,
@@ -454,15 +482,18 @@ class _ChipStallRunner(_SuiteRunnerBase):
     """排渣螺杆堵转保护：模拟「停→反转3s→正转」×3 后停机。"""
 
     def __init__(self, send_sync, *, parent=None, on_log=None, screw_keys=None):
+        """初始化堵转测试要覆盖的螺杆键。"""
         super().__init__(send_sync, parent=parent, on_log=on_log, thread_name="ChipStall")
         self._screw_keys = list(screw_keys or ("front", "left", "right"))
 
     def _query_ms(self) -> dict[str, int] | None:
+        """从当前状态行解析排渣螺杆 MS 字段。"""
         from utils.chip_auger_stall_test import parse_ms_fields_from_status
 
         return parse_ms_fields_from_status(self._query_status() or "")
 
     def _run(self) -> dict:
+        """执行堵转模拟恢复流程并汇总各螺杆结果。"""
         from utils.chip_auger_stall_test import run_simulate_recover, stall_spec_summary
 
         self._log(stall_spec_summary())
@@ -495,6 +526,7 @@ class _FourthAxisAgingRunner(_SuiteRunnerBase):
     """第四轴 A± 快速往返 + 回位误差丢步检查（对齐外设第四轴页）。"""
 
     def __init__(self, send_sync, *, parent=None, on_log=None):
+        """初始化第四轴往返轮次与丢步检查开关。"""
         super().__init__(
             send_sync, parent=parent, on_log=on_log, thread_name="FourthAxisAging"
         )
@@ -502,12 +534,14 @@ class _FourthAxisAgingRunner(_SuiteRunnerBase):
         self._check_lost = True
 
     def _configure(self, rounds=None, check_lost_steps=None, **_kw) -> None:
+        """更新往返轮次与是否检查丢步。"""
         if rounds is not None:
             self._rounds = self._coerce_int(rounds, self._rounds)
         if check_lost_steps is not None:
             self._check_lost = bool(check_lost_steps)
 
     def _run(self) -> dict:
+        """执行第四轴往返老化并按丢步/超时回报。"""
         from utils.fourth_axis_aging import DEFAULT_ANGLES_DEG, run_fourth_axis_aging
 
         report = run_fourth_axis_aging(

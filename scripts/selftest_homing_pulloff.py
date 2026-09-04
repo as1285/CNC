@@ -11,10 +11,12 @@ if str(ROOT) not in sys.path:
 
 
 def _ok(msg: str) -> None:
+    """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
 
 
 def test_homing_pulloff_wire() -> None:
+    """断言回零页含回抽、原理回归与行程摸底接线。"""
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
     assert "回零回抽验证" in src
     assert "_start_pulloff_verify" in src
@@ -37,9 +39,11 @@ def test_homing_pulloff_wire() -> None:
 
 
 def test_parse_is_homed() -> None:
+    """断言 |_H:| 解析为已回零 / 未回零 / 未知。"""
     from ui.modules.homing_test import HomingTestModule
 
     class _Dummy:
+        """测试替身：占位宿主，供 HomingTestModule 构造。"""
         pass
 
     mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
@@ -62,10 +66,12 @@ def test_pulloff_span_logic() -> None:
 
 
 def test_far_axis_dist() -> None:
+    """断言最远行程取自 $130–$132 减去余量。"""
     from utils.machine_profile import build_machine_profile
     from ui.modules.homing_test import HomingTestModule, _FAR_TRAVEL_MARGIN_MM
 
     class _Dummy:
+        """测试替身：占位宿主，供 HomingTestModule 构造。"""
         pass
 
     mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
@@ -79,17 +85,22 @@ def test_far_axis_dist() -> None:
 
 
 def test_short_rev_dist_and_targets() -> None:
+    """断言短回抽距离不被夹死，并等待目标 MPos。"""
     from ui.modules.homing_test import HomingTestModule, _REV_DIST_MAX_MM
 
     class _Dummy:
+        """测试替身：占位宿主，供 HomingTestModule 构造。"""
         pass
 
     mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
     class _Edit:
+        """测试替身：固定返回 text() 的输入框。"""
         def __init__(self, text: str) -> None:
+            """保存伪造输入文本。"""
             self._t = text
 
         def text(self) -> str:
+            """测试替身：返回固定文本。"""
             return self._t
 
     assert mod._parse_axis_dist(_Edit("159")) == 159.0
@@ -110,6 +121,7 @@ def test_short_rev_dist_and_targets() -> None:
 
 
 def main() -> int:
+    """运行本文件离线自测。"""
     test_homing_pulloff_wire()
     test_parse_is_homed()
     test_pulloff_span_logic()
