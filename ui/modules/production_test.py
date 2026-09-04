@@ -47,7 +47,6 @@ from controllers import (
     RFIDWriteReadTestController,
     SpindleProbeCalibrationController,
     ToolChangeRFIDTestController,
-    ToolDoorCycleController,
     ToolProbeTestController,
     TravelSurveyController,
     XAbsG53RepeatController,
@@ -217,7 +216,6 @@ class ProductionTestModule:
         self._controllers["rfid_rd"] = RFIDReadTestController(self._executor)
         self._controllers["rfid_wr"] = RFIDWriteReadTestController(self._executor)
         self._controllers["rfid_erase"] = RFIDEraseController(self._executor)
-        self._controllers["door_cycle"] = ToolDoorCycleController(self._executor)
         self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
@@ -245,7 +243,6 @@ class ProductionTestModule:
             lambda r: self._append_log(f"RFID读写完成: {r}")
         )
         self._controllers["rfid_erase"].finished.connect(self._tool_library.on_rfid_erase_finished)
-        self._controllers["door_cycle"].finished.connect(self._tool_library.on_door_cycle_finished)
         self._controllers["tool_change"].finished.connect(
             lambda r: self._append_log(f"装取刀RFID完成: {r}")
         )

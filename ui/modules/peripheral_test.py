@@ -226,6 +226,10 @@ class PeripheralTestModule:
         self._tool_change_auto_stop.set()
         self._tool_change_auto_thread = None
         self._tool_setting_entries: dict[int, QLineEdit] = {}
+        # 对刀设置（由生产测试迁入）：刀位 XYZ 标签 + 重置/回零
+        self._ts_zero_positions: dict[str, tuple[float, float, float]] = {}
+        self._ts_coord_labels: dict[str, QLabel] = {}
+        self._ts_current_tool_combo: QComboBox | None = None
         self._peripheral_tab = None
         self._peripheral_splitter = None
         self._rfid_write_tool_checks: list[QCheckBox] = []
@@ -689,6 +693,8 @@ class PeripheralTestModule:
         tc_l.addLayout(tool_chg)
         lay.addWidget(tc)
 
+        lay.addWidget(self._build_tool_setting_group())
+
         rfid_frame = QGroupBox("RFID 数据写入")
         rfid_l = QVBoxLayout(rfid_frame)
         rfid_l.setContentsMargins(8, 14, 8, 8)
@@ -775,6 +781,142 @@ class PeripheralTestModule:
         self._add_principle_bar(lay, "magazine")
         lay.addStretch()
         self._sync_rfid_write_line_from_fields()
+
+    # ----- 对刀设置（由生产测试 → 刀库迁入）-----
+    def _build_tool_setting_group(self) -> QGroupBox:
+        """对刀设置：集中显示/设置对刀仪与 T1–T5 零位；读取 $T 刷新坐标。"""
+        gb = QGroupBox("对刀设置")
+        gl = QVBoxLayout(gb)
+        gl.setContentsMargins(8, 14, 8, 8)
+        gl.setSpacing(6)
+
+        tip = QLabel(
+            "对刀设置：集中显示并设置对刀仪零位、T1～T5 刀位零位；"
+            "点击「读取刀库信息」可刷新当前刀库坐标。"
+        )
+        tip.setWordWrap(True)
+        tip.setFont(QFont(FONT_UI_SMALL, 9))
+        gl.addWidget(tip)
+
+        row_read = QHBoxLayout()
+        row_read.addWidget(self._pbtn("读取刀库信息", self._ts_read_knife))
+        row_read.addStretch()
+        gl.addLayout(row_read)
+
+        row_tool = QHBoxLayout()
+        row_tool.setSpacing(6)
+        row_tool.addWidget(QLabel("设置当前刀号:"))
+        self._ts_current_tool_combo = QComboBox()
+        self._ts_current_tool_combo.addItems(["T0", "T1", "T2", "T3", "T4", "T5"])
+        self._ts_current_tool_combo.setCurrentText("T1")
+        self._ts_current_tool_combo.setMaximumWidth(72)
+        row_tool.addWidget(self._ts_current_tool_combo)
+        row_tool.addWidget(self._pbtn("设置当前刀号", self._ts_set_current_tool))
+        row_tool.addWidget(self._pbtn("松刀", lambda: self.send_command("M234")))
+        row_tool.addWidget(self._pbtn("紧刀", lambda: self.send_command("M233")))
+        row_tool.addStretch()
+        gl.addLayout(row_tool)
+
+        # 对刀仪
+        self._ts_coord_labels["tool_setting"] = QLabel("对刀仪 X: Y: Z:")
+        self._ts_coord_labels["tool_setting"].setFont(QFont(FONT_MONO, 9))
+        r_ts = QHBoxLayout()
+        r_ts.addWidget(self._ts_coord_labels["tool_setting"])
+        r_ts.addStretch()
+        r_ts.addWidget(self._pbtn("对刀仪 重置零位", self._ts_reset_tool_setting))
+        r_ts.addWidget(self._pbtn("对刀仪 回零", lambda: self._ts_go_zero("tool_setting")))
+        gl.addLayout(r_ts)
+
+        # T1–T5
+        slot_params = {
+            1: (("$228", "$229", "$230"), ("$210", "$211", "$212")),
+            2: (("$231", "$232", "$233"), ("$213", "$214", "$215")),
+            3: (("$234", "$235", "$236"), ("$216", "$217", "$218")),
+            4: (("$237", "$238", "$239"), ("$219", "$220", "$221")),
+            5: (("$240", "$241", "$242"), ("$222", "$223", "$224")),
+        }
+        for slot in range(1, 6):
+            key = f"T{slot}"
+            self._ts_coord_labels[key] = QLabel(f"{key} X: Y: Z:")
+            self._ts_coord_labels[key].setFont(QFont(FONT_MONO, 9))
+            horiz, vert = slot_params[slot]
+            r = QHBoxLayout()
+            r.addWidget(self._ts_coord_labels[key])
+            r.addStretch()
+            r.addWidget(
+                self._pbtn(
+                    f"{key} 重置零位",
+                    lambda s=slot, h=horiz, v=vert: self._ts_reset_t_slot(s, h, v),
+                )
+            )
+            r.addWidget(self._pbtn(f"{key} 回零", lambda k=key: self._ts_go_zero(k)))
+            gl.addLayout(r)
+        return gb
+
+    def _ts_read_knife(self) -> None:
+        """请求 $T 回包；解析在 schedule_tool_setting_from_t_response 中回填坐标。"""
+        self.send_command("$T")
+
+    def _ts_set_current_tool(self) -> None:
+        if self._ts_current_tool_combo is None:
+            return
+        try:
+            n = int(self._ts_current_tool_combo.currentText().strip("T"))
+        except ValueError:
+            return
+        self.send_command(f"$200={n}")
+        self.log(f"对刀设置: 已发送当前刀号 $200={n}", "INFO")
+
+    def _ts_reset_tool_setting(self) -> None:
+        from common.state import machstate
+        x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
+        self._ts_zero_positions["tool_setting"] = (x, y, z)
+        self._ts_coord_labels["tool_setting"].setText(f"对刀仪 X:{x} Y:{y} Z:{z}")
+        params = ("$243", "$244", "$245") if machstate.knife_magazine_orientation == 0 else ("$225", "$226", "$227")
+        for p, v in zip(params, (x, y, z)):
+            self.send_command(f"{p}={v}")
+
+    def _ts_reset_t_slot(self, slot: int, horiz: tuple[str, str, str], vert: tuple[str, str, str]) -> None:
+        from common.state import machstate
+        x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
+        key = f"T{slot}"
+        self._ts_zero_positions[key] = (x, y, z)
+        self._ts_coord_labels[key].setText(f"{key} X:{x} Y:{y} Z:{z}")
+        params = horiz if machstate.knife_magazine_orientation == 0 else vert
+        for p, v in zip(params, (x, y, z)):
+            self.send_command(f"{p}={v}")
+
+    def _ts_go_zero(self, key: str) -> None:
+        pos = self._ts_zero_positions.get(key)
+        if pos is None:
+            QMessageBox.warning(self.parent, "提示", "请先点击读取刀库信息获取坐标")
+            return
+        x, y, z = pos
+        move_z = z if key == "tool_setting" else z + 30
+        self.send_command("M117")
+        self.send_command(f"G53 G90 G1 X{x:.4f} Y{y:.4f} Z{move_z:.4f} F1000")
+        self.log(f"对刀设置: 移动到 {key} 零位上方 X{x:.4f} Y{y:.4f} Z{move_z:.4f}", "INFO")
+
+    def _ts_apply_coords_from_mapping(self, mapping: dict[int, str]) -> None:
+        """从 $T 回显的 $210–$245 计算各槽 XYZ，更新对刀设置坐标标签与缓存。"""
+        try:
+            coords = {p: float(v) for p, v in mapping.items() if 210 <= p <= 245}
+        except ValueError:
+            return
+        if not coords:
+            return
+        from common.state import machstate
+        start = 228 if machstate.knife_magazine_orientation == 0 else 210
+        keys = ("T1", "T2", "T3", "T4", "T5", "tool_setting")
+        for slot, key in enumerate(keys):
+            p = start + slot * 3
+            if p not in coords or p + 1 not in coords or p + 2 not in coords:
+                continue
+            x, y, z = coords[p], coords[p + 1], coords[p + 2]
+            self._ts_zero_positions[key] = (x, y, z)
+            label = self._ts_coord_labels.get(key)
+            if label is not None:
+                label.setText(f"{key.replace('tool_setting', '对刀仪')} X:{x} Y:{y} Z:{z}")
 
     def create_spindle_tab(self):
         """创建主轴、刀柄、探针和倍率控制测试页。"""
@@ -2126,6 +2268,8 @@ class PeripheralTestModule:
                     edit.clear()
             if n:
                 self.log(f"对刀测试: 已从 $T 回显更新 {n} 个参数字段", "INFO")
+            # 同步「对刀设置」坐标标签（由生产测试迁入的刀位显示）
+            self._ts_apply_coords_from_mapping(mapping)
             # 设备上常出现「只改了1号刀、其余仍是旧绝对值」；读回后自动换算填入，避免结构不一致
             coords = self._build_magazine_coords_from_tool1_entries()
             if coords is None:

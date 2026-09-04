@@ -42,14 +42,12 @@ class ToolLibraryPanel:
 
     def __init__(self, host) -> None:
         self.host = host
-        self._zero_positions: dict[str, tuple[float, float, float]] = {}
         self._rfid_write_combos: dict[str, QComboBox] = {}
         self._rfid_rd_tool_checks: dict[int, QCheckBox] = {}
         self._rfid_wr_tool_checks: dict[int, QCheckBox] = {}
         self._rfid_erase_tool_checks: dict[int, QCheckBox] = {}
         self._tool_tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tool_tabs: QTabWidget | None = None
-        self._pending_t_info_coords: tuple[str, ...] | None = None
         self._rf200 = RF200Client()
         self._rf200.log.connect(self._on_rf200_log)
         self._rf200.connected_changed.connect(self._on_rf200_connected_changed)
@@ -62,7 +60,6 @@ class ToolLibraryPanel:
         tabs = QTabWidget(parent)
         self._tool_tabs = tabs
         for title, builder in (
-            ("对刀设置", self._build_setting_page),
             ("对刀开盖组合", self._build_probe_combo_page),
             ("RFID写入", self._build_rfid_write_page),
             ("RFID芯片读取", self._build_rfid_read_page),
@@ -85,119 +82,12 @@ class ToolLibraryPanel:
         if page is None or page.layout() is not None:
             return
         builder(page)
-        if index == 0:
-            self._apply_pending_t_info()
 
-    def callback_t_info(self, *coords: str) -> None:
-        self._pending_t_info_coords = coords
-        self._apply_pending_t_info()
-
-    def _apply_pending_t_info(self) -> None:
-        coords = self._pending_t_info_coords
-        if not coords or not hasattr(self, "pos_t1_label"):
-            return
-        keys = ("T1", "T2", "T3", "T4", "T5", "tool_setting")
-        labels = (
-            self.pos_t1_label,
-            self.pos_t2_label,
-            self.pos_t3_label,
-            self.pos_t4_label,
-            self.pos_t5_label,
-            self.tool_setting_label,
-        )
-        for idx, key in enumerate(keys):
-            x, y, z = coords[idx * 3 : idx * 3 + 3]
-            self._zero_positions[key] = (float(x), float(y), float(z))
-            labels[idx].setText(f"{key.replace('tool_setting', '对刀仪')} X:{x} Y:{y} Z:{z}")
+    def callback_t_info(self, *_coords: str) -> None:
+        """对刀设置页已迁至外设测试；此处保留为 no-op，兼容 ProductionTestModule 的 $T 回包回调。"""
+        return
 
     # ----- pages -----
-
-    def _build_setting_page(self, page: QWidget) -> None:
-        lay = QVBoxLayout(page)
-        lay.addWidget(
-            QLabel(
-                "对刀设置：集中显示并设置对刀仪零位、T1～T5 刀位零位；"
-                "点击「读取刀库信息」可刷新当前刀库坐标。"
-            )
-        )
-        lay.addWidget(
-            QPushButton(page, text="读取刀库信息", command=self._rd_knife, compact=True)
-        )
-        row = QHBoxLayout()
-        row.addWidget(QLabel(page, text="设置当前刀号:"))
-        self.current_tool_combo = QComboBox(page)
-        self.current_tool_combo.addItems(["T0", "T1", "T2", "T3", "T4", "T5"])
-        self.current_tool_combo.setCurrentText("T1")
-        row.addWidget(self.current_tool_combo)
-        row.addWidget(
-            QPushButton(page, text="设置当前刀号", command=self._set_current_tool, compact=True)
-        )
-        row.addWidget(QPushButton(page, text="松刀", command=lambda: self._send("M234"), compact=True))
-        row.addWidget(QPushButton(page, text="紧刀", command=lambda: self._send("M233"), compact=True))
-        row.addStretch()
-        lay.addLayout(row)
-
-        door_row = QHBoxLayout()
-        door_row.addWidget(QLabel(page, text="刀库门:"))
-        door_row.addWidget(
-            QPushButton(page, text="重置舵机零位", command=lambda: self._send("M123"), compact=True)
-        )
-        door_row.addWidget(QPushButton(page, text="开门", command=lambda: self._send("M117"), compact=True))
-        door_row.addWidget(QPushButton(page, text="关门", command=lambda: self._send("M118"), compact=True))
-        door_row.addWidget(QLabel(page, text="开合次数："))
-        self.door_cycle_count_var = QtStringVar(value="10")
-        door_row.addWidget(QLineEdit(page, textvariable=self.door_cycle_count_var, width=6))
-        self.door_cycle_start_btn = QPushButton(
-            page, text="开合盖循环", command=self._start_door_cycle, compact=True
-        )
-        self.door_cycle_stop_btn = QPushButton(
-            page, text="停止开合", command=self._stop_door_cycle, compact=True
-        )
-        self.door_cycle_stop_btn.setEnabled(False)
-        door_row.addWidget(self.door_cycle_start_btn)
-        door_row.addWidget(self.door_cycle_stop_btn)
-        door_row.addStretch()
-        lay.addLayout(door_row)
-        lay.addWidget(
-            QLabel(
-                "开合盖循环：默认开盖-关盖 10 次；请观察卡顿/虚位/关盖间隙。"
-                "角度工装接入后可自动判定开盖角度。"
-            )
-        )
-
-        self.tool_setting_label = QLabel(page, text="对刀仪 X: Y: Z:")
-        reset_ts = QPushButton(page, text="对刀仪 重置零位", command=self._reset_tool_setting, compact=True)
-        go_ts = QPushButton(page, text="对刀仪 回零", command=lambda: self._go_zero("tool_setting"), compact=True)
-        ts_row = QHBoxLayout()
-        ts_row.addWidget(self.tool_setting_label)
-        ts_row.addStretch()
-        ts_row.addWidget(reset_ts)
-        ts_row.addWidget(go_ts)
-        lay.addLayout(ts_row)
-
-        self.pos_t1_label = QLabel(page, text="T1: X: Y: Z:")
-        self.pos_t2_label = QLabel(page, text="T2: X: Y: Z:")
-        self.pos_t3_label = QLabel(page, text="T3: X: Y: Z:")
-        self.pos_t4_label = QLabel(page, text="T4: X: Y: Z:")
-        self.pos_t5_label = QLabel(page, text="T5: X: Y: Z:")
-        for key, lab, reset_fn in (
-            ("T1", self.pos_t1_label, self._reset_t1),
-            ("T2", self.pos_t2_label, self._reset_t2),
-            ("T3", self.pos_t3_label, self._reset_t3),
-            ("T4", self.pos_t4_label, self._reset_t4),
-            ("T5", self.pos_t5_label, self._reset_t5),
-        ):
-            r = QHBoxLayout()
-            r.addWidget(lab)
-            r.addStretch()
-            r.addWidget(
-                QPushButton(page, text=f"{key} 重置零位", command=reset_fn, compact=True)
-            )
-            r.addWidget(
-                QPushButton(page, text=f"{key} 回零", command=lambda k=key: self._go_zero(k), compact=True)
-            )
-            lay.addLayout(r)
-        lay.addStretch()
 
     def _build_probe_combo_page(self, page: QWidget) -> None:
         lay = QVBoxLayout(page)
@@ -426,16 +316,6 @@ class ToolLibraryPanel:
         if not self.host._any_test_running():
             self.host._stop_poll()
 
-    def on_door_cycle_finished(self, result: dict) -> None:
-        if hasattr(self, "door_cycle_start_btn"):
-            self.door_cycle_start_btn.setEnabled(True)
-            self.door_cycle_stop_btn.setEnabled(False)
-        self.host._append_log(
-            f"开合盖结果: {result.get('result')}；{result.get('detail', '')}"
-        )
-        if not self.host._any_test_running():
-            self.host._stop_poll()
-
     def on_tool_change_finished(self, _result: dict) -> None:
         if not hasattr(self, "tool_change_start_btn"):
             return
@@ -552,82 +432,6 @@ class ToolLibraryPanel:
             return
         self.host._client.send_text(cmd)
 
-    def _rd_knife(self) -> None:
-        if self._ensure_connected():
-            self.host._receiving_t_info = True
-            self.host._t_info_buffer = ""
-            self._send("$T")
-
-    def _set_current_tool(self) -> None:
-        if not self._ensure_connected() or self.host._executor is None:
-            return
-        tool_number = int(self.current_tool_combo.currentText().strip("T"))
-        cmd = f"$200={tool_number}"
-        self.host._executor.enqueue(cmd)
-        self.host._append_log(f"已发送当前刀号设置：{cmd}")
-
-    def _go_zero(self, key: str) -> None:
-        if not self._ensure_connected() or self.host._executor is None:
-            return
-        self._send("M117")
-        pos = self._zero_positions.get(key)
-        if pos is None:
-            QMessageBox.warning(self.host.parent, "提示", "请先点击读取刀库信息获取坐标")
-            return
-        x, y, z = pos
-        move_z = z if key == "tool_setting" else z + 30
-        self.host._executor.enqueue(f"G53 G90 G1 X{x:.4f} Y{y:.4f} Z{move_z:.4f} F1000")
-        self.host._append_log(f"移动到 {key} 零位上方：X{x:.4f} Y{y:.4f} Z{move_z:.4f}")
-
-    def _reset_tool_setting(self) -> None:
-        if not self._ensure_connected() or self.host._executor is None:
-            return
-        x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
-        self._zero_positions["tool_setting"] = (x, y, z)
-        self.tool_setting_label.setText(f"对刀仪 X:{x} Y:{y} Z:{z}")
-        if machstate.knife_magazine_orientation == 0:
-            for p, v in (("$243", x), ("$244", y), ("$245", z)):
-                self.host._executor.enqueue(f"{p}={v}")
-        else:
-            for p, v in (("$225", x), ("$226", y), ("$227", z)):
-                self.host._executor.enqueue(f"{p}={v}")
-
-    def _reset_t_slot(self, slot: int, label: QLabel, horizontal: tuple[str, str, str], vertical: tuple[str, str, str]) -> None:
-        if not self._ensure_connected() or self.host._executor is None:
-            return
-        x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
-        key = f"T{slot}"
-        self._zero_positions[key] = (x, y, z)
-        label.setText(f"{key} X:{x} Y:{y} Z:{z}")
-        params = horizontal if machstate.knife_magazine_orientation == 0 else vertical
-        for p, v in zip(params, (x, y, z)):
-            self.host._executor.enqueue(f"{p}={v}")
-
-    def _reset_t1(self) -> None:
-        self._reset_t_slot(1, self.pos_t1_label, ("$228", "$229", "$230"), ("$210", "$211", "$212"))
-
-    def _reset_t2(self) -> None:
-        self._reset_t_slot(2, self.pos_t2_label, ("$231", "$232", "$233"), ("$213", "$214", "$215"))
-
-    def _reset_t3(self) -> None:
-        self._reset_t_slot(3, self.pos_t3_label, ("$234", "$235", "$236"), ("$216", "$217", "$218"))
-
-    def _reset_t4(self) -> None:
-        self._reset_t_slot(4, self.pos_t4_label, ("$237", "$238", "$239"), ("$219", "$220", "$221"))
-
-    def _reset_t5(self) -> None:
-        if not self._ensure_connected() or self.host._executor is None:
-            return
-        x, y, z = machstate.mpos_x, machstate.mpos_y, machstate.mpos_z
-        self._zero_positions["T5"] = (x, y, z)
-        self.pos_t5_label.setText(f"T5 X:{x} Y:{y} Z:{z}")
-        if machstate.knife_magazine_orientation == 1:
-            params = ("$222", "$223", "$224")
-        else:
-            params = ("$240", "$241", "$242")
-        for p, v in zip(params, (x, y, z)):
-            self.host._executor.enqueue(f"{p}={v}")
-
     def _combo_val(self, key: str) -> str:
         return self._rfid_write_combos[key].currentText().strip().split()[0]
 
@@ -735,36 +539,6 @@ class ToolLibraryPanel:
             ctrl.stop()
         self.rfid_erase_start_btn.setEnabled(True)
         self.rfid_erase_stop_btn.setEnabled(False)
-        if not self.host._any_test_running():
-            self.host._stop_poll()
-
-    def _start_door_cycle(self) -> None:
-        ctrl = self.host._controllers.get("door_cycle")
-        if not self._ensure_connected() or ctrl is None:
-            return
-        if ctrl.running:
-            QMessageBox.warning(self.host.parent, "提示", "开合盖测试正在进行中")
-            return
-        text = self.door_cycle_count_var.get().strip() or "10"
-        try:
-            pairs = int(text)
-        except ValueError:
-            QMessageBox.warning(self.host.parent, "提示", "开合次数须为正整数")
-            return
-        if pairs < 1:
-            QMessageBox.warning(self.host.parent, "提示", "开合次数须为正整数")
-            return
-        self.door_cycle_start_btn.setEnabled(False)
-        self.door_cycle_stop_btn.setEnabled(True)
-        self.host._start_poll()
-        ctrl.start(pair_count=pairs)
-
-    def _stop_door_cycle(self) -> None:
-        ctrl = self.host._controllers.get("door_cycle")
-        if ctrl is not None:
-            ctrl.stop()
-        self.door_cycle_start_btn.setEnabled(True)
-        self.door_cycle_stop_btn.setEnabled(False)
         if not self.host._any_test_running():
             self.host._stop_poll()
 

@@ -306,21 +306,30 @@ def test_ui_wiring_imports() -> None:
 
     src = Path(tl.__file__).read_text(encoding="utf-8")
     assert "_start_rfid_erase" in src
-    assert "_start_door_cycle" in src
     assert "on_rfid_erase_finished" in src
-    assert "on_door_cycle_finished" in src
+    # 对刀设置 / 开合盖循环已迁至外设测试 → 刀库
+    assert "_build_setting_page" not in src
+    assert "_start_door_cycle" not in src
+    assert "on_door_cycle_finished" not in src
 
-    pt_src = Path(ProductionTestModule.__module__.replace(".", "/") + ".py")
-    # resolve from package file
     pt_file = Path(sys.modules["ui.modules.production_test"].__file__)
     text = pt_file.read_text(encoding="utf-8")
     assert "LimitTriggerRepeatController" in text
     assert "RFIDEraseController" in text
-    assert "ToolDoorCycleController" in text
+    assert "ToolDoorCycleController" not in text
     assert '["limit_trigger"]' in text or "['limit_trigger']" in text
     xyz_file = ROOT / "ui" / "modules" / "production_test_xyz.py"
     assert "限位触发" in xyz_file.read_text(encoding="utf-8")
-    print("[PASS] UI wiring present")
+
+    # 对刀设置现位于外设测试 → 刀库测试
+    peri_file = ROOT / "ui" / "modules" / "peripheral_test.py"
+    peri_src = peri_file.read_text(encoding="utf-8")
+    assert "_build_tool_setting_group" in peri_src
+    assert "_ts_go_zero" in peri_src
+    assert "_ts_reset_tool_setting" in peri_src
+    assert "_ts_apply_coords_from_mapping" in peri_src
+    print("[PASS] UI wiring present (对刀设置 migrated to peripheral)")
+
 
 
 def main() -> int:
