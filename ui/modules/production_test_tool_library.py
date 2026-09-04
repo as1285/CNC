@@ -1,8 +1,8 @@
-"""生产测试 → 刀库：对刀坐标、开盖组合、RFID 读写擦除与刀库灯带产测。
+"""生产测试 → 刀库：开盖组合、RFID 读写擦除与刀库灯带产测。
 
 由 ``ProductionTestModule`` 注入 executor 与 RFID 控制器。子页首次点开才构建。
+对刀设置已迁至外设测试 → 刀库。
 
-- 对刀设置：刀位 XYZ、从 ``$T`` / T 信息回填、写回主控
 - 对刀开盖组合：开门 + 对刀动作联调
 - RFID 写入 / 芯片读取：``RFIDWriteReadTestController`` 写后读回校验；
   可选外接 RF200 读写器（``rf200.RF200Client``）对照标签
@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from common.state import machstate
 from controllers import (
     RFIDWriteReadTestController,
     build_rfid_write_command,
@@ -82,10 +81,6 @@ class ToolLibraryPanel:
         if page is None or page.layout() is not None:
             return
         builder(page)
-
-    def callback_t_info(self, *_coords: str) -> None:
-        """对刀设置页已迁至外设测试；此处保留为 no-op，兼容 ProductionTestModule 的 $T 回包回调。"""
-        return
 
     # ----- pages -----
 
@@ -426,11 +421,6 @@ class ToolLibraryPanel:
             QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
             return False
         return True
-
-    def _send(self, cmd: str) -> None:
-        if not self._ensure_connected() or self.host._client is None:
-            return
-        self.host._client.send_text(cmd)
 
     def _combo_val(self, key: str) -> str:
         return self._rfid_write_combos[key].currentText().strip().split()[0]

@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
-from common.state import machstate
 from controllers import (
     BacklashGapController,
     CenteringController,
@@ -58,7 +57,6 @@ from dispatch import production_test_dispatch
 from grating import GratingScaleDevice
 from limit_trigger_repeat import LimitTriggerRepeatController
 from soft_limit_xy import SoftLimitXYHitController
-from tool_library_t_info import try_parse_t_info_buffer
 from ui.modules.production_test_auto_burn import AutoBurnPanel
 from ui.modules.production_test_complete_machine import CompleteMachinePanel
 from ui.modules.production_test_electric_vise import ElectricVisePanel
@@ -98,8 +96,6 @@ class ProductionTestModule:
         self._z_probe = ZProbePanel(self)
         self._fourth_axis = FourthAxisPanel(self)
         self._electric_vise = ElectricVisePanel(self)
-        self._receiving_t_info = False
-        self._t_info_buffer = ""
         self._root_tab: QWidget | None = None
         self._shutdown = False
         self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
@@ -287,11 +283,9 @@ class ProductionTestModule:
         )
 
     def needs_serial_rx(self, rx: bytes) -> bool:
-        """测试运行、刀库 $T、或 $$ 机器参数注入时需要处理串口数据。"""
+        """测试运行、整机回包、或 $$ 机器参数注入时需要处理串口数据。"""
         if self._shutdown or not rx:
             return False
-        if self._receiving_t_info or b"$210=" in rx or b"$228=" in rx:
-            return True
         if self._complete_machine.needs_rx():
             return True
         if b"REPORT_SN_HWVERSION" in rx:
@@ -325,20 +319,6 @@ class ProductionTestModule:
         zoff = self._controllers.get("z_probe_offset")
         if zoff is not None and getattr(zoff, "running", False):
             zoff.on_response(rx.decode("utf-8", errors="ignore"))
-        if b"$210=" in rx or b"$228=" in rx:
-            self._receiving_t_info = True
-        if self._receiving_t_info:
-            text = rx.decode("utf-8", errors="ignore")
-            self._t_info_buffer += text
-            parsed = try_parse_t_info_buffer(
-                self._t_info_buffer, machstate.knife_magazine_orientation
-            )
-            if parsed is not None:
-                coords, _ok = parsed
-                self._tool_library.callback_t_info(*coords)
-                self._receiving_t_info = False
-                self._t_info_buffer = ""
-                self._append_log("刀库坐标已更新（$T）")
 
     def _inject_machine_params_from_rx(self, rx: bytes, soft) -> None:
         text = rx.decode("utf-8", errors="ignore")

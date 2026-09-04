@@ -56,8 +56,6 @@ from utils.chip_auger_stall_test import (
 from utils.magazine_coords import (
     DEFAULT_MAGAZINE_COORDS,
     DEFAULT_MAGAZINE_COORDS_BATCH,
-    MAGAZINE_OFFSETS_HORIZ,
-    MAGAZINE_OFFSETS_VERT,
     compute_magazine_coords_from_tool1,
     format_magazine_coord_batch,
     magazine_slot_xyz,
@@ -92,11 +90,6 @@ _TOOL_SETTING_DOLLAR_LINE_RE = re.compile(
 _TOOL_SETTING_BATCH_LINE_RE = re.compile(
     r"(?m)^\s*\$([0-9]{1,4})\s*=\s*([^\r\n#]+?)\s*$"
 )
-# 兼容旧名（自测 / 对刀页内部）
-_DEFAULT_MAGAZINE_COORDS_BATCH = DEFAULT_MAGAZINE_COORDS_BATCH
-_DEFAULT_MAGAZINE_COORDS = DEFAULT_MAGAZINE_COORDS
-_MAGAZINE_OFFSETS_VERT = MAGAZINE_OFFSETS_VERT
-_MAGAZINE_OFFSETS_HORIZ = MAGAZINE_OFFSETS_HORIZ
 
 def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
     """解析固件回显中的 ``$200=…``、``$210=…`` 等行，返回参号→字符串值（后者覆盖前者）。"""
@@ -199,7 +192,7 @@ def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tupl
     names = ("1号刀", "2号刀", "3号刀", "4号刀", "5号刀", "对刀仪")
     rows: list[tuple[int, str, str]] = []
     for slot, name in enumerate(names):
-        xyz = magazine_slot_xyz(_DEFAULT_MAGAZINE_COORDS, start_param, slot)
+        xyz = magazine_slot_xyz(DEFAULT_MAGAZINE_COORDS, start_param, slot)
         p = start_param + slot * 3
         for axis, v in zip("XYZ", xyz):
             rows.append((p, f"刀库{orientation}·{name}{axis}坐标", f"{v:.3f}"))
@@ -1968,8 +1961,8 @@ class PeripheralTestModule:
             return
         edit = getattr(self, "_tool_setting_batch_edit", None)
         if edit is not None:
-            edit.setPlainText(_DEFAULT_MAGAZINE_COORDS_BATCH)
-        items = self._parse_tool_setting_batch_coords(_DEFAULT_MAGAZINE_COORDS_BATCH)
+            edit.setPlainText(DEFAULT_MAGAZINE_COORDS_BATCH)
+        items = self._parse_tool_setting_batch_coords(DEFAULT_MAGAZINE_COORDS_BATCH)
         if not items:
             QMessageBox.warning(self.parent, "提示", "内置默认刀库坐标为空，无法发送。")
             return
@@ -2027,15 +2020,15 @@ class PeripheralTestModule:
             return None
         if t1_v is None:
             t1_v = (
-                _DEFAULT_MAGAZINE_COORDS[210],
-                _DEFAULT_MAGAZINE_COORDS[211],
-                _DEFAULT_MAGAZINE_COORDS[212],
+                DEFAULT_MAGAZINE_COORDS[210],
+                DEFAULT_MAGAZINE_COORDS[211],
+                DEFAULT_MAGAZINE_COORDS[212],
             )
         if t1_h is None:
             t1_h = (
-                _DEFAULT_MAGAZINE_COORDS[228],
-                _DEFAULT_MAGAZINE_COORDS[229],
-                _DEFAULT_MAGAZINE_COORDS[230],
+                DEFAULT_MAGAZINE_COORDS[228],
+                DEFAULT_MAGAZINE_COORDS[229],
+                DEFAULT_MAGAZINE_COORDS[230],
             )
         return compute_magazine_coords_from_tool1(t1_v, t1_h)
 

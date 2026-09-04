@@ -56,7 +56,6 @@ hiddenimports = [
     'suite_registry',
     'win_software',
     'config_loader',
-    'tool_library_t_info',
     'send_serial_payload',
     'rf200',
     'utils.tool_setting_snapshot',
