@@ -138,6 +138,9 @@ _MS_CYCLE_SPECS: tuple[tuple[str, str, dict], ...] = (
             label_1="夹紧",
             label_0="松开",
             interval_ms=3000,
+            # 6=上电初始静止，也是可发令稳态；缺 VCS 位时开环发令
+            settle_values=(0, 1, 6),
+            allow_missing_bit=True,
         ),
     ),
 )

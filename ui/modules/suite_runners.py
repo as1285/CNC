@@ -124,6 +124,7 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         interval_ms: int = 0,
         timeout_sec: float = 30.0,
         settle_values: tuple[int, ...] | None = None,
+        allow_missing_bit: bool = False,
         parent=None,
         on_log=None,
     ):
@@ -138,6 +139,8 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         self._timeout_sec = timeout_sec
         # 多值位（如 TD=2中间/3运动中）决策前需先等到稳定态
         self._settle_values = settle_values
+        # 虎钳等：固件 MS 可能尚无该位，仍发令并按间隔开环
+        self._allow_missing_bit = bool(allow_missing_bit)
 
     def _configure(self, cycles=None, **_kw) -> None:
         if cycles is not None:
@@ -178,6 +181,18 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
     def _wait_bit(self, target: int) -> float:
         return self._wait_bit_in((target,))
 
+    def _open_loop_pause(self) -> float:
+        """缺位/非 0·1 稳态：按间隔开环，不再空等到位。"""
+        pause = self._interval_sec if self._interval_sec > 0 else 0.5
+        if self._stop.wait(pause):
+            return -1.0
+        return pause
+
+    def _wait_action(self, target: int, *, closed_loop: bool) -> float:
+        if closed_loop:
+            return self._wait_bit(target)
+        return self._open_loop_pause()
+
     def _run(self) -> dict:
         from common.ms_verify import seed_ms_bits_from_query
 
@@ -186,42 +201,49 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         for i in range(self._cycles):
             if self._stop.is_set():
                 break
-            if self._settle_values is not None:
+            cur = self._query_ms_bit()
+            if cur is None and self._allow_missing_bit:
+                pass
+            elif self._settle_values is not None:
                 if self._wait_bit_in(self._settle_values, timeout_sec=15.0) < 0:
                     self._log_error(f"第 {i + 1} 轮: 等待位稳定超时/停止")
                     if self._stop.is_set():
                         break
                     continue
-            cur = self._query_ms_bit()
-            if cur is None:
+                cur = self._query_ms_bit()
+            if cur is None and not self._allow_missing_bit:
                 self._log_error(f"第 {i + 1} 轮: 周期 MS 无数据")
                 if self._stop.is_set():
                     break
                 continue
-            if cur == 0:
-                cmd1, lbl1, tgt1 = self._cmd_set_1, self._label_1, 1
-                cmd2, lbl2, tgt2 = self._cmd_set_0, self._label_0, 0
-            else:
+            # 仅 1 视为「置位」侧；0 / 6 初始静止 / 缺位都先发 set_1（虎钳=夹紧）
+            if cur == 1:
                 cmd1, lbl1, tgt1 = self._cmd_set_0, self._label_0, 0
                 cmd2, lbl2, tgt2 = self._cmd_set_1, self._label_1, 1
+            else:
+                cmd1, lbl1, tgt1 = self._cmd_set_1, self._label_1, 1
+                cmd2, lbl2, tgt2 = self._cmd_set_0, self._label_0, 0
+            closed_loop = cur in (0, 1)
             self._log(f"第 {i + 1} 轮: 位={cur} → {lbl1}({cmd1})")
             self._send_sync(cmd1)
-            t1 = self._wait_bit(tgt1)
+            t1 = self._wait_action(tgt1, closed_loop=closed_loop)
             if t1 < 0:
                 if self._stop.is_set():
                     break
                 continue
-            if self._interval_sec > 0 and self._stop.wait(self._interval_sec):
+            if closed_loop and self._interval_sec > 0 and self._stop.wait(
+                self._interval_sec
+            ):
                 break
             self._send_sync(cmd2)
-            t2 = self._wait_bit(tgt2)
+            t2 = self._wait_action(tgt2, closed_loop=closed_loop)
             if t2 < 0:
                 if self._stop.is_set():
                     break
                 continue
             ok_rounds += 1
             self._log(f"第 {i + 1} 轮: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s")
-            if self._interval_sec > 0 and i < self._cycles - 1:
+            if closed_loop and self._interval_sec > 0 and i < self._cycles - 1:
                 if self._stop.wait(self._interval_sec):
                     break
         result = "OK" if ok_rounds >= self._cycles else (

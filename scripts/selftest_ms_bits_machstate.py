@@ -79,6 +79,15 @@ def main() -> int:
     ingest_ms_bits_from_text("<Ready|MS:" + "".join(ms_chk) + ">")
     assert verify_ms_bit(29, 1)[0]
     assert ms_bit_label(28, 1) == "MS.CM=1(紧)"
+    assert ms_bit_label(37, 6) == "MS.VCS=6(启动时初始静止)"
+    from common.ms_verify import vise_closed_loop, vise_cycle_cmds
+
+    assert vise_cycle_cmds(1)[0] == "M241"
+    assert vise_cycle_cmds(0)[0] == "M242"
+    assert vise_cycle_cmds(6)[0] == "M242"
+    assert vise_cycle_cmds(None)[0] == "M242"
+    assert vise_closed_loop(0) and vise_closed_loop(1)
+    assert not vise_closed_loop(6) and not vise_closed_loop(None)
     elapsed, val = wait_ms_bit_in(29, (1,), None, timeout_sec=0.2)
     assert elapsed >= 0 and val == 1
     assert not verify_ms_bit(29, 0)[0]

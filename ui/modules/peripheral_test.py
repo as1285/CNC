@@ -622,7 +622,8 @@ class PeripheralTestModule:
         auto_l.setContentsMargins(6, 10, 6, 6)
         auto_l.setSpacing(4)
         auto_hint = QLabel(
-            "按 MS.VCS 位状态发反向指令（松开M241 / 夹紧M242）并计时；"
+            "按 MS.VCS 发反向指令（松开M241 / 夹紧M242）并计时；"
+            "VCS=6 初始静止或固件无该位时直接发令，不等待 0/1。"
             "指令交替间隔可手动设置（默认 3 秒）。"
         )
         auto_hint.setFont(QFont(FONT_UI_SMALL, 9))
@@ -2918,8 +2919,27 @@ class PeripheralTestModule:
         self._vise_auto_stop.set()
         self.log("虎钳自动测试: 已请求停止", "INFO")
 
+    def _vise_wait_after_cmd(
+        self,
+        target: int,
+        stop: threading.Event,
+        interval_sec: float,
+        *,
+        closed_loop: bool,
+    ) -> float:
+        """闭环等到 VCS 到位；开环（VCS=6/缺位）按间隔视为已发令。"""
+        if not closed_loop:
+            pause = max(0.3, interval_sec)
+            if stop.wait(pause):
+                return -1.0
+            return pause
+        return self._wait_for_ms_bit(37, target, stop)
+
     def _start_vise_auto_test(self) -> None:
-        """按 MS.VCS 位状态发反向指令并计时（M241 松开/M242 夹紧）；次数=0 为无限循环。"""
+        """按 MS.VCS 发反向指令并计时（M241 松开/M242 夹紧）；次数=0 为无限循环。
+
+        VCS=6（上电初始静止）或固件无该位时立即发令，不再空等 0/1。
+        """
         if self._vise_auto_thread is not None and self._vise_auto_thread.is_alive():
             self.log("虎钳自动测试已在运行中", "WARNING")
             return
@@ -2949,11 +2969,18 @@ class PeripheralTestModule:
         total_a = total_b = 0.0
         ok_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
-        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=1)
         vcs_bit = 37
 
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
+            from common.ms_verify import (
+                MS_VCS_SETTLED,
+                ms_bit_label,
+                vise_closed_loop,
+                vise_cycle_cmds,
+            )
+
             try:
                 self._seed_ms_bits_if_empty()
                 counter = 0
@@ -2962,48 +2989,49 @@ class PeripheralTestModule:
                         break
                     if n > 0 and counter >= n:
                         break
-                    if (
-                        self._wait_for_ms_bit_in(
-                            vcs_bit, (0, 1), self._vise_auto_stop, timeout_sec=30.0
-                        )
-                        < 0
-                    ):
-                        from common.ms_verify import ms_bit_label
-
-                        self._log_ms_auto_fault(
-                            "虎钳自动测试",
-                            f"第 {counter + 1} 轮等待 VCS 稳定超时 "
-                            f"{ms_bit_label(vcs_bit, self._query_ms_bit(vcs_bit))}",
-                            append_line=append_line,
-                            flush_lines=flush_lines,
-                        )
+                    cur = self._query_ms_bit(vcs_bit)
+                    # 仅运动中 (2/3) 需要等到稳态；6 初始静止 / 缺位直接发令
+                    if cur in (2, 3):
+                        if (
+                            self._wait_for_ms_bit_in(
+                                vcs_bit,
+                                MS_VCS_SETTLED,
+                                self._vise_auto_stop,
+                                timeout_sec=30.0,
+                            )
+                            < 0
+                        ):
+                            self._log_ms_auto_fault(
+                                "虎钳自动测试",
+                                f"第 {counter + 1} 轮等待 VCS 离开运动态超时 "
+                                f"{ms_bit_label(vcs_bit, self._query_ms_bit(vcs_bit))}",
+                                append_line=append_line,
+                                flush_lines=flush_lines,
+                            )
+                            if self._vise_auto_stop.is_set():
+                                break
+                            continue
+                        cur = self._query_ms_bit(vcs_bit)
+                    cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = vise_cycle_cmds(cur)
+                    closed_loop = vise_closed_loop(cur)
+                    send_msg = (
+                        f"第 {counter + 1} 轮: {ms_bit_label(vcs_bit, cur)} "
+                        f"→ 发送{lbl1}({cmd1})"
+                        + ("" if closed_loop else "（开环按间隔发令）")
+                    )
+                    append_line(send_msg + "\n")
+                    flush_lines()
+                    self.log(f"虎钳自动测试: {send_msg}", "INFO")
+                    self._send_sync_quiet(cmd1)
+                    t1 = self._vise_wait_after_cmd(
+                        tgt1,
+                        self._vise_auto_stop,
+                        interval_sec,
+                        closed_loop=closed_loop,
+                    )
+                    if t1 < 0:
                         if self._vise_auto_stop.is_set():
                             break
-                        continue
-                    cur = self._query_ms_bit(vcs_bit)
-                    if cur is None:
-                        self._log_ms_auto_fault(
-                            "虎钳自动测试",
-                            f"第 {counter + 1} 轮读 MS.VCS 失败（周期报文无 MS）",
-                            append_line=append_line,
-                            flush_lines=flush_lines,
-                        )
-                        if self._vise_auto_stop.wait(0.5):
-                            break
-                        continue
-                    if cur == 0:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M242", "夹紧", 1, "M241", "松开", 0
-                    else:
-                        cmd1, lbl1, tgt1, cmd2, lbl2, tgt2 = "M241", "松开", 0, "M242", "夹紧", 1
-                    self.log(
-                        f"虎钳自动测试: 第 {counter + 1} 轮 VCS={cur} → {lbl1}({cmd1})",
-                        "INFO",
-                    )
-                    self._send_sync_quiet(cmd1)
-                    t1 = self._wait_for_ms_bit(vcs_bit, tgt1, self._vise_auto_stop)
-                    if t1 < 0:
-                        from common.ms_verify import ms_bit_label
-
                         self._log_ms_auto_fault(
                             "虎钳自动测试",
                             f"第 {counter + 1} 轮: {lbl1}超时/停止 "
@@ -3011,10 +3039,8 @@ class PeripheralTestModule:
                             append_line=append_line,
                             flush_lines=flush_lines,
                         )
-                        if self._vise_auto_stop.is_set():
-                            break
                         continue
-                    if not self._confirm_ms_bit(
+                    if closed_loop and not self._confirm_ms_bit(
                         vcs_bit,
                         tgt1,
                         tag="虎钳自动测试",
@@ -3023,13 +3049,25 @@ class PeripheralTestModule:
                         flush_lines=flush_lines,
                     ):
                         continue
-                    if self._vise_auto_stop.wait(interval_sec):
+                    if closed_loop and self._vise_auto_stop.wait(interval_sec):
                         break
+                    send_msg2 = (
+                        f"第 {counter + 1} 轮: 发送{lbl2}({cmd2})"
+                        + ("" if closed_loop else "（开环按间隔发令）")
+                    )
+                    append_line(send_msg2 + "\n")
+                    flush_lines()
+                    self.log(f"虎钳自动测试: {send_msg2}", "INFO")
                     self._send_sync_quiet(cmd2)
-                    t2 = self._wait_for_ms_bit(vcs_bit, tgt2, self._vise_auto_stop)
+                    t2 = self._vise_wait_after_cmd(
+                        tgt2,
+                        self._vise_auto_stop,
+                        interval_sec,
+                        closed_loop=closed_loop,
+                    )
                     if t2 < 0:
-                        from common.ms_verify import ms_bit_label
-
+                        if self._vise_auto_stop.is_set():
+                            break
                         self._log_ms_auto_fault(
                             "虎钳自动测试",
                             f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
@@ -3037,10 +3075,8 @@ class PeripheralTestModule:
                             append_line=append_line,
                             flush_lines=flush_lines,
                         )
-                        if self._vise_auto_stop.is_set():
-                            break
                         continue
-                    if not self._confirm_ms_bit(
+                    if closed_loop and not self._confirm_ms_bit(
                         vcs_bit,
                         tgt2,
                         tag="虎钳自动测试",
@@ -3057,7 +3093,7 @@ class PeripheralTestModule:
                     flush_lines()
                     self.log(f"虎钳自动测试: {line.strip()}", "INFO")
                     counter += 1
-                    if n == 0 or counter < n:
+                    if closed_loop and (n == 0 or counter < n):
                         if self._vise_auto_stop.wait(interval_sec):
                             break
                 flush_lines()

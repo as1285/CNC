@@ -372,6 +372,7 @@ def test_ms_bit_runner_api() -> None:
     )
 
     assert "bit_index" in inspect.signature(_MsBitCycleRunner.__init__).parameters
+    assert "allow_missing_bit" in inspect.signature(_MsBitCycleRunner.__init__).parameters
     assert "steps" in inspect.signature(_StepListRunner.__init__).parameters
     assert "_HomeAllRunner" not in (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(
         encoding="utf-8"
@@ -382,6 +383,43 @@ def test_ms_bit_runner_api() -> None:
     assert not _suite_result_is_pass("NG")
     assert not _suite_result_is_pass("TIMEOUT")
     _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall runners API")
+
+
+def test_vise_ms_cycle_sends_when_vcs6_or_missing() -> None:
+    """VCS=6 初始静止或 MS 无该位时，虎钳循环必须立刻发 M242/M241，不能空等 0/1。"""
+    from common.state import machstate
+    from ui.modules.suite_runners import _MsBitCycleRunner
+
+    def _run(ms: str) -> list[str]:
+        machstate.ms_bits = ms
+        sent: list[str] = []
+
+        def send(cmd):
+            sent.append(str(cmd))
+            return "<Ready|MS:" + ms + ">"
+
+        runner = _MsBitCycleRunner(
+            send,
+            bit_index=37,
+            cmd_set_1="M242",
+            cmd_set_0="M241",
+            label_1="夹紧",
+            label_0="松开",
+            cycles=1,
+            interval_ms=50,
+            settle_values=(0, 1, 6),
+            allow_missing_bit=True,
+            timeout_sec=2.0,
+        )
+        out = runner._run()
+        assert out.get("ok_rounds") == 1, out
+        return sent
+
+    sent6 = _run("0" * 37 + "6")
+    assert sent6[0] == "M242" and "M241" in sent6, sent6
+    sent_miss = _run("0" * 37)
+    assert sent_miss[0] == "M242" and "M241" in sent_miss, sent_miss
+    _ok("vise cycle sends M242/M241 when VCS=6 or missing")
 
 
 def test_fail_fast_logic() -> None:
@@ -414,6 +452,7 @@ def main() -> int:
     test_aggregate_selftest_runner_exists()
     test_precision_module_removed_from_runner()
     test_ms_bit_runner_api()
+    test_vise_ms_cycle_sends_when_vcs6_or_missing()
     test_fail_fast_logic()
     print("\nAll auto_test_runner selftests passed.")
     return 0

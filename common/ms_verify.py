@@ -27,8 +27,33 @@ _MS_VALUE_HINTS: dict[int, dict[int, str]] = {
     27: {0: "关", 1: "开", 2: "中间", 3: "运动中"},
     28: {0: "松", 1: "紧", 2: "中间", 3: "运动中"},
     29: {0: "升", 1: "降", 2: "中间", 3: "运动中"},
-    37: {0: "松开", 1: "夹紧", 2: "中间", 3: "运动中"},
+    # 与 core.cnc4_protocol._MS_STATUS_DECODE_SPEC 位38「虎钳加紧状态」一致
+    37: {
+        0: "松开",
+        1: "夹紧",
+        2: "从松开到静止",
+        3: "从夹紧到静止",
+        4: "从松开到堵转",
+        5: "从夹紧到堵转",
+        6: "启动时初始静止",
+        7: "夹紧堵转持续",
+    },
 }
+
+# 可发令的稳态：0松开 / 1夹紧 / 6上电初始静止（2/3 为运动中，不可作为决策态）
+MS_VCS_SETTLED = (0, 1, 6)
+
+
+def vise_cycle_cmds(cur: int | None) -> tuple[str, str, int, str, str, int]:
+    """按当前 VCS 选正反指令：已夹紧(1)先松开，其余（含 6 初始静止、缺位）先夹紧。"""
+    if cur == 1:
+        return "M241", "松开", 0, "M242", "夹紧", 1
+    return "M242", "夹紧", 1, "M241", "松开", 0
+
+
+def vise_closed_loop(cur: int | None) -> bool:
+    """仅松开/夹紧(0/1)可闭环等到位；6/缺位/堵转按间隔开环发令。"""
+    return cur in (0, 1)
 
 
 def ms_bit_label(bit_index: int, value: int | None) -> str:
