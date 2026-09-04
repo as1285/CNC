@@ -569,17 +569,14 @@ class AutoTestRunner(QObject):
 
         parent_w = self._root_tab or self.parent
         for name, tag, spec in _MS_CYCLE_SPECS:
-            self._register(
-                name,
-                _MsBitCycleRunner(
-                    self._send_sync,
-                    cycles=3,
-                    settle_values=(0, 1),
-                    parent=parent_w,
-                    on_log=self._tag_log(tag),
-                    **spec,
-                ),
+            kw = dict(
+                cycles=3,
+                settle_values=(0, 1),
+                parent=parent_w,
+                on_log=self._tag_log(tag),
             )
+            kw.update(spec)
+            self._register(name, _MsBitCycleRunner(self._send_sync, **kw))
         self._register(
             "主轴转速自动测试",
             _SpindleSpeedRunner(

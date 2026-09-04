@@ -288,8 +288,8 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert special.tabText(special.currentIndex()) == "自动化测试"
     runner = window.auto_test_runner_module
     assert getattr(runner, "_stat_total_label", None) is not None
-    assert getattr(runner, "_export_csv_btn", None) is not None
-    assert getattr(runner, "_export_word_btn", None) is not None
+    assert getattr(runner, "_export_btn", None) is not None
+    assert "导出报告" in runner._export_btn.text()
 
     prod = window.production_test_module
     for i in range(prod._sub_tabs.count()):
@@ -800,7 +800,7 @@ def main() -> int:
             fn()
         except Exception as exc:
             failed += 1
-            print(f"[FAIL] {fn.__name__}: {exc}")
+            print(f"[FAIL] {fn.__name__}: {exc!r}")
 
     gui_tests = [
         test_main_window_dispatch_drains_multiple_batches,
@@ -817,7 +817,7 @@ def main() -> int:
             fn(app)
         except Exception as exc:
             failed += 1
-            print(f"[FAIL] {fn.__name__}: {exc}")
+            print(f"[FAIL] {fn.__name__}: {exc!r}")
 
     if failed:
         print(f"\nSELFTEST FAILED: {failed} case(s)")

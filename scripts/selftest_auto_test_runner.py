@@ -422,6 +422,26 @@ def test_vise_ms_cycle_sends_when_vcs6_or_missing() -> None:
     _ok("vise cycle sends M242/M241 when VCS=6 or missing")
 
 
+def test_ms_cycle_specs_construct() -> None:
+    """_MS_CYCLE_SPECS 可覆盖默认 settle_values，不得与公共 kwargs 冲突。"""
+    from ui.modules.auto_test_runner import _MS_CYCLE_SPECS
+    from ui.modules.suite_runners import _MsBitCycleRunner
+
+    def send(_cmd):
+        return ""
+
+    for name, _tag, spec in _MS_CYCLE_SPECS:
+        kw = dict(cycles=1, settle_values=(0, 1), timeout_sec=0.1)
+        kw.update(spec)
+        runner = _MsBitCycleRunner(send, **kw)
+        if name == "虎钳自动测试":
+            assert runner._settle_values == (0, 1, 6), runner._settle_values
+            assert runner._allow_missing_bit is True
+        else:
+            assert runner._settle_values == (0, 1), (name, runner._settle_values)
+    _ok("_MS_CYCLE_SPECS construct with overridden settle_values")
+
+
 def test_fail_fast_logic() -> None:
     """失败即停：模拟队列截断判定（不启完整 Qt 页）。"""
     from ui.modules.auto_test_runner import _suite_result_is_pass
@@ -453,6 +473,7 @@ def main() -> int:
     test_precision_module_removed_from_runner()
     test_ms_bit_runner_api()
     test_vise_ms_cycle_sends_when_vcs6_or_missing()
+    test_ms_cycle_specs_construct()
     test_fail_fast_logic()
     print("\nAll auto_test_runner selftests passed.")
     return 0
