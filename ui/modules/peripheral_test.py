@@ -888,8 +888,14 @@ class PeripheralTestModule:
         x, y, z = pos
         move_z = z if key == "tool_setting" else z + 30
         self.send_command("M117")
-        self.send_command(f"G53 G90 G1 X{x:.4f} Y{y:.4f} Z{move_z:.4f} F1000")
-        self.log(f"对刀设置: 移动到 {key} 零位上方 X{x:.4f} Y{y:.4f} Z{move_z:.4f}", "INFO")
+        # 先 XY 到位，再降 Z，避免斜插撞刀库
+        self.send_command(f"G53 G90 G1 X{x:.4f} Y{y:.4f} F1000")
+        self.send_command(f"G53 G90 G1 Z{move_z:.4f} F1000")
+        self.log(
+            f"对刀设置: 先 XY 再 Z 到 {key} 零位上方 "
+            f"X{x:.4f} Y{y:.4f} → Z{move_z:.4f}",
+            "INFO",
+        )
 
     def _ts_apply_coords_from_mapping(self, mapping: dict[int, str]) -> None:
         """从 $T 回显的 $210–$245 计算各槽 XYZ，更新对刀设置坐标标签与缓存。"""
