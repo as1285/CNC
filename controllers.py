@@ -3677,7 +3677,7 @@ class TravelSurveyController(QObject):
         self.finished.emit(result)
 
 
-DRAWBAR_MS_BIT_INDEX = 28  # MS 位 29（1-based）：拉刀主轴，0=松 1=紧 2=中间 3=运动
+DRAWBAR_MS_BIT_INDEX = 28  # MS 位 29（1-based）：拉刀主轴，见 DRAWBAR_SPINDLE_STATUS
 PROBE_LEFT_OFFSET_X = 56.0
 
 
@@ -3783,6 +3783,18 @@ class DrawbarSpindleCycleController(QObject):
         if self.executor.waiting:
             return
         status = self._current_status()
+        if status in (4, 5):
+            from common.ms_verify import ms_bit_label
+
+            self.progress.emit(
+                f"拉刀主轴故障态 {ms_bit_label(DRAWBAR_MS_BIT_INDEX, status)}"
+            )
+            return
+        if status in (6, 7):
+            self.progress.emit(
+                f"拉刀主轴过渡态 {status}（{'紧刀中' if status == 6 else '松刀中'}），等待稳态…"
+            )
+            return
         if status not in (self.TIGHT_STATUS, self.LOOSE_STATUS):
             self.progress.emit(f"等待拉刀主轴进入稳定状态，当前状态：{status}")
             return

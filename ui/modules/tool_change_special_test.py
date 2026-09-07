@@ -484,11 +484,16 @@ class ToolChangeSpecialTestModule:
         self._summary_label: QLabel | None = None
         self._tool_edit: QLineEdit | None = None
 
-    def create_tab(self, notebook=None) -> None:
-        """创建换刀专项页；notebook 可挂到「专项测试」子页。"""
-        target = notebook if notebook is not None else self.notebook
-        tab = QWidget()
-        target.addTab(tab, "换刀专项测试")
+    def create_tab(self, notebook=None, *, page: QWidget | None = None) -> None:
+        """创建换刀专项页；notebook 可挂到「专项测试」子页；page 为占位页时填入。"""
+        if page is not None:
+            tab = page
+        else:
+            target = notebook if notebook is not None else self.notebook
+            tab = QWidget()
+            target.addTab(tab, "换刀专项测试")
+        if tab.layout() is not None:
+            return
         root = QVBoxLayout(tab)
         apply_compact_layout(root, spacing=6)
 

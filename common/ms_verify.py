@@ -10,6 +10,8 @@ from typing import Callable
 
 from common.state import get_ms_bit, machstate
 
+from core.cnc4_protocol import DRAWBAR_SPINDLE_STATUS, PROBE_LIFT_STATUS
+
 # 与 utils.peripheral_principle_common 中 MS_* 一致
 MS_TD = 27
 MS_CM = 28
@@ -25,8 +27,8 @@ _MS_NAMES: dict[int, str] = {
 
 _MS_VALUE_HINTS: dict[int, dict[int, str]] = {
     27: {0: "关", 1: "开", 2: "中间", 3: "运动中"},
-    28: {0: "松", 1: "紧", 2: "中间", 3: "运动中"},
-    29: {0: "升", 1: "降", 2: "中间", 3: "运动中"},
+    28: dict(DRAWBAR_SPINDLE_STATUS),
+    29: dict(PROBE_LIFT_STATUS),
     # 与 core.cnc4_protocol._MS_STATUS_DECODE_SPEC 位38「虎钳加紧状态」一致
     37: {
         0: "松开",
@@ -42,6 +44,23 @@ _MS_VALUE_HINTS: dict[int, dict[int, str]] = {
 
 # 可发令的稳态：0松开 / 1夹紧 / 6上电初始静止（2/3 为运动中，不可作为决策态）
 MS_VCS_SETTLED = (0, 1, 6)
+
+
+# 拉刀/探针 MS 位：4/5 为故障态，6/7 为过渡态（等 0/1 稳态）
+DRAWBAR_FAULT_VALUES = (4, 5)
+PROBE_FAULT_VALUES = (4, 5)
+DRAWBAR_SETTLED_VALUES = (0, 1)
+PROBE_SETTLED_VALUES = (0, 1)
+
+
+def is_drawbar_fault(val: int | None) -> bool:
+    """拉刀主轴 MS 位是否为限位异常/急停未知。"""
+    return val in DRAWBAR_FAULT_VALUES
+
+
+def is_probe_fault(val: int | None) -> bool:
+    """探针升缩 MS 位是否为限位异常/急停未知。"""
+    return val in PROBE_FAULT_VALUES
 
 
 def vise_cycle_cmds(cur: int | None) -> tuple[str, str, int, str, str, int]:
@@ -126,9 +145,14 @@ def wait_ms_bit_in(
     timeout_sec: float = 30.0,
     send_fn: Callable[[str | bytes], object] | None = None,
     poll_sec: float = 0.05,
+    fault_values: tuple[int, ...] | None = None,
 ) -> tuple[float, int | None]:
-    """等周期 MS 落入 targets；返回 (耗时秒, 当前值)。超时/停止返回 (-1, last_val)。"""
+    """等周期 MS 落入 targets；返回 (耗时秒, 当前值)。
+
+    超时/停止返回 (-1, last_val)；命中 fault_values 返回 (-2, last_val)。
+    """
     want = set(targets)
+    faults = set(fault_values or ())
     t0 = time.time()
     last_seed = 0.0
     last_val: int | None = None
@@ -136,6 +160,8 @@ def wait_ms_bit_in(
         if stop is not None and stop.is_set():
             return -1.0, last_val
         last_val = get_ms_bit(bit_index)
+        if last_val is not None and last_val in faults:
+            return -2.0, last_val
         if last_val is not None and last_val in want:
             return time.time() - t0, last_val
         now = time.time()
@@ -143,6 +169,8 @@ def wait_ms_bit_in(
             seed_ms_bits_from_query(send_fn)
             last_seed = now
             last_val = get_ms_bit(bit_index)
+            if last_val is not None and last_val in faults:
+                return -2.0, last_val
             if last_val is not None and last_val in want:
                 return time.time() - t0, last_val
         if stop is not None and stop.wait(poll_sec):

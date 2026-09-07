@@ -5,7 +5,8 @@
 - 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，安全模式、丢包监控、主题
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
-  OTA、控制台、效率、生产测试、专项测试）
+  OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
+- 「换刀专项测试」「自动化测试」子页首次切换时再构建（启动时不预加载）
 - 发令：``_send_command_async`` → 快/慢双队列 → ``send_command`` →
   ``SerialCommunication``；急停/``?`` 走快车道
 - 收包：实时读线程抽 ``<Ready|…>`` 写入 ``machstate``，再转给产测 / 自动化
@@ -548,13 +549,8 @@ class MainWindow(QMainWindow):
         self._log_realtime_save_pending: list[str] = []
         self._log_realtime_save_path: str | None = None
         self._log_realtime_save_batch = 50
-        # 启动时清理过多滚动日志（同类只留最近 3 份）
-        try:
-            from utils.log_retention import prune_rotating_logs
-
-            prune_rotating_logs(self._log_realtime_save_dir, keep=3)
-        except Exception:
-            pass
+        # 滚动日志清理放到首屏之后，避免启动时扫盘阻塞
+        self.schedule_ui(1500, self._prune_startup_logs)
 
         self._gcode_stop_event = threading.Event()
         # send_command 含串口读写在 GCODE 工作线程与 UI 线程均可能调用，必须互斥；RLock 允许序号错误时递归重发
@@ -685,8 +681,8 @@ class MainWindow(QMainWindow):
         
         self.create_main_control_test_tab()
         
-        # 外设/OTA/生产测试等：分帧惰性构建，避免首 tick 长时间占满主线程
-        self.schedule_ui(0, self.init_test_modules)
+        # 外设/OTA/生产测试等：等首帧绘出后再分帧构建，避免窗口出现后立刻卡死
+        self.schedule_ui(50, self.init_test_modules)
         
         self.load_config()
         
@@ -713,6 +709,15 @@ class MainWindow(QMainWindow):
 
         # 自动连接串口（延后，避免阻塞 __init__ 导致首帧前长时间无心跳）
         self.schedule_ui(500, self.auto_connect_serial)
+
+    def _prune_startup_logs(self) -> None:
+        """启动后清理过多滚动日志（同类只留最近 3 份）。"""
+        try:
+            from utils.log_retention import prune_rotating_logs
+
+            prune_rotating_logs(self._log_realtime_save_dir, keep=3)
+        except Exception:
+            pass
 
     def _start_ui_watchdog(self) -> None:
         """在 UI 事件循环稳定后启动主线程看门狗。"""
@@ -2638,6 +2643,10 @@ class MainWindow(QMainWindow):
         if sub is not None:
             for i in range(sub.count()):
                 if sub.tabText(i) == tab_name:
+                    if tab_name == "换刀专项测试":
+                        self._ensure_tool_change_special_module()
+                    elif tab_name == "自动化测试":
+                        self._ensure_auto_test_runner_module()
                     if self._switch_main_tab("专项测试"):
                         sub.setCurrentIndex(i)
                         return True
@@ -5173,13 +5182,46 @@ class MainWindow(QMainWindow):
             self._init_single_board_module,
             self._init_realtime_cmd_module,
             self._init_machine_modules,
+            self._init_machine_params_module,
             self._init_ota_module,
             self._init_console_module,
             self._init_efficiency_module,
             self._init_production_module,
-            self._init_special_test_modules,
+            self._init_chip_type_page,
+            self._init_special_test_shell,
         ]
         self._run_next_deferred_module_step()
+
+    def ensure_all_test_modules_ready(self) -> None:
+        """自测/脚本用：等待分帧初始化完成并构建全部惰性子页。"""
+        app = QApplication.instance()
+        for _ in range(400):
+            if app is not None:
+                app.processEvents()
+            steps = getattr(self, "_deferred_module_steps", None)
+            if not steps:
+                break
+            time.sleep(0.01)
+        self._ensure_tool_change_special_module()
+        self._ensure_auto_test_runner_module()
+        peri = getattr(self, "peripheral_test_module", None)
+        if peri is not None:
+            nb = getattr(peri, "peripheral_notebook", None)
+            ensure = getattr(peri, "_ensure_peripheral_sub_tab_built", None)
+            if nb is not None and callable(ensure):
+                for i in range(nb.count()):
+                    ensure(i)
+                    if app is not None:
+                        app.processEvents()
+        prod = getattr(self, "production_test_module", None)
+        if prod is not None:
+            sub = getattr(prod, "_sub_tabs", None)
+            ensure_sub = getattr(prod, "_ensure_sub_tab_built", None)
+            if sub is not None and callable(ensure_sub):
+                for i in range(sub.count()):
+                    ensure_sub(i)
+                    if app is not None:
+                        app.processEvents()
 
     def _run_next_deferred_module_step(self) -> None:
         """弹出并执行下一步延迟模块初始化，余下步骤让出事件循环以免首屏卡顿。"""
@@ -5192,16 +5234,14 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.log(f"初始化测试模块失败 ({step.__name__}): {exc}", "ERROR")
         if steps:
-            # 让出事件循环，保持首屏可响应
-            self.schedule_ui(0, self._run_next_deferred_module_step)
+            # 约一帧间隔，让出绘制与输入，窗口不会在加载期假死
+            self.schedule_ui(16, self._run_next_deferred_module_step)
 
-    def _init_special_test_modules(self) -> None:
-        """回零 / 换刀专项 / 自动化测试 → 顶层「专项测试」子页。"""
+    def _init_special_test_shell(self) -> None:
+        """专项测试外壳 + 回零页（换刀/自动化分后续帧）。"""
         from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
-        from ui.modules.auto_test_runner import AutoTestRunner
         from ui.modules.homing_test import HomingTestModule
-        from ui.modules.tool_change_special_test import ToolChangeSpecialTestModule
 
         shell = QWidget()
         self.notebook.addTab(shell, "专项测试")
@@ -5222,23 +5262,75 @@ class MainWindow(QMainWindow):
         )
         self.homing_test_module.create_tab(sub)
 
-        self.tool_change_special_module = ToolChangeSpecialTestModule(
-            self,
-            self.notebook,
-            self._send_command_async,
-            self.serial_comm.is_connected,
-            self.log,
-        )
-        self.tool_change_special_module.create_tab(sub)
+        self._tool_change_special_placeholder = QWidget()
+        sub.addTab(self._tool_change_special_placeholder, "换刀专项测试")
+        self._auto_test_runner_placeholder = QWidget()
+        sub.addTab(self._auto_test_runner_placeholder, "自动化测试")
+        sub.currentChanged.connect(self._on_special_test_sub_tab_changed)
 
-        self.auto_test_runner_module = AutoTestRunner(
-            self,
-            self.notebook,
-            self._send_command_async,
-            self.serial_comm.is_connected,
-            self.log,
+    def _on_special_test_sub_tab_changed(self, index: int) -> None:
+        """专项测试子页切换时按需构建换刀/自动化页。"""
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if sub is None or index < 0:
+            return
+        try:
+            name = sub.tabText(index)
+        except RuntimeError:
+            return
+        if name == "换刀专项测试":
+            self._ensure_tool_change_special_module()
+        elif name == "自动化测试":
+            self._ensure_auto_test_runner_module()
+
+    def _ensure_tool_change_special_module(self) -> None:
+        """首次进入换刀专项页时再导入并构建 UI。"""
+        placeholder = getattr(self, "_tool_change_special_placeholder", None)
+        if placeholder is not None and placeholder.layout() is not None:
+            return
+        from ui.modules.tool_change_special_test import ToolChangeSpecialTestModule
+
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if sub is None:
+            return
+        if getattr(self, "tool_change_special_module", None) is None:
+            self.tool_change_special_module = ToolChangeSpecialTestModule(
+                self,
+                self.notebook,
+                self._send_command_async,
+                self.serial_comm.is_connected,
+                self.log,
+            )
+        self.tool_change_special_module.create_tab(sub, page=placeholder)
+
+    def _ensure_auto_test_runner_module(self) -> None:
+        """首次进入自动化测试页时再导入并构建 UI。"""
+        placeholder = getattr(self, "_auto_test_runner_placeholder", None)
+        if placeholder is not None and placeholder.layout() is not None:
+            return
+        from ui.modules.auto_test_runner import AutoTestRunner
+
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if sub is None:
+            return
+        if getattr(self, "auto_test_runner_module", None) is None:
+            self.auto_test_runner_module = AutoTestRunner(
+                self,
+                self.notebook,
+                self._send_command_async,
+                self.serial_comm.is_connected,
+                self.log,
+            )
+        self.auto_test_runner_module.create_tab(
+            sub, tab_title="自动化测试", page=placeholder
         )
-        self.auto_test_runner_module.create_tab(sub, tab_title="自动化测试")
+
+    def _init_tool_change_special_module(self) -> None:
+        """兼容旧调用：等价于按需构建换刀专项页。"""
+        self._ensure_tool_change_special_module()
+
+    def _init_auto_test_runner_module(self) -> None:
+        """兼容旧调用：等价于按需构建自动化测试页。"""
+        self._ensure_auto_test_runner_module()
 
     def _init_peripheral_module(self) -> None:
         """延迟初始化外设测试页并挂到顶层标签。"""
@@ -5263,11 +5355,10 @@ class MainWindow(QMainWindow):
         self.realtime_cmd_test_module.create_tab()
 
     def _init_machine_modules(self) -> None:
-        """机器信息 + 机器参数合并为顶层「机器」页，内用子标签切换。"""
+        """机器信息挂到顶层「机器」页（参数页下一帧再挂）。"""
         from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
         from ui.modules.machine_info import MachineInfoModule
-        from ui.modules.machine_params import MachineParamsModule
 
         shell = QWidget()
         self.notebook.addTab(shell, "机器")
@@ -5283,10 +5374,24 @@ class MainWindow(QMainWindow):
         )
         self.machine_info_module.create_tab(sub)
 
+    def _init_machine_params_module(self) -> None:
+        """挂载机器参数子页。"""
+        from ui.modules.machine_params import MachineParamsModule
+
+        sub = getattr(self, "_machine_sub_notebook", None)
+        if sub is None:
+            return
         self.machine_params_module = MachineParamsModule(
             self, self.notebook, self._send_command_async, self.log
         )
         self.machine_params_module.create_tab(sub)
+
+    def _prefetch_peripheral_inner_tabs(self) -> None:
+        """兼容旧调用：外设预取已改由切到外设页时触发。"""
+        peri = getattr(self, "peripheral_test_module", None)
+        prefetch = getattr(peri, "_prefetch_next_peripheral_sub_tab", None)
+        if callable(prefetch):
+            prefetch()
 
     def _init_single_board_module(self) -> None:
         """延迟初始化单板测试页并挂到外设子标签。"""
@@ -5319,10 +5424,8 @@ class MainWindow(QMainWindow):
         self.efficiency_tools_module.create_tab()
 
     def _init_production_module(self) -> None:
-        """延迟初始化生产测试页，并加「芯片类型」一级页。"""
+        """延迟初始化生产测试页（芯片类型页下一帧再挂）。"""
         from ui.modules.production_test import ProductionTestModule
-        from ui.modules.production_test_auto_burn import AutoBurnPanel
-        from ui.qt_style import PAD_PAGE, apply_compact_layout
 
         self.production_test_module = ProductionTestModule(
             self,
@@ -5333,13 +5436,19 @@ class MainWindow(QMainWindow):
         )
         self.production_test_module.create_tab()
 
-        # 芯片类型：主窗口一级页（型号可复制）；烧录仍在「生产测试 → 自动烧录」
+    def _init_chip_type_page(self) -> None:
+        """芯片类型一级页：复用产测烧录面板，避免再实例化一份。"""
+        from ui.qt_style import PAD_PAGE, apply_compact_layout
+
+        prod = getattr(self, "production_test_module", None)
+        if prod is None:
+            return
         chip_tab = QWidget(self.notebook)
         chip_lay = QVBoxLayout(chip_tab)
         apply_compact_layout(
             chip_lay, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
         )
-        self._chip_type_panel = AutoBurnPanel(self.production_test_module)
+        self._chip_type_panel = prod._ensure_auto_burn()
         chip_lay.addWidget(self._chip_type_panel.build_chip_type_page(chip_tab), 1)
         self.notebook.addTab(chip_tab, "芯片类型")
 

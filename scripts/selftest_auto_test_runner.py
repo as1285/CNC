@@ -377,12 +377,12 @@ def test_precision_module_removed_from_runner() -> None:
 
 def test_ms_bit_runner_api() -> None:
     """断言 MS 循环 / 步进 / 主轴堵转 Runner 的构造参数。"""
-    from ui.modules.auto_test_runner import (
+    from ui.modules.auto_test_runner import _suite_result_is_pass
+    from ui.modules.suite_runners import (
         _ChipStallRunner,
         _MsBitCycleRunner,
         _SpindleSpeedRunner,
         _StepListRunner,
-        _suite_result_is_pass,
     )
 
     assert "bit_index" in inspect.signature(_MsBitCycleRunner.__init__).parameters

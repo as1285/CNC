@@ -39,46 +39,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from utils.chip_auger_auto_scenarios import (
-    SCENARIO_HINT,
-    SCENARIO_META,
-    SCENARIO_TITLE,
-    build_chip_auger_steps,
-    format_cmd_for_log,
-)
-from utils.chip_auger_stall_test import (
-    STALL_MODE_META,
-    parse_ms_fields_from_status,
-    run_observe_protect,
-    run_simulate_recover,
-    stall_spec_summary,
-)
-from utils.magazine_coords import (
-    DEFAULT_MAGAZINE_COORDS,
-    DEFAULT_MAGAZINE_COORDS_BATCH,
-    compute_magazine_coords_from_tool1,
-    format_magazine_coord_batch,
-    magazine_slot_xyz,
-)
-from utils.tool_setting_snapshot import (
-    TOOL_SETTING_PARAM_IDS,
-    format_params_as_dollar_lines,
-    load_snapshot_file,
-    save_snapshot_file,
-    tool_setting_snapshot_path,
-)
-from utils.fourth_axis_aging import run_fourth_axis_aging
-from utils.peripheral_principle_auto import MODULE_META as PERI_PRINCIPLE_META
-from utils.peripheral_principle_auto import run_peripheral_principle
-from utils.spindle_principle_auto import run_spindle_principle_auto
-from utils.spindle_speed_auto import (
-    SCENARIO_HINT as SPINDLE_SPEED_HINT,
-    SCENARIO_META as SPINDLE_SPEED_META,
-    SCENARIO_TITLE as SPINDLE_SPEED_TITLE,
-    parse_speed_list,
-    run_spindle_speed_auto,
-)
-
 from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button
 
 # 从 $T 等回包原始字节中抓取 Grbl 风格 $N=value。
@@ -189,6 +149,8 @@ def _rfid_frame_payloads(data: bytes) -> list[bytes]:
 
 def _tool_setting_magazine_rows(start_param: int, orientation: str) -> list[tuple[int, str, str]]:
     """对刀仪参数：$210–$227（竖）、$228–$245（横），默认值取自内置刀库坐标表。"""
+    from utils.magazine_coords import DEFAULT_MAGAZINE_COORDS, magazine_slot_xyz
+
     names = ("1号刀", "2号刀", "3号刀", "4号刀", "5号刀", "对刀仪")
     rows: list[tuple[int, str, str]] = []
     for slot, name in enumerate(names):
@@ -259,16 +221,17 @@ class PeripheralTestModule:
         self._spindle_speed_auto_stop = threading.Event()
         self._spindle_speed_auto_stop.set()
         self._spindle_speed_auto_thread = None
+        self._unclamp_pulse_auto_stop = threading.Event()
+        self._unclamp_pulse_auto_stop.set()
+        self._unclamp_pulse_auto_thread = None
+        self._unclamp_pulse_timeout_sec = QLineEdit("120")
+        self._unclamp_pulse_timeout_label = QLabel("松刀超时(s):")
         # 主轴页统一自动测试：原理回归 / 刀柄 / 探针 / 转速场景
         self._spindle_page_auto_kind = QComboBox()
         self._spindle_page_auto_kind.addItem("原理回归", "principle")
         self._spindle_page_auto_kind.addItem("刀柄紧松刀", "holder")
+        self._spindle_page_auto_kind.addItem("松刀26000上限", "unclamp26000")
         self._spindle_page_auto_kind.addItem("探针升降", "probe")
-        for sid, title, _h in SPINDLE_SPEED_META:
-            self._spindle_page_auto_kind.addItem(f"转速·{title}", f"speed:{sid}")
-        idx = self._spindle_page_auto_kind.findData("principle")
-        if idx >= 0:
-            self._spindle_page_auto_kind.setCurrentIndex(idx)
         self._spindle_speed_list_edit = QLineEdit("1000,3000,6000,10000")
         self._spindle_speed_hold_ms = QLineEdit("2000")
         self._spindle_speed_gap_ms = QLineEdit("500")
@@ -287,12 +250,6 @@ class PeripheralTestModule:
         self._chip_screw_auto_interval_ms = QLineEdit("500")
         self._chip_screw_auto_repeat_count = QLineEdit("2")
         self._chip_screw_auto_scenario = QComboBox()
-        for sid, title, _hint in SCENARIO_META:
-            self._chip_screw_auto_scenario.addItem(title, sid)
-        # 默认综合套件，覆盖多场景
-        idx = self._chip_screw_auto_scenario.findData("full_suite")
-        if idx >= 0:
-            self._chip_screw_auto_scenario.setCurrentIndex(idx)
         self._chip_screw_auto_checks: dict[str, QCheckBox] = {
             "front": QCheckBox("前"),
             "left": QCheckBox("左"),
@@ -304,8 +261,6 @@ class PeripheralTestModule:
         self._chip_stall_auto_stop.set()
         self._chip_stall_auto_thread = None
         self._chip_stall_mode = QComboBox()
-        for mid, title, _hint in STALL_MODE_META:
-            self._chip_stall_mode.addItem(title, mid)
         self._chip_stall_checks: dict[str, QCheckBox] = {
             "front": QCheckBox("前"),
             "left": QCheckBox("左"),
@@ -371,11 +326,15 @@ class PeripheralTestModule:
         splitter.setSizes([left_w, right_w])
 
     def _on_main_tab_changed(self, _index: int) -> None:
-        """切换到外设测试页时重新应用结果区分隔比例。"""
+        """切换到外设测试页时重新应用结果区分隔比例，并按需空闲预取子页。"""
         if self._peripheral_tab is None:
             return
         if self.notebook.currentWidget() is self._peripheral_tab:
             self._apply_peripheral_result_sash()
+            sched = getattr(self.parent, "schedule_ui", None)
+            if callable(sched) and not getattr(self, "_peripheral_prefetch_started", False):
+                self._peripheral_prefetch_started = True
+                sched(200, self._prefetch_next_peripheral_sub_tab)
 
     def _pbtn(self, text, slot, small=True, max_width=0, min_width=0):
         """创建外设页统一样式按钮并绑定回调。"""
@@ -391,10 +350,11 @@ class PeripheralTestModule:
         b.clicked.connect(lambda checked=False: slot())
         return b
 
-    def _scroll_tab(self, title):
-        """创建带滚动区域的外设子标签页。"""
-        tab = QWidget()
-        self.peripheral_notebook.addTab(tab, title)
+    def _scroll_tab(self, title, page=None):
+        """创建带滚动区域的外设子标签页；page 已存在时填入占位页。"""
+        tab = page if page is not None else QWidget()
+        if page is None:
+            self.peripheral_notebook.addTab(tab, title)
         scroll, inner, lay = make_scroll_page(tab)
         tab_layout = QVBoxLayout(tab)
         tab_layout.setContentsMargins(0, 0, 0, 0)
@@ -442,13 +402,80 @@ class PeripheralTestModule:
         self.notebook.currentChanged.connect(self._on_main_tab_changed)
         self.parent.schedule_ui(200, self._apply_peripheral_result_sash)
 
-        self.create_spindle_tab()
-        self.create_tool_changer_tab()
-        self.create_tool_setting_tab()
-        self.create_vise_tab()
-        self.create_fourth_axis_tab()
-        self.create_subcontroller_tab()
-        self.create_auxiliary_tab()
+        self._peripheral_sub_builders = [
+            ("主轴控制", self.create_spindle_tab),
+            ("刀库测试", self.create_tool_changer_tab),
+            ("对刀参数", self.create_tool_setting_tab),
+            ("虎钳", self.create_vise_tab),
+            ("第四轴", self.create_fourth_axis_tab),
+            ("副控制器", self.create_subcontroller_tab),
+            ("辅助设备", self.create_auxiliary_tab),
+        ]
+        self._peripheral_sub_built: set[int] = set()
+        for title, _builder in self._peripheral_sub_builders:
+            self.peripheral_notebook.addTab(QWidget(), title)
+        self.peripheral_notebook.currentChanged.connect(
+            self._ensure_peripheral_sub_tab_built
+        )
+        self._ensure_peripheral_sub_tab_built(self.peripheral_notebook.currentIndex())
+
+    def _ensure_peripheral_sub_tab_built(self, index: int) -> None:
+        """首次切换到外设子页时再构建控件。"""
+        builders = getattr(self, "_peripheral_sub_builders", None)
+        if not builders or index < 0 or index >= len(builders):
+            return
+        built = getattr(self, "_peripheral_sub_built", None)
+        if built is None:
+            self._peripheral_sub_built = built = set()
+        if index in built:
+            return
+        page = self.peripheral_notebook.widget(index)
+        if page is None:
+            return
+        built.add(index)
+        _title, builder = builders[index]
+        builder(page)
+
+    def _prefetch_next_peripheral_sub_tab(self) -> None:
+        """空闲时构建下一个外设子页，避免只在点击时才建导致首点卡顿。"""
+        builders = getattr(self, "_peripheral_sub_builders", None)
+        if not builders:
+            return
+        built = getattr(self, "_peripheral_sub_built", set())
+        for index in range(len(builders)):
+            if index not in built:
+                self._ensure_peripheral_sub_tab_built(index)
+                sched = getattr(self.parent, "schedule_ui", None)
+                if callable(sched) and index + 1 < len(builders):
+                    sched(16, self._prefetch_next_peripheral_sub_tab)
+                return
+
+    def _fill_spindle_speed_combo(self) -> None:
+        """主轴页首次构建时再填转速场景项。"""
+        if self._spindle_page_auto_kind.count() > 3:
+            return
+        from utils.spindle_speed_auto import SCENARIO_META as SPINDLE_SPEED_META
+
+        for sid, title, _h in SPINDLE_SPEED_META:
+            self._spindle_page_auto_kind.addItem(f"转速·{title}", f"speed:{sid}")
+        idx = self._spindle_page_auto_kind.findData("principle")
+        if idx >= 0:
+            self._spindle_page_auto_kind.setCurrentIndex(idx)
+
+    def _fill_chip_auger_combos(self) -> None:
+        """副控页首次构建时再填排渣场景与堵转模式。"""
+        from utils.chip_auger_auto_scenarios import SCENARIO_META
+        from utils.chip_auger_stall_test import STALL_MODE_META
+
+        if self._chip_screw_auto_scenario.count() == 0:
+            for sid, title, _hint in SCENARIO_META:
+                self._chip_screw_auto_scenario.addItem(title, sid)
+            idx = self._chip_screw_auto_scenario.findData("full_suite")
+            if idx >= 0:
+                self._chip_screw_auto_scenario.setCurrentIndex(idx)
+        if self._chip_stall_mode.count() == 0:
+            for mid, title, _hint in STALL_MODE_META:
+                self._chip_stall_mode.addItem(title, mid)
 
     def _btn_grid(
         self,
@@ -471,9 +498,9 @@ class PeripheralTestModule:
             grid.addWidget(self._pbtn(text, slot, max_width=max_width), r, c)
         return grid
 
-    def create_auxiliary_tab(self):
+    def create_auxiliary_tab(self, page=None):
         """创建喷淋、吹渣和其他辅助设备控制页。"""
-        _inner, tab_layout = self._scroll_tab("辅助设备")
+        _inner, tab_layout = self._scroll_tab("辅助设备", page)
         tab_layout.setSpacing(4)
         tab_layout.setContentsMargins(4, 4, 4, 4)
 
@@ -584,9 +611,9 @@ class PeripheralTestModule:
         self._add_principle_bar(tab_layout, "aux", compact=True)
         tab_layout.addStretch(1)
 
-    def create_vise_tab(self):
+    def create_vise_tab(self, page=None):
         """创建虎钳队列指令和实时指令测试页。"""
-        _inner, layout = self._scroll_tab("虎钳")
+        _inner, layout = self._scroll_tab("虎钳", page)
         tip = QLabel("左侧队列为 M 字（0x01）；右侧实时为单字节（0x04），使用「实时消息序号」。")
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -648,10 +675,11 @@ class PeripheralTestModule:
         layout.addWidget(auto_gb)
         self._add_principle_bar(layout, "vise")
 
-    def create_tool_changer_tab(self):
+    def create_tool_changer_tab(self, page=None):
         """刀库测试：内层「刀库控制 / 对刀设置 / RFID」。"""
-        tab = QWidget()
-        self.peripheral_notebook.addTab(tab, "刀库测试")
+        tab = page if page is not None else QWidget()
+        if page is None:
+            self.peripheral_notebook.addTab(tab, "刀库测试")
         shell = QVBoxLayout(tab)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
@@ -979,9 +1007,10 @@ class PeripheralTestModule:
             if label is not None:
                 label.setText(f"{key.replace('tool_setting', '对刀仪')} X:{x} Y:{y} Z:{z}")
 
-    def create_spindle_tab(self):
+    def create_spindle_tab(self, page=None):
         """创建主轴、刀柄、探针和倍率控制测试页。"""
-        _inner, lay = self._scroll_tab("主轴控制")
+        self._fill_spindle_speed_combo()
+        _inner, lay = self._scroll_tab("主轴控制", page)
 
         sc = QGroupBox("主轴控制")
         sc_l = QVBoxLayout(sc)
@@ -1090,6 +1119,13 @@ class PeripheralTestModule:
         count_h.addWidget(self._probe_auto_repeat_count)
         count_h.addWidget(self._spindle_speed_rounds)
         kind_row.addWidget(self._spindle_page_count_stack_host)
+        kind_row.addWidget(self._unclamp_pulse_timeout_label)
+        self._unclamp_pulse_timeout_sec.setMaximumWidth(52)
+        self._unclamp_pulse_timeout_sec.setToolTip(
+            "「松刀26000上限」专项：等待 MS.CM=0 的最长时间；"
+            "脉冲路径需台架屏蔽松刀限位"
+        )
+        kind_row.addWidget(self._unclamp_pulse_timeout_sec)
         kind_row.addWidget(self._pbtn("开始", self._start_spindle_page_auto_test, max_width=52))
         kind_row.addWidget(self._pbtn("停止", self._stop_spindle_page_auto_test, max_width=52))
         kind_row.addStretch(1)
@@ -1233,9 +1269,9 @@ class PeripheralTestModule:
         lay.addWidget(ov)
         lay.addStretch()
 
-    def create_fourth_axis_tab(self):
+    def create_fourth_axis_tab(self, page=None):
         """外设：第四轴快速正反往返，核对 MPos.A 检查丢步。"""
-        _inner, lay = self._scroll_tab("第四轴")
+        _inner, lay = self._scroll_tab("第四轴", page)
 
         tip = QLabel(
             "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时等 Idle 且位置稳定后"
@@ -1323,6 +1359,8 @@ class PeripheralTestModule:
         self, lay: QVBoxLayout, module_id: str, *, compact: bool = False
     ) -> None:
         """各外设子页统一「原理回归」条。"""
+        from utils.peripheral_principle_auto import MODULE_META as PERI_PRINCIPLE_META
+
         title, hint = PERI_PRINCIPLE_META.get(
             module_id, (f"{module_id}原理回归", "对照固件关键路径做 PASS/FAIL 汇总。")
         )
@@ -1361,6 +1399,9 @@ class PeripheralTestModule:
 
     def _start_peripheral_principle(self, module_id: str) -> None:
         """启动指定外设模块的原理回归。"""
+        from utils.peripheral_principle_auto import MODULE_META as PERI_PRINCIPLE_META
+        from utils.peripheral_principle_auto import run_peripheral_principle
+
         mid = (module_id or "").strip()
         if mid not in PERI_PRINCIPLE_META:
             self.log(f"未知原理回归模块: {mid}", "WARNING")
@@ -1507,6 +1548,8 @@ class PeripheralTestModule:
 
     def _start_fourth_axis_aging(self) -> None:
         """外设页启动第四轴快速往返，并按 MPos.A 检查丢步。"""
+        from utils.fourth_axis_aging import run_fourth_axis_aging
+
         if (
             self._fa_aging_thread is not None
             and self._fa_aging_thread.is_alive()
@@ -1649,9 +1692,13 @@ class PeripheralTestModule:
             "INFO",
         )
 
-    def create_subcontroller_tab(self):
+    def create_subcontroller_tab(self, page=None):
         """副控制器：排渣螺杆启停与方向（队列 + 实时）。"""
-        _inner, lay = self._scroll_tab("副控制器")
+        from utils.chip_auger_auto_scenarios import SCENARIO_HINT
+        from utils.chip_auger_stall_test import STALL_MODE_META, stall_spec_summary
+
+        self._fill_chip_auger_combos()
+        _inner, lay = self._scroll_tab("副控制器", page)
 
         run_frame = QGroupBox("排渣 · 螺杆启停（M128–M133 / 0xBB–0xA0）")
         run_l = QVBoxLayout(run_frame)
@@ -1832,9 +1879,9 @@ class PeripheralTestModule:
         self._add_principle_bar(lay, "chip_auger")
         lay.addStretch()
 
-    def create_tool_setting_tab(self):
+    def create_tool_setting_tab(self, page=None):
         """创建对刀参数读取、编辑和写回测试页。"""
-        _inner, lay = self._scroll_tab("对刀参数")
+        _inner, lay = self._scroll_tab("对刀参数", page)
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self._pbtn("从设备读取 ($T)", self._request_tool_setting_from_device))
@@ -2019,6 +2066,8 @@ class PeripheralTestModule:
 
     def _set_default_magazine_coords(self) -> None:
         """恢复内置默认刀库坐标（$210–$245），填入粘贴框/输入框并依次发送到设备。"""
+        from utils.magazine_coords import DEFAULT_MAGAZINE_COORDS_BATCH
+
         reply = QMessageBox.question(
             self.parent,
             "确认恢复出厂默认坐标",
@@ -2062,6 +2111,8 @@ class PeripheralTestModule:
 
     def _apply_magazine_coords_dict(self, coords: dict[int, float], *, send: bool) -> int:
         """把换算结果写入粘贴框/输入框，可选同步发送；返回写入条数。"""
+        from utils.magazine_coords import format_magazine_coord_batch
+
         text = format_magazine_coord_batch(coords)
         edit = getattr(self, "_tool_setting_batch_edit", None)
         if edit is not None:
@@ -2083,6 +2134,11 @@ class PeripheralTestModule:
 
     def _build_magazine_coords_from_tool1_entries(self) -> dict[int, float] | None:
         """根据输入框中的 1 号刀生成整表；竖/横可缺一（缺的一侧沿用默认表 1 号刀）。"""
+        from utils.magazine_coords import (
+            DEFAULT_MAGAZINE_COORDS,
+            compute_magazine_coords_from_tool1,
+        )
+
         t1_v = self._read_tool1_xyz(210)
         t1_h = self._read_tool1_xyz(228)
         if t1_v is None and t1_h is None:
@@ -2186,6 +2242,8 @@ class PeripheralTestModule:
 
     def _collect_tool_setting_params_from_ui(self) -> dict[int, str]:
         """从下方输入框收集 $200–$202、$210–$245 当前值。"""
+        from utils.tool_setting_snapshot import TOOL_SETTING_PARAM_IDS
+
         out: dict[int, str] = {}
         for pid in TOOL_SETTING_PARAM_IDS:
             entry = self._tool_setting_entries.get(pid)
@@ -2198,6 +2256,8 @@ class PeripheralTestModule:
 
     def _apply_tool_setting_params_to_ui(self, params: dict[int, str]) -> int:
         """把快照参数填入输入框与粘贴框；返回写入条数。"""
+        from utils.tool_setting_snapshot import format_params_as_dollar_lines
+
         n = 0
         for pid, val in params.items():
             entry = self._tool_setting_entries.get(pid)
@@ -2214,6 +2274,8 @@ class PeripheralTestModule:
 
     def _refresh_tool_setting_snapshot_label(self) -> None:
         """刷新本地快照状态提示。"""
+        from utils.tool_setting_snapshot import load_snapshot_file, tool_setting_snapshot_path
+
         label = getattr(self, "_tool_setting_snapshot_label", None)
         if label is None:
             return
@@ -2231,6 +2293,8 @@ class PeripheralTestModule:
 
     def _save_tool_setting_snapshot(self) -> None:
         """把当前界面上的刀具/刀库参数保存到本地 JSON。"""
+        from utils.tool_setting_snapshot import save_snapshot_file, tool_setting_snapshot_path
+
         params = self._collect_tool_setting_params_from_ui()
         if not params:
             QMessageBox.warning(
@@ -2260,6 +2324,8 @@ class PeripheralTestModule:
 
     def _restore_tool_setting_snapshot(self) -> None:
         """一键还原本地备份：填入界面并写回设备。"""
+        from utils.tool_setting_snapshot import load_snapshot_file, tool_setting_snapshot_path
+
         path = tool_setting_snapshot_path()
         try:
             params, saved_at = load_snapshot_file(path)
@@ -2305,6 +2371,8 @@ class PeripheralTestModule:
 
     def schedule_tool_setting_from_t_response(self, rx: bytes) -> None:
         """串口线程可调用：从原始回包解析 ``$N=value`` 并更新对刀测试输入框。"""
+        from utils.tool_setting_snapshot import format_params_as_dollar_lines
+
         if not rx:
             return
         mapping = parse_dollar_param_lines_from_controller_rx(rx)
@@ -3201,6 +3269,8 @@ class PeripheralTestModule:
 
     def _start_aux_auto_test(self) -> None:
         """按间隔与次数循环喷淋/吹渣/风扇/吸盘/照明/状态灯。"""
+        from utils.chip_auger_auto_scenarios import format_cmd_for_log
+
         if self._aux_auto_thread is not None and self._aux_auto_thread.is_alive():
             self.log("辅助设备自动测试已在运行中", "WARNING")
             return
@@ -3338,6 +3408,8 @@ class PeripheralTestModule:
 
     def _on_chip_screw_auto_scenario_changed(self, *_args) -> None:
         """切换场景时更新说明与参数提示（实时相关场景不使用速度%）。"""
+        from utils.chip_auger_auto_scenarios import SCENARIO_HINT
+
         sid = str(self._chip_screw_auto_scenario.currentData() or "")
         hint = SCENARIO_HINT.get(sid, "")
         if hasattr(self, "_chip_screw_auto_hint"):
@@ -3378,6 +3450,12 @@ class PeripheralTestModule:
 
     def _start_chip_screw_auto_test(self) -> None:
         """按所选场景、间隔与次数循环执行螺杆自动测试。"""
+        from utils.chip_auger_auto_scenarios import (
+            SCENARIO_TITLE,
+            build_chip_auger_steps,
+            format_cmd_for_log,
+        )
+
         if self._chip_screw_auto_thread is not None and self._chip_screw_auto_thread.is_alive():
             self.log("排渣螺杆自动测试已在运行中", "WARNING")
             return
@@ -3513,6 +3591,8 @@ class PeripheralTestModule:
 
     def _on_chip_stall_mode_changed(self, *_args) -> None:
         """切换堵转测试模式时更新说明。"""
+        from utils.chip_auger_stall_test import STALL_MODE_META
+
         mid = str(self._chip_stall_mode.currentData() or "")
         for mode_id, _title, hint in STALL_MODE_META:
             if mode_id == mid:
@@ -3532,6 +3612,8 @@ class PeripheralTestModule:
 
     def _query_ms_fields(self) -> dict[str, int] | None:
         """同步发送 ? 并解析 MS 各字段（支持 0/1/2 等多值位）。"""
+        from utils.chip_auger_stall_test import parse_ms_fields_from_status
+
         try:
             # 必须用 parent.send_command（同步）；self.send_command 是 async 队列，无回包
             resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
@@ -3546,6 +3628,12 @@ class PeripheralTestModule:
 
     def _start_chip_stall_auto_test(self) -> None:
         """启动堵转保护自动测试（模拟恢复序列 / 实机观察）。"""
+        from utils.chip_auger_stall_test import (
+            run_observe_protect,
+            run_simulate_recover,
+            stall_spec_summary,
+        )
+
         if self._chip_stall_auto_thread is not None and self._chip_stall_auto_thread.is_alive():
             self.log("堵转保护自动测试已在运行中", "WARNING")
             return
@@ -3631,6 +3719,7 @@ class PeripheralTestModule:
             self._spindle_auto_thread,
             self._probe_auto_thread,
             self._spindle_speed_auto_thread,
+            self._unclamp_pulse_auto_thread,
         ):
             if th is not None and th.is_alive():
                 return True
@@ -3638,17 +3727,27 @@ class PeripheralTestModule:
 
     def _on_spindle_page_auto_kind_changed(self, *_args) -> None:
         """统一自动测试：按类型切换说明与参数可见性。"""
+        from utils.spindle_speed_auto import (
+            SCENARIO_HINT as SPINDLE_SPEED_HINT,
+            SCENARIO_TITLE as SPINDLE_SPEED_TITLE,
+        )
+
         kind = str(self._spindle_page_auto_kind.currentData() or "holder")
         is_speed = kind.startswith("speed:")
         is_probe = kind == "probe"
         is_holder = kind == "holder"
         is_principle = kind == "principle"
+        is_unclamp26000 = kind == "unclamp26000"
         if hasattr(self, "_spindle_speed_params_host"):
             # 原理回归复用保持/基准转速；隐藏 XY 行
             self._spindle_speed_params_host.setVisible(is_speed or is_principle)
         self._spindle_auto_repeat_count.setVisible(is_holder)
         self._probe_auto_repeat_count.setVisible(is_probe)
         self._spindle_speed_rounds.setVisible(is_speed)
+        if hasattr(self, "_unclamp_pulse_timeout_sec"):
+            self._unclamp_pulse_timeout_sec.setVisible(is_unclamp26000)
+            if hasattr(self, "_unclamp_pulse_timeout_label"):
+                self._unclamp_pulse_timeout_label.setVisible(is_unclamp26000)
         sid = kind.split(":", 1)[-1] if is_speed else ""
         show_xy = sid in ("override_queue", "override_realtime", "full_suite")
         if hasattr(self, "_spindle_speed_xy_row_host"):
@@ -3662,18 +3761,24 @@ class PeripheralTestModule:
             self._spindle_speed_list_edit.setVisible(is_speed)
         if is_holder:
             hint = (
-                "按周期上报 MS.CM（0松/1紧/2中间/3运动）稳定后再反向发紧/松并计时；"
-                "次数 0=无限。"
+                "按周期上报 MS.CM（0松/1紧/6紧刀中/7松刀中→稳态）稳定后再反向发紧/松；"
+                "4限位异常/5急停未知会立即报错；次数 0=无限。"
             )
         elif is_probe:
             hint = (
-                "按周期上报 MS.PM（0升/1降/2中间/3运动）稳定后再反向发上/下并计时；"
-                "次数 0=无限。"
+                "按周期上报 MS.PM（0升/1降/6下降中/7上升中→稳态）稳定后再反向发上/下；"
+                "4限位异常/5急停未知会立即报错；次数 0=无限。"
             )
         elif is_principle:
             hint = (
                 "对照固件：紧刀→M03 校验 |S|/|M|→绝对倍率→M04→风扇→"
                 "松刀后 M03 应 Alarm:23（非 22）；基准转速取上方「转速」，保持取保持(ms)。"
+            )
+        elif is_unclamp26000:
+            hint = (
+                "主轴末端板 V1.0.50：M233 紧刀 → M234 松刀等 MS.CM=0 → 再 M233；"
+                "全程不应 Alarm 23/29。限位路径正常机即可；"
+                "脉冲上限路径需屏蔽松刀限位，超时见「松刀超时(s)」。"
             )
         else:
             hint = SPINDLE_SPEED_HINT.get(sid, SPINDLE_SPEED_TITLE.get(sid, ""))
@@ -3685,6 +3790,7 @@ class PeripheralTestModule:
         self._spindle_auto_stop.set()
         self._probe_auto_stop.set()
         self._spindle_speed_auto_stop.set()
+        self._unclamp_pulse_auto_stop.set()
         self.log("自动测试: 已请求停止", "INFO")
         try:
             self.parent.send_command("M05", quick_debug_ui=False, log_level="DEBUG")
@@ -3701,6 +3807,8 @@ class PeripheralTestModule:
             self._start_spindle_principle_auto_test()
         elif kind == "holder":
             self._start_spindle_auto_test()
+        elif kind == "unclamp26000":
+            self._start_unclamp_pulse_limit_auto_test()
         elif kind == "probe":
             self._start_probe_auto_test()
         elif kind.startswith("speed:"):
@@ -3710,6 +3818,8 @@ class PeripheralTestModule:
 
     def _start_spindle_principle_auto_test(self) -> None:
         """主轴原理回归：紧刀门控 / 指令转速 / 倍率 / 风扇 / Alarm:23。"""
+        from utils.spindle_principle_auto import run_spindle_principle_auto
+
         if self._spindle_page_auto_busy():
             self.log("自动测试已在运行中", "WARNING")
             return
@@ -3818,8 +3928,122 @@ class PeripheralTestModule:
         self._spindle_speed_auto_thread.start()
         self.log(f"主轴原理回归已启动（S={base}）", "INFO")
 
+    def _start_unclamp_pulse_limit_auto_test(self) -> None:
+        """主轴末端 V1.0.50：松刀 26000 脉冲上限专项（M233→M234→M233）。"""
+        from utils.unclamp_pulse_limit_auto import (
+            UNCLAMP_PULSE_LIMIT,
+            run_unclamp_pulse_limit_auto,
+        )
+
+        if self._spindle_page_auto_busy():
+            self.log("自动测试已在运行中", "WARNING")
+            return
+        try:
+            timeout_sec = float((self._unclamp_pulse_timeout_sec.text() or "120").strip())
+        except ValueError:
+            timeout_sec = 120.0
+        timeout_sec = max(30.0, min(timeout_sec, 300.0))
+
+        ui_ctx = self._peripheral_result_ui_context()
+        tw = ui_ctx[0] if ui_ctx else None
+        if tw is not None:
+            self.parent._clear_text_widget_safe(tw)
+            self.parent.insert_test_result_block(
+                tw,
+                f"=== 松刀 {UNCLAMP_PULSE_LIMIT} 脉冲上限自检（V1.0.50）===\n"
+                f"超时 {timeout_sec:.0f}s；脉冲路径需台架屏蔽松刀限位\n\n",
+            )
+
+        self._unclamp_pulse_auto_stop.clear()
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=3)
+
+        def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时。"""
+            return self._unclamp_pulse_auto_stop.wait(sec)
+
+        def send(cmd: str | bytes) -> object:
+            """同步下发松紧刀指令。"""
+            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        def query_status() -> str | None:
+            """查询实时状态并解码为文本。"""
+            try:
+                resp = self.parent.send_command(
+                    "?", quick_debug_ui=False, log_level="DEBUG"
+                )
+            except Exception:
+                return None
+            if isinstance(resp, (bytes, bytearray)):
+                from core.wifi_wire import format_wifi_response_text
+
+                text = format_wifi_response_text(bytes(resp))
+                return text or bytes(resp).decode("utf-8", errors="replace")
+            return str(resp) if resp is not None else None
+
+        def wait_ms(bit: int, targets: tuple[int, ...], timeout: float) -> float:
+            """轮询直至指定 MS 位落到目标值。"""
+            return self._wait_for_ms_bit_in(
+                bit, targets, self._unclamp_pulse_auto_stop, timeout_sec=timeout
+            )
+
+        def log_line(msg: str) -> None:
+            """写入主日志与结果区。"""
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"松刀26000: {text}", "INFO")
+            append_line(f"{text}\n")
+            if text.startswith("──") or text.startswith("开始"):
+                flush_lines()
+
+        def worker() -> None:
+            """后台执行松刀脉冲上限自检。"""
+            try:
+                report = run_unclamp_pulse_limit_auto(
+                    send=send,
+                    log=log_line,
+                    stop_wait=stop_wait,
+                    query_status=query_status,
+                    query_ms_bit=self._query_ms_bit,
+                    wait_ms_bit=wait_ms,
+                    timeout_sec=timeout_sec,
+                )
+                flush_lines()
+                level = "INFO" if report.ok else "WARNING"
+                self.log(f"松刀26000上限自检结束: {report.summary()}", level)
+                if tw is not None:
+                    lines = "\n".join(
+                        f"  {m:4}  {n}: {d}" for n, m, d in report.rows
+                    )
+                    self.parent.insert_test_result_block(
+                        tw,
+                        f"\n=== 松刀26000上限自检结束: {report.summary()} ===\n{lines}\n",
+                    )
+            except Exception as e:
+                self.log(f"松刀26000上限自检异常: {e}", "ERROR")
+            finally:
+                self._unclamp_pulse_auto_stop.set()
+                if self._unclamp_pulse_auto_thread is threading.current_thread():
+                    self._unclamp_pulse_auto_thread = None
+
+        self._unclamp_pulse_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="UnclampPulse26000Auto"
+        )
+        self._unclamp_pulse_auto_thread.start()
+        self.log(
+            f"松刀26000上限自检已启动（超时 {timeout_sec:.0f}s，"
+            f"固件上限 {UNCLAMP_PULSE_LIMIT} 脉冲）",
+            "INFO",
+        )
+
     def _start_spindle_speed_auto_test(self, scenario: str | None = None) -> None:
         """启动主轴转速多场景自动测试。"""
+        from utils.spindle_speed_auto import (
+            SCENARIO_TITLE as SPINDLE_SPEED_TITLE,
+            parse_speed_list,
+            run_spindle_speed_auto,
+        )
+
         if (
             self._spindle_speed_auto_thread is not None
             and self._spindle_speed_auto_thread.is_alive()
@@ -4048,8 +4272,18 @@ class PeripheralTestModule:
         stop: threading.Event,
         timeout_sec: float = 30.0,
     ) -> float:
-        """根据自动上报的周期报文等待 MS 位落入 targets；超时/停止返回 -1。"""
-        from common.ms_verify import wait_ms_bit_in
+        """根据自动上报的周期报文等待 MS 位落入 targets；超时/停止 -1，故障态 -2。"""
+        from common.ms_verify import (
+            DRAWBAR_FAULT_VALUES,
+            PROBE_FAULT_VALUES,
+            wait_ms_bit_in,
+        )
+
+        fault_values = None
+        if bit_index == 28:
+            fault_values = DRAWBAR_FAULT_VALUES
+        elif bit_index == 29:
+            fault_values = PROBE_FAULT_VALUES
 
         elapsed, _val = wait_ms_bit_in(
             bit_index,
@@ -4059,6 +4293,7 @@ class PeripheralTestModule:
             send_fn=lambda cmd="?": self.parent.send_command(
                 cmd, quick_debug_ui=False, log_level="DEBUG"
             ),
+            fault_values=fault_values,
         )
         return elapsed
 
@@ -4092,11 +4327,14 @@ class PeripheralTestModule:
         ok_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
-        # CM: 0松 1紧 2中间 3运动中
+        # CM: 0松 1紧 2中间 3运动(旧) 4限位异常 5急停未知 6紧刀中 7松刀中
         cm_bit = 28
 
+        def _wait_fail_reason(elapsed: float) -> str:
+            """MS 等待失败原因文案。"""
+            return "故障态" if elapsed == -2.0 else "超时/停止"
+
         def worker() -> None:
-            """后台循环执行主轴刀柄松紧自动测试。"""
             nonlocal total_a, total_b, ok_rounds
             try:
                 self._seed_ms_bits_if_empty()
@@ -4106,18 +4344,16 @@ class PeripheralTestModule:
                         break
                     if n > 0 and counter >= n:
                         break
-                    # 先等到松/紧稳态，再决定下一步；中间/运动中不发令
-                    if (
-                        self._wait_for_ms_bit_in(
-                            cm_bit, (0, 1), self._spindle_auto_stop, timeout_sec=30.0
-                        )
-                        < 0
-                    ):
+                    # 先等到松/紧稳态，再决定下一步；6/7 过渡态会继续等待
+                    w_stable = self._wait_for_ms_bit_in(
+                        cm_bit, (0, 1), self._spindle_auto_stop, timeout_sec=30.0
+                    )
+                    if w_stable < 0:
                         from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
-                            f"第 {counter + 1} 轮等待 CM 稳定超时 "
+                            f"第 {counter + 1} 轮等待 CM 稳定{_wait_fail_reason(w_stable)} "
                             f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4169,7 +4405,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
-                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
+                            f"第 {counter + 1} 轮: {lbl1}{_wait_fail_reason(t1)} "
                             f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4195,7 +4431,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}{_wait_fail_reason(t2)} "
                             f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4276,8 +4512,12 @@ class PeripheralTestModule:
         ok_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=5)
-        # PM: 0升 1降 2中间 3运动中
+        # PM: 0升 1降 2中间 3运动(旧) 4限位异常 5急停未知 6下降中 7上升中
         pm_bit = 29
+
+        def _wait_fail_reason(elapsed: float) -> str:
+            """MS 等待失败原因文案。"""
+            return "故障态" if elapsed == -2.0 else "超时/停止"
 
         def worker() -> None:
             """后台循环执行探针升降自动测试。"""
@@ -4291,17 +4531,15 @@ class PeripheralTestModule:
                     if n > 0 and counter >= n:
                         break
                     # 先等到升/降稳态，再决定下一步；中间/运动中不发令
-                    if (
-                        self._wait_for_ms_bit_in(
-                            pm_bit, (0, 1), self._probe_auto_stop, timeout_sec=30.0
-                        )
-                        < 0
-                    ):
+                    w_stable = self._wait_for_ms_bit_in(
+                        pm_bit, (0, 1), self._probe_auto_stop, timeout_sec=30.0
+                    )
+                    if w_stable < 0:
                         from common.ms_verify import ms_bit_label
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
-                            f"第 {counter + 1} 轮等待 PM 稳定超时 "
+                            f"第 {counter + 1} 轮等待 PM 稳定{_wait_fail_reason(w_stable)} "
                             f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4351,7 +4589,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
-                            f"第 {counter + 1} 轮: {lbl1}超时/停止 "
+                            f"第 {counter + 1} 轮: {lbl1}{_wait_fail_reason(t1)} "
                             f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4377,7 +4615,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}超时/停止 "
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}{_wait_fail_reason(t2)} "
                             f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,

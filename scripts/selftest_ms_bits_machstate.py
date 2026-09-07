@@ -60,7 +60,7 @@ def main() -> int:
     bit41 = next(r for r in rows42 if r[0] == 41)
     bit42 = next(r for r in rows42 if r[0] == 42)
     assert bit41[1] == "主轴喷气状态" and bit41[3] == "开启"
-    assert bit42[1] == "刀库舵机校准状态" and bit42[3] == "未知"
+    assert bit42[1] == "刀库舵机校准状态" and bit42[3] == "校准失败"
     assert note42 is None
     parsed42 = parse_machine_status_text("<Ready|MS:" + "".join(ms42) + ">")
     assert parsed42.get("SJ") == 1
@@ -79,6 +79,12 @@ def main() -> int:
     ms_chk[29] = "1"
     ingest_ms_bits_from_text("<Ready|MS:" + "".join(ms_chk) + ">")
     assert verify_ms_bit(29, 1)[0]
+    ms_draw = ["0"] * 42
+    ms_draw[28] = "4"
+    rows_d, _ = decode_ms_status_field_for_ui("".join(ms_draw))
+    bit29 = next(r for r in rows_d if r[0] == 29)
+    assert bit29[3] == "限位异常"
+
     assert ms_bit_label(28, 1) == "MS.CM=1(紧)"
     assert ms_bit_label(37, 6) == "MS.VCS=6(启动时初始静止)"
     from common.ms_verify import vise_closed_loop, vise_cycle_cmds
@@ -92,6 +98,15 @@ def main() -> int:
     elapsed, val = wait_ms_bit_in(29, (1,), None, timeout_sec=0.2)
     assert elapsed >= 0 and val == 1
     assert not verify_ms_bit(29, 0)[0]
+
+    machstate.ms_bits = ""
+    ms_fault = ["0"] * 40
+    ms_fault[28] = "4"
+    ingest_ms_bits_from_text("<Ready|MS:" + "".join(ms_fault) + ">")
+    elapsed_f, val_f = wait_ms_bit_in(
+        28, (0, 1), None, timeout_sec=0.2, fault_values=(4, 5)
+    )
+    assert elapsed_f == -2.0 and val_f == 4
 
     text, kind = format_periodic_status_badge({"status": "Idle", "T": 3, "S": "0"})
     assert "空闲" in text and kind == "ok"
@@ -113,6 +128,9 @@ def main() -> int:
     assert _cm_meaning(1) == "紧"
     assert _cm_meaning(2) == "中间"
     assert _cm_meaning(3) == "正在运动"
+    assert _cm_meaning(4) == "限位异常"
+    assert _cm_meaning(6) == "紧刀中"
+    assert _cm_meaning(7) == "松刀中"
     cm0 = {
         r[0]: r
         for r in build_machine_status_table_rows(

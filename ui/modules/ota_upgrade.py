@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.database import DatabaseManager
 from core.ota_upgrade import OTAUpgrade
 from ui.qt_style import (
     PAD_PAGE,
@@ -142,7 +141,7 @@ class OTAUpgradeModule:
         self.serial_comm.set_log_callback(self.log)
         self.ota_upgrade = OTAUpgrade(serial_comm)
         self.ota_upgrade.set_log_callback(self.log)
-        self.db_manager = DatabaseManager()
+        self._db_manager = None
         self.create_ota_tab()
         # 停止测试标志
         self.stop_test_flag = False
@@ -153,6 +152,15 @@ class OTAUpgradeModule:
         self._ota_log_max_lines = 1000
         self._ota_log_flush_ms = 50
         self._ota_log_batch_max = 40
+
+    @property
+    def db_manager(self):
+        """首次读写历史/配置时再打开 SQLite，避免建页时扫盘。"""
+        if self._db_manager is None:
+            from core.database import DatabaseManager
+
+            self._db_manager = DatabaseManager()
+        return self._db_manager
 
     def _queue_ota_log_ui(self, log_message: str) -> None:
         """合并 OTA 页日志更新，避免每条日志单独 run_on_ui + 滚底阻塞主线程。"""
@@ -550,7 +558,7 @@ class OTAUpgradeModule:
                 spos = None
         self.parent.schedule_ui(150, lambda p=spos: self._restore_ota_sash(p, 0))
         self._restore_ota_target_pref(prefs)
-        self.load_config()
+        self.parent.schedule_ui(16, self.load_config)
         self.ota_upgrade.set_transfer_callback(self.update_progress)
         self._apply_ota_log_font()
 

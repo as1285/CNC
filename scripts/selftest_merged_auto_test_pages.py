@@ -270,13 +270,14 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     from ui.main_window import MainWindow
 
     window = MainWindow()
-    # 分帧惰性初始化：等到生产测试/专项测试等模块挂载完成
+    # 分帧惰性初始化：等到生产测试/专项测试外壳等模块挂载完成
     ready = False
-    for _ in range(200):
+    for _ in range(400):
         app.processEvents()
         if (
             getattr(window, "production_test_module", None) is not None
-            and getattr(window, "auto_test_runner_module", None) is not None
+            and getattr(window, "_special_test_sub_notebook", None) is not None
+            and not getattr(window, "_deferred_module_steps", None)
             and window.notebook.count() >= 8
         ):
             ready = True
@@ -285,7 +286,8 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert ready, (
         f"deferred modules not ready: tabs={window.notebook.count()} "
         f"prod={getattr(window, 'production_test_module', None)} "
-        f"runner={getattr(window, 'auto_test_runner_module', None)}"
+        f"special={getattr(window, '_special_test_sub_notebook', None)} "
+        f"pending={getattr(window, '_deferred_module_steps', None)}"
     )
     titles = [window.notebook.tabText(i) for i in range(window.notebook.count())]
     for need in ("生产测试", "专项测试", "控制台", "OTA升级", "机器"):
@@ -300,12 +302,15 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert "指令浸泡" not in special_titles, special_titles
     assert window._switch_main_tab("一键自动化") is True
     assert special.tabText(special.currentIndex()) == "自动化测试"
+    app.processEvents()
     runner = window.auto_test_runner_module
+    assert runner is not None
     assert getattr(runner, "_stat_total_label", None) is not None
     assert getattr(runner, "_export_btn", None) is not None
     assert "导出报告" in runner._export_btn.text()
 
     prod = window.production_test_module
+    window.ensure_all_test_modules_ready()
     for i in range(prod._sub_tabs.count()):
         prod._ensure_sub_tab_built(i)
         app.processEvents()

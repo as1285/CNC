@@ -24,6 +24,7 @@ main.py → MainWindow
 ```
 
 - 发令：`_send_command_async`（后台线程写端口，勿在 UI 线程直接发）
+- 启动：首屏只建日志/主控；其余页分帧创建并让出绘制。`pyserial`、产测控制器、自动化 Runner、OTA 库在用到时再加载
 - 完成判定：看 `machstate`（Ready / Moving / Homing），不是「有回包就算成功」
 - 自动化：专项测试 → 自动化测试（项表在 `suite_registry.py`）
 - 两套 CRC：主控 `cnc4_protocol` ≠ 单板 `single_board_protocol`，勿混用

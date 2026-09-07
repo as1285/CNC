@@ -391,6 +391,8 @@ def test_peripheral_magazine_inner_tabs() -> None:
         "副控制器",
         "辅助设备",
     ], outer
+    mag_idx = outer.index("刀库测试")
+    module._ensure_peripheral_sub_tab_built(mag_idx)
     inner = module._magazine_inner_tabs
     mag = [inner.tabText(i) for i in range(inner.count())]
     assert mag == ["刀库控制", "对刀设置", "RFID"], mag

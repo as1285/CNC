@@ -1,4 +1,3 @@
-import serial
 import time
 import threading
 import logging
@@ -15,27 +14,14 @@ from core.cnc4_protocol import (
     strip_cnc_status_reports_from_rx,
 )
 
-# 配置日志
-class MillisecondFormatter(logging.Formatter):
-    """日志时间戳精确到毫秒。"""
-    def formatTime(self, record, datefmt=None):
-        """??????????????"""
-        import datetime
-        dt = datetime.datetime.fromtimestamp(record.created)
-        if datefmt:
-            return dt.strftime(datefmt)
-        else:
-            return dt.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-
-# 创建处理器
-handler = logging.StreamHandler()
-handler.setFormatter(MillisecondFormatter('[%(asctime)s] [%(levelname)s] %(message)s'))
-
-# 配置根日志记录器
-root_logger = logging.getLogger()
-root_logger.setLevel(logging.INFO)
-root_logger.addHandler(handler)
 logger = logging.getLogger(__name__)
+
+
+def _pyserial():
+    """首次连串口时再加载 pyserial，避免拖慢启动。"""
+    import serial
+
+    return serial
 
 # 发送后读响应的时序（与设备缓冲匹配，勿随意改小）
 # 以前固定等待 200ms 再读，会让每条快速命令都产生额外延迟；改为短暂让出后立即轮询。
@@ -252,6 +238,7 @@ class SerialCommunication:
                 self.disconnect()
             # 使用传入的超时或默认超时
             serial_timeout = timeout if timeout is not None else SERIAL_TIMEOUT
+            serial = _pyserial()
 
             opened = serial.Serial(
                 port=port,

@@ -35,36 +35,7 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
-from controllers import (
-    BacklashGapController,
-    CenteringController,
-    DefaultMainControllerParamsWorker,
-    DrawbarSpindleCycleController,
-    HomingAccuracyController,
-    RFIDEraseController,
-    RFIDReadTestController,
-    RFIDWriteReadTestController,
-    SpindleProbeCalibrationController,
-    ToolChangeRFIDTestController,
-    ToolProbeTestController,
-    TravelSurveyController,
-    XAbsG53RepeatController,
-    ZProbeOffsetController,
-    ZProbeStressTestController,
-    set_grating_scale_reader,
-)
 from dispatch import production_test_dispatch
-from grating import GratingScaleDevice
-from limit_trigger_repeat import LimitTriggerRepeatController
-from soft_limit_xy import SoftLimitXYHitController
-from ui.modules.production_test_auto_burn import AutoBurnPanel
-from ui.modules.production_test_complete_machine import CompleteMachinePanel
-from ui.modules.production_test_electric_vise import ElectricVisePanel
-from ui.modules.production_test_fourth_axis import FourthAxisPanel
-from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
-from ui.modules.production_test_tool_library import ToolLibraryPanel
-from ui.modules.production_test_xyz import XYZAxisPanel
-from ui.modules.production_test_z_probe import ZProbePanel
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QPushButton
 
@@ -85,18 +56,18 @@ class ProductionTestModule:
         self._client: SerialCommandClient | None = None
         self._executor: CommandExecutor | None = None
         self._poll_timer: QTimer | None = None
-        self._grating = GratingScaleDevice()
+        self._grating = None
         self._gcode_running = False
-        self._default_params_worker: DefaultMainControllerParamsWorker | None = None
+        self._default_params_worker = None
         self._controllers: dict = {}
-        self._xyz = XYZAxisPanel(self)
-        self._tool_library = ToolLibraryPanel(self)
-        self._complete_machine = CompleteMachinePanel(self)
-        self._auto_burn = AutoBurnPanel(self)
-        self._spindle_cooling = SpindleCoolingPanel(self)
-        self._z_probe = ZProbePanel(self)
-        self._fourth_axis = FourthAxisPanel(self)
-        self._electric_vise = ElectricVisePanel(self)
+        self._xyz = None
+        self._tool_library = None
+        self._complete_machine = None
+        self._auto_burn = None
+        self._spindle_cooling = None
+        self._z_probe = None
+        self._fourth_axis = None
+        self._electric_vise = None
         self._root_tab: QWidget | None = None
         self._shutdown = False
         self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
@@ -105,22 +76,50 @@ class ProductionTestModule:
     @property
     def soft_limit_xy_start_btn(self) -> QPushButton | None:
         """转发三轴页软限位 XY 开始按钮。"""
-        return self._xyz.soft_limit_xy_start_btn
+        return None if self._xyz is None else self._xyz.soft_limit_xy_start_btn
 
     @property
     def soft_limit_xy_stop_btn(self) -> QPushButton | None:
         """转发三轴页软限位 XY 停止按钮。"""
-        return self._xyz.soft_limit_xy_stop_btn
+        return None if self._xyz is None else self._xyz.soft_limit_xy_stop_btn
 
     @property
     def travel_start_btn(self) -> QPushButton | None:
         """转发三轴页行程摸底开始按钮。"""
-        return self._xyz.travel_start_btn
+        return None if self._xyz is None else self._xyz.travel_start_btn
 
     @property
     def travel_stop_btn(self) -> QPushButton | None:
         """转发三轴页行程摸底停止按钮。"""
-        return self._xyz.travel_stop_btn
+        return None if self._xyz is None else self._xyz.travel_stop_btn
+
+    def _ensure_auto_burn(self):
+        """芯片类型页与自动烧录子页共用同一烧录面板。"""
+        if self._auto_burn is None:
+            from ui.modules.production_test_auto_burn import AutoBurnPanel
+
+            self._auto_burn = AutoBurnPanel(self)
+        return self._auto_burn
+
+    def _ensure_panels(self) -> None:
+        """首次用到时再导入并实例化各产测子面板。"""
+        if self._xyz is not None:
+            return
+        from ui.modules.production_test_complete_machine import CompleteMachinePanel
+        from ui.modules.production_test_electric_vise import ElectricVisePanel
+        from ui.modules.production_test_fourth_axis import FourthAxisPanel
+        from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
+        from ui.modules.production_test_tool_library import ToolLibraryPanel
+        from ui.modules.production_test_xyz import XYZAxisPanel
+        from ui.modules.production_test_z_probe import ZProbePanel
+
+        self._xyz = XYZAxisPanel(self)
+        self._tool_library = ToolLibraryPanel(self)
+        self._complete_machine = CompleteMachinePanel(self)
+        self._spindle_cooling = SpindleCoolingPanel(self)
+        self._z_probe = ZProbePanel(self)
+        self._fourth_axis = FourthAxisPanel(self)
+        self._electric_vise = ElectricVisePanel(self)
 
     def create_tab(self) -> None:
         """创建生产测试顶层页及各子标签占位。"""
@@ -204,6 +203,30 @@ class ProductionTestModule:
 
     def _setup_executor(self) -> None:
         """创建串口执行器并装配各产测控制器。"""
+        from controllers import (
+            BacklashGapController,
+            CenteringController,
+            DrawbarSpindleCycleController,
+            HomingAccuracyController,
+            RFIDEraseController,
+            RFIDReadTestController,
+            RFIDWriteReadTestController,
+            SpindleProbeCalibrationController,
+            ToolChangeRFIDTestController,
+            ToolProbeTestController,
+            TravelSurveyController,
+            XAbsG53RepeatController,
+            ZProbeOffsetController,
+            ZProbeStressTestController,
+            set_grating_scale_reader,
+        )
+        from grating import GratingScaleDevice
+        from limit_trigger_repeat import LimitTriggerRepeatController
+        from soft_limit_xy import SoftLimitXYHitController
+
+        self._ensure_panels()
+        if self._grating is None:
+            self._grating = GratingScaleDevice()
         self._client = SerialCommandClient(
             self.send_command_async,
             on_exchange=lambda cmd: self._append_log(f"发送: {cmd}"),
@@ -296,7 +319,7 @@ class ProductionTestModule:
         """测试运行、整机回包、或 $$ 机器参数注入时需要处理串口数据。"""
         if self._shutdown or not rx:
             return False
-        if self._complete_machine.needs_rx():
+        if self._complete_machine is not None and self._complete_machine.needs_rx():
             return True
         if b"REPORT_SN_HWVERSION" in rx:
             return True
@@ -316,7 +339,8 @@ class ProductionTestModule:
         """把串口回包转给整机页、分发器和运行中的控制器。"""
         if self._shutdown or not rx:
             return
-        self._complete_machine.handle_rx(rx)
+        if self._complete_machine is not None:
+            self._complete_machine.handle_rx(rx)
         if self._any_test_running() and (
             b"[PROBE:" in rx
             or b"toolData" in rx
@@ -416,11 +440,15 @@ class ProductionTestModule:
     def _halt_all_tests(self) -> None:
         """停止轮询、子页与全部控制器。"""
         self._stop_poll()
-        self._xyz.halt()
-        self._tool_library.halt()
-        self._fourth_axis.halt()
-        self._spindle_cooling.halt()
-        self._complete_machine.halt()
+        for panel in (
+            self._xyz,
+            self._tool_library,
+            self._fourth_axis,
+            self._spindle_cooling,
+            self._complete_machine,
+        ):
+            if panel is not None:
+                panel.halt()
         travel = self._controllers.get("travel")
         if travel is not None and travel.running:
             travel.stop()
@@ -433,7 +461,7 @@ class ProductionTestModule:
         if self._executor is not None:
             self._executor.clear()
         self._gcode_running = False
-        if self._grating.is_open():
+        if self._grating is not None and self._grating.is_open():
             self._grating.close()
         if self.soft_limit_xy_start_btn is not None:
             self.soft_limit_xy_start_btn.setEnabled(True)
@@ -483,42 +511,49 @@ class ProductionTestModule:
 
     def _build_complete_machine_tab(self, page: QWidget) -> None:
         """构建整机产测子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._complete_machine.build(page), 1)
 
     def _build_xyz_tab(self, page: QWidget) -> None:
         """构建三轴产测子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._xyz.build(page), 1)
 
     def _build_tool_tab(self, page: QWidget) -> None:
         """构建刀库产测子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._tool_library.build(page), 1)
 
     def _build_z_probe_tab(self, page: QWidget) -> None:
         """构建 Z 轴探针产测子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._z_probe.build(page), 1)
 
     def _build_fourth_axis_tab(self, page: QWidget) -> None:
         """构建第四轴产测子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._fourth_axis.build(page), 1)
 
     def _build_electric_vise_tab(self, page: QWidget) -> None:
         """构建电动虎钳子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._electric_vise.build(page), 1)
 
     def _build_spindle_cooling_tab(self, page: QWidget) -> None:
         """构建主轴散热子页。"""
+        self._ensure_panels()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._spindle_cooling.build(page), 1)
@@ -527,7 +562,7 @@ class ProductionTestModule:
         """构建自动烧录子页。"""
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self._auto_burn.build(page), 1)
+        lay.addWidget(self._ensure_auto_burn().build(page), 1)
 
     def _build_maintenance_tab(self, page: QWidget) -> None:
         """构建维护页（恢复默认参数）。"""
@@ -546,6 +581,8 @@ class ProductionTestModule:
         if self._default_params_worker is not None and self._default_params_worker.isRunning():
             QMessageBox.warning(self.parent, "提示", "正在恢复参数")
             return
+        from controllers import DefaultMainControllerParamsWorker
+
         self._default_params_worker = DefaultMainControllerParamsWorker(self._client)
         self._default_params_worker.progress.connect(
             lambda msg: self.parent.run_on_ui(self._append_log, msg)

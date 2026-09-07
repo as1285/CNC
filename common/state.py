@@ -27,7 +27,7 @@ class MachineState:
     wpos_y: float = 0.0
     wpos_z: float = 0.0
     wpos_a: float = 0.0
-    # 拉刀主轴：MS 位 29（0-based 28），1=紧 0=松 2=中间 3=运动
+    # 拉刀主轴：MS 位 29（0-based 28），码表见 core.cnc4_protocol.DRAWBAR_SPINDLE_STATUS
     drawbar_spindle_status: int = 0
 
 

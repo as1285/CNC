@@ -5,7 +5,11 @@ import json
 import re
 from typing import Any
 
-from core.cnc4_protocol import _MS_STATUS_DECODE_SPEC
+from core.cnc4_protocol import (
+    DRAWBAR_SPINDLE_STATUS,
+    PROBE_LIFT_STATUS,
+    _MS_STATUS_DECODE_SPEC,
+)
 
 _MS_FIELDS = (
     "WL", "WR", "R", "LR", "D", "L", "AF", "H", "SF", "VC", "TP", "BR", "HW", "SC",
@@ -60,8 +64,9 @@ _MS_FIELD_LABELS: dict[str, str] = {
 }
 
 _SPINDLE_STATUS = {"3": "正转", "4": "反转", "5": "停止"}
-# 状态行 CM: 夹紧电机状态码（与 MS.CM 拉刀主轴同码表）
-_CLAMP_MOTOR_STATUS = {0: "松", 1: "紧", 2: "中间", 3: "正在运动"}
+# 状态行 CM: 夹紧电机状态码（与 MS 位29 拉刀主轴同码表）
+_CLAMP_MOTOR_STATUS = DRAWBAR_SPINDLE_STATUS
+_PROBE_MOTOR_STATUS = PROBE_LIFT_STATUS
 
 # 周期上报首字段 → 工具栏中文；未列出的保持原文
 _PERIODIC_STATUS_ZH: dict[str, str] = {
@@ -335,6 +340,11 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
         elif key == "CMc":
             try:
                 meaning = _CLAMP_MOTOR_STATUS.get(int(val), "")
+            except (TypeError, ValueError):
+                meaning = ""
+        elif key == "PMc":
+            try:
+                meaning = _PROBE_MOTOR_STATUS.get(int(val), "")
             except (TypeError, ValueError):
                 meaning = ""
         rows.append((label, str(val), meaning))

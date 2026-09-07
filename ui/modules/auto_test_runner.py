@@ -45,12 +45,6 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
-from controllers import (
-    CenteringController,
-    RFIDEraseController,
-    RFIDWriteReadTestController,
-    ToolChangeRFIDTestController,
-)
 from dispatch import ProductionTestDispatch
 from suite_registry import (
     CATEGORY_EXPAND_DEFAULT,
@@ -68,14 +62,6 @@ from suite_registry import (
     item_param_specs,
     item_timeout_sec,
     validate_presets,
-)
-from ui.modules.suite_runners import (
-    _ChipStallRunner,
-    _FnReportRunner,
-    _FourthAxisAgingRunner,
-    _MsBitCycleRunner,
-    _SpindleSpeedRunner,
-    _StepListRunner,
 )
 from ui.qt_style import (
     CTRL_HEIGHT,
@@ -368,12 +354,18 @@ class AutoTestRunner(QObject):
         """场景套件是否正在执行（以运行标志为准，不看按钮状态）。"""
         return bool(self._suite_active)
 
-    def create_tab(self, notebook=None, *, tab_title: str = "自动化测试"):
-        """创建自动化测试（场景套件）页。"""
-        target = notebook if notebook is not None else self.notebook
-        tab = QWidget(target)
-        self._root_tab = tab
-        target.addTab(tab, tab_title)
+    def create_tab(self, notebook=None, *, tab_title: str = "自动化测试", page: QWidget | None = None):
+        """创建自动化测试（场景套件）页；page 为占位页时填入而不 addTab。"""
+        if page is not None:
+            tab = page
+            self._root_tab = tab
+        else:
+            target = notebook if notebook is not None else self.notebook
+            tab = QWidget(target)
+            self._root_tab = tab
+            target.addTab(tab, tab_title)
+        if tab.layout() is not None:
+            return
         root = QVBoxLayout(tab)
         apply_compact_layout(
             root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
@@ -569,6 +561,13 @@ class AutoTestRunner(QObject):
 
     def _wire_dispatch_controllers(self) -> None:
         """RFID / 分中：controllers.py 状态机，依赖串口 RX 分发（PROBE / toolData）。"""
+        from controllers import (
+            CenteringController,
+            RFIDEraseController,
+            RFIDWriteReadTestController,
+            ToolChangeRFIDTestController,
+        )
+
         parent_w = self._root_tab or self.parent
         for name, cls in (
             ("RFID读写测试", RFIDWriteReadTestController),
@@ -582,6 +581,13 @@ class AutoTestRunner(QObject):
 
     def _wire_peripheral_runners(self) -> None:
         """外设循环项：MS 位循环 / 步骤序列 / 专项 Runner（对齐外设测试页）。"""
+        from ui.modules.suite_runners import (
+            _ChipStallRunner,
+            _FourthAxisAgingRunner,
+            _MsBitCycleRunner,
+            _SpindleSpeedRunner,
+            _StepListRunner,
+        )
         from utils.chip_auger_auto_scenarios import build_chip_auger_steps
 
         parent_w = self._root_tab or self.parent
@@ -642,6 +648,7 @@ class AutoTestRunner(QObject):
 
     def _wire_principle_runners(self) -> None:
         """回归分类：原理回归 / 5.3 换刀分支 / $PL 丢包，统一走 _FnReportRunner。"""
+        from ui.modules.suite_runners import _FnReportRunner
         from utils.branch53_regression_auto import run_toolchange_interlock
         from utils.packet_loss_stability_auto import run_packet_loss_stability
         from utils.peripheral_principle_auto import (
