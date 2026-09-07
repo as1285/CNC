@@ -12,13 +12,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from common.ms_verify import ms_bit_label
 from utils.spindle_principle_auto import parse_alarm_code
-
-try:
-    from common.ms_verify import ms_bit_label
-except ImportError:
-    def ms_bit_label(bit_index: int, value: int | None) -> str:  # type: ignore[misc]
-        return f"MS.bit{bit_index}={value}"
 
 SendFn = Callable[[str | bytes], object]
 LogFn = Callable[[str], None]

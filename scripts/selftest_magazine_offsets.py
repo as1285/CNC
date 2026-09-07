@@ -49,10 +49,6 @@ def main() -> int:
     assert abs(shifted[231] - (DEFAULT_MAGAZINE_COORDS[231] + 1.0)) < 1e-9
     text = format_magazine_coord_batch(got)
     assert "$210=-1.736" in text and "$245=-40.000" in text
-    # peripheral_test 仍 re-export 兼容符号
-    from ui.modules import peripheral_test as pe
-
-    assert pe.compute_magazine_coords_from_tool1 is compute_magazine_coords_from_tool1
     print("[PASS] magazine offsets round-trip + horizontal pitch")
     print("vert offsets (rel T1):")
     for i, o in enumerate(MAGAZINE_OFFSETS_VERT):

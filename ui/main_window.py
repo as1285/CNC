@@ -17,7 +17,6 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import queue
 import re
@@ -1407,12 +1406,6 @@ class MainWindow(QMainWindow):
         self.stop_bits_var = QtStringVar(value="1")
         self.parity_var = QtStringVar(value="None")
         self.flow_control_var = QtStringVar(value="None")
-        # 兼容旧逻辑里对 combo 的引用
-        self.data_bits_combo = None
-        self.stop_bits_combo = None
-        self.parity_combo = None
-        self.flow_control_combo = None
-        self._flow_control_label = None
 
         self.timeout_var = QtStringVar(value="3")
         timeout_entry = QLineEdit(bar, textvariable=self.timeout_var)
@@ -1536,9 +1529,6 @@ class MainWindow(QMainWindow):
             "自定义重复上报的最短保留间隔，以及是否过滤 CNC 状态/心跳报文"
         )
         search_row.addWidget(self.log_periodic_filter_button)
-        # 兼容旧属性名（若外部仍引用）
-        self.log_display_enabled_var = self.log_realtime_refresh_var
-        self.log_display_checkbox = self.log_realtime_refresh_checkbox
 
         self.log_level_var = QtStringVar(value="全部")
         search_row.addWidget(QLabel(search_frame, text="日志级别:"))
@@ -1886,12 +1876,6 @@ class MainWindow(QMainWindow):
         adv_btn = getattr(self, "_serial_advanced_btn", None)
         if adv_btn is not None:
             adv_btn.setVisible(not wifi)
-        for w in (
-            getattr(self, "_flow_control_label", None),
-            getattr(self, "flow_control_combo", None),
-        ):
-            if w is not None:
-                w.setVisible(not wifi)
         for w in (
             getattr(self, "wifi_ip_combo", None),
             getattr(self, "wifi_password_edit", None),
@@ -2247,8 +2231,6 @@ class MainWindow(QMainWindow):
         if threading.current_thread() is not threading.main_thread():
             return self._log_realtime_refresh_cached
         var = getattr(self, "log_realtime_refresh_var", None)
-        if var is None:
-            var = getattr(self, "log_display_enabled_var", None)
         if var is None:
             return False
         try:
@@ -5250,7 +5232,6 @@ class MainWindow(QMainWindow):
         shell_l.setSpacing(0)
         sub = QTabWidget()
         self._special_test_sub_notebook = sub
-        self._automation_hub_notebook = None
         shell_l.addWidget(sub)
 
         self.homing_test_module = HomingTestModule(
@@ -5324,14 +5305,6 @@ class MainWindow(QMainWindow):
             sub, tab_title="自动化测试", page=placeholder
         )
 
-    def _init_tool_change_special_module(self) -> None:
-        """兼容旧调用：等价于按需构建换刀专项页。"""
-        self._ensure_tool_change_special_module()
-
-    def _init_auto_test_runner_module(self) -> None:
-        """兼容旧调用：等价于按需构建自动化测试页。"""
-        self._ensure_auto_test_runner_module()
-
     def _init_peripheral_module(self) -> None:
         """延迟初始化外设测试页并挂到顶层标签。"""
         from ui.modules.peripheral_test import PeripheralTestModule
@@ -5385,13 +5358,6 @@ class MainWindow(QMainWindow):
             self, self.notebook, self._send_command_async, self.log
         )
         self.machine_params_module.create_tab(sub)
-
-    def _prefetch_peripheral_inner_tabs(self) -> None:
-        """兼容旧调用：外设预取已改由切到外设页时触发。"""
-        peri = getattr(self, "peripheral_test_module", None)
-        prefetch = getattr(peri, "_prefetch_next_peripheral_sub_tab", None)
-        if callable(prefetch):
-            prefetch()
 
     def _init_single_board_module(self) -> None:
         """延迟初始化单板测试页并挂到外设子标签。"""

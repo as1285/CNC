@@ -4219,6 +4219,11 @@ class PeripheralTestModule:
             )
         )
 
+    @staticmethod
+    def _ms_wait_fail_reason(elapsed: float) -> str:
+        """MS 等待失败原因（-2=故障态，-1=超时/停止）。"""
+        return "故障态" if elapsed == -2.0 else "超时/停止"
+
     def _log_ms_auto_fault(
         self,
         tag: str,
@@ -4330,10 +4335,6 @@ class PeripheralTestModule:
         # CM: 0松 1紧 2中间 3运动(旧) 4限位异常 5急停未知 6紧刀中 7松刀中
         cm_bit = 28
 
-        def _wait_fail_reason(elapsed: float) -> str:
-            """MS 等待失败原因文案。"""
-            return "故障态" if elapsed == -2.0 else "超时/停止"
-
         def worker() -> None:
             nonlocal total_a, total_b, ok_rounds
             try:
@@ -4353,7 +4354,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
-                            f"第 {counter + 1} 轮等待 CM 稳定{_wait_fail_reason(w_stable)} "
+                            f"第 {counter + 1} 轮等待 CM 稳定{self._ms_wait_fail_reason(w_stable)} "
                             f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4405,7 +4406,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
-                            f"第 {counter + 1} 轮: {lbl1}{_wait_fail_reason(t1)} "
+                            f"第 {counter + 1} 轮: {lbl1}{self._ms_wait_fail_reason(t1)} "
                             f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4431,7 +4432,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "刀柄紧松刀自动测试",
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}{_wait_fail_reason(t2)} "
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}{self._ms_wait_fail_reason(t2)} "
                             f"{ms_bit_label(cm_bit, self._query_ms_bit(cm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4515,10 +4516,6 @@ class PeripheralTestModule:
         # PM: 0升 1降 2中间 3运动(旧) 4限位异常 5急停未知 6下降中 7上升中
         pm_bit = 29
 
-        def _wait_fail_reason(elapsed: float) -> str:
-            """MS 等待失败原因文案。"""
-            return "故障态" if elapsed == -2.0 else "超时/停止"
-
         def worker() -> None:
             """后台循环执行探针升降自动测试。"""
             nonlocal total_a, total_b, ok_rounds
@@ -4539,7 +4536,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
-                            f"第 {counter + 1} 轮等待 PM 稳定{_wait_fail_reason(w_stable)} "
+                            f"第 {counter + 1} 轮等待 PM 稳定{self._ms_wait_fail_reason(w_stable)} "
                             f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4589,7 +4586,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
-                            f"第 {counter + 1} 轮: {lbl1}{_wait_fail_reason(t1)} "
+                            f"第 {counter + 1} 轮: {lbl1}{self._ms_wait_fail_reason(t1)} "
                             f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
@@ -4615,7 +4612,7 @@ class PeripheralTestModule:
 
                         self._log_ms_auto_fault(
                             "探针自动测试",
-                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}{_wait_fail_reason(t2)} "
+                            f"第 {counter + 1} 轮: {lbl1} {t1:.2f}s, {lbl2}{self._ms_wait_fail_reason(t2)} "
                             f"{ms_bit_label(pm_bit, self._query_ms_bit(pm_bit))}",
                             append_line=append_line,
                             flush_lines=flush_lines,
