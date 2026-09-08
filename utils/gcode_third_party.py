@@ -218,6 +218,7 @@ class GCodeValidationResult:
 def validate_gcode_text(text: str) -> GCodeValidationResult:
     """
     使用 **pygcode** 对非空、非注释行逐行解析；任一行失败则 ``ok=False``。
+    额外执行刀具半径补偿（G40/G41/G42）模态语法校验（见 ``utils.trc_gcode_check``）。
     """
     if Line is None:
         return GCodeValidationResult(
@@ -239,6 +240,15 @@ def validate_gcode_text(text: str) -> GCodeValidationResult:
         except _PYGCODE_EXC as e:
             msg = str(e).strip() or type(e).__name__
             errors.append(f"第 {i} 行: {s[:100]}{'…' if len(s) > 100 else ''}  →  {msg}")
+
+    try:
+        from utils.trc_gcode_check import validate_trc_gcode
+
+        trc = validate_trc_gcode(text)
+        errors.extend(trc.error_strings())
+        checked = max(checked, trc.lines_checked)
+    except Exception as e:
+        errors.append(f"TRC 语法校验异常: {e}")
 
     return GCodeValidationResult(ok=(len(errors) == 0), errors=errors, lines_checked=checked)
 
