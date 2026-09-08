@@ -41,6 +41,10 @@ def test_spec_has_50_and_defaults() -> None:
     assert machine_param_default(56) == "200"
     assert machine_param_default(246) == "0.000"
     assert machine_param_default(255) == "0"
+    assert machine_param_default(58) == "10"
+    assert machine_param_default(59) == "1"
+    assert machine_param_default(256) == "0"
+    assert len(iter_machine_param_spec_rows()) == 115
     missing = [n for n, _ in iter_machine_param_spec_rows() if n not in MACHINE_PARAM_DEFAULTS]
     assert not missing, f"缺默认值: {missing}"
     extra = set(MACHINE_PARAM_DEFAULTS) - set(rows)
@@ -96,8 +100,12 @@ def test_desc_covers_user_table() -> None:
     assert 245 in MACHINE_PARAM_DOLLAR_DESC
     assert 246 in MACHINE_PARAM_DOLLAR_DESC
     assert 255 in MACHINE_PARAM_DOLLAR_DESC
+    assert 58 in MACHINE_PARAM_DOLLAR_DESC
+    assert 59 in MACHINE_PARAM_DOLLAR_DESC
+    assert 256 in MACHINE_PARAM_DOLLAR_DESC
     assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
     assert "杰斯特" in MACHINE_PARAM_DOLLAR_DESC[255]
+    assert "特调" in MACHINE_PARAM_DOLLAR_DESC[256]
     _ok("desc coverage")
 
 
