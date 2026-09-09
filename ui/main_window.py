@@ -5619,6 +5619,28 @@ class MainWindow(QMainWindow):
         self._gcode_content_cache: str | None = None
         self._gcode_chunk_write_active = False
 
+        debug_gb = QGroupBox(gcode_tab, text="调试台")
+        debug_gb_l = QVBoxLayout(debug_gb)
+        debug_gb_l.setContentsMargins(8, 14, 8, 8)
+        debug_gb_l.setSpacing(6)
+        from utils.debug_gcode import DEBUG_GCODE_SCRIPTS
+
+        for spec in DEBUG_GCODE_SCRIPTS:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            lbl = QLabel(spec.get("label", spec["id"]))
+            lbl.setToolTip(spec.get("desc", ""))
+            row.addWidget(lbl, stretch=1)
+            row.addWidget(
+                QPushButton(
+                    gcode_tab,
+                    text="测试",
+                    command=lambda sid=spec["id"]: self._debug_gcode_test(sid),
+                    primary=True,
+                    compact=True,
+                )
+            )
+            debug_gb_l.addLayout(row)
         debug_row = QHBoxLayout()
         self.debug_input_var = QtStringVar()
         debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var, width=50)
@@ -5641,7 +5663,8 @@ class MainWindow(QMainWindow):
                 compact=True,
             )
         )
-        gcode_l.addLayout(debug_row)
+        debug_gb_l.addLayout(debug_row)
+        gcode_l.addWidget(debug_gb)
 
         # 右侧：进度日志 | 程序控制 | 反复测试（纵向分隔，避免挤成一团）
         right = QWidget()
@@ -5783,6 +5806,23 @@ class MainWindow(QMainWindow):
             self, self.serial_comm, self.log
         )
         self.screen_file_transfer_module.create_tab(sub_notebook)
+
+    def _debug_gcode_test(self, script_id: str) -> None:
+        """调试台：加载预置 G-code 并逐行执行（等同点「执行GCODE」）。"""
+        from utils.debug_gcode import load_debug_gcode
+
+        try:
+            content, path, spec = load_debug_gcode(script_id)
+        except (FileNotFoundError, ValueError) as e:
+            QMessageBox.critical(self, "调试台", str(e))
+            self.log(f"调试台加载失败: {e}", level="ERROR")
+            return
+        self._set_gcode_editor_content(content)
+        self.log(
+            f"调试台已加载「{spec.get('label', script_id)}」: {path.name}，开始发送 GCODE",
+            level="GCODE",
+        )
+        self.execute_gcode()
 
     def load_sample_gcode(self):
         """从 samples/gcode 加载内置真实 G-code 样例。"""
