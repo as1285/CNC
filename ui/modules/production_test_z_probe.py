@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from controllers import format_z_centering_report_lines
+from ui.qt_style import tune_spin_box
 from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
 from utils.z_centering_excel import write_z_centering_excel
 
@@ -79,8 +80,9 @@ class ZProbePanel:
         row = QHBoxLayout()
         row.addWidget(QLabel(page, text="探测次数"))
         times = QSpinBox(page)
-        times.setRange(2, 50)
+        times.setRange(2, 99999)
         times.setValue(10)
+        tune_spin_box(times, chars=5)
         self._z_centering_times = times
         row.addWidget(times)
         row.addWidget(QLabel(page, text="极差标准(mm)"))
