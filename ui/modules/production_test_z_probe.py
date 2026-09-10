@@ -5,7 +5,7 @@
 - 探针 XY 校准：给定治具长宽，走自动分中（``CenteringController`` /
   ``SpindleProbeCalibrationController``），算探针相对主轴的 XY 偏差
 - Z 轴分中误差：只做上表面双段探测（快探+慢探），多次回到同一机械 Z
-  再探，统计慢探极差/均值/标准差；默认极差标准 < 0.005mm
+  再探，统计逐次偏差/极差/3σ；默认可导出 Excel；极差标准 < 0.005mm
 - Z 轴探针持续触发：默认 20 次来回疲劳往复；可用 M115/M116 手动升降探针
 
 探测结果来自状态流 ``[PROBE:x,y,z,…]``，不是按钮回包。
@@ -13,17 +13,27 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from pathlib import Path
+
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
+    QHeaderView,
     QMessageBox,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from controllers import format_z_centering_report_lines
 from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
+from utils.z_centering_excel import write_z_centering_excel
 
 
 class ZProbePanel:
@@ -41,6 +51,9 @@ class ZProbePanel:
         self._z_centering_limit: QDoubleSpinBox | None = None
         self._z_centering_status = None
         self._z_centering_result = None
+        self._z_centering_table: QTableWidget | None = None
+        self._z_centering_export_btn: QPushButton | None = None
+        self._z_centering_last_result: dict = {}
 
     def build(self, parent: QWidget) -> QWidget:
         """创建探针 XY 校准、Z 分中误差与 Z 向持续触发子页。"""
@@ -58,7 +71,8 @@ class ZProbePanel:
             page,
             text="专门测 Z 轴分中误差/精度：只做上表面双段探测（快探+慢探），不测 XY 四边。"
             "前置：探针下移后移到工件正上方。每轮结束后回到同一机械 Z 再探。"
-            "判定看慢探极差，默认标准 < 0.005mm（与整机固定位置分中上表面一致）。",
+            "总判定看慢探极差，默认标准 < 0.005mm；单次看 |Z−均值| 是否落入半带宽（标准/2）。"
+            "表格逐次刷新，测完可导出 Excel。",
         )
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -99,6 +113,12 @@ class ZProbePanel:
         row.addWidget(
             QPushButton(page, text="停止", command=self._stop_z_centering, compact=True)
         )
+        export_btn = QPushButton(
+            page, text="导出Excel", command=self._export_z_centering_excel, compact=True
+        )
+        export_btn.setEnabled(False)
+        self._z_centering_export_btn = export_btn
+        row.addWidget(export_btn)
         row.addStretch()
         lay.addLayout(row)
         self._z_centering_status = QLabel(page, text="尚未开始")
@@ -107,7 +127,20 @@ class ZProbePanel:
         self._z_centering_result = QLabel(page, text="本次统计：—")
         self._z_centering_result.setWordWrap(True)
         lay.addWidget(self._z_centering_result)
-        lay.addStretch()
+        table = QTableWidget(0, 7, page)
+        table.setHorizontalHeaderLabels(
+            ("序号", "慢探Z", "Δ均值", "Δ首次", "|Δ均值|", "标记", "单次判定")
+        )
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setAlternatingRowColors(True)
+        table.verticalHeader().setVisible(False)
+        hdr = table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setStretchLastSection(True)
+        table.setMinimumHeight(180)
+        self._z_centering_table = table
+        lay.addWidget(table, 1)
         return page
 
     def _start_z_centering(self) -> None:
@@ -143,29 +176,73 @@ class ZProbePanel:
             label.setText(text or "—")
 
     def show_z_centering_result(self, result: dict) -> None:
-        """把极差/均值/判定写到页内统计区。"""
+        """把逐次偏差与汇总判定写到页内统计区和表格。"""
+        self._z_centering_last_result = dict(result or {})
         label = getattr(self, "_z_centering_result", None)
-        if label is None:
+        table = getattr(self, "_z_centering_table", None)
+        export_btn = getattr(self, "_z_centering_export_btn", None)
+        samples = list((result or {}).get("samples") or [])
+        if export_btn is not None:
+            export_btn.setEnabled(bool(samples))
+        if label is not None:
+            if not result:
+                label.setText("本次统计：—")
+            else:
+                lines = format_z_centering_report_lines(result)
+                # 页内摘要不含逐次清单（表格已展示）
+                summary = [ln for ln in lines if not ln.startswith("第") and ln != "—— 逐次慢探 ——"]
+                label.setText("\n".join(summary) if summary else "本次统计：—")
+        if table is None:
             return
-        if not result:
-            label.setText("本次统计：—")
-            return
-        values = result.get("values") or []
-        values_text = ", ".join(f"{v:.4f}" for v in values) if values else "无"
-        rng = result.get("range_error")
-        mean = result.get("mean")
-        stdev = result.get("stdev")
-        limit = result.get("range_limit")
-        verdict = result.get("result", "—")
-        if rng is None or mean is None or stdev is None or limit is None:
-            label.setText(f"本次统计：{verdict}；慢探 [{values_text}]")
-            return
-        label.setText(
-            f"本次统计：{verdict}  慢探{len(values)}次 [{values_text}]\n"
-            f"最大={result.get('max'):.4f} 最小={result.get('min'):.4f} "
-            f"均值={mean:.4f} 极差={rng:.4f}mm 标准差={stdev:.4f}mm "
-            f"(标准<{limit}mm)"
+        table.setRowCount(len(samples))
+        keys = (
+            ("index", False),
+            ("z", True),
+            ("delta_mean", True),
+            ("delta_first", True),
+            ("abs_delta_mean", True),
+            ("mark", False),
+            ("verdict", False),
         )
+        for r, row in enumerate(samples):
+            for c, (key, numeric) in enumerate(keys):
+                raw = row.get(key)
+                if raw is None:
+                    text = ""
+                elif numeric:
+                    text = f"{float(raw):+.4f}" if key.startswith("delta") else f"{float(raw):.4f}"
+                else:
+                    text = str(raw)
+                table.setItem(r, c, QTableWidgetItem(text))
+
+    def _export_z_centering_excel(self) -> None:
+        """把当前逐次数据与汇总统计导出为 Excel。"""
+        result = dict(self._z_centering_last_result or {})
+        if not (result.get("samples") or result.get("values")):
+            QMessageBox.information(self.host.parent, "提示", "暂无逐次数据可导出，请先跑完或至少采到一次慢探")
+            return
+        default_dir = Path(__file__).resolve().parents[2] / "output"
+        try:
+            default_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            default_dir = Path.home()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path, _ = QFileDialog.getSaveFileName(
+            self.host.parent,
+            "导出Z轴分中误差",
+            str(default_dir / f"z_centering_{stamp}.xlsx"),
+            "Excel (*.xlsx)",
+        )
+        if not path:
+            return
+        try:
+            written = write_z_centering_excel(path, result)
+        except Exception as exc:
+            QMessageBox.critical(self.host.parent, "导出失败", str(exc))
+            self.host._append_log(f"Z轴分中 Excel 导出失败: {exc}")
+            return
+        self.host._append_log(f"Z轴分中误差已导出: {written}")
+        QMessageBox.information(self.host.parent, "成功", f"Excel 已导出:\n{written}")
 
     def _build_stress_page(self, parent: QWidget) -> QWidget:
         """创建 Z 轴探针往复触发测试页。"""

@@ -2173,70 +2173,200 @@ class ZProbeStressTestController(QObject):
         self._finish("STOPPED")
 
 
+def _median(values: list[float]) -> float:
+    """计算中位数；偶数个样本取中间两项均值。"""
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
 def compute_z_centering_stats(
     values: list[float],
     range_limit: float,
     *,
     expected_count: int | None = None,
     stopped: bool = False,
+    final: bool = True,
+    start_z: float | None = None,
 ) -> dict:
-    """汇总 Z 慢探读数：极差、均值、样本标准差与 OK/NG。"""
+    """汇总 Z 慢探读数：逐次偏差、极差/3σ 与 OK/NG。
+
+    总判定仍看极差是否 < ``range_limit``。单次判定看 |Z−均值| 是否落入半带宽
+    （标准/2）：全部落入则极差必小于标准，便于逐点说明重复性。
+    ``final=False`` 用于测试进行中，次数未满时结果为「进行中」而不是 NG。
+    """
     cleaned = [float(v) for v in values]
     count = len(cleaned)
     limit = float(range_limit)
+    half_limit = limit / 2.0
+    planned = None if expected_count is None else int(expected_count)
+    empty = {
+        "result": "STOPPED" if stopped else ("进行中" if not final else "NG"),
+        "values": [],
+        "samples": [],
+        "count": 0,
+        "planned_count": planned,
+        "min": None,
+        "max": None,
+        "mean": None,
+        "median": None,
+        "stdev": None,
+        "sigma3": None,
+        "max_abs_dev": None,
+        "range_error": None,
+        "range_limit": limit,
+        "half_limit": half_limit,
+        "range_ok": False,
+        "count_ok": False,
+        "within_count": 0,
+        "range_ratio": None,
+        "first": None,
+        "start_z": start_z,
+        "detail": "无慢探数据",
+    }
     if count == 0:
-        return {
-            "result": "STOPPED" if stopped else "NG",
-            "values": [],
-            "count": 0,
-            "min": None,
-            "max": None,
-            "mean": None,
-            "stdev": None,
-            "range_error": None,
-            "range_limit": limit,
-            "detail": "无慢探数据",
-        }
+        return empty
 
     min_v = min(cleaned)
     max_v = max(cleaned)
     range_error = max_v - min_v
     mean = sum(cleaned) / count
+    median = _median(cleaned)
+    first = cleaned[0]
     if count > 1:
         stdev = (sum((v - mean) ** 2 for v in cleaned) / (count - 1)) ** 0.5
     else:
         stdev = 0.0
-    count_ok = expected_count is None or count >= int(expected_count)
+    sigma3 = 3.0 * stdev
+    max_abs_dev = max(abs(v - mean) for v in cleaned)
+    count_ok = planned is None or count >= planned
     range_ok = range_error < limit
     if stopped:
         result = "STOPPED"
+    elif not count_ok and not final:
+        result = "进行中"
     elif count_ok and range_ok:
         result = "OK"
     else:
         result = "NG"
+
+    samples: list[dict] = []
+    within_count = 0
+    for i, z in enumerate(cleaned, start=1):
+        delta_mean = z - mean
+        abs_delta = abs(delta_mean)
+        within = abs_delta < half_limit
+        if within:
+            within_count += 1
+        marks: list[str] = []
+        if z == max_v:
+            marks.append("最大")
+        if z == min_v:
+            marks.append("最小")
+        samples.append(
+            {
+                "index": i,
+                "z": z,
+                "delta_mean": delta_mean,
+                "delta_first": z - first,
+                "abs_delta_mean": abs_delta,
+                "within_half_limit": within,
+                "verdict": "OK" if within else "超差",
+                "mark": "/".join(marks),
+            }
+        )
+
+    range_ratio = range_error / limit if limit else None
     detail = (
         f"慢探{count}次 最大={max_v:.4f} 最小={min_v:.4f} "
-        f"均值={mean:.4f} 极差={range_error:.4f}mm 标准差={stdev:.4f}mm "
-        f"(标准<{limit}mm)"
+        f"均值={mean:.4f} 中位数={median:.4f} 极差={range_error:.4f}mm "
+        f"标准差={stdev:.4f}mm 3σ={sigma3:.4f}mm 最大|Δ均值|={max_abs_dev:.4f}mm "
+        f"半带宽合格{within_count}/{count} (标准<{limit}mm)"
     )
     return {
         "result": result,
         "values": cleaned,
+        "samples": samples,
         "count": count,
+        "planned_count": planned,
         "min": min_v,
         "max": max_v,
         "mean": mean,
+        "median": median,
         "stdev": stdev,
+        "sigma3": sigma3,
+        "max_abs_dev": max_abs_dev,
         "range_error": range_error,
         "range_limit": limit,
+        "half_limit": half_limit,
+        "range_ok": range_ok,
+        "count_ok": count_ok,
+        "within_count": within_count,
+        "range_ratio": range_ratio,
+        "first": first,
+        "start_z": start_z,
         "detail": detail,
     }
+
+
+def format_z_centering_report_lines(result: dict) -> list[str]:
+    """把 Z 分中统计格式化成日志/页内可读的多行文本。"""
+    values = result.get("values") or []
+    verdict = result.get("result", "—")
+    if not values:
+        return [f"Z轴分中误差总判定：{verdict}", "无慢探数据"]
+
+    count = int(result.get("count") or len(values))
+    planned = result.get("planned_count")
+    count_text = f"{count}/{planned}" if planned else str(count)
+    limit = result.get("range_limit")
+    half = result.get("half_limit")
+    within = result.get("within_count")
+    ratio = result.get("range_ratio")
+    lines = [
+        f"Z轴分中误差总判定：{verdict}",
+        (
+            f"样本 {count_text}  半带宽合格 {within}/{count}"
+            + (f"（|Δ均值| < {half:.4f}mm）" if half is not None else "")
+        ),
+        (
+            f"均值={result.get('mean'):.4f}  中位数={result.get('median'):.4f}  "
+            f"最小={result.get('min'):.4f}  最大={result.get('max'):.4f}"
+        ),
+        (
+            f"极差={result.get('range_error'):.4f}mm  标准差={result.get('stdev'):.4f}mm  "
+            f"3σ={result.get('sigma3'):.4f}mm  最大|Δ均值|={result.get('max_abs_dev'):.4f}mm"
+        ),
+    ]
+    extra = ""
+    if ratio is not None:
+        extra += f"极差/标准={ratio:.2f}  "
+    if limit is not None:
+        extra += f"(标准<{limit}mm)"
+    if extra:
+        lines.append(extra.strip())
+    start_z = result.get("start_z")
+    if start_z is not None:
+        lines.append(f"起点机械Z={float(start_z):.4f}")
+    lines.append("—— 逐次慢探 ——")
+    for row in result.get("samples") or []:
+        mark = f"  {row['mark']}" if row.get("mark") else ""
+        lines.append(
+            f"第{row['index']}次  Z={row['z']:.4f}  "
+            f"Δ均值={row['delta_mean']:+.4f}  Δ首次={row['delta_first']:+.4f}  "
+            f"{row.get('verdict', '—')}{mark}"
+        )
+    return lines
 
 
 class ZCenteringRepeatController(QObject):
     """只做 Z 向双段分中探测，统计多次慢探极差与精度。"""
 
     progress = Signal(str)
+    stats_changed = Signal(dict)
     finished = Signal(dict)
 
     class Stage:
@@ -2306,6 +2436,15 @@ class ZCenteringRepeatController(QObject):
         self.current = len(self.values)
         self.stage = self.Stage.RETURN
         self.progress.emit(f"Z轴分中 第 {self.current}/{self.total} 次慢探：{float(z):.4f}")
+        self.stats_changed.emit(
+            compute_z_centering_stats(
+                self.values,
+                self.range_limit,
+                expected_count=self.total,
+                final=False,
+                start_z=self.start_z,
+            )
+        )
         if self.current >= self.total:
             self._finish()
             return
@@ -2364,6 +2503,7 @@ class ZCenteringRepeatController(QObject):
             self.range_limit,
             expected_count=self.total,
             stopped=stopped,
+            start_z=self.start_z,
         )
         self.last_result = result
         self.running = False
@@ -2371,11 +2511,8 @@ class ZCenteringRepeatController(QObject):
         self.progress.emit("—— Z轴分中误差统计 ——")
         if result.get("detail"):
             self.progress.emit(str(result["detail"]))
-        values = result.get("values") or []
-        if values:
-            values_text = ", ".join(f"{v:.4f}" for v in values)
-            self.progress.emit(f"Z慢探读数 [{values_text}]")
         self.progress.emit(f"Z轴分中极差总判定(标准<{self.range_limit}mm)：{result['result']}")
+        self.stats_changed.emit(result)
         self.finished.emit(result)
 
 

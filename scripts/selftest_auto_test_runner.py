@@ -309,16 +309,27 @@ def test_z_centering_repeat_stats() -> None:
     assert ok["result"] == "OK"
     assert abs(ok["range_error"] - 0.002) < 1e-9
     assert ok["count"] == 3
+    assert len(ok["samples"]) == 3
+    assert ok["within_count"] == 3
+    assert ok["samples"][0]["verdict"] == "OK"
+    assert abs(ok["median"] + 10.002) < 1e-9
+    assert ok["sigma3"] is not None
+
+    mid = compute_z_centering_stats([-10.001], 0.005, expected_count=3, final=False)
+    assert mid["result"] == "进行中"
+    assert mid["count"] == 1
 
     ng = compute_z_centering_stats([-10.0, -10.02], 0.005, expected_count=2)
     assert ng["result"] == "NG"
     assert ng["range_error"] >= 0.005
+    assert ng["within_count"] < 2
 
     stopped = compute_z_centering_stats([-10.0], 0.005, expected_count=5, stopped=True)
     assert stopped["result"] == "STOPPED"
 
     empty = compute_z_centering_stats([], 0.005, expected_count=5)
     assert empty["result"] == "NG"
+    assert empty["samples"] == []
 
     class _Ex:
         """测试替身：空执行器，供 Z 分中控制器构造。"""
@@ -356,7 +367,42 @@ def test_z_centering_repeat_stats() -> None:
     c.on_probe(0.0, 0.0, -10.002)
     assert got and got[0]["result"] == "OK"
     assert got[0]["count"] == 2
+    assert hasattr(ZCenteringRepeatController, "stats_changed")
     _ok("ZCenteringRepeatController stats/finished")
+
+
+def test_z_centering_excel_export() -> None:
+    """断言逐次数据可写成 Excel，且含汇总表。"""
+    import tempfile
+    from pathlib import Path
+
+    from openpyxl import load_workbook
+
+    from controllers import compute_z_centering_stats
+    from utils.z_centering_excel import write_z_centering_excel
+
+    result = compute_z_centering_stats(
+        [-70.1660, -70.1690, -70.1780],
+        0.005,
+        expected_count=3,
+        start_z=-64.0,
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "z_centering.xlsx"
+        written = write_z_centering_excel(path, result)
+        wb = load_workbook(written)
+        assert wb.sheetnames == ["逐次数据", "汇总统计"]
+        ws = wb["逐次数据"]
+        assert ws.cell(1, 1).value == "序号"
+        assert ws.cell(2, 1).value == 1
+        assert abs(float(ws.cell(2, 2).value) + 70.1660) < 1e-6
+        assert ws.max_row == 4
+        summary = wb["汇总统计"]
+        keys = [summary.cell(r, 1).value for r in range(1, summary.max_row + 1)]
+        assert "总判定" in keys
+        assert "极差(mm)" in keys
+        assert "3σ(mm)" in keys
+    _ok("z centering excel export")
 
 
 def test_zprobe_controller_reports_result() -> None:
@@ -544,6 +590,7 @@ def main() -> int:
     test_registry_timeout_est_params()
     test_runner_execution_hardening()
     test_z_centering_repeat_stats()
+    test_z_centering_excel_export()
     test_zprobe_controller_reports_result()
     test_limit_trigger_stop_emits_finished()
     test_aggregate_selftest_runner_exists()

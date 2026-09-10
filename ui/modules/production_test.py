@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
+from controllers import format_z_centering_report_lines
 from dispatch import production_test_dispatch
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QPushButton
@@ -279,6 +280,7 @@ class ProductionTestModule:
         self._controllers["centering"].finished.connect(self._on_centering_finished)
         self._controllers["z_centering"].finished.connect(self._on_z_centering_finished)
         self._controllers["z_centering"].progress.connect(self._on_z_centering_progress)
+        self._controllers["z_centering"].stats_changed.connect(self._on_z_centering_stats)
         self._controllers["spindle_cal"].finished.connect(self._on_spindle_cal_finished)
         self._controllers["z_probe_offset"].finished.connect(self._on_z_probe_offset_finished)
         self._controllers["drawbar"].finished.connect(self._xyz.on_drawbar_finished)
@@ -485,25 +487,14 @@ class ProductionTestModule:
         if self._z_probe is not None:
             self._z_probe.show_z_centering_progress(text)
 
+    def _on_z_centering_stats(self, result: dict) -> None:
+        """测试进行中刷新页内逐次表，不写结束汇总。"""
+        if self._z_probe is not None:
+            self._z_probe.show_z_centering_result(result)
+
     def _on_z_centering_finished(self, result: dict) -> None:
-        """记录 Z 轴分中慢探极差、均值与判定。"""
-        values = result.get("values") or []
-        values_text = ", ".join(f"{v:.4f}" for v in values) if values else "无"
-        lines = [
-            f"Z轴分中误差总判定：{result.get('result', '—')}",
-            f"慢探{len(values)}次 [{values_text}]",
-        ]
-        rng = result.get("range_error")
-        mean = result.get("mean")
-        stdev = result.get("stdev")
-        limit = result.get("range_limit")
-        if rng is not None and mean is not None and stdev is not None and limit is not None:
-            lines.append(
-                f"最大={result.get('max'):.4f} 最小={result.get('min'):.4f} "
-                f"均值={mean:.4f} 极差={rng:.4f}mm 标准差={stdev:.4f}mm "
-                f"(标准<{limit}mm)"
-            )
-        self._append_log("\n".join(lines))
+        """记录 Z 轴分中逐次偏差、极差/3σ 与判定。"""
+        self._append_log("\n".join(format_z_centering_report_lines(result)))
         if self._z_probe is not None:
             self._z_probe.show_z_centering_result(result)
         if not self._any_test_running():
