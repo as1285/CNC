@@ -228,6 +228,8 @@ def _raw_frame_with_sequence_byte(frame: bytes, seq: int) -> bytes:
 # 控制台「执行GCODE」：行间发送间隔；全部行发出后再等待一段时间再置「完成」（设备运动常滞后于上位机）
 GCODE_EXEC_LINE_DELAY_SEC = 0.5
 GCODE_EXEC_FINISH_SETTLE_SEC = 3.0
+# error:9（小屏急停/未解锁）不中止发送，按该间隔重试当前行
+GCODE_LOCK_RETRY_SEC = 0.3
 
 
 def _append_grbl_line_terminator_if_needed(line: str) -> str:
@@ -6473,25 +6475,41 @@ class MainWindow(QMainWindow):
                 if self._gcode_stop_event.is_set():
                     gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
                     break
-                # 发送GCODE指令
-                ret = self.send_command(line, log_level="GCODE")
-                fail = getattr(self, "_last_send_command_failure", None)
-                if fail:
-                    self._gcode_stop_event.set()
-                    gcode_stop_reason_detail = f"{fail} | 行 {i}/{total_lines}: {line[:100]}"
-                    self.log(
-                        f"GCODE 因发送失败已中止: {fail} — {line[:160]}",
-                        level="ERROR",
-                    )
+                # 发送GCODE指令。小屏急停导致 error:9 锁定时不中止，重试当前行。
+                lock_retries = 0
+                send_failed = False
+                while True:
+                    if self._gcode_stop_event.is_set():
+                        break
+                    ret = self.send_command(line, log_level="GCODE")
+                    fail = getattr(self, "_last_send_command_failure", None)
+                    if fail:
+                        self._gcode_stop_event.set()
+                        gcode_stop_reason_detail = f"{fail} | 行 {i}/{total_lines}: {line[:100]}"
+                        self.log(
+                            f"GCODE 因发送失败已中止: {fail} — {line[:160]}",
+                            level="ERROR",
+                        )
+                        send_failed = True
+                        break
+                    if not response_hex_contains_grbl_error(ret, 9):
+                        break
+                    lock_retries += 1
+                    if lock_retries == 1 or lock_retries % 10 == 0:
+                        self.log(
+                            f"GCODE 收到 error:9（锁定/小屏急停），继续发送第 {i}/{total_lines} 行"
+                            f"（重试 {lock_retries}）: {line}",
+                            level="GCODE",
+                        )
+                    t_lock = time.time() + GCODE_LOCK_RETRY_SEC
+                    while time.time() < t_lock:
+                        if self._gcode_stop_event.is_set():
+                            break
+                        time.sleep(0.05)
+                if send_failed:
                     break
-                if response_hex_contains_grbl_error(ret, 9):
-                    self._gcode_stop_event.set()
-                    executed_count = i
-                    gcode_stop_reason_detail = "Grbl error:9（G-code 锁定）"
-                    self.log(
-                        f"设备返回 Grbl error:9（G-code 锁定），已中止 GCODE（第 {i}/{total_lines} 行: {line}）",
-                        level="GCODE",
-                    )
+                if self._gcode_stop_event.is_set():
+                    gcode_stop_reason_detail = gcode_stop_reason_detail or "用户请求停止"
                     break
                 executed_count += 1
 

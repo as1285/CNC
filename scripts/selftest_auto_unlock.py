@@ -27,6 +27,15 @@ def test_main_window_wiring() -> None:
     _ok("main_window auto-unlock toggle wired")
 
 
+def test_gcode_keeps_sending_on_error9() -> None:
+    """断言执行 GCODE 遇到 error:9 不中止，只重试当前行。"""
+    src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "GCODE_LOCK_RETRY_SEC" in src
+    assert "已中止 GCODE" not in src
+    assert "error:9（锁定/小屏急停），继续发送" in src
+    _ok("gcode keeps sending on error:9")
+
+
 def test_config_default_has_auto_unlock() -> None:
     """断言默认配置含 ui.auto_unlock。"""
     src = (ROOT / "config" / "config_manager.py").read_text(encoding="utf-8")
@@ -38,6 +47,7 @@ def main() -> int:
     """运行本文件离线自测。"""
     test_main_window_wiring()
     test_config_default_has_auto_unlock()
+    test_gcode_keeps_sending_on_error9()
     print("\nAll auto_unlock selftests passed.")
     return 0
 
