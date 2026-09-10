@@ -5545,8 +5545,58 @@ class MainWindow(QMainWindow):
         sample_host = QWidget()
         sample_host.setLayout(sample_tail)
         file_g.addWidget(sample_host, 1, 2, 1, 2)
-        file_g.setColumnStretch(4, 1)
-        gcode_l.addWidget(file_gb)
+
+        debug_gb = QGroupBox(gcode_tab, text="调试台")
+        debug_gb_l = QVBoxLayout(debug_gb)
+        debug_gb_l.setContentsMargins(8, 14, 8, 8)
+        debug_gb_l.setSpacing(6)
+        from utils.debug_gcode import DEBUG_GCODE_SCRIPTS
+
+        for spec in DEBUG_GCODE_SCRIPTS:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            lbl = QLabel(spec.get("label", spec["id"]))
+            lbl.setToolTip(spec.get("desc", ""))
+            row.addWidget(lbl, stretch=1)
+            row.addWidget(
+                QPushButton(
+                    gcode_tab,
+                    text="测试",
+                    command=lambda sid=spec["id"]: self._debug_gcode_test(sid),
+                    primary=True,
+                    compact=True,
+                )
+            )
+            debug_gb_l.addLayout(row)
+        debug_row = QHBoxLayout()
+        self.debug_input_var = QtStringVar()
+        debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var, width=50)
+        debug_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        debug_edit.setPlaceholderText("单行指令…")
+        debug_row.addWidget(debug_edit, stretch=1)
+        debug_row.addWidget(
+            QPushButton(
+                gcode_tab,
+                text="发送",
+                command=lambda: self._send_command_async(self.debug_input_var.get()),
+                compact=True,
+            )
+        )
+        debug_row.addWidget(
+            QPushButton(
+                gcode_tab,
+                text="清除",
+                command=lambda: self.debug_input_var.set(""),
+                compact=True,
+            )
+        )
+        debug_gb_l.addLayout(debug_row)
+
+        file_debug_row = QHBoxLayout()
+        file_debug_row.setSpacing(6)
+        file_debug_row.addWidget(file_gb, stretch=3)
+        file_debug_row.addWidget(debug_gb, stretch=2)
+        gcode_l.addLayout(file_debug_row)
 
         # 换刀清理：仅保留实际生效的选项（去掉未接线的拟合/补偿勾选）
         strip_gb = QGroupBox(gcode_tab, text="换刀清理")
@@ -5618,53 +5668,6 @@ class MainWindow(QMainWindow):
         self._gcode_heavy_op_busy = False
         self._gcode_content_cache: str | None = None
         self._gcode_chunk_write_active = False
-
-        debug_gb = QGroupBox(gcode_tab, text="调试台")
-        debug_gb_l = QVBoxLayout(debug_gb)
-        debug_gb_l.setContentsMargins(8, 14, 8, 8)
-        debug_gb_l.setSpacing(6)
-        from utils.debug_gcode import DEBUG_GCODE_SCRIPTS
-
-        for spec in DEBUG_GCODE_SCRIPTS:
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            lbl = QLabel(spec.get("label", spec["id"]))
-            lbl.setToolTip(spec.get("desc", ""))
-            row.addWidget(lbl, stretch=1)
-            row.addWidget(
-                QPushButton(
-                    gcode_tab,
-                    text="测试",
-                    command=lambda sid=spec["id"]: self._debug_gcode_test(sid),
-                    primary=True,
-                    compact=True,
-                )
-            )
-            debug_gb_l.addLayout(row)
-        debug_row = QHBoxLayout()
-        self.debug_input_var = QtStringVar()
-        debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var, width=50)
-        debug_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        debug_edit.setPlaceholderText("单行指令…")
-        debug_row.addWidget(debug_edit, stretch=1)
-        debug_row.addWidget(
-            QPushButton(
-                gcode_tab,
-                text="发送",
-                command=lambda: self._send_command_async(self.debug_input_var.get()),
-                compact=True,
-            )
-        )
-        debug_row.addWidget(
-            QPushButton(
-                gcode_tab,
-                text="清除",
-                command=lambda: self.debug_input_var.set(""),
-                compact=True,
-            )
-        )
-        debug_gb_l.addLayout(debug_row)
-        gcode_l.addWidget(debug_gb)
 
         # 右侧：进度日志 | 程序控制 | 反复测试（纵向分隔，避免挤成一团）
         right = QWidget()
