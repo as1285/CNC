@@ -2578,7 +2578,7 @@ class ZCenteringRepeatController(QObject):
         if result.get("detail"):
             self.progress.emit(str(result["detail"]))
         self.progress.emit(f"Z轴分中极差总判定(标准<{self.range_limit}mm)：{result['result']}")
-        self.stats_changed.emit(result)
+        # 收尾只走 finished，避免与 stats_changed 各刷一遍整表
         self.finished.emit(result)
 
 

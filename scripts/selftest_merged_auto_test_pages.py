@@ -154,6 +154,8 @@ def test_ui_wiring_merged_tabs() -> None:
         "下移4mm",
         "下移6mm",
         "G21 G91 G1 Z-6 F100",
+        "_flush_z_centering_table",
+        "_current_z_centering_result",
     ):
         assert needle in zp, f"missing z-probe wiring: {needle}"
 
@@ -735,6 +737,56 @@ def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
     print("[PASS] TravelSurveyController homing state machine")
 
 
+def test_z_centering_table_appends_without_rebuild(app: QApplication) -> None:
+    """断言 Z 分中表只追加新行，导出能从控制器 values 取数。"""
+    from controllers import compute_z_centering_stats
+    from ui.modules.production_test_z_probe import ZProbePanel
+
+    class _Host:
+        """测试替身：提供控制器字典。"""
+
+        parent = None
+        _controllers: dict
+
+        def __init__(self) -> None:
+            self._controllers = {}
+
+    host = _Host()
+
+    class _Ctrl:
+        """测试替身：已采到的慢探列表。"""
+
+        values = [-70.17, -70.18, -70.16]
+        range_limit = 0.005
+        total = 10
+        running = True
+        start_z = -33.0
+        last_result = {}
+
+    host._controllers["z_centering"] = _Ctrl()
+    panel = ZProbePanel(host)
+    parent = QWidget()
+    page = panel._build_z_error_page(parent)
+    assert page is not None
+    parent.show()
+    first = compute_z_centering_stats(
+        [-70.17], 0.005, expected_count=10, final=False, include_samples=False
+    )
+    panel.show_z_centering_result(first)
+    app.processEvents()
+    assert panel._z_centering_table.rowCount() == 1
+    second = compute_z_centering_stats(
+        [-70.17, -70.18], 0.005, expected_count=10, final=False, include_samples=False
+    )
+    panel.show_z_centering_result(second)
+    app.processEvents()
+    assert panel._z_centering_table.rowCount() == 2
+    assert panel._z_table_last_index == 2
+    got = panel._current_z_centering_result()
+    assert len(got.get("values") or []) == 3
+    print("[PASS] z centering table incremental append / export source")
+
+
 def test_production_test_tab_list(app: QApplication) -> None:
     """断言生产测试顶层/三轴子页与关键控制器齐全。"""
     from ui.modules.production_test import ProductionTestModule
@@ -867,6 +919,7 @@ def main() -> int:
         test_spindle_cooling_idle_and_zero,
         test_auto_burn_ui_build,
         test_complete_machine_ui_build,
+        test_z_centering_table_appends_without_rebuild,
         test_production_test_tab_list,
     ]
     for fn in gui_tests:

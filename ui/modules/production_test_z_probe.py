@@ -16,7 +16,9 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QAbstractItemView,
     QDoubleSpinBox,
     QFileDialog,
@@ -31,7 +33,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
+from controllers import (
+    compute_z_centering_stats,
+    format_z_centering_report_lines,
+    iter_z_centering_sample_rows,
+)
 from ui.qt_style import tune_spin_box
 from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
 from utils.z_centering_excel import write_z_centering_excel
@@ -57,6 +63,8 @@ class ZProbePanel:
         self._z_centering_table: QTableWidget | None = None
         self._z_centering_export_btn: QPushButton | None = None
         self._z_centering_last_result: dict = {}
+        self._z_table_last_index = 0
+        self._z_table_refresh_pending = False
 
     def build(self, parent: QWidget) -> QWidget:
         """创建探针 XY 校准、Z 分中误差与 Z 向持续触发子页。"""
@@ -140,8 +148,10 @@ class ZProbePanel:
         table.setAlternatingRowColors(True)
         table.verticalHeader().setVisible(False)
         hdr = table.horizontalHeader()
-        hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         hdr.setStretchLastSection(True)
+        for col, width in enumerate((56, 88, 88, 88, 88, 72, 88)):
+            table.setColumnWidth(col, width)
         table.setMinimumHeight(180)
         self._z_centering_table = table
         lay.addWidget(table, 1)
@@ -168,10 +178,10 @@ class ZProbePanel:
 
     def _stop_z_centering(self) -> None:
         """停止 Z 轴分中误差测试。"""
+        self.host._append_log("Z轴分中误差测试正在停止")
         ctrl = self.host._controllers.get("z_centering")
         if ctrl is not None and hasattr(ctrl, "stop"):
             ctrl.stop()
-        self.host._append_log("Z轴分中误差测试正在停止")
 
     def show_z_centering_progress(self, text: str) -> None:
         """刷新页内进度文案。"""
@@ -180,7 +190,7 @@ class ZProbePanel:
             label.setText(text or "—")
 
     def show_z_centering_result(self, result: dict) -> None:
-        """刷新摘要，并只重绘最近若干行，避免上万次探测卡死主线程。"""
+        """立刻刷新摘要并点亮导出；表格改到下一拍只追加新行，避免卡死导出。"""
         self._z_centering_last_result = dict(result or {})
         label = getattr(self, "_z_centering_result", None)
         table = getattr(self, "_z_centering_table", None)
@@ -195,18 +205,28 @@ class ZProbePanel:
                 lines = format_z_centering_report_lines(result, include_samples=False)
                 extra = ""
                 if len(values) > _Z_TABLE_MAX_ROWS:
-                    extra = f"\n表格仅显示最近{_Z_TABLE_MAX_ROWS}次 / 共{len(values)}次，完整数据请导出 Excel"
+                    extra = (
+                        f"\n表格仅显示最近{_Z_TABLE_MAX_ROWS}次 / 共{len(values)}次，完整数据请导出 Excel"
+                    )
                 label.setText(("\n".join(lines) + extra) if lines else "本次统计：—")
         if table is None:
             return
         if not values:
             table.setRowCount(0)
+            self._z_table_last_index = 0
+            self._z_table_refresh_pending = False
             return
-        verdict = (result or {}).get("result")
-        if verdict == "进行中" and len(values) > 5 and len(values) % 5 != 0:
+        self._schedule_z_table_refresh()
+
+    def _schedule_z_table_refresh(self) -> None:
+        """合并同一事件循环里的多次刷表，避免派发队列把主线程堵死。"""
+        if self._z_table_refresh_pending:
             return
-        offset = max(0, len(values) - _Z_TABLE_MAX_ROWS)
-        rows = list(iter_z_centering_sample_rows(result, offset=offset))
+        self._z_table_refresh_pending = True
+        QTimer.singleShot(0, self._flush_z_centering_table)
+
+    def _fill_z_centering_row(self, table: QTableWidget, row_idx: int, row: dict) -> None:
+        """写入表格一行。"""
         keys = (
             ("index", False),
             ("z", True),
@@ -216,29 +236,80 @@ class ZProbePanel:
             ("mark", False),
             ("verdict", False),
         )
+        for c, (key, numeric) in enumerate(keys):
+            raw = row.get(key)
+            if raw is None:
+                text = ""
+            elif numeric:
+                text = f"{float(raw):+.4f}" if key.startswith("delta") else f"{float(raw):.4f}"
+            else:
+                text = str(raw)
+            table.setItem(row_idx, c, QTableWidgetItem(text))
+
+    def _flush_z_centering_table(self) -> None:
+        """只追加尚未画出的行，超过上限时丢掉最旧行。"""
+        self._z_table_refresh_pending = False
+        table = getattr(self, "_z_centering_table", None)
+        result = self._z_centering_last_result or {}
+        values = list(result.get("values") or [])
+        if table is None:
+            return
+        if not values:
+            table.setRowCount(0)
+            self._z_table_last_index = 0
+            return
+        last = int(self._z_table_last_index or 0)
+        if len(values) < last:
+            table.setRowCount(0)
+            last = 0
+        new_rows = list(iter_z_centering_sample_rows(result, offset=last))
+        if not new_rows:
+            self._z_table_last_index = len(values)
+            return
         table.setUpdatesEnabled(False)
         try:
-            table.setRowCount(len(rows))
-            for r, row in enumerate(rows):
-                for c, (key, numeric) in enumerate(keys):
-                    raw = row.get(key)
-                    if raw is None:
-                        text = ""
-                    elif numeric:
-                        text = (
-                            f"{float(raw):+.4f}" if key.startswith("delta") else f"{float(raw):.4f}"
-                        )
-                    else:
-                        text = str(raw)
-                    table.setItem(r, c, QTableWidgetItem(text))
+            for row in new_rows:
+                r = table.rowCount()
+                table.insertRow(r)
+                self._fill_z_centering_row(table, r, row)
+            extra = table.rowCount() - _Z_TABLE_MAX_ROWS
+            for _ in range(max(0, extra)):
+                table.removeRow(0)
         finally:
             table.setUpdatesEnabled(True)
+        self._z_table_last_index = len(values)
+        table.scrollToBottom()
+
+    def _current_z_centering_result(self) -> dict:
+        """导出优先用控制器里的慢探列表，避免 UI 摘要落后或 samples 为空。"""
+        result = dict(self._z_centering_last_result or {})
+        ctrl = getattr(self.host, "_controllers", {}).get("z_centering")
+        if ctrl is None:
+            return result
+        ctrl_values = list(getattr(ctrl, "values", None) or [])
+        ui_values = list(result.get("values") or [])
+        cached = dict(getattr(ctrl, "last_result", None) or {})
+        cached_values = list(cached.get("values") or [])
+        if len(cached_values) >= max(len(ctrl_values), len(ui_values)) and cached_values:
+            return cached
+        if len(ctrl_values) > len(ui_values):
+            return compute_z_centering_stats(
+                ctrl_values,
+                float(getattr(ctrl, "range_limit", 0.005) or 0.005),
+                expected_count=getattr(ctrl, "total", None),
+                final=not bool(getattr(ctrl, "running", False)),
+                start_z=getattr(ctrl, "start_z", None),
+                include_samples=False,
+            )
+        return result
 
     def _export_z_centering_excel(self) -> None:
         """把当前逐次数据与汇总统计导出为 Excel。"""
-        result = dict(self._z_centering_last_result or {})
+        result = self._current_z_centering_result()
         if not (result.get("samples") or result.get("values")):
-            QMessageBox.information(self.host.parent, "提示", "暂无逐次数据可导出，请先跑完或至少采到一次慢探")
+            QMessageBox.information(
+                self.host.parent, "提示", "暂无逐次数据可导出，请先跑完或至少采到一次慢探"
+            )
             return
         default_dir = Path(__file__).resolve().parents[2] / "output"
         try:
@@ -254,12 +325,15 @@ class ZProbePanel:
         )
         if not path:
             return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             written = write_z_centering_excel(path, result)
         except Exception as exc:
             QMessageBox.critical(self.host.parent, "导出失败", str(exc))
             self.host._append_log(f"Z轴分中 Excel 导出失败: {exc}")
             return
+        finally:
+            QApplication.restoreOverrideCursor()
         self.host._append_log(f"Z轴分中误差已导出: {written}")
         QMessageBox.information(self.host.parent, "成功", f"Excel 已导出:\n{written}")
 

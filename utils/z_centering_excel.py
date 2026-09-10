@@ -21,7 +21,6 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
 
-    samples = list(iter_z_centering_sample_rows(result))
     ws = wb.active
     ws.title = "逐次数据"
     headers = (
@@ -36,7 +35,9 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
-    for row in samples:
+    count = int(result.get("count") or len(result.get("values") or []))
+    format_cells = count <= 2000
+    for row in iter_z_centering_sample_rows(result):
         ws.append(
             [
                 int(row.get("index") or 0),
@@ -48,10 +49,10 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
                 str(row.get("verdict") or ""),
             ]
         )
-    for col in range(2, 6):
-        for cell in ws.iter_cols(min_col=col, max_col=col, min_row=2, max_row=ws.max_row):
-            for item in cell:
-                item.number_format = _MM_FORMAT
+        if format_cells:
+            r = ws.max_row
+            for col in range(2, 6):
+                ws.cell(r, col).number_format = _MM_FORMAT
     _autosize(ws, (8, 14, 16, 16, 16, 12, 12))
 
     summary = wb.create_sheet("汇总统计")
