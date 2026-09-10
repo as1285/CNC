@@ -12,16 +12,10 @@ SAMPLE_DIR = Path(__file__).resolve().parents[1] / "samples" / "gcode"
 # 调试台预置脚本（文件位于 samples/gcode/）
 DEBUG_GCODE_SCRIPTS: list[dict[str, str]] = [
     {
-        "id": "motion",
-        "label": "日志运动回放",
-        "file": "2026-09-09_18-04_motion.gcode",
-        "desc": "从 2026-09-09_18-04.txt 提取的 $J 点动，仅 G21 G91 X 增量",
-    },
-    {
         "id": "extracted",
         "label": "日志完整提取",
         "file": "2026-09-09_18-04_extracted.gcode",
-        "desc": "含时间戳注释与参数/系统指令；测试时只下发可执行 G 代码行",
+        "desc": "从日志还原 $H / $$ / $参数 与运动行；去掉时间戳与实时字节注释",
     },
 ]
 
@@ -35,20 +29,29 @@ def resolve_debug_gcode_path(file_name: str) -> Path:
     return path
 
 
+def _command_from_log_comment(body: str) -> str | None:
+    """把 `; SYS $H` / `; PARAM $20=1` 还原为可下发指令；实时字节等其它注释丢弃。"""
+    rest = body[1:].strip()
+    upper = rest.upper()
+    if upper.startswith("SYS "):
+        cmd = rest[4:].strip()
+        return cmd or None
+    if upper.startswith("PARAM "):
+        cmd = rest[6:].strip()
+        return cmd or None
+    return None
+
+
 def normalize_log_extracted_line(line: str) -> str | None:
-    """日志提取文件：去时间戳前缀，跳过纯注释行，返回可下发 G 代码。"""
+    """日志提取文件：去时间戳，还原系统/参数指令，返回可下发行。"""
     s = line.strip()
     if not s:
         return None
-    if s.startswith("(") and ") ;" in s:
+    body = _RE_LOG_PREFIX.sub("", s, count=1).strip() if s.startswith(("(", "[")) else s
+    if not body:
         return None
-    if s.startswith("(") and ") ;" not in s:
-        # (timestamp) ; COMMENT
-        if re.match(r"^\([^)]*\)\s*;", s):
-            return None
-    body = _RE_LOG_PREFIX.sub("", s, count=1).strip()
-    if not body or body.startswith(";"):
-        return None
+    if body.startswith(";"):
+        return _command_from_log_comment(body)
     if body.startswith("(") and body.endswith(")"):
         return None
     return body if is_executable_gcode_line(body) else None
@@ -58,7 +61,7 @@ def prepare_debug_gcode_text(raw: str, *, script_id: str) -> str:
     """按脚本类型规范化内容，供编辑器展示与执行。"""
     if script_id == "extracted":
         out: list[str] = [
-            "(调试台：由日志完整提取，已去掉时间戳与 ; 注释行)",
+            "(调试台：日志完整提取，已还原 $ 指令并去掉时间戳)",
             "",
         ]
         for ln in raw.splitlines():
