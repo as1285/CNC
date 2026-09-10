@@ -78,7 +78,7 @@ class ConfigManager:
                 "window_geometry": "1200x800",
                 "log_height": 20,
                 "theme": "light",
-                "auto_unlock": False,
+                "auto_unlock": True,
             },
             "themes": {
                 "light": {

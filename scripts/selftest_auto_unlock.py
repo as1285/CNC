@@ -40,6 +40,7 @@ def test_config_default_has_auto_unlock() -> None:
     """断言默认配置含 ui.auto_unlock。"""
     src = (ROOT / "config" / "config_manager.py").read_text(encoding="utf-8")
     assert '"auto_unlock"' in src
+    assert '"auto_unlock": True' in src
     _ok("config default auto_unlock")
 
 

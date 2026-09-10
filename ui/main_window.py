@@ -718,7 +718,7 @@ class MainWindow(QMainWindow):
         self._theme_btn.setToolTip("在浅色/深色主题间切换（Ctrl+T）")
         top_row.addWidget(self._theme_btn)
 
-        self._auto_unlock_enabled = bool(self.config_manager.get("ui.auto_unlock", False))
+        self._auto_unlock_enabled = bool(self.config_manager.get("ui.auto_unlock", True))
         self._auto_unlock_last_mono = 0.0
         self._auto_unlock_btn = QPushButton(
             top_frame,
