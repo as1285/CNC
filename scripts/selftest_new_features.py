@@ -304,6 +304,38 @@ def test_door_cycle(app: QCoreApplication) -> None:
     print("[PASS] ToolDoorCycleController 2 pairs M117/M118")
 
 
+def test_window_geometry_helpers() -> None:
+    """断言启动几何换算：高 DPI 物理像素会先换成逻辑像素再裁到工作区。"""
+    from ui.main_window import (
+        clamp_window_client_size,
+        logical_available_size,
+        parse_window_geometry,
+    )
+
+    assert parse_window_geometry("1536x773") == (1536, 773)
+    assert parse_window_geometry("bad") == (1200, 800)
+    assert parse_window_geometry(None) == (1200, 800)
+
+    # 1920x1200 @ 125%：可用区若是物理像素，应先除 DPR
+    assert logical_available_size(
+        1920, 1111, physical_w=1920, physical_h=1200, dpr=1.25
+    ) == (1536, 889)
+    # 可用区已是逻辑像素时不要再除
+    assert logical_available_size(
+        1536, 889, physical_w=1920, physical_h=1200, dpr=1.25
+    ) == (1536, 889)
+
+    # 布局最小高度 989 在 889 工作区里必须被裁掉，否则加标题栏会超出屏幕
+    w, h = clamp_window_client_size(1536, 989, 1536, 889, frame_w=18, frame_h=47)
+    assert w <= 1518
+    assert h <= 842
+    assert h < 989
+
+    w, h = clamp_window_client_size(1200, 800, 2560, 1400)
+    assert (w, h) == (1200, 800)
+    print("[PASS] window geometry clamp / DPI helpers")
+
+
 def test_wifi_ip_history() -> None:
     """断言 WiFi IP 历史去重置顶及连接栏接线。"""
     from ui.main_window import merge_wifi_ip_history
@@ -416,6 +448,7 @@ def main() -> int:
         test_limit_trigger_reject_no_axis,
         test_ui_wiring_imports,
         test_wifi_ip_history,
+        test_window_geometry_helpers,
         test_peripheral_magazine_inner_tabs,
     ]
     for fn in sync_tests:

@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
+    QLayout,
     QLineEdit as QtLineEdit,
     QMainWindow,
     QMenu,
@@ -145,6 +146,65 @@ def _widget_alive(w) -> bool:
 
 
 WIFI_IP_HISTORY_MAX = 20
+
+# 未 show 时 frameGeometry 往往等于客户区，用 Windows 典型边框兜底（与 Qt 警告里的 9+9 / 38+9 一致）
+_WINDOW_FRAME_W = 18
+_WINDOW_FRAME_H = 47
+_WINDOW_MIN_W = 640
+_WINDOW_MIN_H = 480
+
+
+def parse_window_geometry(geo, default: tuple[int, int] = (1200, 800)) -> tuple[int, int]:
+    """解析 ``1200x800`` 这类窗口尺寸，失败时返回 default。"""
+    try:
+        w_s, h_s = str(geo).lower().split("x", 1)
+        w, h = int(w_s), int(h_s)
+        if w > 0 and h > 0:
+            return w, h
+    except (ValueError, AttributeError, TypeError):
+        pass
+    return default
+
+
+def logical_available_size(
+    avail_w: int,
+    avail_h: int,
+    *,
+    physical_w: int,
+    physical_h: int,
+    dpr: float,
+) -> tuple[int, int]:
+    """把屏幕可用区换算成 QWidget 用的逻辑像素。
+
+    Qt6 的 ``QScreen.availableGeometry()`` 在 Windows 上常是物理像素，
+    而 ``QWidget.resize()`` 用逻辑像素；直接混用会把窗口设得比屏幕还高。
+    """
+    del physical_h
+    dpr = float(dpr or 1.0)
+    if dpr > 1.01 and abs(int(avail_w) - int(physical_w)) <= 32:
+        return int(round(avail_w / dpr)), int(round(avail_h / dpr))
+    return int(avail_w), int(avail_h)
+
+
+def clamp_window_client_size(
+    width: int,
+    height: int,
+    avail_w: int,
+    avail_h: int,
+    *,
+    frame_w: int = _WINDOW_FRAME_W,
+    frame_h: int = _WINDOW_FRAME_H,
+    min_w: int = _WINDOW_MIN_W,
+    min_h: int = _WINDOW_MIN_H,
+) -> tuple[int, int]:
+    """把客户区限制在「可用工作区减去窗口边框」内，避免 Win32 setGeometry 失败。"""
+    max_w = max(1, int(avail_w) - int(frame_w))
+    max_h = max(1, int(avail_h) - int(frame_h))
+    min_w = min(max(1, int(min_w)), max_w)
+    min_h = min(max(1, int(min_h)), max_h)
+    w = min(max(int(width), min_w), max_w)
+    h = min(max(int(height), min_h), max_h)
+    return w, h
 
 
 def merge_wifi_ip_history(
@@ -463,12 +523,9 @@ class MainWindow(QMainWindow):
         # 获取UI配置
         ui_config = self.config_manager.get_ui_config()
         self.setWindowTitle(ui_config.get("window_title", "串口工具"))
-        geo = ui_config.get("window_geometry", "1200x800")
-        try:
-            w, h = geo.split("x")
-            self.resize(int(w), int(h))
-        except (ValueError, AttributeError):
-            self.resize(1200, 800)
+        self._startup_client_size = parse_window_geometry(
+            ui_config.get("window_geometry", "1200x800")
+        )
         
         # 设置窗口图标（如果有）
         try:
@@ -584,6 +641,11 @@ class MainWindow(QMainWindow):
         self._central_layout = QVBoxLayout(self._central)
         self._central_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
         self._central_layout.setSpacing(4)
+        # 主控页等会把 minimumSizeHint 顶到约 989，125% 缩放下连标题栏会超出工作区
+        self._central_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        mw_layout = self.layout()
+        if mw_layout is not None:
+            mw_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         top_frame = QWidget(self._central)
         self._top_toolbar_frame = top_frame
@@ -726,6 +788,73 @@ class MainWindow(QMainWindow):
 
         # 自动连接串口（延后，避免阻塞 __init__ 导致首帧前长时间无心跳）
         self.schedule_ui(500, self.auto_connect_serial)
+
+        # 控件都建完后再套尺寸：此时才知道 sizeHint，也能压住布局把窗口顶出屏幕
+        self._apply_startup_geometry(*self._startup_client_size)
+
+    def _window_frame_extra(self) -> tuple[int, int]:
+        """客户区外的边框宽高；show 前 frameGeometry 不可靠时用典型值。"""
+        extra_w = self.frameGeometry().width() - self.width()
+        extra_h = self.frameGeometry().height() - self.height()
+        if extra_w <= 0:
+            extra_w = _WINDOW_FRAME_W
+        if extra_h <= 0:
+            extra_h = _WINDOW_FRAME_H
+        return extra_w, extra_h
+
+    def _screen_logical_available(self) -> tuple[int, int]:
+        """当前屏可用工作区（逻辑像素），供 resize / setMinimumSize 使用。"""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return 1200, 800
+        avail = screen.availableGeometry()
+        phys = screen.size()
+        return logical_available_size(
+            avail.width(),
+            avail.height(),
+            physical_w=phys.width(),
+            physical_h=phys.height(),
+            dpr=float(screen.devicePixelRatio() or 1.0),
+        )
+
+    def _cap_window_minimum_to_screen(self) -> None:
+        """把窗口最小尺寸压在可用工作区内，避免 Win32 mintrack 高于屏幕。"""
+        avail_w, avail_h = self._screen_logical_available()
+        frame_w, frame_h = self._window_frame_extra()
+        max_w = max(1, avail_w - frame_w)
+        max_h = max(1, avail_h - frame_h)
+        min_w = min(_WINDOW_MIN_W, max_w)
+        min_h = min(_WINDOW_MIN_H, max_h)
+        current = self.minimumSize()
+        if current.width() != min_w or current.height() != min_h:
+            self.setMinimumSize(min_w, min_h)
+
+    def _apply_startup_geometry(self, width: int, height: int) -> None:
+        """按配置设置窗口大小，并限制在当前屏可用工作区内。"""
+        self._cap_window_minimum_to_screen()
+        avail_w, avail_h = self._screen_logical_available()
+        frame_w, frame_h = self._window_frame_extra()
+        w, h = clamp_window_client_size(
+            width,
+            height,
+            avail_w,
+            avail_h,
+            frame_w=frame_w,
+            frame_h=frame_h,
+        )
+        self.resize(w, h)
+
+    def show(self):
+        """首次显示前再裁一次：布局可能在 show 时把最小高度顶回 989。"""
+        if not getattr(self, "_startup_geometry_on_show", False):
+            self._startup_geometry_on_show = True
+            desired = getattr(self, "_startup_client_size", None)
+            if desired is None:
+                desired = (self.width(), self.height())
+            self._apply_startup_geometry(*desired)
+        else:
+            self._cap_window_minimum_to_screen()
+        super().show()
 
     def _prune_startup_logs(self) -> None:
         """启动后清理过多滚动日志（同类只留最近 3 份）。"""
@@ -5314,6 +5443,7 @@ class MainWindow(QMainWindow):
             step()
         except Exception as exc:
             self.log(f"初始化测试模块失败 ({step.__name__}): {exc}", "ERROR")
+        self._cap_window_minimum_to_screen()
         if steps:
             # 约一帧间隔，让出绘制与输入，窗口不会在加载期假死
             self.schedule_ui(16, self._run_next_deferred_module_step)
