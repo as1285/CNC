@@ -41,6 +41,8 @@ hiddenimports = [
     'ui.modules.auto_test_runner',
     'ui.modules.homing_test',
     'ui.modules.tool_change_special_test',
+    'ui.modules.wifi_stability_test',
+    'utils.wifi_connection_stability_auto',
     'ui.modules.screen_file_transfer',
     'common',
     'common.state',

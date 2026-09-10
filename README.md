@@ -26,7 +26,7 @@ main.py → MainWindow
 - 发令：`_send_command_async`（后台线程写端口，勿在 UI 线程直接发）
 - 启动：首屏只建日志/主控；其余页分帧创建并让出绘制。`pyserial`、产测控制器、自动化 Runner、OTA 库在用到时再加载
 - 完成判定：看 `machstate`（Ready / Moving / Homing），不是「有回包就算成功」
-- 自动化：专项测试 → 自动化测试（项表在 `suite_registry.py`）
+- 自动化：专项测试 → 自动化测试（项表在 `suite_registry.py`）；小屏 WiFi 反复连断见专项测试 → WiFi连断稳定性
 - 两套 CRC：主控 `cnc4_protocol` ≠ 单板 `single_board_protocol`，勿混用
 - 后台线程不改 Qt 控件，走 `run_on_ui` 或 Signal
 - 滚动日志同类只保留最近 3 份（`utils/log_retention.py`）
@@ -46,7 +46,7 @@ main.py → MainWindow
 | OTA / 控制台 / 效率 | 升级、点动与 Gcode、进制转换 |
 | 生产测试 | 整机、三轴、刀库（RFID/开盖组合/灯带）、探针、第四轴、虎钳、散热、烧录、维护 |
 | 芯片类型 | 型号一览；烧录仍在生产测试 → 自动烧录 |
-| 专项测试 | 回零、换刀、自动化测试套件 |
+| 专项测试 | 回零、换刀、自动化测试套件、WiFi 连断稳定性 |
 
 外设测试 → 刀库测试 → **对刀设置**（内层页）：读取 `$T`、设当前刀号、松/紧刀、对刀仪与 T1～T5 重置零位 / 回零。回零顺序为 **先 XY、再 Z**（刀位 Z 在零位上方 +30mm），避免斜插撞刀库。
 

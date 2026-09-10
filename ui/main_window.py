@@ -6,7 +6,7 @@
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
   OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
-- 「换刀专项测试」「自动化测试」子页首次切换时再构建（启动时不预加载）
+- 「换刀专项测试」「自动化测试」「WiFi连断稳定性」子页首次切换时再构建（启动时不预加载）
 - 发令：``_send_command_async`` → 快/慢双队列 → ``send_command`` →
   ``SerialCommunication``；急停/``?`` 走快车道
 - 收包：实时读线程抽 ``<Ready|…>`` 写入 ``machstate``，再转给产测 / 自动化
@@ -631,6 +631,7 @@ class MainWindow(QMainWindow):
         self._serial_connect_in_progress = False
         self._port_refresh_in_progress = False
         self._wifi_connect_in_progress = False
+        self._wifi_stability_hold = False
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
         # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
@@ -888,9 +889,10 @@ class MainWindow(QMainWindow):
         self._last_machine_status_parsed = None
         self._last_periodic_status_badge = None
         self._apply_periodic_status_badge("周期: —", "off")
-        self._halt_production_test_for_serial_disconnect()
-        self._halt_auto_test_runner_for_serial_disconnect()
-        self._stop_console_pause_resume_cycle()
+        if not getattr(self, "_wifi_stability_hold", False):
+            self._halt_production_test_for_serial_disconnect()
+            self._halt_auto_test_runner_for_serial_disconnect()
+            self._stop_console_pause_resume_cycle()
         self._refresh_screen_file_transfer_state()
 
     def _refresh_screen_file_transfer_state(self) -> None:
@@ -915,8 +917,77 @@ class MainWindow(QMainWindow):
         if module is not None:
             module.halt_for_serial_disconnect()
 
+    def begin_wifi_stability_session(self) -> None:
+        """WiFi 连断专项开始：停实时监控、锁定连接栏，避免全局 halt 打断循环。"""
+        self._wifi_stability_hold = True
+        self._stop_serial_realtime_log()
+        btn = getattr(self, "connect_button", None)
+        if btn is not None:
+            btn.setEnabled(False)
+        for w in (
+            getattr(self, "_conn_serial_radio", None),
+            getattr(self, "_conn_wifi_radio", None),
+            getattr(self, "wifi_ip_combo", None),
+            getattr(self, "wifi_password_edit", None),
+            getattr(self, "wifi_port_edit", None),
+        ):
+            if w is not None:
+                w.setEnabled(False)
+        if hasattr(self, "status_bar"):
+            self.status_bar.showMessage("WiFi 连断稳定性测试进行中")
+
+    def sync_wifi_stability_conn_bar(self, *, connected: bool, message: str) -> None:
+        """测试循环中刷新连接按钮文案与状态栏，按钮保持禁用。"""
+        if not getattr(self, "_wifi_stability_hold", False):
+            return
+        btn = getattr(self, "connect_button", None)
+        if btn is not None:
+            btn.setText("断开" if connected else "连接")
+            btn.setEnabled(False)
+        if hasattr(self, "status_bar"):
+            self.status_bar.showMessage(message or "WiFi 连断稳定性测试进行中")
+
+    def end_wifi_stability_session(self, *, connected: bool) -> None:
+        """WiFi 连断专项结束：解锁连接栏，按最终连接态恢复监控或断开 UI。"""
+        self._wifi_stability_hold = False
+        for w in (
+            getattr(self, "_conn_serial_radio", None),
+            getattr(self, "_conn_wifi_radio", None),
+            getattr(self, "wifi_ip_combo", None),
+            getattr(self, "wifi_password_edit", None),
+            getattr(self, "wifi_port_edit", None),
+        ):
+            if w is not None:
+                w.setEnabled(True)
+        btn = getattr(self, "connect_button", None)
+        if btn is not None:
+            btn.setEnabled(True)
+        if connected:
+            if btn is not None:
+                btn.setText("断开")
+            ip = ""
+            port = str(DEFAULT_WIFI_SCREEN_PORT)
+            if hasattr(self, "wifi_ip_var"):
+                ip = str(self.wifi_ip_var.get() or "").strip()
+            if hasattr(self, "wifi_port_var"):
+                port = str(self.wifi_port_var.get() or port)
+            if hasattr(self, "status_bar"):
+                self.status_bar.showMessage(f"已连接小屏 {ip}:{port}")
+            self._save_connection_prefs()
+            self._try_start_log_realtime_monitor_if_enabled()
+            self._apply_periodic_status_badge("周期: 等待上报…", "off")
+            self._refresh_screen_file_transfer_state()
+            try:
+                self._refresh_safety_mode_from_device()
+            except Exception:
+                pass
+        else:
+            self._apply_serial_disconnected_ui("WiFi 连断稳定性测试结束，当前未连接")
+
     def _request_serial_disconnect_on_io_error(self, reason: str, source: str = "") -> None:
         """后台/串口层检测到读写失败时，回主线程主动断开（防重复触发）。"""
+        if getattr(self, "_wifi_stability_hold", False):
+            return
         if getattr(self, "_serial_io_disconnect_pending", False):
             return
         self._serial_io_disconnect_pending = True
@@ -965,6 +1036,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         """后台刷新串口列表并打开连接，避免启动和点击连接时阻塞 Qt 事件循环。"""
         if self._serial_connect_in_progress or self._closing:
+            return
+        if getattr(self, "_wifi_stability_hold", False):
             return
         if self.serial_comm.is_connected():
             return
@@ -1067,6 +1140,8 @@ class MainWindow(QMainWindow):
     def _begin_wifi_connect(self, *, auto: bool = False) -> None:
         """后台建立小屏 gRPC 连接，避免主线程阻塞触发看门狗。"""
         if self._wifi_connect_in_progress:
+            return
+        if getattr(self, "_wifi_stability_hold", False):
             return
         if self.serial_comm.is_connected():
             return
@@ -2132,6 +2207,9 @@ class MainWindow(QMainWindow):
 
     def toggle_connection(self):
         """切换连接状态（串口或小屏 gRPC）"""
+        if getattr(self, "_wifi_stability_hold", False):
+            self.log("WiFi 连断稳定性测试进行中，请先停止测试", level="WARNING")
+            return
         if self.serial_comm.is_connected():
             if getattr(self, "_disconnect_busy", False):
                 self.log("正在断开连接，请稍候", level="WARNING")
@@ -2729,6 +2807,7 @@ class MainWindow(QMainWindow):
         menu.addAction("sn录入小屏", self._ctx_sn_entry_placeholder)
         menu.addSeparator()
         menu.addAction("填写测试结果", lambda: self._switch_main_tab("自动化测试"))
+        menu.addAction("WiFi连断稳定性", lambda: self._switch_main_tab("WiFi连断稳定性"))
         menu.addAction("查看测试结果", self._ctx_view_test_results)
         menu.addSeparator()
         menu.addAction("查看机器状态", self._ctx_view_machine_status)
@@ -2767,7 +2846,7 @@ class MainWindow(QMainWindow):
         # 旧入口别名 → 「专项测试 / 自动化测试」
         if tab_name in ("稳定性测试", "一键自动化", "指令浸泡", "场景套件"):
             tab_name = "自动化测试"
-        # 「专项测试」内子页：回零 / 换刀专项 / 自动化测试
+        # 「专项测试」内子页：回零 / 换刀专项 / 自动化测试 / WiFi 连断
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is not None:
             for i in range(sub.count()):
@@ -2776,6 +2855,8 @@ class MainWindow(QMainWindow):
                         self._ensure_tool_change_special_module()
                     elif tab_name == "自动化测试":
                         self._ensure_auto_test_runner_module()
+                    elif tab_name == "WiFi连断稳定性":
+                        self._ensure_wifi_stability_module()
                     if self._switch_main_tab("专项测试"):
                         sub.setCurrentIndex(i)
                         return True
@@ -5414,6 +5495,7 @@ class MainWindow(QMainWindow):
             time.sleep(0.01)
         self._ensure_tool_change_special_module()
         self._ensure_auto_test_runner_module()
+        self._ensure_wifi_stability_module()
         peri = getattr(self, "peripheral_test_module", None)
         if peri is not None:
             nb = getattr(peri, "peripheral_notebook", None)
@@ -5449,7 +5531,7 @@ class MainWindow(QMainWindow):
             self.schedule_ui(16, self._run_next_deferred_module_step)
 
     def _init_special_test_shell(self) -> None:
-        """专项测试外壳 + 回零页（换刀/自动化分后续帧）。"""
+        """专项测试外壳 + 回零页（换刀/自动化/WiFi 连断分后续帧）。"""
         from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
         from ui.modules.homing_test import HomingTestModule
@@ -5476,10 +5558,12 @@ class MainWindow(QMainWindow):
         sub.addTab(self._tool_change_special_placeholder, "换刀专项测试")
         self._auto_test_runner_placeholder = QWidget()
         sub.addTab(self._auto_test_runner_placeholder, "自动化测试")
+        self._wifi_stability_placeholder = QWidget()
+        sub.addTab(self._wifi_stability_placeholder, "WiFi连断稳定性")
         sub.currentChanged.connect(self._on_special_test_sub_tab_changed)
 
     def _on_special_test_sub_tab_changed(self, index: int) -> None:
-        """专项测试子页切换时按需构建换刀/自动化页。"""
+        """专项测试子页切换时按需构建换刀/自动化/WiFi 连断页。"""
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is None or index < 0:
             return
@@ -5491,6 +5575,8 @@ class MainWindow(QMainWindow):
             self._ensure_tool_change_special_module()
         elif name == "自动化测试":
             self._ensure_auto_test_runner_module()
+        elif name == "WiFi连断稳定性":
+            self._ensure_wifi_stability_module()
 
     def _ensure_tool_change_special_module(self) -> None:
         """首次进入换刀专项页时再导入并构建 UI。"""
@@ -5533,6 +5619,24 @@ class MainWindow(QMainWindow):
         self.auto_test_runner_module.create_tab(
             sub, tab_title="自动化测试", page=placeholder
         )
+
+    def _ensure_wifi_stability_module(self) -> None:
+        """首次进入 WiFi 连断稳定性页时再导入并构建 UI。"""
+        placeholder = getattr(self, "_wifi_stability_placeholder", None)
+        if placeholder is not None and placeholder.layout() is not None:
+            return
+        from ui.modules.wifi_stability_test import WifiStabilityTestModule
+
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if sub is None:
+            return
+        if getattr(self, "wifi_stability_module", None) is None:
+            self.wifi_stability_module = WifiStabilityTestModule(
+                self,
+                self.notebook,
+                self.log,
+            )
+        self.wifi_stability_module.create_tab(sub, page=placeholder)
 
     def _init_peripheral_module(self) -> None:
         """延迟初始化外设测试页并挂到顶层标签。"""
@@ -7187,6 +7291,10 @@ class MainWindow(QMainWindow):
                 rt = getattr(self.homing_test_module, "result_text", None)
                 if rt is not None:
                     return rt
+            if sub_name == "WiFi连断稳定性" and getattr(self, "wifi_stability_module", None):
+                rt = getattr(self.wifi_stability_module, "result_text", None)
+                if rt is not None:
+                    return rt
         if tab_text == "机器":
             sub = getattr(self, "_machine_sub_notebook", None)
             sub_name = ""
@@ -7875,6 +7983,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self._pl_monitor = None
+        wifi_mod = getattr(self, "wifi_stability_module", None)
+        if wifi_mod is not None:
+            try:
+                wifi_mod.stop()
+            except Exception:
+                pass
         watchdog = getattr(self, "_ui_watchdog", None)
         if watchdog is not None:
             watchdog.stop()

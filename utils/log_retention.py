@@ -15,6 +15,7 @@ ROTATING_LOG_GLOBS: tuple[str, ...] = (
     "auto_test_suite_*.txt",
     "packet_loss_monitor_*.txt",
     "cnc4_realtime_*.txt",
+    "wifi_stability_*.txt",
 )
 
 

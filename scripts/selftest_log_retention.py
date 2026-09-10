@@ -74,6 +74,12 @@ def test_main_window_wires_prune() -> None:
     assert "auto_test_suite_*.txt" in peri
     mon = (ROOT / "utils" / "packet_loss_monitor.py").read_text(encoding="utf-8")
     assert "packet_loss_monitor_*.txt" in mon
+    wifi_mod = (ROOT / "ui" / "modules" / "wifi_stability_test.py").read_text(
+        encoding="utf-8"
+    )
+    assert "wifi_stability_*.txt" in wifi_mod
+    ret = (ROOT / "utils" / "log_retention.py").read_text(encoding="utf-8")
+    assert "wifi_stability_*.txt" in ret
     _ok("ui + monitor wire")
 
 
