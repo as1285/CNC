@@ -61,6 +61,69 @@ def test_enrich_and_explain() -> None:
     _ok("enrich + explain + Alarm:24-xx-yy")
 
 
+def test_soft_estop_auto_unlock() -> None:
+    """断言软急停锁存判定与自动解锁上升沿。"""
+    from core.cnc4_alarm_status import (
+        is_soft_estop_alarm,
+        should_auto_unlock_on_status,
+    )
+
+    assert is_soft_estop_alarm("Alarm", 0) is True
+    assert is_soft_estop_alarm("Alarm:0") is True
+    assert is_soft_estop_alarm("Alarm:3") is True
+    assert is_soft_estop_alarm("Alarm", 3) is True
+    assert is_soft_estop_alarm("Ready", 0) is False
+    assert is_soft_estop_alarm("Alarm", 10) is False
+    assert is_soft_estop_alarm("Alarm:1") is False
+    assert is_soft_estop_alarm("Alarm:2") is False
+    assert should_auto_unlock_on_status(
+        enabled=True, prev_status="Ready", status="Alarm", code=0
+    )
+    assert should_auto_unlock_on_status(
+        enabled=True, prev_status="Moving", status="Alarm:3", code=3
+    )
+    assert should_auto_unlock_on_status(
+        enabled=True,
+        prev_status="Alarm",
+        prev_code=10,
+        status="Alarm",
+        code=0,
+    )
+    assert not should_auto_unlock_on_status(
+        enabled=False, prev_status="Ready", status="Alarm", code=0
+    )
+    assert not should_auto_unlock_on_status(
+        enabled=True, prev_status="Ready", status="Alarm", code=10
+    )
+    assert not should_auto_unlock_on_status(
+        enabled=True, prev_status="Alarm", prev_code=0, status="Alarm", code=0
+    )
+    assert not should_auto_unlock_on_status(
+        enabled=True,
+        prev_status="Ready",
+        status="Alarm",
+        code=0,
+        connected=False,
+    )
+    assert not should_auto_unlock_on_status(
+        enabled=True,
+        prev_status="Ready",
+        status="Alarm",
+        code=0,
+        unlock_busy=True,
+    )
+    assert not should_auto_unlock_on_status(
+        enabled=True,
+        prev_status="Ready",
+        status="Alarm",
+        code=0,
+        now_mono=3.0,
+        last_unlock_mono=2.5,
+        cooldown_sec=2.0,
+    )
+    _ok("soft estop auto unlock policy")
+
+
 def test_menu_wiring() -> None:
     """断言主窗口故障码表菜单与 enrich 接线。"""
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
@@ -95,6 +158,7 @@ def main() -> int:
     """运行本文件离线自测。"""
     test_alarm_table_complete()
     test_enrich_and_explain()
+    test_soft_estop_auto_unlock()
     test_menu_wiring()
     test_grbl_error_product_table()
     print("\nAll cnc4_alarm_status selftests passed.")

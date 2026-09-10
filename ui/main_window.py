@@ -2,7 +2,7 @@
 
 本文件是最大的 UI 模块，负责总线而不是单个测试项：
 
-- 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，安全模式、丢包监控、主题
+- 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，安全模式、丢包监控、自动解锁、主题
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
   OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
@@ -84,10 +84,13 @@ from core.cnc4_protocol import (
     strip_cnc_status_reports_from_rx,
 )
 from core.cnc4_alarm_status import (
+    alarm_code_from_status,
     enrich_cnc4_alarm_lines,
     explain_cnc4_alarm_status_payload,
     format_alarm_code_table_text,
+    is_soft_estop_alarm,
     iter_alarm_code_table,
+    should_auto_unlock_on_status,
 )
 from core.tool_data_format import format_tool_data_from_rx, format_tool_data_response
 from core.ota_upgrade import serial_data_is_ota_active_report
@@ -650,6 +653,19 @@ class MainWindow(QMainWindow):
         )
         self._theme_btn.setToolTip("在浅色/深色主题间切换（Ctrl+T）")
         top_row.addWidget(self._theme_btn)
+
+        self._auto_unlock_enabled = bool(self.config_manager.get("ui.auto_unlock", False))
+        self._auto_unlock_last_mono = 0.0
+        self._auto_unlock_btn = QPushButton(
+            top_frame,
+            text=self._auto_unlock_toggle_label(),
+            command=self._toggle_auto_unlock,
+            toolbar=True,
+        )
+        self._auto_unlock_btn.setToolTip(
+            "开启后，小屏软急停锁存（Alarm:0/3，含硬急停松开后的 10→0）时自动发送解锁"
+        )
+        top_row.addWidget(self._auto_unlock_btn)
 
         for label, handler in (
             ("解锁", self.unlock_machine),
@@ -3217,12 +3233,17 @@ class MainWindow(QMainWindow):
         if not bracket:
             return
         parsed = parse_machine_status_text(bracket)
+        prev_status = ""
+        prev_code = None
         try:
-            from common.state import update_machstate_from_parsed
+            from common.state import machstate, update_machstate_from_parsed
 
+            prev_status = machstate.idle_status
+            prev_code = machstate.alarm_code
             update_machstate_from_parsed(parsed)
         except Exception:
             pass
+        self._maybe_auto_unlock_from_status(prev_status, parsed, prev_code=prev_code)
         self._queue_periodic_status_badge(parsed)
         self._sync_safety_mode_from_status_parsed(parsed)
         # 缺字段时沿用上一帧，避免主轴温度/倍率等行闪烁
@@ -3967,6 +3988,82 @@ class MainWindow(QMainWindow):
         threading.Thread(
             target=worker, daemon=True, name="SafetyModeSync"
         ).start()
+
+    def _auto_unlock_toggle_label(self) -> str:
+        """顶部自动解锁开关文案。"""
+        return f"自动解锁:{'开' if getattr(self, '_auto_unlock_enabled', False) else '关'}"
+
+    def _apply_auto_unlock_ui(self, on: bool) -> None:
+        """更新顶部自动解锁按钮文案。"""
+        self._auto_unlock_enabled = bool(on)
+        btn = getattr(self, "_auto_unlock_btn", None)
+        if btn is None:
+            return
+        btn.setText(self._auto_unlock_toggle_label())
+
+    def _toggle_auto_unlock(self) -> None:
+        """顶部「自动解锁」开关：开=小屏软急停后自动发解锁。"""
+        on = not bool(getattr(self, "_auto_unlock_enabled", False))
+        self._apply_auto_unlock_ui(on)
+        self.config_manager.set("ui.auto_unlock", on)
+        self.config_manager.save_if_modified()
+        self.log(f"自动解锁已{'开启' if on else '关闭'}")
+        if on:
+            self._maybe_auto_unlock_if_currently_soft_estop()
+
+    def _maybe_auto_unlock_if_currently_soft_estop(self) -> None:
+        """开关刚打开时，若当前已是软急停锁存则补发一次解锁。"""
+        try:
+            from common.state import machstate
+        except Exception:
+            return
+        if not is_soft_estop_alarm(machstate.idle_status, machstate.alarm_code):
+            return
+        self._maybe_auto_unlock_from_status(
+            "Ready",
+            {
+                "status": machstate.idle_status,
+                "codeStatus": machstate.alarm_code,
+            },
+            prev_code=None,
+        )
+
+    def _maybe_auto_unlock_from_status(
+        self,
+        prev_status: str,
+        parsed: dict | None,
+        *,
+        prev_code: int | None = None,
+    ) -> None:
+        """周期状态进入软急停锁存且开关开启时，异步发送解锁。"""
+        if not getattr(self, "_auto_unlock_enabled", False):
+            return
+        if not isinstance(parsed, dict):
+            return
+        connected = False
+        try:
+            connected = bool(self.serial_comm.is_connected())
+        except Exception:
+            connected = False
+        now = time.monotonic()
+        if not should_auto_unlock_on_status(
+            enabled=True,
+            prev_status=prev_status,
+            status=parsed.get("status"),
+            code=parsed.get("codeStatus"),
+            prev_code=prev_code,
+            now_mono=now,
+            last_unlock_mono=float(getattr(self, "_auto_unlock_last_mono", 0.0) or 0.0),
+            unlock_busy=bool(getattr(self, "_unlock_busy", False)),
+            connected=connected,
+        ):
+            return
+        self._auto_unlock_last_mono = now
+        code = parsed.get("codeStatus")
+        if code is None:
+            code = alarm_code_from_status(parsed.get("status"))
+        self.log(f"自动解锁：检测到软急停 Alarm:{code if code is not None else 0}，发送解锁")
+        self.run_on_ui(self.unlock_machine)
 
     def _toggle_packet_loss_monitor(self) -> None:
         """顶部「丢包率」开关：开=每30s查$PL写日志；关=停监控并写汇总。"""

@@ -77,7 +77,8 @@ class ConfigManager:
                 "window_title": "串口工具",
                 "window_geometry": "1200x800",
                 "log_height": 20,
-                "theme": "light"
+                "theme": "light",
+                "auto_unlock": False,
             },
             "themes": {
                 "light": {

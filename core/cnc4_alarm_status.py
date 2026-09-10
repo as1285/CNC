@@ -121,6 +121,71 @@ STATUS_WORD_DESCRIPTION: dict[str, str] = {
     "ATC": "换刀中",
 }
 
+# 小屏软急停 / 急停松开后的锁存码：可安全发 $X。硬急停按下（10）不解锁。
+SOFT_ESTOP_ALARM_CODES: frozenset[int] = frozenset({0, 3})
+AUTO_UNLOCK_COOLDOWN_SEC = 2.0
+
+
+def status_word(status: str | None) -> str:
+    """状态行首字段，去掉 ``Alarm:0`` 中的码。"""
+    raw = str(status or "").strip()
+    if ":" in raw:
+        raw = raw.split(":", 1)[0].strip()
+    return raw
+
+
+def alarm_code_from_status(status: str | None, code: int | None = None) -> int | None:
+    """优先用显式码，否则从 ``Alarm:N`` / ``Alarm:24-xx-yy`` 取主码。"""
+    if code is not None:
+        try:
+            return int(code)
+        except (TypeError, ValueError):
+            pass
+    raw = str(status or "").strip()
+    if ":" not in raw:
+        return None
+    rest = raw.split(":", 1)[1].strip()
+    head = rest.split("-", 1)[0].strip()
+    if head.isdigit():
+        return int(head)
+    return None
+
+
+def is_soft_estop_alarm(status: str | None, code: int | None = None) -> bool:
+    """是否为可自动解锁的软急停锁存（Alarm:0 / Alarm:3）。"""
+    if status_word(status).lower() != "alarm":
+        return False
+    n = alarm_code_from_status(status, code)
+    if n is None:
+        n = 0
+    return n in SOFT_ESTOP_ALARM_CODES
+
+
+def should_auto_unlock_on_status(
+    *,
+    enabled: bool,
+    prev_status: str | None,
+    status: str | None,
+    code: int | None = None,
+    prev_code: int | None = None,
+    now_mono: float = 0.0,
+    last_unlock_mono: float = 0.0,
+    cooldown_sec: float = AUTO_UNLOCK_COOLDOWN_SEC,
+    unlock_busy: bool = False,
+    connected: bool = True,
+) -> bool:
+    """进入软急停锁存（含 Alarm:10→0）时是否应自动发解锁。"""
+    if not enabled or unlock_busy or not connected:
+        return False
+    if not is_soft_estop_alarm(status, code):
+        return False
+    if is_soft_estop_alarm(prev_status, prev_code):
+        return False
+    if last_unlock_mono and now_mono and (now_mono - last_unlock_mono) < cooldown_sec:
+        return False
+    return True
+
+
 # Alarm:N 或 Alarm:24-xx-yy（主轴变频器两级子码）
 _RE_ALARM = re.compile(
     r"^Alarm:\s*(\d+)(?:-(\d+)-(\d+))?\s*$", re.IGNORECASE
