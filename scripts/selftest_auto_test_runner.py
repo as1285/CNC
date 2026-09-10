@@ -301,6 +301,64 @@ def test_runner_execution_hardening() -> None:
     _ok("execution hardening: run-gen / grace / per-item timeout / skip")
 
 
+def test_z_centering_repeat_stats() -> None:
+    """断言 Z 轴分中误差：极差/均值判定与停止收尾。"""
+    from controllers import ZCenteringRepeatController, compute_z_centering_stats
+
+    ok = compute_z_centering_stats([-10.001, -10.003, -10.002], 0.005, expected_count=3)
+    assert ok["result"] == "OK"
+    assert abs(ok["range_error"] - 0.002) < 1e-9
+    assert ok["count"] == 3
+
+    ng = compute_z_centering_stats([-10.0, -10.02], 0.005, expected_count=2)
+    assert ng["result"] == "NG"
+    assert ng["range_error"] >= 0.005
+
+    stopped = compute_z_centering_stats([-10.0], 0.005, expected_count=5, stopped=True)
+    assert stopped["result"] == "STOPPED"
+
+    empty = compute_z_centering_stats([], 0.005, expected_count=5)
+    assert empty["result"] == "NG"
+
+    class _Ex:
+        """测试替身：空执行器，供 Z 分中控制器构造。"""
+
+        client = object()
+        waiting = False
+
+        def enqueue(self, *_a, **_k):
+            """测试替身：忽略入队。"""
+            pass
+
+        def enqueue_list(self, *_a, **_k):
+            """测试替身：忽略批量入队。"""
+            pass
+
+        def clear(self):
+            """测试替身：忽略清空。"""
+            pass
+
+    c = ZCenteringRepeatController(_Ex())
+    got: list[dict] = []
+    c.finished.connect(got.append)
+    c.running = True
+    c.total = 2
+    c.on_probe(0.0, 0.0, -9.0)
+    assert c.values == []
+    assert c.stage == c.Stage.SLOW
+    c.on_probe(0.0, 0.0, -10.001)
+    assert c.values == [-10.001]
+    assert c.stage == c.Stage.RETURN
+    c.on_probe(0.0, 0.0, -8.5)
+    assert c.values == [-10.001]
+    c.stage = c.Stage.FAST
+    c.on_probe(0.0, 0.0, -9.1)
+    c.on_probe(0.0, 0.0, -10.002)
+    assert got and got[0]["result"] == "OK"
+    assert got[0]["count"] == 2
+    _ok("ZCenteringRepeatController stats/finished")
+
+
 def test_zprobe_controller_reports_result() -> None:
     """Z 轴探针往复补 finished，避免假 PASS 且缺席统计。"""
     from controllers import ZProbeStressTestController
@@ -485,6 +543,7 @@ def main() -> int:
     test_registry_wiring_in_runner()
     test_registry_timeout_est_params()
     test_runner_execution_hardening()
+    test_z_centering_repeat_stats()
     test_zprobe_controller_reports_result()
     test_limit_trigger_stop_emits_finished()
     test_aggregate_selftest_runner_exists()

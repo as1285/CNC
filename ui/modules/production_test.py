@@ -6,7 +6,7 @@
 - 整机 ``production_test_complete_machine``
 - 三轴 ``production_test_xyz``
 - 刀库 ``production_test_tool_library``
-- Z 探针 ``production_test_z_probe``
+- Z 探针 ``production_test_z_probe``（含仅 Z 轴分中误差）
 - 第四轴 / 虎钳 / 散热 / 烧录 对应 ``production_test_*.py``
 - 「芯片类型」一览挂在主窗口顶层（``AutoBurnPanel.build_chip_type_page``），不在产测子页内
 - 维护：默认主控参数下发等
@@ -216,6 +216,7 @@ class ProductionTestModule:
             ToolProbeTestController,
             TravelSurveyController,
             XAbsG53RepeatController,
+            ZCenteringRepeatController,
             ZProbeOffsetController,
             ZProbeStressTestController,
             set_grating_scale_reader,
@@ -246,6 +247,7 @@ class ProductionTestModule:
         self._controllers["rfid_erase"] = RFIDEraseController(self._executor)
         self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
+        self._controllers["z_centering"] = ZCenteringRepeatController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
         self._controllers["spindle_cal"] = SpindleProbeCalibrationController(self._executor)
         self._controllers["z_probe_offset"] = ZProbeOffsetController(self._executor)
@@ -275,6 +277,8 @@ class ProductionTestModule:
             lambda r: self._append_log(f"装取刀RFID完成: {r}")
         )
         self._controllers["centering"].finished.connect(self._on_centering_finished)
+        self._controllers["z_centering"].finished.connect(self._on_z_centering_finished)
+        self._controllers["z_centering"].progress.connect(self._on_z_centering_progress)
         self._controllers["spindle_cal"].finished.connect(self._on_spindle_cal_finished)
         self._controllers["z_probe_offset"].finished.connect(self._on_z_probe_offset_finished)
         self._controllers["drawbar"].finished.connect(self._xyz.on_drawbar_finished)
@@ -301,6 +305,9 @@ class ProductionTestModule:
         )
         production_test_dispatch.register_probe_xyz(
             self._controllers["spindle_cal"].on_probe
+        )
+        production_test_dispatch.register_probe_xyz(
+            self._controllers["z_centering"].on_probe
         )
         production_test_dispatch.register_rfid(
             self._controllers["rfid_rd"].on_rfid_result
@@ -472,6 +479,35 @@ class ProductionTestModule:
         """通过串口客户端发送一条文本指令。"""
         if self._client is not None:
             self._client.send_text(cmd)
+
+    def _on_z_centering_progress(self, text: str) -> None:
+        """把 Z 轴分中进度同步到子页状态行。"""
+        if self._z_probe is not None:
+            self._z_probe.show_z_centering_progress(text)
+
+    def _on_z_centering_finished(self, result: dict) -> None:
+        """记录 Z 轴分中慢探极差、均值与判定。"""
+        values = result.get("values") or []
+        values_text = ", ".join(f"{v:.4f}" for v in values) if values else "无"
+        lines = [
+            f"Z轴分中误差总判定：{result.get('result', '—')}",
+            f"慢探{len(values)}次 [{values_text}]",
+        ]
+        rng = result.get("range_error")
+        mean = result.get("mean")
+        stdev = result.get("stdev")
+        limit = result.get("range_limit")
+        if rng is not None and mean is not None and stdev is not None and limit is not None:
+            lines.append(
+                f"最大={result.get('max'):.4f} 最小={result.get('min'):.4f} "
+                f"均值={mean:.4f} 极差={rng:.4f}mm 标准差={stdev:.4f}mm "
+                f"(标准<{limit}mm)"
+            )
+        self._append_log("\n".join(lines))
+        if self._z_probe is not None:
+            self._z_probe.show_z_centering_result(result)
+        if not self._any_test_running():
+            self._stop_poll()
 
     def _on_centering_finished(self, result: dict) -> None:
         """记录自动分中各面极差与判定。"""

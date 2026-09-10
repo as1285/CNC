@@ -208,6 +208,7 @@ def test_ui_contains_rf200() -> None:
     assert "DrawbarSpindleCycleController" in prod
     assert "SpindleProbeCalibrationController" in prod
     assert "ZProbeOffsetController" in prod
+    assert "ZCenteringRepeatController" in prod
     _ok("RF200 / controller UI wiring")
 
 

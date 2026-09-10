@@ -145,6 +145,8 @@ def test_ui_wiring_merged_tabs() -> None:
     for needle in (
         "Z轴探针持续触发",
         "探针XY方向的校准",
+        "Z轴分中误差",
+        "开始Z轴分中",
         "探针校准",
         "设置Z偏差",
         "自动分中",
@@ -819,6 +821,7 @@ def test_production_test_tab_list(app: QApplication) -> None:
         "probe",
         "centering",
         "z_probe",
+        "z_centering",
         "drawbar",
         "spindle_cal",
         "z_probe_offset",

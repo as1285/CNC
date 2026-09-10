@@ -2173,6 +2173,212 @@ class ZProbeStressTestController(QObject):
         self._finish("STOPPED")
 
 
+def compute_z_centering_stats(
+    values: list[float],
+    range_limit: float,
+    *,
+    expected_count: int | None = None,
+    stopped: bool = False,
+) -> dict:
+    """汇总 Z 慢探读数：极差、均值、样本标准差与 OK/NG。"""
+    cleaned = [float(v) for v in values]
+    count = len(cleaned)
+    limit = float(range_limit)
+    if count == 0:
+        return {
+            "result": "STOPPED" if stopped else "NG",
+            "values": [],
+            "count": 0,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "stdev": None,
+            "range_error": None,
+            "range_limit": limit,
+            "detail": "无慢探数据",
+        }
+
+    min_v = min(cleaned)
+    max_v = max(cleaned)
+    range_error = max_v - min_v
+    mean = sum(cleaned) / count
+    if count > 1:
+        stdev = (sum((v - mean) ** 2 for v in cleaned) / (count - 1)) ** 0.5
+    else:
+        stdev = 0.0
+    count_ok = expected_count is None or count >= int(expected_count)
+    range_ok = range_error < limit
+    if stopped:
+        result = "STOPPED"
+    elif count_ok and range_ok:
+        result = "OK"
+    else:
+        result = "NG"
+    detail = (
+        f"慢探{count}次 最大={max_v:.4f} 最小={min_v:.4f} "
+        f"均值={mean:.4f} 极差={range_error:.4f}mm 标准差={stdev:.4f}mm "
+        f"(标准<{limit}mm)"
+    )
+    return {
+        "result": result,
+        "values": cleaned,
+        "count": count,
+        "min": min_v,
+        "max": max_v,
+        "mean": mean,
+        "stdev": stdev,
+        "range_error": range_error,
+        "range_limit": limit,
+        "detail": detail,
+    }
+
+
+class ZCenteringRepeatController(QObject):
+    """只做 Z 向双段分中探测，统计多次慢探极差与精度。"""
+
+    progress = Signal(str)
+    finished = Signal(dict)
+
+    class Stage:
+        """双段探针快探/慢探/回程阶段常量。"""
+
+        FAST = "FAST"
+        SLOW = "SLOW"
+        RETURN = "RETURN"
+
+    def __init__(self, executor: CommandExecutor):
+        """初始化 Z 轴分中重复性控制器。"""
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self.stage = self.Stage.FAST
+        self.total = 10
+        self.current = 0
+        self.range_limit = 0.005
+        self.values: list[float] = []
+        self.start_z = 0.0
+        self.safe_z = 6
+        self.backoff = 1
+        self.fast_feed = 300
+        self.slow_feed = 30
+        self.last_result: dict = {}
+
+    def start(self, times: int = 10, range_limit: float = 0.005) -> None:
+        """从当前位置反复做 Z 快探+慢探，times 为慢探次数。"""
+        if self.running:
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("请先连接设备")
+            return
+
+        self.running = True
+        self.total = max(1, int(times))
+        self.range_limit = max(1e-6, float(range_limit))
+        self.current = 0
+        self.values = []
+        self.stage = self.Stage.FAST
+        self.last_result = {}
+        self.start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
+        self.progress.emit(
+            f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
+            f"起点 Z{self.start_z:.4f}"
+        )
+        self._begin_probe()
+
+    def on_probe(self, x, y, z) -> None:
+        """收到 [PROBE:] 后按快探/慢探推进；只采用慢探 Z。"""
+        if not self.running:
+            return
+        del x, y
+        if self.stage == self.Stage.FAST:
+            self.executor.enqueue_list(
+                [
+                    f"G91 G0 Z{self.backoff}",
+                    f"G91 G38.2 Z-20 F{self.slow_feed}",
+                ]
+            )
+            self.stage = self.Stage.SLOW
+            return
+        if self.stage != self.Stage.SLOW:
+            return
+
+        self.values.append(float(z))
+        self.current = len(self.values)
+        self.stage = self.Stage.RETURN
+        self.progress.emit(f"Z轴分中 第 {self.current}/{self.total} 次慢探：{float(z):.4f}")
+        if self.current >= self.total:
+            self._finish()
+            return
+        self._return_to_start()
+        QTimer.singleShot(50, self._wait_and_begin_next)
+
+    def stop(self) -> None:
+        """中止测试并按已停止收尾。"""
+        if not self.running:
+            return
+        if self.executor is not None:
+            try:
+                self.executor.client.send_text("0x85")
+            except Exception:
+                pass
+            self.executor.clear()
+        self._finish(stopped=True)
+
+    def _begin_probe(self) -> None:
+        """从当前高度发起 Z 快探。"""
+        self.stage = self.Stage.FAST
+        self.progress.emit(f"开始第 {self.current + 1}/{self.total} 次 Z 探测")
+        self.executor.enqueue(f"G91 G38.2 Z-100 F{self.fast_feed}")
+
+    def _return_to_start(self) -> None:
+        """抬刀后回到点击开始时的机械 Z，保证每轮起点一致。"""
+        lift_z = self.start_z + self.safe_z
+        self.progress.emit(
+            f"回到Z起点：先抬至 Z{lift_z:.4f}，再降至 Z{self.start_z:.4f}"
+        )
+        self.executor.enqueue_list(
+            [
+                f"G53 G90 G0 Z{lift_z:.4f}",
+                f"G53 G90 G0 Z{self.start_z:.4f}",
+            ]
+        )
+
+    def _wait_and_begin_next(self) -> None:
+        """等执行器空闲后再启动下一轮 Z 探测。"""
+        if not self.running:
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_and_begin_next)
+            return
+        self._begin_probe()
+
+    def _finish(self, stopped: bool = False) -> None:
+        """汇总极差/精度并发出结果。"""
+        if not self.running and self.last_result:
+            return
+        lift_z = self.start_z + self.safe_z
+        if self.executor is not None and not stopped:
+            self.executor.enqueue(f"G53 G90 G0 Z{lift_z:.4f}")
+        result = compute_z_centering_stats(
+            self.values,
+            self.range_limit,
+            expected_count=self.total,
+            stopped=stopped,
+        )
+        self.last_result = result
+        self.running = False
+        self.stage = self.Stage.FAST
+        self.progress.emit("—— Z轴分中误差统计 ——")
+        if result.get("detail"):
+            self.progress.emit(str(result["detail"]))
+        values = result.get("values") or []
+        if values:
+            values_text = ", ".join(f"{v:.4f}" for v in values)
+            self.progress.emit(f"Z慢探读数 [{values_text}]")
+        self.progress.emit(f"Z轴分中极差总判定(标准<{self.range_limit}mm)：{result['result']}")
+        self.finished.emit(result)
+
+
 _grating_scale_reader = None
 
 
