@@ -44,6 +44,9 @@ class GrpcScreenBridge:
         self._rx = bytearray()
         self._rx_lock = threading.Lock()
         self._open = False
+        self._closing = False
+        self._link_lost_notified = False
+        self._on_link_lost: Callable[[str], None] | None = None
         self._stream_ready = threading.Event()
         self._stream_thread: threading.Thread | None = None
         self._heartbeat_thread: threading.Thread | None = None
@@ -70,6 +73,23 @@ class GrpcScreenBridge:
     ) -> None:
         """设置小屏 ``ContentType.Gcode`` 回包回调（联调可见）。"""
         self._on_gcode_message = callback
+
+    def set_link_lost_callback(self, callback: Callable[[str], None] | None) -> None:
+        """流/心跳意外结束后回调 ``(reason)``；主动 ``close()`` 不触发。"""
+        self._on_link_lost = callback
+
+    def _notify_link_lost(self, reason: str) -> None:
+        """通知上层 gRPC 已断；主动关闭或已通知过则忽略。"""
+        if self._closing or self._link_lost_notified:
+            return
+        self._link_lost_notified = True
+        cb = self._on_link_lost
+        if cb is None:
+            return
+        try:
+            cb((reason or "").strip() or "小屏 gRPC 已断开")
+        except Exception:
+            pass
 
     @staticmethod
     def _password_error_message(
@@ -129,6 +149,8 @@ class GrpcScreenBridge:
         self.port = int(port)
         self._last_error = ""
         self._last_error_code = None
+        self._closing = False
+        self._link_lost_notified = False
         self._metadata = (
             ("user-name", host),
             ("user-password", pwd),
@@ -218,6 +240,7 @@ class GrpcScreenBridge:
                 self._last_error_code = e.code()
                 self._last_error = e.details() or e.code().name
                 self._open = False
+                self._notify_link_lost(self._last_error)
 
     def _run_stream(self) -> None:
         """后台线程：建立 sendMessage 双向流，接收并分发主控/联调回包。"""
@@ -232,8 +255,12 @@ class GrpcScreenBridge:
             self._last_error = e.details() or e.code().name
             self._open = False
         finally:
+            unexpected = not self._closing
+            err = self._last_error
             self._open = False
             self._stream_ready.set()
+            if unexpected:
+                self._notify_link_lost(err or "小屏 gRPC 流已断开")
 
     def _verify_data_channel(self, timeout: float) -> bool:
         """发送 ``?`` 探测，在超时内等待 RX 是否收到主控转发数据。"""
@@ -534,6 +561,7 @@ class GrpcScreenBridge:
 
     def close(self) -> None:
         """关闭图像流、心跳与 sendMessage，释放 channel 并清空 RX。"""
+        self._closing = True
         self._stop_image_stream()
         self._open = False
         self._heartbeat_stop.set()

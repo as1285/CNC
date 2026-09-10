@@ -351,6 +351,8 @@ def _exception_indicates_serial_io_failure(exc: BaseException) -> bool:
     low = s.lower()
     if "clearcommerror" in low:
         return True
+    if "小屏 gRPC" in s:
+        return True
     if isinstance(exc, OSError):
         winerr = getattr(exc, "winerror", None)
         if winerr in (5, 13, 22, 995):
@@ -556,6 +558,7 @@ class MainWindow(QMainWindow):
             lambda: self._periodic_status_filter_enabled_cached
         )
         self.serial_comm.set_io_failure_callback(self._on_serial_comm_io_failure)
+        self.serial_comm.set_link_lost_callback(self._on_grpc_link_lost)
         self._serial_io_disconnect_pending = False
         
         # 日志队列，用于异步处理日志更新
@@ -937,7 +940,7 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("WiFi 连断稳定性测试进行中")
 
     def sync_wifi_stability_conn_bar(self, *, connected: bool, message: str) -> None:
-        """测试循环中刷新连接按钮文案与状态栏，按钮保持禁用。"""
+        """测试循环中刷新连接按钮、状态栏和周期徽章，按钮保持禁用。"""
         if not getattr(self, "_wifi_stability_hold", False):
             return
         btn = getattr(self, "connect_button", None)
@@ -946,6 +949,7 @@ class MainWindow(QMainWindow):
             btn.setEnabled(False)
         if hasattr(self, "status_bar"):
             self.status_bar.showMessage(message or "WiFi 连断稳定性测试进行中")
+        self._sync_periodic_badge_for_link(connected)
 
     def end_wifi_stability_session(self, *, connected: bool) -> None:
         """WiFi 连断专项结束：解锁连接栏，按最终连接态恢复监控或断开 UI。"""
@@ -984,10 +988,26 @@ class MainWindow(QMainWindow):
         else:
             self._apply_serial_disconnected_ui("WiFi 连断稳定性测试结束，当前未连接")
 
+    def _sync_periodic_badge_for_link(self, connected: bool) -> None:
+        """按实际连接态刷新右上角周期徽章；断开时清掉就绪(Ready)。"""
+        if connected:
+            if not getattr(self, "_last_periodic_status_badge", None):
+                self._apply_periodic_status_badge("周期: 等待上报…", "off")
+            return
+        self._last_periodic_status_badge = None
+        self._pending_periodic_status_badge = None
+        self._last_machine_status_rows_key = None
+        self._last_machine_status_parsed = None
+        self._apply_periodic_status_badge("周期: —", "off")
+
+    def _on_grpc_link_lost(self, reason: str) -> None:
+        """小屏 gRPC 流意外结束后，同步顶部连接栏。"""
+        self._request_serial_disconnect_on_io_error(
+            reason or "小屏 gRPC 已断开", "gRPC"
+        )
+
     def _request_serial_disconnect_on_io_error(self, reason: str, source: str = "") -> None:
         """后台/串口层检测到读写失败时，回主线程主动断开（防重复触发）。"""
-        if getattr(self, "_wifi_stability_hold", False):
-            return
         if getattr(self, "_serial_io_disconnect_pending", False):
             return
         self._serial_io_disconnect_pending = True
@@ -996,7 +1016,21 @@ class MainWindow(QMainWindow):
         def _do() -> None:
             """主线程安排后台断开，完成后更新 UI。"""
             self._serial_io_disconnect_pending = False
+            if getattr(self, "_wifi_stability_hold", False):
+                connected = bool(self.serial_comm.is_connected())
+                self.sync_wifi_stability_conn_bar(
+                    connected=connected,
+                    message=(
+                        detail if connected else f"小屏 gRPC 已断开: {detail}"
+                    ),
+                )
+                return
             if not self.serial_comm.is_connected():
+                try:
+                    self.serial_comm.disconnect()
+                except Exception:
+                    pass
+                self._apply_serial_disconnected_ui(f"连接已断开: {detail}")
                 return
 
             def on_done(success, message, _was_wifi):
@@ -1907,6 +1941,15 @@ class MainWindow(QMainWindow):
                 if stop_event.wait(wait_sec):
                     break
                 if not self.serial_comm.is_connected():
+                    stale = (
+                        getattr(self.serial_comm, "connection_mode", "") == "wifi"
+                        or getattr(self.serial_comm, "serial_port", None) is not None
+                    )
+                    if stale:
+                        self._request_serial_disconnect_on_io_error(
+                            "连接已关闭", "实时监控"
+                        )
+                        break
                     continue
                 data = b""
                 transport = self._transport_label()
@@ -1914,6 +1957,11 @@ class MainWindow(QMainWindow):
                     with self.serial_comm.port_lock:
                         sp = self.serial_comm.serial_port
                         if not (sp and sp.is_open):
+                            if getattr(self.serial_comm, "connection_mode", "") == "wifi":
+                                self._request_serial_disconnect_on_io_error(
+                                    "gRPC 通道已关闭", "实时监控"
+                                )
+                                break
                             continue
                         n = sp.in_waiting
                         if n > 0:

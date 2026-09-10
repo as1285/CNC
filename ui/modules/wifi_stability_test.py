@@ -532,13 +532,17 @@ class WifiStabilityTestModule:
             except Exception:
                 pass
         comm = parent.serial_comm
-        return comm.connect_wifi(ip, password, port=port, timeout=timeout)
+        ok, msg = comm.connect_wifi(ip, password, port=port, timeout=timeout)
+        self._sync_conn_bar(bool(ok), msg if ok else f"连接失败: {msg}")
+        return ok, msg
 
     def _do_disconnect(self) -> tuple[bool, str]:
         """后台：直接 disconnect，不走顶部「断开」按钮。"""
         self._sync_conn_bar(False, "断开中…（WiFi 连断测试）")
         comm = self.parent.serial_comm
-        return comm.disconnect()
+        ok, msg = comm.disconnect()
+        self._sync_conn_bar(False, f"已断开: {msg}" if ok else f"断开: {msg}")
+        return ok, msg
 
     def _do_send(self, cmd):
         """同步发探测指令，避开 UI 发令队列。"""

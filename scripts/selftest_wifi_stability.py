@@ -272,12 +272,63 @@ def test_ui_module_and_main_window_wiring() -> None:
         "end_wifi_stability_session",
         "_wifi_stability_hold",
         "WiFi连断稳定性",
+        "_sync_periodic_badge_for_link",
+        "_on_grpc_link_lost",
+        "set_link_lost_callback",
     ):
         assert needle in mw, needle
     spec = (ROOT / "CNC4TestTool.spec").read_text(encoding="utf-8")
     assert "ui.modules.wifi_stability_test" in spec
     _ok("main window + spec wiring")
     app.processEvents()
+
+
+def test_grpc_link_lost_notifies_once() -> None:
+    """断言流意外断开通知一次；主动 close 不通知。"""
+    from core.grpc_screen_bridge import GrpcScreenBridge
+
+    seen: list[str] = []
+    bridge = GrpcScreenBridge()
+    bridge.set_link_lost_callback(lambda r: seen.append(r))
+    bridge._notify_link_lost("stream gone")
+    bridge._notify_link_lost("again")
+    assert seen == ["stream gone"]
+    bridge._link_lost_notified = False
+    bridge._closing = True
+    bridge._notify_link_lost("after close")
+    assert seen == ["stream gone"]
+    _ok("gRPC link-lost debounce + close ignored")
+
+
+def test_grpc_disconnect_oserror_is_io_failure() -> None:
+    """断言小屏 gRPC 断开文案会走主动断开/同步顶部状态。"""
+    from ui.main_window import _exception_indicates_serial_io_failure
+
+    assert _exception_indicates_serial_io_failure(OSError("小屏 gRPC 未连接"))
+    assert _exception_indicates_serial_io_failure(OSError("小屏 gRPC 已断开"))
+    assert not _exception_indicates_serial_io_failure(OSError("timeout"))
+    _ok("gRPC OSError treated as link failure")
+
+
+def test_disconnect_stale_wifi_port() -> None:
+    """断言 gRPC 流已死后 disconnect 仍返回成功并清掉残留 port。"""
+
+    class _Dead:
+        is_open = False
+
+        def close(self) -> None:
+            return None
+
+    from core.serial_communication import SerialCommunication
+
+    comm = SerialCommunication()
+    comm.serial_port = _Dead()
+    comm.connection_mode = "wifi"
+    ok, msg = comm.disconnect()
+    assert ok, msg
+    assert comm.serial_port is None
+    assert comm.connection_mode == "serial"
+    _ok("stale wifi port disconnect cleans UI-facing state")
 
 
 def main() -> int:
@@ -290,6 +341,9 @@ def main() -> int:
     test_keep_connected_false_disconnects()
     test_on_cycle_done_and_exception_safe()
     test_ui_module_and_main_window_wiring()
+    test_grpc_link_lost_notifies_once()
+    test_grpc_disconnect_oserror_is_io_failure()
+    test_disconnect_stale_wifi_port()
     print("all ok")
     return 0
 

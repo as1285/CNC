@@ -71,6 +71,7 @@ class SerialCommunication:
         self._response_buffer = bytearray()
         self._response_event = threading.Event()
         self._io_failure_callback = None
+        self._link_lost_callback = None
         # 周期状态过滤由 UI 日志策略提供；未设置时保持原有默认行为。
         self._periodic_status_filter_callback = None
         # 所有串口 write/read 必须经此锁；否则 Windows 上多线程并发 WriteFile 易报 PermissionError(13)
@@ -167,6 +168,20 @@ class SerialCommunication:
         """串口读写不可恢复异常时回调 (exc, source)，由 UI 层决定是否主动断开。"""
         self._io_failure_callback = callback
 
+    def set_link_lost_callback(self, callback):
+        """小屏 gRPC 流意外结束后回调 (reason)，由 UI 同步顶部连接态。"""
+        self._link_lost_callback = callback
+
+    def _on_bridge_link_lost(self, reason: str) -> None:
+        """gRPC 桥报告链路断开后转给 UI。"""
+        cb = self._link_lost_callback
+        if cb is None:
+            return
+        try:
+            cb(reason or "小屏 gRPC 已断开")
+        except Exception:
+            pass
+
     def set_periodic_status_filter_callback(self, callback) -> None:
         """设置周期状态报文过滤策略回调，返回 True 时剥离状态行。"""
         self._periodic_status_filter_callback = callback
@@ -210,7 +225,7 @@ class SerialCommunication:
         密码走 metadata Access Code 校验，不调用 Register（避免改写小屏注册密码）。
         """
         try:
-            if self.is_connected():
+            if self.is_connected() or self.serial_port is not None:
                 self.disconnect()
             sock_timeout = min(float(timeout if timeout is not None else SERIAL_TIMEOUT), 15.0)
             wifi_port = int(port if port is not None else DEFAULT_WIFI_SCREEN_PORT)
@@ -222,6 +237,7 @@ class SerialCommunication:
             )
             if not ok:
                 return False, msg
+            bridge.set_link_lost_callback(self._on_bridge_link_lost)
             with self._port_lock:
                 self.serial_port = bridge
                 self.connection_mode = "wifi"
@@ -234,7 +250,7 @@ class SerialCommunication:
     def connect(self, port, baudrate, data_bits, stop_bits, parity, flow_control="None", timeout=None):
         """连接串口"""
         try:
-            if self.is_connected():
+            if self.is_connected() or self.serial_port is not None:
                 self.disconnect()
             # 使用传入的超时或默认超时
             serial_timeout = timeout if timeout is not None else SERIAL_TIMEOUT
@@ -267,17 +283,21 @@ class SerialCommunication:
         with self._port_lock:
             port = self.serial_port
             mode = self.connection_mode
-            if not (port and port.is_open):
-                self.serial_port = None
+            if port is None:
                 self.connection_mode = "serial"
                 return False, "未连接"
+            was_open = bool(getattr(port, "is_open", False))
             try:
                 port.close()
+            except Exception:
+                pass
             finally:
                 self.serial_port = None
                 self.connection_mode = "serial"
             if mode == "wifi":
                 return True, "小屏 gRPC 已断开"
+            if not was_open:
+                return False, "未连接"
             return True, "断开成功"
     
     def is_connected(self):
