@@ -31,10 +31,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from controllers import format_z_centering_report_lines
+from controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
 from ui.qt_style import tune_spin_box
 from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
 from utils.z_centering_excel import write_z_centering_excel
+
+_Z_TABLE_MAX_ROWS = 200
 
 
 class ZProbePanel:
@@ -73,7 +75,7 @@ class ZProbePanel:
             text="专门测 Z 轴分中误差/精度：只做上表面双段探测（快探+慢探），不测 XY 四边。"
             "前置：探针下移后移到工件正上方。每轮结束后回到同一机械 Z 再探。"
             "总判定看慢探极差，默认标准 < 0.005mm；单次看 |Z−均值| 是否落入半带宽（标准/2）。"
-            "表格逐次刷新，测完可导出 Excel。",
+            f"页内表格只显示最近 {_Z_TABLE_MAX_ROWS} 次以免卡死，完整逐次数据请导出 Excel。",
         )
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -178,25 +180,33 @@ class ZProbePanel:
             label.setText(text or "—")
 
     def show_z_centering_result(self, result: dict) -> None:
-        """把逐次偏差与汇总判定写到页内统计区和表格。"""
+        """刷新摘要，并只重绘最近若干行，避免上万次探测卡死主线程。"""
         self._z_centering_last_result = dict(result or {})
         label = getattr(self, "_z_centering_result", None)
         table = getattr(self, "_z_centering_table", None)
         export_btn = getattr(self, "_z_centering_export_btn", None)
-        samples = list((result or {}).get("samples") or [])
+        values = list((result or {}).get("values") or [])
         if export_btn is not None:
-            export_btn.setEnabled(bool(samples))
+            export_btn.setEnabled(bool(values))
         if label is not None:
             if not result:
                 label.setText("本次统计：—")
             else:
-                lines = format_z_centering_report_lines(result)
-                # 页内摘要不含逐次清单（表格已展示）
-                summary = [ln for ln in lines if not ln.startswith("第") and ln != "—— 逐次慢探 ——"]
-                label.setText("\n".join(summary) if summary else "本次统计：—")
+                lines = format_z_centering_report_lines(result, include_samples=False)
+                extra = ""
+                if len(values) > _Z_TABLE_MAX_ROWS:
+                    extra = f"\n表格仅显示最近{_Z_TABLE_MAX_ROWS}次 / 共{len(values)}次，完整数据请导出 Excel"
+                label.setText(("\n".join(lines) + extra) if lines else "本次统计：—")
         if table is None:
             return
-        table.setRowCount(len(samples))
+        if not values:
+            table.setRowCount(0)
+            return
+        verdict = (result or {}).get("result")
+        if verdict == "进行中" and len(values) > 5 and len(values) % 5 != 0:
+            return
+        offset = max(0, len(values) - _Z_TABLE_MAX_ROWS)
+        rows = list(iter_z_centering_sample_rows(result, offset=offset))
         keys = (
             ("index", False),
             ("z", True),
@@ -206,16 +216,23 @@ class ZProbePanel:
             ("mark", False),
             ("verdict", False),
         )
-        for r, row in enumerate(samples):
-            for c, (key, numeric) in enumerate(keys):
-                raw = row.get(key)
-                if raw is None:
-                    text = ""
-                elif numeric:
-                    text = f"{float(raw):+.4f}" if key.startswith("delta") else f"{float(raw):.4f}"
-                else:
-                    text = str(raw)
-                table.setItem(r, c, QTableWidgetItem(text))
+        table.setUpdatesEnabled(False)
+        try:
+            table.setRowCount(len(rows))
+            for r, row in enumerate(rows):
+                for c, (key, numeric) in enumerate(keys):
+                    raw = row.get(key)
+                    if raw is None:
+                        text = ""
+                    elif numeric:
+                        text = (
+                            f"{float(raw):+.4f}" if key.startswith("delta") else f"{float(raw):.4f}"
+                        )
+                    else:
+                        text = str(raw)
+                    table.setItem(r, c, QTableWidgetItem(text))
+        finally:
+            table.setUpdatesEnabled(True)
 
     def _export_z_centering_excel(self) -> None:
         """把当前逐次数据与汇总统计导出为 Excel。"""

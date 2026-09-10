@@ -494,7 +494,7 @@ class ProductionTestModule:
 
     def _on_z_centering_finished(self, result: dict) -> None:
         """记录 Z 轴分中逐次偏差、极差/3σ 与判定。"""
-        self._append_log("\n".join(format_z_centering_report_lines(result)))
+        self._append_log("\n".join(format_z_centering_report_lines(result, include_samples=False)))
         if self._z_probe is not None:
             self._z_probe.show_z_centering_result(result)
         if not self._any_test_running():

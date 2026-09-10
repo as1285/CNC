@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
-from controllers import format_z_centering_report_lines
+from controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
 
 
 _MM_FORMAT = "0.0000"
@@ -21,7 +21,7 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
 
-    samples = list(result.get("samples") or [])
+    samples = list(iter_z_centering_sample_rows(result))
     ws = wb.active
     ws.title = "逐次数据"
     headers = (
@@ -91,8 +91,8 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
         else:
             summary.append((key, value))
     summary.append(("",))
-    summary.append(("逐行说明",))
-    for line in format_z_centering_report_lines(result):
+    summary.append(("汇总说明",))
+    for line in format_z_centering_report_lines(result, include_samples=False):
         summary.append((line,))
     _autosize(summary, (22, 28))
     for cell in summary["B"]:

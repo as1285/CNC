@@ -2191,12 +2191,14 @@ def compute_z_centering_stats(
     stopped: bool = False,
     final: bool = True,
     start_z: float | None = None,
+    include_samples: bool = True,
 ) -> dict:
     """汇总 Z 慢探读数：逐次偏差、极差/3σ 与 OK/NG。
 
     总判定仍看极差是否 < ``range_limit``。单次判定看 |Z−均值| 是否落入半带宽
     （标准/2）：全部落入则极差必小于标准，便于逐点说明重复性。
     ``final=False`` 用于测试进行中，次数未满时结果为「进行中」而不是 NG。
+    ``include_samples=False`` 时不生成逐次 dict 列表，避免上万次探测卡 UI。
     """
     cleaned = [float(v) for v in values]
     count = len(cleaned)
@@ -2256,11 +2258,11 @@ def compute_z_centering_stats(
     samples: list[dict] = []
     within_count = 0
     for i, z in enumerate(cleaned, start=1):
-        delta_mean = z - mean
-        abs_delta = abs(delta_mean)
-        within = abs_delta < half_limit
-        if within:
+        abs_delta = abs(z - mean)
+        if abs_delta < half_limit:
             within_count += 1
+        if not include_samples:
+            continue
         marks: list[str] = []
         if z == max_v:
             marks.append("最大")
@@ -2270,11 +2272,11 @@ def compute_z_centering_stats(
             {
                 "index": i,
                 "z": z,
-                "delta_mean": delta_mean,
+                "delta_mean": z - mean,
                 "delta_first": z - first,
                 "abs_delta_mean": abs_delta,
-                "within_half_limit": within,
-                "verdict": "OK" if within else "超差",
+                "within_half_limit": abs_delta < half_limit,
+                "verdict": "OK" if abs_delta < half_limit else "超差",
                 "mark": "/".join(marks),
             }
         )
@@ -2312,8 +2314,60 @@ def compute_z_centering_stats(
     }
 
 
-def format_z_centering_report_lines(result: dict) -> list[str]:
-    """把 Z 分中统计格式化成日志/页内可读的多行文本。"""
+def iter_z_centering_sample_rows(result: dict, *, offset: int = 0):
+    """按需生成逐次行；优先用现成 samples，否则从 values 现算。"""
+    samples = result.get("samples") or []
+    if samples:
+        for row in samples[max(0, int(offset)) :]:
+            yield row
+        return
+    values = [float(v) for v in (result.get("values") or [])]
+    if not values:
+        return
+    mean = result.get("mean")
+    first = result.get("first")
+    min_v = result.get("min")
+    max_v = result.get("max")
+    half = float(result.get("half_limit") or 0.0)
+    if mean is None:
+        mean = sum(values) / len(values)
+    if first is None:
+        first = values[0]
+    if min_v is None:
+        min_v = min(values)
+    if max_v is None:
+        max_v = max(values)
+    mean_f = float(mean)
+    first_f = float(first)
+    min_f = float(min_v)
+    max_f = float(max_v)
+    start = max(0, int(offset))
+    for i, z in enumerate(values[start:], start=start + 1):
+        abs_delta = abs(z - mean_f)
+        marks: list[str] = []
+        if z == max_f:
+            marks.append("最大")
+        if z == min_f:
+            marks.append("最小")
+        yield {
+            "index": i,
+            "z": z,
+            "delta_mean": z - mean_f,
+            "delta_first": z - first_f,
+            "abs_delta_mean": abs_delta,
+            "within_half_limit": abs_delta < half,
+            "verdict": "OK" if abs_delta < half else "超差",
+            "mark": "/".join(marks),
+        }
+
+
+def format_z_centering_report_lines(
+    result: dict, *, include_samples: bool = False, sample_limit: int = 20
+) -> list[str]:
+    """把 Z 分中统计格式化成日志/页内可读的多行文本。
+
+    默认不含逐次清单，避免上万次探测时卡死主线程。
+    """
     values = result.get("values") or []
     verdict = result.get("result", "—")
     if not values:
@@ -2351,8 +2405,17 @@ def format_z_centering_report_lines(result: dict) -> list[str]:
     start_z = result.get("start_z")
     if start_z is not None:
         lines.append(f"起点机械Z={float(start_z):.4f}")
-    lines.append("—— 逐次慢探 ——")
-    for row in result.get("samples") or []:
+    if not include_samples:
+        return lines
+    values = result.get("values") or []
+    total = len(values)
+    limit_n = max(0, int(sample_limit))
+    offset = max(0, total - limit_n) if limit_n else 0
+    if offset:
+        lines.append(f"—— 逐次慢探（最近{total - offset}次 / 共{total}次）——")
+    else:
+        lines.append("—— 逐次慢探 ——")
+    for row in iter_z_centering_sample_rows(result, offset=offset):
         mark = f"  {row['mark']}" if row.get("mark") else ""
         lines.append(
             f"第{row['index']}次  Z={row['z']:.4f}  "
@@ -2435,7 +2498,10 @@ class ZCenteringRepeatController(QObject):
         self.values.append(float(z))
         self.current = len(self.values)
         self.stage = self.Stage.RETURN
-        self.progress.emit(f"Z轴分中 第 {self.current}/{self.total} 次慢探：{float(z):.4f}")
+        if self.current == 1 or self.current % 10 == 0 or self.current >= self.total:
+            self.progress.emit(
+                f"Z轴分中 第 {self.current}/{self.total} 次慢探：{float(z):.4f}"
+            )
         self.stats_changed.emit(
             compute_z_centering_stats(
                 self.values,
@@ -2443,6 +2509,7 @@ class ZCenteringRepeatController(QObject):
                 expected_count=self.total,
                 final=False,
                 start_z=self.start_z,
+                include_samples=False,
             )
         )
         if self.current >= self.total:
@@ -2466,15 +2533,13 @@ class ZCenteringRepeatController(QObject):
     def _begin_probe(self) -> None:
         """从当前高度发起 Z 快探。"""
         self.stage = self.Stage.FAST
-        self.progress.emit(f"开始第 {self.current + 1}/{self.total} 次 Z 探测")
+        if self.current == 0 or (self.current + 1) % 10 == 0:
+            self.progress.emit(f"开始第 {self.current + 1}/{self.total} 次 Z 探测")
         self.executor.enqueue(f"G91 G38.2 Z-100 F{self.fast_feed}")
 
     def _return_to_start(self) -> None:
         """抬刀后回到点击开始时的机械 Z，保证每轮起点一致。"""
         lift_z = self.start_z + self.safe_z
-        self.progress.emit(
-            f"回到Z起点：先抬至 Z{lift_z:.4f}，再降至 Z{self.start_z:.4f}"
-        )
         self.executor.enqueue_list(
             [
                 f"G53 G90 G0 Z{lift_z:.4f}",
@@ -2504,6 +2569,7 @@ class ZCenteringRepeatController(QObject):
             expected_count=self.total,
             stopped=stopped,
             start_z=self.start_z,
+            include_samples=False,
         )
         self.last_result = result
         self.running = False

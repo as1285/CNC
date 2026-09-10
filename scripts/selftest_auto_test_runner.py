@@ -331,6 +331,25 @@ def test_z_centering_repeat_stats() -> None:
     assert empty["result"] == "NG"
     assert empty["samples"] == []
 
+    lean = compute_z_centering_stats(
+        [-10.001, -10.003, -10.002], 0.005, expected_count=3, include_samples=False
+    )
+    assert lean["result"] == "OK"
+    assert lean["samples"] == []
+    assert lean["values"] == [-10.001, -10.003, -10.002]
+
+    from controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
+
+    summary = format_z_centering_report_lines(lean, include_samples=False)
+    assert all(not ln.startswith("第") for ln in summary)
+    derived = list(iter_z_centering_sample_rows(lean))
+    assert len(derived) == 3
+    assert derived[0]["index"] == 1
+    many = {"values": [float(i) for i in range(350)], "mean": 174.5, "first": 0.0, "min": 0.0, "max": 349.0, "half_limit": 200.0}
+    tail = list(iter_z_centering_sample_rows(many, offset=150))
+    assert len(tail) == 200
+    assert tail[0]["index"] == 151
+
     class _Ex:
         """测试替身：空执行器，供 Z 分中控制器构造。"""
 
@@ -386,6 +405,7 @@ def test_z_centering_excel_export() -> None:
         0.005,
         expected_count=3,
         start_z=-64.0,
+        include_samples=False,
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "z_centering.xlsx"
