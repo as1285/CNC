@@ -1,6 +1,6 @@
 """全局 Qt 样式：明暗主题色板、字体、紧凑布局，以及各页共用的控件微调。
 
-``apply_app_style`` / ``apply_theme`` 在启动和 Ctrl+T 时调用，主题写入 config。
+``apply_app_style`` / ``apply_theme`` 在启动时按配置套用浅/深底色，无强调色。
 各页应使用 ``PAD_PAGE``、``apply_compact_layout``、``make_scroll_text``、
 ``tune_push_button`` 等，避免再写死颜色或字号。控件高度看 ``CTRL_HEIGHT``，
 界面字号看 ``FONT_PT_UI``。``current_palette()`` 取当前语义色。
@@ -304,7 +304,7 @@ class Palette:
     danger: str
 
 
-# 浅色：现代化清爽配色（柔和边框、清冷背景、现代蓝 accent、深色气泡 tooltip）
+# 浅色：中性灰白，无品牌强调色
 LIGHT = Palette(
     mode="light",
     window_bg="#f4f6f8",
@@ -323,13 +323,13 @@ LIGHT = Palette(
     muted_fg="#6b7280",
     disabled_mark="#b8c0c8",
     mark="#5b6470",
-    accent="#2563eb",
-    accent_hover="#1d4ed8",
+    accent="#5b6470",
+    accent_hover="#4b5563",
     on_accent="#ffffff",
-    selection_bg="#dbe7ff",
+    selection_bg="#e5e7eb",
     tab_bg="#eef1f4",
     tab_fg="#4b5563",
-    tab_selected_bg="#e5efff",
+    tab_selected_bg="#ffffff",
     tab_hover_bg="#e7ebef",
     tab_hover_fg="#1f2937",
     tooltip_bg="#1f2937",
@@ -359,13 +359,13 @@ DARK = Palette(
     muted_fg="#a8b0bc",
     disabled_mark="#6a7280",
     mark="#c0c6d0",
-    accent="#6eb0ff",
-    accent_hover="#8ac0ff",
-    on_accent="#1a2433",
-    selection_bg="#3d5a7a",
+    accent="#c5cad3",
+    accent_hover="#eef0f3",
+    on_accent="#2e333c",
+    selection_bg="#515967",
     tab_bg="#383e48",
     tab_fg="#c5cad3",
-    tab_selected_bg="#2f4a66",
+    tab_selected_bg="#3a404b",
     tab_hover_bg="#454c59",
     tab_hover_fg="#eef0f3",
     tooltip_bg="#3a404b",
@@ -429,12 +429,12 @@ def build_qss(p: Palette) -> str:
         color: {p.disabled_fg};
     }}
     QPushButton#accent {{
-        background-color: {p.accent};
-        color: {p.on_accent};
-        border: none;
+        background-color: {p.button_bg};
+        color: {p.button_fg};
+        border: 1px solid {p.button_border};
     }}
     QPushButton#accent:hover {{
-        background-color: {p.accent_hover};
+        background-color: {p.hover_bg};
     }}
     QLineEdit, QSpinBox, QComboBox {{
         background-color: {p.surface};
@@ -544,10 +544,10 @@ def build_qss(p: Palette) -> str:
     }}
     QTabBar::tab:selected {{
         background: {p.tab_selected_bg};
-        color: {p.accent};
+        color: {p.surface_fg};
         font-weight: 600;
-        border: 1px solid {p.accent};
-        border-bottom: 2px solid {p.accent};
+        border: 1px solid {p.border};
+        border-bottom: 1px solid {p.tab_selected_bg};
         margin-bottom: -1px;
     }}
     QTabBar::tab:!selected:hover {{
@@ -591,7 +591,7 @@ def build_qss(p: Palette) -> str:
         min-height: 10px;
     }}
     QProgressBar::chunk {{
-        background-color: {p.accent};
+        background-color: {p.mark};
     }}
     QStatusBar {{
         font-size: {FONT_PT_UI}pt;
@@ -601,7 +601,7 @@ def build_qss(p: Palette) -> str:
         border: none;
     }}
     QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {{
-        border: 1px solid {p.accent};
+        border: 1px solid {p.mark};
     }}
     QLineEdit:hover, QSpinBox:hover, QComboBox:hover {{
         border: 1px solid {p.mark};
@@ -610,7 +610,7 @@ def build_qss(p: Palette) -> str:
         background-color: {p.pressed_bg};
     }}
     QPushButton#accent:pressed {{
-        background-color: {p.accent_hover};
+        background-color: {p.pressed_bg};
     }}
     QCheckBox, QRadioButton {{
         spacing: 6px;
@@ -690,7 +690,7 @@ def build_qss(p: Palette) -> str:
         color: {p.warning};
     }}
     QLabel#statusRun {{
-        color: {p.accent};
+        color: {p.base_fg};
     }}
     QLabel#hintMuted {{
         color: {p.muted_fg};
@@ -783,14 +783,14 @@ _BADGE_COLORS: dict[str, dict[str, tuple[str, str]]] = {
     "light": {
         "off": ("#666666", "#eeeeee"),
         "ok": ("#1b5e20", "#c8e6c9"),
-        "run": ("#0d47a1", "#bbdefb"),
+        "run": ("#374151", "#e5e7eb"),
         "hold": ("#e65100", "#ffe0b2"),
         "alarm": ("#b71c1c", "#ffcdd2"),
     },
     "dark": {
         "off": ("#b0b8c2", "#454c59"),
         "ok": ("#7ad69a", "#2a4636"),
-        "run": ("#8ac0ff", "#2a4060"),
+        "run": ("#e4e7ec", "#454c59"),
         "hold": ("#e8c06a", "#4a3c22"),
         "alarm": ("#f59a94", "#4a2a2a"),
     },

@@ -2,7 +2,7 @@
 
 本文件是最大的 UI 模块，负责总线而不是单个测试项：
 
-- 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，安全模式、丢包监控、自动解锁、主题
+- 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，安全模式、丢包监控、自动解锁
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
   OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
@@ -715,12 +715,6 @@ class MainWindow(QMainWindow):
             "开启后每 30 秒查询 $PL 并写入主日志；关闭时生成汇总文件到 log/"
         )
         top_row.addWidget(self._pl_monitor_btn)
-
-        self._theme_btn = QPushButton(
-            top_frame, text=self._theme_toggle_label(), command=self.switch_theme, toolbar=True
-        )
-        self._theme_btn.setToolTip("在浅色/深色主题间切换（Ctrl+T）")
-        top_row.addWidget(self._theme_btn)
 
         self._auto_unlock_enabled = bool(self.config_manager.get("ui.auto_unlock", True))
         self._auto_unlock_last_mono = 0.0
@@ -2335,7 +2329,6 @@ class MainWindow(QMainWindow):
         """绑定快捷键"""
         shortcuts = (
             ("Ctrl+Q", self.close),
-            ("Ctrl+T", self.switch_theme),
             ("Ctrl+7", self.toggle_connection),
             ("Ctrl+8", self.refresh_ports),
         )
@@ -2824,30 +2817,11 @@ class MainWindow(QMainWindow):
         from datetime import datetime
         return datetime.now().strftime("%Y%m%d_%H%M%S")
     
-    def _theme_toggle_label(self) -> str:
-        """主题切换按钮文案：显示当前生效主题。"""
-        return "主题:深" if self.current_theme == "dark" else "主题:浅"
-
     def setup_theme(self):
         """按当前模式应用完整的明/暗主题 QSS（token 化，全局生效）。"""
         app = QApplication.instance()
         if app is not None:
             apply_theme(app, self.current_theme)
-    
-    def switch_theme(self):
-        """切换浅/深主题，持久化到配置并更新按钮文案。"""
-        new_theme = 'dark' if self.current_theme == 'light' else 'light'
-        self.current_theme = new_theme
-        self.theme_config = self.config_manager.get_theme_config(new_theme)
-        self.config_manager.set_theme(new_theme)
-        self.config_manager.save_if_modified()
-
-        self.setup_theme()
-        if hasattr(self, "_theme_btn"):
-            self._theme_btn.setText(self._theme_toggle_label())
-
-        QApplication.processEvents()
-        self.log(f"主题已切换为: {'深色' if new_theme == 'dark' else '浅色'}")
 
     def _populate_tool_shortcut_menu(self, menu: QMenu) -> None:
         """工具栏/右键共用的快捷功能菜单项。"""
@@ -2863,7 +2837,6 @@ class MainWindow(QMainWindow):
         menu.addAction("查看/播放 gcode刀路", self._ctx_open_gcode)
         menu.addAction("Alarm 故障码表", self._show_alarm_code_table)
         menu.addSeparator()
-        menu.addAction("更改主题色", self.switch_theme)
         menu.addAction("清空错误弹窗和报警弹窗", self._ctx_clear_error_alarm_popups)
 
     def _setup_tool_context_menu(self) -> None:

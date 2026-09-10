@@ -90,7 +90,7 @@ class ConfigManager:
                     "frame_fg": "#000000",
                     "text_bg": "#ffffff",
                     "text_fg": "#000000",
-                    "accent": "#0066cc"
+                    "accent": "#5b6470"
                 },
                 "dark": {
                     "bg": "#2d2d2d",
@@ -101,7 +101,7 @@ class ConfigManager:
                     "frame_fg": "#e0e0e0",
                     "text_bg": "#2d2d2d",
                     "text_fg": "#e0e0e0",
-                    "accent": "#4da6ff"
+                    "accent": "#c5cad3"
                 }
             },
             "test": {

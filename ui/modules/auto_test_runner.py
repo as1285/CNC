@@ -866,7 +866,7 @@ class AutoTestRunner(QObject):
             return
         if state == "RUNNING":
             badge.setText("运行中")
-            badge.setStyleSheet(f"color:{_p.accent}; font-weight:bold;")
+            badge.setStyleSheet(f"color:{_p.base_fg}; font-weight:bold;")
             return
         text = str(state)
         if _suite_result_is_pass(text):
