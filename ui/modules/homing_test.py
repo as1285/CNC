@@ -1,4 +1,4 @@
-"""专项测试 → 回零测试：单轴/全轴回零、反向预移、反复回零，以及回零后行程摸底。
+"""专项测试 → 回零测试：单轴/全轴回零、反向预移、反复回零、行程摸底与软限位功能测。
 
 挂载：主窗口「专项测试」子标签。后台线程发令，结果写本页文本框。
 
@@ -107,6 +107,7 @@ class HomingTestModule:
         hint = QLabel(
             "单轴 $HX…$HA / 全轴 $H；可先反向预移（短距或最远行程）再回零，完成后要求 MPos≈0。"
             "行程摸底：回零后以 F50 撞两侧硬限位测行程。"
+            "软限位功能测：开启 $20 后验证 XYZ 行程内能走、超程报 Alarm 2。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -303,6 +304,59 @@ class HomingTestModule:
         travel_l.addLayout(trow)
         root.addWidget(travel)
         self._update_travel_tip()
+
+        soft = QGroupBox("软限位功能测")
+        soft_l = QVBoxLayout(soft)
+        apply_compact_layout(soft_l, margins=(8, 14, 8, 8), spacing=4)
+        tip_s = QLabel(
+            "开启 $20 后测 XYZ 运动（需 $22=1）。未回零会先 $H。"
+            "行程内（相对 $130–$132 留边）应走到且无报警；"
+            "再发超出行程的 G53，应报 Alarm 2 且位置保留。"
+            "与产测「XY软限位撞击」不同，本项只验功能、不反复撞击。"
+        )
+        tip_s.setFont(QFont(FONT_UI_SMALL, 9))
+        tip_s.setWordWrap(True)
+        soft_l.addWidget(tip_s)
+        srow = QHBoxLayout()
+        srow.setSpacing(6)
+        srow.addWidget(QLabel("轴:"))
+        self._sl_axis_x = QCheckBox("X")
+        self._sl_axis_y = QCheckBox("Y")
+        self._sl_axis_z = QCheckBox("Z")
+        self._sl_checks = {"X": self._sl_axis_x, "Y": self._sl_axis_y, "Z": self._sl_axis_z}
+        for cb in self._sl_checks.values():
+            cb.setChecked(True)
+            srow.addWidget(cb)
+        srow.addWidget(QLabel("进给F:"))
+        self._sl_feed = QLineEdit("1000")
+        tune_form_control(self._sl_feed, chars=5, fixed=True)
+        self._sl_feed.setToolTip("行程内/回安全点的 G53 进给")
+        srow.addWidget(self._sl_feed)
+        srow.addWidget(QLabel("留边mm:"))
+        self._sl_margin = QLineEdit("5")
+        tune_form_control(self._sl_margin, chars=4, fixed=True)
+        self._sl_margin.setToolTip("行程内目标 = −(行程−留边)，避免贴着软限位规划")
+        srow.addWidget(self._sl_margin)
+        srow.addWidget(QLabel("超程mm:"))
+        self._sl_overshoot = QLineEdit("2")
+        tune_form_control(self._sl_overshoot, chars=4, fixed=True)
+        self._sl_overshoot.setToolTip("超程目标 = −(行程+超程)，应触发 Alarm 2")
+        srow.addWidget(self._sl_overshoot)
+        self._sl_restore = QCheckBox("测完恢复$20")
+        self._sl_restore.setChecked(True)
+        self._sl_restore.setToolTip("若开始时 $20=0，测完写回 $20=0")
+        srow.addWidget(self._sl_restore)
+        btn_sl = QPushButton("开始软限位测")
+        tune_push_button(btn_sl, role="primary")
+        btn_sl.clicked.connect(self._start_soft_limit_motion)
+        srow.addWidget(btn_sl)
+        btn_sl_stop = QPushButton("停止")
+        tune_push_button(btn_sl_stop, role="compact")
+        btn_sl_stop.clicked.connect(self._stop_auto)
+        srow.addWidget(btn_sl_stop)
+        srow.addStretch(1)
+        soft_l.addLayout(srow)
+        root.addWidget(soft)
 
         principle = QGroupBox("回零原理回归")
         principle_l = QVBoxLayout(principle)
@@ -1214,6 +1268,111 @@ class HomingTestModule:
         summary = result.get("result") if isinstance(result, dict) else result
         self._append(f"行程摸底结果: {summary}\n")
         self.log(f"回零测试: 行程摸底结果 {summary}", "INFO")
+
+    def _soft_limit_selected_axes(self) -> list[str]:
+        """返回软限位功能测已勾选的轴。"""
+        return [ax for ax, cb in self._sl_checks.items() if cb.isChecked()]
+
+    def _soft_limit_params(self) -> tuple[float, float, float]:
+        """读取进给、留边、超程并钳制范围。"""
+        try:
+            feed = float((self._sl_feed.text() or "1000").strip())
+        except ValueError:
+            feed = 1000.0
+        try:
+            margin = float((self._sl_margin.text() or "5").strip())
+        except ValueError:
+            margin = 5.0
+        try:
+            overshoot = float((self._sl_overshoot.text() or "2").strip())
+        except ValueError:
+            overshoot = 2.0
+        return (
+            max(50.0, min(feed, 5000.0)),
+            max(0.5, min(margin, 50.0)),
+            max(0.5, min(overshoot, 20.0)),
+        )
+
+    def _start_soft_limit_motion(self) -> None:
+        """启动软限位开启后的 XYZ 行程内/超程功能测。"""
+        if not self._prepare_start():
+            return
+        if not self.is_connected():
+            QMessageBox.warning(self.parent, "提示", "请先连接设备")
+            return
+        if self._travel_ctrl is not None and getattr(self._travel_ctrl, "running", False):
+            QMessageBox.warning(self.parent, "提示", "行程摸底正在进行中，请先停止")
+            return
+        axes = self._soft_limit_selected_axes()
+        if not axes:
+            QMessageBox.warning(self.parent, "提示", "请至少勾选一根轴（X/Y/Z）")
+            return
+        feed, margin, overshoot = self._soft_limit_params()
+        restore = bool(self._sl_restore.isChecked())
+
+        from utils.soft_limit_motion import run_soft_limit_motion_auto
+
+        self._stop.clear()
+        self._run_gen += 1
+        gen = self._run_gen
+        self._clear()
+        self._append(
+            f"=== 软限位功能测：轴={','.join(axes)} F={feed:g} "
+            f"留边={margin:g}mm 超程={overshoot:g}mm "
+            f"{'测完恢复$20' if restore else '保持$20=1'} ===\n"
+        )
+
+        def worker() -> None:
+            """后台执行软限位功能测。"""
+            release_rx = self._hold_rx_interest()
+            try:
+                if gen != self._run_gen or self._stop.is_set():
+                    return
+
+                def send(cmd):
+                    """下发指令并回显到结果区。"""
+                    self._append(f"发送: {cmd}\n")
+                    return self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+
+                def stop_wait(sec: float) -> bool:
+                    """停止事件或换代则中断。"""
+                    return self._stop.wait(sec) or gen != self._run_gen
+
+                report = run_soft_limit_motion_auto(
+                    send=send,
+                    log=lambda msg: self._append(f"{msg}\n"),
+                    stop_wait=stop_wait,
+                    query_status=self._query_status_text,
+                    axes=tuple(axes),
+                    feed=feed,
+                    margin=margin,
+                    overshoot=overshoot,
+                    restore_soft_limit=restore,
+                )
+                self._append(f"\n=== {report.summary()} ===\n")
+                self.log(f"软限位功能测结束: {report.summary()}", "INFO")
+            except Exception as e:
+                self._append(f"软限位功能测异常: {e}\n")
+                self.log(f"软限位功能测异常: {e}", "ERROR")
+            finally:
+                if release_rx is not None:
+                    try:
+                        release_rx()
+                    except Exception:
+                        pass
+                if gen == self._run_gen:
+                    self._stop.set()
+                if self._thread is threading.current_thread():
+                    self._thread = None
+
+        self._thread = threading.Thread(
+            target=worker, daemon=True, name="SoftLimitMotion"
+        )
+        self._thread.start()
+        self.log(
+            f"软限位功能测已启动（轴={','.join(axes)} F={feed:g}）",
+            "INFO",
+        )
 
     # 无 $$ 时的回抽逼近/退让兜底；退让统一取小回退，勿用行程中点
     _PULLOFF_SOFT = {

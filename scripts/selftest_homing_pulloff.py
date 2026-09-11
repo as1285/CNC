@@ -35,6 +35,8 @@ def test_homing_pulloff_wire() -> None:
     assert "最远行程" in src
     assert '_rev_mode.addItem("最远行程", "far")' in src or 'addItem("最远行程"' in src
     assert "_far_axis_dist" in src
+    assert "软限位功能测" in src
+    assert "_start_soft_limit_motion" in src
     _ok("homing_test pulloff + principle regression + travel survey + far prep")
 
 
