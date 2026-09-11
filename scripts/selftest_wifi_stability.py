@@ -310,6 +310,22 @@ def test_grpc_disconnect_oserror_is_io_failure() -> None:
     _ok("gRPC OSError treated as link failure")
 
 
+def test_status_poll_does_not_interrupt() -> None:
+    """``?`` / 0x3F 不得打断正在等的应答；急停仍可打断。"""
+    from ui.main_window import (
+        _is_status_poll_payload,
+        _should_interrupt_pending_response,
+    )
+
+    for payload in ("?", "0x3F", "0x3f", "3F", b"?", bytes([0x3F])):
+        assert _is_status_poll_payload(payload), payload
+        assert not _should_interrupt_pending_response(payload), payload
+    assert _should_interrupt_pending_response("!")
+    assert _should_interrupt_pending_response(bytes([0x18]))
+    assert _should_interrupt_pending_response(chr(0x85))
+    _ok("status poll does not interrupt pending response")
+
+
 def test_disconnect_stale_wifi_port() -> None:
     """断言 gRPC 流已死后 disconnect 仍返回成功并清掉残留 port。"""
 
@@ -343,6 +359,7 @@ def main() -> int:
     test_ui_module_and_main_window_wiring()
     test_grpc_link_lost_notifies_once()
     test_grpc_disconnect_oserror_is_io_failure()
+    test_status_poll_does_not_interrupt()
     test_disconnect_stale_wifi_port()
     print("all ok")
     return 0

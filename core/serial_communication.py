@@ -123,8 +123,12 @@ class SerialCommunication:
         return self._port_lock
 
     def interrupt_pending_response(self) -> None:
-        """中断当前命令的响应等待，使急停/暂停/状态查询可尽快取得端口锁。"""
+        """中断当前命令的响应等待，使急停/暂停可尽快取得端口锁。"""
         self._response_wait_cancel.set()
+
+    def response_wait_was_cancelled(self) -> bool:
+        """最近一次读应答是否被 interrupt_pending_response 打断。"""
+        return self._response_wait_cancel.is_set()
 
     def write_frame_and_read_raw(
         self,

@@ -310,6 +310,15 @@ def _encode_main_ctrl_payload_bytes(payload: str | bytes, message_type: str) -> 
     return payload.encode("utf-8")
 
 
+def _is_status_poll_payload(command) -> bool:
+    """``?`` / ``0x3F`` 状态查询：响应本身就是尖括号状态行。"""
+    if isinstance(command, (bytes, bytearray)):
+        return bytes(command).strip(b"\r\n") in (b"?", b"\x3f")
+    if isinstance(command, str):
+        return command.strip() in ("?", "0x3F", "0x3f", "3F", "3f")
+    return False
+
+
 def _is_realtime_control_command(command) -> bool:
     """单字节实时控制（0x04 消息），不进队列。"""
     if isinstance(command, bytes):
@@ -321,6 +330,11 @@ def _is_realtime_control_command(command) -> bool:
             o = ord(command)
             return 0xC0 <= o <= 0xCF or 0xD0 <= o <= 0xD7
     return False
+
+
+def _should_interrupt_pending_response(command) -> bool:
+    """急停/暂停等可打断慢命令；``?`` 互抢只会取消自己的应答。"""
+    return _is_realtime_control_command(command) and not _is_status_poll_payload(command)
 
 
 def _exception_indicates_serial_write_access_denied(exc: BaseException) -> bool:
@@ -884,6 +898,8 @@ class MainWindow(QMainWindow):
         self.log(log_message)
         self._last_machine_status_rows_key = None
         self._last_machine_status_parsed = None
+        self._last_status_rx_line = None
+        self._last_status_rx_mono = 0.0
         self._last_periodic_status_badge = None
         self._apply_periodic_status_badge("周期: —", "off")
         if not getattr(self, "_wifi_stability_hold", False):
@@ -992,6 +1008,8 @@ class MainWindow(QMainWindow):
         self._pending_periodic_status_badge = None
         self._last_machine_status_rows_key = None
         self._last_machine_status_parsed = None
+        self._last_status_rx_line = None
+        self._last_status_rx_mono = 0.0
         self._apply_periodic_status_badge("周期: —", "off")
 
     def _on_grpc_link_lost(self, reason: str) -> None:
@@ -3465,6 +3483,8 @@ class MainWindow(QMainWindow):
         bracket = extract_cnc4_bracket_status_line_from_rx(response)
         if not bracket:
             return
+        self._last_status_rx_line = bracket.encode("utf-8")
+        self._last_status_rx_mono = time.monotonic()
         parsed = parse_machine_status_text(bracket)
         prev_status = ""
         prev_code = None
@@ -7077,8 +7097,8 @@ class MainWindow(QMainWindow):
         # 以便批量自动测试可传 quick_debug_ui=False 避免每步刷结果框卡死 UI。
 
         is_status_poll = self._is_status_poll_command(command)
-        if _is_realtime_control_command(command):
-            # 先打断长响应等待，让快车道真正可以抢占慢命令。
+        if _should_interrupt_pending_response(command):
+            # 急停/缓停等打断长等待；? / 0x3F 不得互抢，否则等应答会被自己取消。
             self.serial_comm.interrupt_pending_response()
         if is_status_poll:
             with self._status_poll_lock:
@@ -7233,12 +7253,33 @@ class MainWindow(QMainWindow):
 
     def _is_status_poll_command(self, command) -> bool:
         """状态查询指令（? / 0x3F），用于刷新 machstate，默认不写入业务测试结果。"""
-        if isinstance(command, bytes):
-            return command.strip(b"\r\n") in (b"?", b"\x3f")
-        if isinstance(command, str):
-            text = command.strip()
-            return text in ("?", "0x3F", "0x3f", "3F", "3f")
-        return False
+        return _is_status_poll_payload(command)
+
+    def _fresh_status_rx(self, max_age: float = 8.0) -> bytes | None:
+        """返回最近一次解析到的 <状态行>，过期则无。"""
+        line = getattr(self, "_last_status_rx_line", None)
+        ts = float(getattr(self, "_last_status_rx_mono", 0.0) or 0.0)
+        if not line or ts <= 0:
+            return None
+        if (time.monotonic() - ts) > max(0.2, float(max_age)):
+            return None
+        return bytes(line)
+
+    def _recover_status_poll_response(
+        self, command, response: bytes, *, wifi: bool
+    ) -> bytes:
+        """``?`` 点名无回包时，沿用监控刚解析过的周期状态行。"""
+        if response or not self._is_status_poll_command(command):
+            return response
+        if self.serial_comm.response_wait_was_cancelled():
+            return b""
+        cached = self._fresh_status_rx(8.0)
+        if not cached:
+            return b""
+        age = time.monotonic() - float(getattr(self, "_last_status_rx_mono", 0.0) or 0.0)
+        tag = "gRPC" if wifi else "串口"
+        self.log(f"状态查询({tag})点名无回包，沿用 {age:.1f}s 内周期状态行")
+        return cached
 
     def _filter_periodic_status_reports_from_rx(self, data: bytes) -> bytes:
         """按当前日志策略处理接收缓冲中的 CNC 周期状态行。"""
@@ -7664,7 +7705,13 @@ class MainWindow(QMainWindow):
         )
 
         read_kw: dict = {}
-        if isinstance(command, str):
+        if self._is_status_poll_command(command):
+            # 小屏常把 <Ready|...> 当周期上报；点名 ? / 0x3F 的回包可能晚于 1.5s
+            read_kw = {
+                "total_timeout": 3.0,
+                "idle_sec": 0.25,
+            }
+        elif isinstance(command, str):
             cmd_u = command.strip().upper()
             if cmd_u == "$A" or cmd_u == "$PL" or cmd_u == "$$":
                 # `$A` toolData / `$PL` 多路丢包 / `$$` 全表参数：多帧、间歇较长
@@ -7700,14 +7747,20 @@ class MainWindow(QMainWindow):
             else:
                 self._last_peripheral_send_attempt = None
 
+            response = self._recover_status_poll_response(
+                command, response or b"", wifi=True
+            )
             rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
             if response:
                 response_text = format_wifi_response_text(response)
                 self.log(f"直接读取到外设响应数据(gRPC ASCII): {response_text}")
             else:
-                self.log(f"未接收到外设响应数据(gRPC): {wire_log}")
+                cancelled = self.serial_comm.response_wait_was_cancelled()
+                if not cancelled:
+                    self.log(f"未接收到外设响应数据(gRPC): {wire_log}")
                 if (
-                    quick_debug_ui
+                    not cancelled
+                    and quick_debug_ui
                     and rt is not None
                     and not self._should_skip_status_poll_exchange_log(command, rt)
                 ):
@@ -7813,12 +7866,17 @@ class MainWindow(QMainWindow):
         else:
             self._last_peripheral_send_attempt = None
 
+        response = self._recover_status_poll_response(
+            command, response or b"", wifi=False
+        )
         # 记录接收到的响应数据
         if response:
             self.log(f"直接读取到外设响应数据: {response.hex().upper()}")
         else:
-            self.log(f"未接收到外设响应数据: {command}")
-            if quick_debug_ui:
+            cancelled = self.serial_comm.response_wait_was_cancelled()
+            if not cancelled:
+                self.log(f"未接收到外设响应数据: {command}")
+            if not cancelled and quick_debug_ui:
                 rt, is_single_board = self._send_command_ui_context(quick_debug_ui, _ui_context)
                 if rt is not None:
                     if _clear_result_widget:
