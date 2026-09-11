@@ -275,12 +275,46 @@ def test_ui_module_and_main_window_wiring() -> None:
         "_sync_periodic_badge_for_link",
         "_on_grpc_link_lost",
         "set_link_lost_callback",
+        "_maybe_schedule_wifi_auto_reconnect",
+        "_cancel_wifi_auto_reconnect",
+        "grpc_link_lost_is_transient",
     ):
         assert needle in mw, needle
     spec = (ROOT / "CNC4TestTool.spec").read_text(encoding="utf-8")
     assert "ui.modules.wifi_stability_test" in spec
     _ok("main window + spec wiring")
     app.processEvents()
+
+
+def test_grpc_timeout_reason_is_transient() -> None:
+    """断言 WinSock 10060 收成中文，并判定为可自动重连。"""
+    from core.grpc_screen_bridge import (
+        format_grpc_link_lost_reason,
+        grpc_link_lost_is_transient,
+    )
+
+    raw = (
+        "Stream removed (WSAGetOverlappedResult: Connection timed out "
+        "(A connection attempt failed because the connected party did not "
+        "properly respond after a period of time, or established connection "
+        "failed because connected host has failed to respond.\n -- 10060))"
+    )
+    pretty = format_grpc_link_lost_reason(raw)
+    assert "超时" in pretty
+    assert "10060" in pretty
+    assert "WSAGetOverlappedResult" not in pretty
+    assert grpc_link_lost_is_transient(raw)
+    assert grpc_link_lost_is_transient(pretty)
+    assert not grpc_link_lost_is_transient("小屏 gRPC 密码错误: denied")
+    assert not grpc_link_lost_is_transient("UNAUTHENTICATED")
+    seen: list[str] = []
+    from core.grpc_screen_bridge import GrpcScreenBridge
+
+    bridge = GrpcScreenBridge()
+    bridge.set_link_lost_callback(seen.append)
+    bridge._notify_link_lost(raw)
+    assert seen == [pretty]
+    _ok("gRPC 10060 reason classified as transient")
 
 
 def test_grpc_link_lost_notifies_once() -> None:
@@ -357,6 +391,7 @@ def main() -> int:
     test_keep_connected_false_disconnects()
     test_on_cycle_done_and_exception_safe()
     test_ui_module_and_main_window_wiring()
+    test_grpc_timeout_reason_is_transient()
     test_grpc_link_lost_notifies_once()
     test_grpc_disconnect_oserror_is_io_failure()
     test_status_poll_does_not_interrupt()

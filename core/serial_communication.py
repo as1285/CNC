@@ -223,6 +223,7 @@ class SerialCommunication:
         password: str,
         port: int | None = None,
         timeout: float | None = None,
+        reconnect: bool = False,
     ):
         """经小屏 gRPC（sendMessage 双向流）连接主控透传通道。
 
@@ -237,7 +238,11 @@ class SerialCommunication:
 
             bridge = GrpcScreenBridge()
             ok, msg = bridge.connect(
-                host, password, port=wifi_port, timeout=sock_timeout
+                host,
+                password,
+                port=wifi_port,
+                timeout=sock_timeout,
+                reconnect=reconnect,
             )
             if not ok:
                 return False, msg

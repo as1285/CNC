@@ -30,6 +30,60 @@ _CHANNEL_OPTIONS = (
 _HEARTBEAT_INTERVAL_SEC = 5.0
 _CONNECT_PROBE_COMMAND = b"?"
 _IMAGE_FPS_LIMIT = 12.0
+_GRPC_TRANSIENT_MARKERS = (
+    "10060",
+    "10054",
+    "10053",
+    "wsaetimedout",
+    "wsagetoverlappedresult",
+    "connection timed out",
+    "connection reset",
+    "keepalive ping",
+    "deadline exceeded",
+    "unavailable",
+    "stream removed",
+    "network is unreachable",
+    "链路超时",
+    "心跳超时",
+    "连接被重置",
+    "连接已中止",
+    "流已断开",
+)
+
+
+def format_grpc_link_lost_reason(reason: str) -> str:
+    """把 gRPC/WinSock 断流原文收成短中文，避免整段英文刷日志。"""
+    text = (reason or "").strip()
+    if not text:
+        return "小屏 gRPC 已断开"
+    low = text.lower()
+    if "10060" in low or "wsaetimedout" in low or "wsagetoverlappedresult" in low:
+        return "小屏 gRPC 链路超时（对端无响应，WinSock 10060）"
+    if "connection timed out" in low:
+        return "小屏 gRPC 链路超时（对端无响应）"
+    if "keepalive" in low and "ping" in low:
+        return "小屏 gRPC 心跳超时（链路空闲被断开）"
+    if "10054" in low or "connection reset" in low:
+        return "小屏 gRPC 连接被重置（对端或路由断开）"
+    if "10053" in low:
+        return "小屏 gRPC 连接已中止"
+    if "stream removed" in low or "stream closed" in low:
+        return "小屏 gRPC 流已断开"
+    return text
+
+
+def grpc_link_lost_is_transient(reason: str) -> bool:
+    """超时/重置类断流可自动重连；密码或鉴权失败不可。"""
+    text = (reason or "").strip()
+    if not text:
+        return False
+    if "密码" in text:
+        return False
+    low = text.lower()
+    if "unauthenticated" in low or "permission denied" in low:
+        return False
+    blob = f"{low}\n{text}"
+    return any(marker in blob for marker in _GRPC_TRANSIENT_MARKERS)
 
 
 class GrpcScreenBridge:
@@ -87,7 +141,7 @@ class GrpcScreenBridge:
         if cb is None:
             return
         try:
-            cb((reason or "").strip() or "小屏 gRPC 已断开")
+            cb(format_grpc_link_lost_reason(reason))
         except Exception:
             pass
 
@@ -128,12 +182,14 @@ class GrpcScreenBridge:
         *,
         port: int = 65002,
         timeout: float = 5.0,
+        reconnect: bool = False,
     ) -> tuple[bool, str]:
         """连接小屏 gRPC 并建立 sendMessage 流。
 
         通过 metadata ``user-password`` 做 Access Code 校验；
         **不**调用 Register（该 RPC 会改写小屏注册密码）。
         成功时会发 ``?`` 探测是否已有主控数据转发。
+        ``reconnect=True`` 时带 ``is-reconnect=1``，供小屏识别为断线重连。
         """
         host = (host or "").strip()
         if not host:
@@ -155,7 +211,7 @@ class GrpcScreenBridge:
             ("user-name", host),
             ("user-password", pwd),
             ("user-from", "PC"),
-            ("is-reconnect", "0"),
+            ("is-reconnect", "1" if reconnect else "0"),
         )
         try:
             self._channel = grpc.insecure_channel(

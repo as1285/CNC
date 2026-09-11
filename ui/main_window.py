@@ -76,6 +76,7 @@ from utils.grbl_errors import (
 )
 
 from core.serial_communication import SerialCommunication
+from core.grpc_screen_bridge import grpc_link_lost_is_transient
 from core.cnc4_protocol import (
     main_ctrl_message_id_brief,
     main_ctrl_frame_error_string_for_test_result,
@@ -649,6 +650,9 @@ class MainWindow(QMainWindow):
         self._port_refresh_in_progress = False
         self._wifi_connect_in_progress = False
         self._wifi_stability_hold = False
+        self._wifi_auto_reconnect_tries = 0
+        self._wifi_auto_reconnect_gen = 0
+        self._wifi_reconnect_after_disconnect = False
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
         # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
@@ -907,6 +911,58 @@ class MainWindow(QMainWindow):
             self._halt_auto_test_runner_for_serial_disconnect()
             self._stop_console_pause_resume_cycle()
         self._refresh_screen_file_transfer_state()
+        self._maybe_schedule_wifi_auto_reconnect()
+
+    def _cancel_wifi_auto_reconnect(self) -> None:
+        """取消待执行的 gRPC 自动重连（用户手动断开或关窗）。"""
+        self._wifi_reconnect_after_disconnect = False
+        self._wifi_auto_reconnect_gen = int(
+            getattr(self, "_wifi_auto_reconnect_gen", 0) or 0
+        ) + 1
+        self._wifi_auto_reconnect_tries = 0
+
+    def _maybe_schedule_wifi_auto_reconnect(self) -> None:
+        """链路超时类断流后，安排最多两次自动重连。"""
+        if not getattr(self, "_wifi_reconnect_after_disconnect", False):
+            return
+        self._wifi_reconnect_after_disconnect = False
+        self._schedule_wifi_auto_reconnect(from_failure=False)
+
+    def _schedule_wifi_auto_reconnect(self, *, from_failure: bool) -> None:
+        """2 秒后后台重连小屏；超过 2 次则停止。"""
+        if getattr(self, "_closing", False):
+            return
+        if getattr(self, "_wifi_stability_hold", False):
+            return
+        if not self._connection_mode_is_wifi():
+            return
+        tries = int(getattr(self, "_wifi_auto_reconnect_tries", 0) or 0)
+        if tries >= 2:
+            if from_failure:
+                self.log("小屏 gRPC 自动重连已达上限，请手动连接", level="WARNING")
+            return
+        self._wifi_auto_reconnect_tries = tries + 1
+        n = self._wifi_auto_reconnect_tries
+        gen = int(getattr(self, "_wifi_auto_reconnect_gen", 0) or 0) + 1
+        self._wifi_auto_reconnect_gen = gen
+        self.log(f"小屏 gRPC 将在 2 秒后自动重连（第 {n}/2 次）")
+
+        def _fire() -> None:
+            if gen != getattr(self, "_wifi_auto_reconnect_gen", 0):
+                return
+            self._run_scheduled_wifi_auto_reconnect()
+
+        self.schedule_ui(2000, _fire)
+
+    def _run_scheduled_wifi_auto_reconnect(self) -> None:
+        """定时器到期后发起一次断线重连。"""
+        if getattr(self, "_closing", False):
+            return
+        if getattr(self, "_wifi_stability_hold", False):
+            return
+        if self.serial_comm.is_connected():
+            return
+        self._begin_wifi_connect(auto=True, reconnect=True)
 
     def _refresh_screen_file_transfer_state(self) -> None:
         """刷新控制台「小屏文件」页的连接态提示。"""
@@ -932,6 +988,7 @@ class MainWindow(QMainWindow):
 
     def begin_wifi_stability_session(self) -> None:
         """WiFi 连断专项开始：停实时监控、锁定连接栏，避免全局 halt 打断循环。"""
+        self._cancel_wifi_auto_reconnect()
         self._wifi_stability_hold = True
         self._stop_serial_realtime_log()
         btn = getattr(self, "connect_button", None)
@@ -1013,7 +1070,11 @@ class MainWindow(QMainWindow):
         self._apply_periodic_status_badge("周期: —", "off")
 
     def _on_grpc_link_lost(self, reason: str) -> None:
-        """小屏 gRPC 流意外结束后，同步顶部连接栏。"""
+        """小屏 gRPC 流意外结束后，同步顶部连接栏；超时类断流稍后再连。"""
+        hold = bool(getattr(self, "_wifi_stability_hold", False))
+        self._wifi_reconnect_after_disconnect = (
+            (not hold) and grpc_link_lost_is_transient(reason)
+        )
         self._request_serial_disconnect_on_io_error(
             reason or "小屏 gRPC 已断开", "gRPC"
         )
@@ -1183,7 +1244,7 @@ class MainWindow(QMainWindow):
             return
         self._begin_wifi_connect(auto=True)
 
-    def _begin_wifi_connect(self, *, auto: bool = False) -> None:
+    def _begin_wifi_connect(self, *, auto: bool = False, reconnect: bool = False) -> None:
         """后台建立小屏 gRPC 连接，避免主线程阻塞触发看门狗。"""
         if self._wifi_connect_in_progress:
             return
@@ -1220,7 +1281,7 @@ class MainWindow(QMainWindow):
             """后台建立小屏 gRPC 连接，完成后回到 UI 线程收尾。"""
             try:
                 success, message = self.serial_comm.connect_wifi(
-                    ip, password, port=port, timeout=timeout
+                    ip, password, port=port, timeout=timeout, reconnect=reconnect
                 )
             except Exception as e:
                 success, message = False, str(e)
@@ -1231,9 +1292,11 @@ class MainWindow(QMainWindow):
                 if hasattr(self, "connect_button") and self.connect_button is not None:
                     self.connect_button.setEnabled(True)
                 if success:
+                    self._wifi_auto_reconnect_tries = 0
+                    self._wifi_reconnect_after_disconnect = False
                     self.connect_button.setText("断开")
                     self.status_bar.showMessage(f"已连接小屏 {ip}:{port}")
-                    prefix = "自动连接" if auto else "小屏 gRPC 连接"
+                    prefix = "自动重连" if reconnect else ("自动连接" if auto else "小屏 gRPC 连接")
                     self.log(f"{prefix}: {message}")
                     self._save_connection_prefs()
                     self._try_start_log_realtime_monitor_if_enabled()
@@ -1247,6 +1310,8 @@ class MainWindow(QMainWindow):
                         self.log(f"自动连接小屏 gRPC 失败: {message}")
                     else:
                         QMessageBox.critical(self, "错误", message)
+                    if reconnect:
+                        self._schedule_wifi_auto_reconnect(from_failure=True)
 
             self.run_on_ui(finish)
 
@@ -2271,6 +2336,7 @@ class MainWindow(QMainWindow):
             self.log("WiFi 连断稳定性测试进行中，请先停止测试", level="WARNING")
             return
         if self.serial_comm.is_connected():
+            self._cancel_wifi_auto_reconnect()
             if getattr(self, "_disconnect_busy", False):
                 self.log("正在断开连接，请稍候", level="WARNING")
                 return
@@ -8055,6 +8121,7 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         self._closing = True
+        self._cancel_wifi_auto_reconnect()
         mon = getattr(self, "_pl_monitor", None)
         if mon is not None and mon.running:
             try:
