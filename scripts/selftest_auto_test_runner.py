@@ -301,6 +301,41 @@ def test_runner_execution_hardening() -> None:
     _ok("execution hardening: run-gen / grace / per-item timeout / skip")
 
 
+def test_centering_g54_from_probe_center() -> None:
+    """断言分中中心写成 G10 L2，并会入队发给主控/小屏。"""
+    from controllers import CenteringController, format_g54_origin_from_mpos
+
+    assert format_g54_origin_from_mpos(-12.3, 4.5, -50.25) == (
+        "G10 L2 P1 X-12.3000 Y4.5000 Z-50.2500"
+    )
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = object()
+            self.waiting = False
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+    ctrl = CenteringController(_Ex())
+    ctrl.data = {"xl": -20.0, "xr": 10.0, "yu": 8.0, "yd": -4.0}
+    ctrl.zero_z = -49.5
+    center = ctrl._compute_detected_center()
+    assert center == (-5.0, 2.0, -49.5)
+    cmd = ctrl._apply_detected_center_as_work_zero(center)
+    assert cmd == "G10 L2 P1 X-5.0000 Y2.0000 Z-49.5000"
+    assert cmd in ctrl.executor.cmds
+    assert "G54" in ctrl.executor.cmds
+    src = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    assert "work_coord_cmd" in src and "_apply_detected_center_as_work_zero" in src
+    cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
+        encoding="utf-8"
+    )
+    assert "G10 L2" in cm
+    _ok("centering writes G54 origin via G10 L2")
+
+
 def test_z_centering_repeat_stats() -> None:
     """断言 Z 轴分中误差：极差/均值判定与停止收尾。"""
     from controllers import ZCenteringRepeatController, compute_z_centering_stats
@@ -609,6 +644,7 @@ def main() -> int:
     test_registry_wiring_in_runner()
     test_registry_timeout_est_params()
     test_runner_execution_hardening()
+    test_centering_g54_from_probe_center()
     test_z_centering_repeat_stats()
     test_z_centering_excel_export()
     test_zprobe_controller_reports_result()

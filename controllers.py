@@ -11,6 +11,12 @@ import random
 import re
 import time
 
+
+def format_g54_origin_from_mpos(x: float, y: float, z: float) -> str:
+    """把机床坐标设为 G54 原点，小屏工件坐标在该点显示 0。"""
+    return f"G10 L2 P1 X{x:.4f} Y{y:.4f} Z{z:.4f}"
+
+
 class CenteringController(QObject):
     """
     当前逻辑：
@@ -478,6 +484,19 @@ class CenteringController(QObject):
         center_y = (self.data["yu"] + self.data["yd"]) / 2
         return center_x, center_y, self.zero_z
 
+    def _apply_detected_center_as_work_zero(
+        self, center: tuple[float, float, float]
+    ) -> str:
+        """把探测中心写成 G54 原点，经队列发给主控/小屏。"""
+        cx, cy, cz = center
+        cmd = format_g54_origin_from_mpos(cx, cy, cz)
+        self.progress.emit(
+            f"设置工件坐标：G54 原点 ← 机床 X{cx:.4f} Y{cy:.4f} Z{cz:.4f}（{cmd}）"
+        )
+        self.executor.enqueue(cmd)
+        self.executor.enqueue("G54")
+        return cmd
+
     def _move_to_detected_center(self):
         """分中结束后移动到探测到的中心 XY 与物体上表面 Z。"""
         center = self._compute_detected_center()
@@ -512,6 +531,12 @@ class CenteringController(QObject):
             return
 
         result = self._compute_repeat_errors()
+        center = self._compute_detected_center()
+        result["center"] = center
+        if center is None:
+            self.progress.emit("分中结果不完整，未设置工件坐标")
+        else:
+            result["work_coord_cmd"] = self._apply_detected_center_as_work_zero(center)
         self.finished.emit(result)
         self.progress.emit("分中完成")
 

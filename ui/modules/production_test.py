@@ -513,6 +513,14 @@ class ProductionTestModule:
                 lines.append(f"{label}面：无数据 ({verdict})")
             else:
                 lines.append(f"{label}面 极差={rng:.4f}mm ({verdict})")
+        center = result.get("center")
+        if center:
+            cx, cy, cz = center
+            cmd = result.get("work_coord_cmd") or ""
+            extra = f" → {cmd}" if cmd else ""
+            lines.append(f"探测中心（机床坐标）：X{cx:.4f} Y{cy:.4f} Z{cz:.4f}{extra}")
+        elif result.get("center") is None and "center" in result:
+            lines.append("探测中心不完整，未设置工件坐标")
         self._append_log("\n".join(lines))
         if not self._any_test_running():
             self._stop_poll()
