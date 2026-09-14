@@ -323,6 +323,71 @@ def test_layer3_controller_probe_row() -> None:
     print("[PASS] layer3 probe ΔZ row")
 
 
+def test_layer3_return_tool_before_probe() -> None:
+    """换刀后先还刀再 M116；接近 Z2 必须在探针下到位之后。"""
+    from common.state import machstate
+    from controllers import ZWorkZeroReprobeController
+
+    class _Client:
+        def send_text(self, cmd: str) -> None:
+            return None
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = _Client()
+            self.waiting = False
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+        def enqueue_list(self, cmds: list[str]) -> None:
+            self.cmds.extend(cmds)
+
+    saved_tool = machstate.tool_number
+    saved_idle = machstate.idle_status
+    try:
+        machstate.tool_number = 1
+        machstate.idle_status = "Ready"
+        ctrl = ZWorkZeroReprobeController(_Ex())
+        ctrl.running = True
+        ctrl._target_tool = 1
+        ctrl.state = ctrl.State.WAIT_XY_SAFE
+        ctrl._idle_started = time.monotonic()
+        ctrl._wait_xy_then_return()
+        assert ctrl.state == ctrl.State.WAIT_RETURN
+        assert any("Z10.000" in str(c) for c in ctrl.executor.cmds)
+        assert not any("Z2.000" in str(c) for c in ctrl.executor.cmds)
+        assert "M116" not in ctrl.executor.cmds
+        ctrl._wait_then_return_tool()
+        assert "T0" in ctrl.executor.cmds
+        assert "M116" not in ctrl.executor.cmds
+        machstate.tool_number = 0
+        ctrl._tool_wait_started = time.monotonic()
+        ctrl._wait_return_tool()
+        assert "M116" in ctrl.executor.cmds
+        assert ctrl.executor.cmds.index("T0") < ctrl.executor.cmds.index("M116")
+        z2_at = next(
+            i for i, c in enumerate(ctrl.executor.cmds) if "Z2.000" in str(c)
+        )
+        assert z2_at > ctrl.executor.cmds.index("M116")
+
+        ctrl0 = ZWorkZeroReprobeController(_Ex())
+        ctrl0.running = True
+        ctrl0._target_tool = 0
+        ctrl0.state = ctrl0.State.WAIT_XY_SAFE
+        ctrl0._idle_started = time.monotonic()
+        ctrl0._wait_xy_then_return()
+        assert ctrl0.state == ctrl0.State.WAIT_DEPLOY
+        ctrl0._wait_xy_then_deploy()
+        assert "M116" in ctrl0.executor.cmds
+        assert "T0" not in ctrl0.executor.cmds
+    finally:
+        machstate.tool_number = saved_tool
+        machstate.idle_status = saved_idle
+    print("[PASS] layer3 return tool before M116")
+
+
 def test_ui_tab_and_wiring() -> None:
     """断言专项页可构建，主窗口 / spec 已接线。"""
     from PySide6.QtWidgets import QApplication, QTabWidget
@@ -358,7 +423,7 @@ def test_ui_tab_and_wiring() -> None:
     assert mod.result_text is not None
     assert mod._cb_l1 is not None and mod._cb_l1.isChecked()
     assert mod._cb_l3 is not None
-    assert "G10 L20" in (mod.result_text.toPlainText() or "") or "ΔZ" in str(
+    assert "G10 L20" in (mod.result_text.toPlainText() or "") or "还刀" in str(
         mod._cb_l3.toolTip()
     )
     assert not mod.running
@@ -383,6 +448,7 @@ def test_ui_tab_and_wiring() -> None:
     assert "auto_unlock_enabled = False" in zs
     assert "_wait_idle_then" in zs
     assert "_wait_mpos_then" in zs
+    assert "还刀 T0" in zs
     print("[PASS] UI tab + main window / spec wiring")
     app.processEvents()
 
@@ -394,6 +460,7 @@ def main() -> int:
     test_g53_lift_uses_surface_not_zero()
     test_excel_and_median_g54()
     test_layer3_controller_probe_row()
+    test_layer3_return_tool_before_probe()
     test_ui_tab_and_wiring()
     print("\nAll z_centering_stress selftests passed.")
     return 0

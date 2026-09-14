@@ -2,7 +2,7 @@
 
 挂载：主窗口「专项测试」子标签，首次切入时构建。
 层1 复用 ``ZCenteringRepeatController``；层2 复用 ``CenteringController``（中位数写 G54）；
-层3 ``ZWorkZeroReprobeController``：设零 → 换刀 → G54 回 XY0 → 慢探 ΔZ。
+层3 ``ZWorkZeroReprobeController``：设零 → 换刀 → 回 XY0（安全高度）→ 还刀 T0 → 下探针探 Z。
 本页自建 ``CommandExecutor`` 与 ``ProductionTestDispatch``，不占用产测全局 dispatch。
 """
 
@@ -154,7 +154,8 @@ class ZCenteringStressTestModule:
         hint = QLabel(
             "对准「分中完换刀再回工件零，表面偶发对不上」：层1 只探上表面看探针重复性；"
             "层2 固定位置整机分中，用多次 Z 中位数写 G54（G10 L20）；"
-            "层3 换刀后回 G54 X0 Y0，从上方接近再慢探，ΔZ=复探机床Z−设零表面Z。"
+            "层3 换刀后只回 G54 X0 Y0（安全高度），先还刀 T0，再 M116 下探针探 Z；"
+            "不会带着刀走到工件表面再伸探针。"
             "前置：探针下移后停在工件正上方；长度=Y、宽度=X，须接近实物。"
             "快探回包不会再当成慢探；一轮收尾后不再接探。探空（Alarm 5）会清队列、抬刀解锁后重试本轮，不会 $X 接着发剩余 G38.2。"
             "停止会急停并清队列。抬刀按慢探表面+安全高度，不会按未刷新的 Z0 冲到上限。"
@@ -178,7 +179,7 @@ class ZCenteringStressTestModule:
         self._cb_l2.setToolTip("固定位置五面分中，中位数 Z 写 G54")
         self._cb_l3 = QCheckBox("层3 换刀复探")
         self._cb_l3.setChecked(True)
-        self._cb_l3.setToolTip("换刀→回工件零→再慢探，统计 ΔZ")
+        self._cb_l3.setToolTip("换刀→回 XY0（安全高度）→还刀 T0→再下探针探 Z")
         row_cb.addWidget(self._cb_l1)
         row_cb.addWidget(self._cb_l2)
         row_cb.addWidget(self._cb_l3)

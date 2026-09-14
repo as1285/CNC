@@ -2971,7 +2971,10 @@ class ZCenteringRepeatController(QObject):
 
 
 class ZWorkZeroReprobeController(QObject):
-    """层3：换刀 → G54 回 XY0 → 接近后慢探，比设零表面算 ΔZ。"""
+    """层3：换刀 → G54 回 XY0（只停安全高度）→ 还刀 T0 → 再下探针探 Z。
+
+    不能带着刀走到工件 Z2 再 M116：刀长有误差时刀尖会先碰到工件。
+    """
 
     progress = Signal(str)
     row_ready = Signal(dict)
@@ -2982,7 +2985,9 @@ class ZWorkZeroReprobeController(QObject):
 
         IDLE = "IDLE"
         WAIT_TOOL = "WAIT_TOOL"
-        WAIT_APPROACH = "WAIT_APPROACH"
+        WAIT_XY_SAFE = "WAIT_XY_SAFE"
+        WAIT_RETURN = "WAIT_RETURN"
+        WAIT_DEPLOY = "WAIT_DEPLOY"
         PROBE_FAST = "PROBE_FAST"
         PROBE_SLOW = "PROBE_SLOW"
         WAIT_LIFT = "WAIT_LIFT"
@@ -3021,7 +3026,7 @@ class ZWorkZeroReprobeController(QObject):
         z_set: float,
         delta_limit: float,
     ) -> None:
-        """从已设好的 G54 开始循环：换刀 → 回工件零 → 复探。"""
+        """从已设好的 G54 开始循环：换刀 → 回 XY0（安全高度）→ 还刀 → 下探针复探。"""
         if self.running:
             return
         if not executor_is_connected(self.executor):
@@ -3157,41 +3162,109 @@ class ZWorkZeroReprobeController(QObject):
             QTimer.singleShot(80, self._wait_tool)
             return
         self.executor.enqueue("$201")
-        self.state = self.State.WAIT_APPROACH
+        self.state = self.State.WAIT_XY_SAFE
         self._idle_started = time.monotonic()
-        QTimer.singleShot(50, self._wait_then_approach)
+        QTimer.singleShot(50, self._wait_xy_then_return)
 
-    def _wait_then_approach(self) -> None:
-        """$201 入队完成后，G54 回 XY0 再接近表面。"""
-        if not self.running or self.state != self.State.WAIT_APPROACH:
+    def _cmds_xy_safe(self) -> list[str]:
+        """先抬到安全工件 Z，再回 X0 Y0，绝不带着刀下到接近高度。"""
+        return [
+            "G54",
+            f"G90 G0 Z{self.park_work_z:.3f}",
+            "G90 G0 X0 Y0",
+        ]
+
+    def _enqueue_deploy_probe(self) -> None:
+        """还刀后（或本就是 T0）再回安全高度、下探针，最后才接近表面。"""
+        self.progress.emit(
+            f"层3 还刀后下探针：G54 X0 Y0 Z{self.park_work_z:g}，M116，"
+            f"再 Z{self.approach_work_z:g} 探 Z"
+        )
+        cmds = self._cmds_xy_safe() + [
+            "M116",
+            f"G90 G0 Z{self.approach_work_z:.3f}",
+        ]
+        self.executor.enqueue_list(cmds)
+        self.state = self.State.WAIT_DEPLOY
+        self._idle_started = time.monotonic()
+        QTimer.singleShot(50, self._wait_then_probe)
+
+    def _wait_xy_then_return(self) -> None:
+        """换刀后先回 XY0（安全高度），有刀则还刀，空刀再下探针。"""
+        if not self.running or self.state != self.State.WAIT_XY_SAFE:
             return
         if time.monotonic() - self._idle_started > 30.0:
             self._fail("等待 $201 超时")
             return
         if self.executor.waiting:
-            QTimer.singleShot(50, self._wait_then_approach)
+            QTimer.singleShot(50, self._wait_xy_then_return)
             return
         self.progress.emit(
-            f"层3 回工件零：G54 X0 Y0，Z{self.park_work_z:g} → Z{self.approach_work_z:g}，再下探针"
+            f"层3 回工件零（安全高度 Z{self.park_work_z:g}），不带着刀接近表面"
         )
-        self.executor.enqueue_list(
-            [
-                "G54",
-                "G90 G0 X0 Y0",
-                f"G90 G0 Z{self.park_work_z:.3f}",
-                f"G90 G0 Z{self.approach_work_z:.3f}",
-                "M116",
-            ]
-        )
+        self.executor.enqueue_list(self._cmds_xy_safe())
+        if int(self._target_tool) != 0:
+            self.state = self.State.WAIT_RETURN
+            self._idle_started = time.monotonic()
+            QTimer.singleShot(50, self._wait_then_return_tool)
+            return
+        self.state = self.State.WAIT_DEPLOY
         self._idle_started = time.monotonic()
-        QTimer.singleShot(50, self._wait_then_probe)
+        QTimer.singleShot(50, self._wait_xy_then_deploy)
 
-    def _wait_then_probe(self) -> None:
-        """到位后发 Z 快探。"""
-        if not self.running or self.state != self.State.WAIT_APPROACH:
+    def _wait_then_return_tool(self) -> None:
+        """安全高度到位后还刀 T0。"""
+        if not self.running or self.state != self.State.WAIT_RETURN:
             return
         if time.monotonic() - self._idle_started > 120.0:
-            self._fail("回工件零/下探针超时")
+            self._fail("回工件零超时")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_then_return_tool)
+            return
+        self.progress.emit("层3 先还刀 T0，再下探针探 Z")
+        self.executor.enqueue("T0")
+        self._tool_wait_started = time.monotonic()
+        QTimer.singleShot(80, self._wait_return_tool)
+
+    def _wait_return_tool(self) -> None:
+        """等还刀到 T0。"""
+        if not self.running or self.state != self.State.WAIT_RETURN:
+            return
+        if time.monotonic() - self._tool_wait_started > self.tool_timeout_s:
+            self._fail("还刀超时：期望 T0")
+            return
+        from common.state import machstate
+
+        if str(getattr(machstate, "idle_status", "") or "").strip().lower() == "alarm":
+            self._fail(f"还刀中报警 {getattr(machstate, 'alarm_code', 0)}")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(80, self._wait_return_tool)
+            return
+        if int(getattr(machstate, "tool_number", -1)) != 0:
+            QTimer.singleShot(80, self._wait_return_tool)
+            return
+        self._enqueue_deploy_probe()
+
+    def _wait_xy_then_deploy(self) -> None:
+        """本轮已是 T0：安全高度到位后直接下探针。"""
+        if not self.running or self.state != self.State.WAIT_DEPLOY:
+            return
+        if time.monotonic() - self._idle_started > 120.0:
+            self._fail("回工件零超时")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_xy_then_deploy)
+            return
+        self._enqueue_deploy_probe()
+
+    def _wait_then_probe(self) -> None:
+        """探针下到位后再发 Z 快探。"""
+        if not self.running or self.state != self.State.WAIT_DEPLOY:
+            return
+        if time.monotonic() - self._idle_started > 120.0:
+            self._fail("下探针超时")
             return
         if self.executor.waiting:
             QTimer.singleShot(50, self._wait_then_probe)
