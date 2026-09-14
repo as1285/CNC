@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,11 +60,15 @@ def test_delta_and_layers() -> None:
 
 
 def test_probe_echo_ignored_after_finish() -> None:
-    """快探回包不能当慢探；一轮结束后迟到 [PROBE:] 不得再入队 G38.2。"""
-    from controllers import CenteringController, probe_xyz_is_echo
+    """快探后短窗口内的重复回包丢掉；同一表面的真慢探（窗口外）仍要收下。"""
+    from controllers import (
+        CenteringController,
+        ZCenteringRepeatController,
+        probe_event_is_echo,
+    )
 
-    assert probe_xyz_is_echo((-1.0, 2.0, -3.0), (-1.01, 2.0, -3.02))
-    assert not probe_xyz_is_echo((-1.0, 2.0, -3.0), (-1.0, 2.0, -4.0))
+    assert probe_event_is_echo(100.0, now=100.1)
+    assert not probe_event_is_echo(100.0, now=100.5)
 
     class _Client:
         def send_text(self, cmd: str) -> None:
@@ -112,7 +117,20 @@ def test_probe_echo_ignored_after_finish() -> None:
     assert after == before
     src = (ROOT / "controllers.py").read_text(encoding="utf-8")
     assert "_accepting_probe" in src and "_recover_probe_alarm" in src
-    print("[PASS] probe echo ignored; no stray G38.2 after finish")
+    assert "PROBE_ECHO_WINDOW_S" in src
+
+    zc = ZCenteringRepeatController(_Ex())
+    zc.running = True
+    zc.total = 1
+    zc.stage = zc.Stage.FAST
+    zc.on_probe(0.0, 0.0, -72.94)
+    assert zc.stage == zc.Stage.SLOW
+    zc.on_probe(0.0, 0.0, -72.94)
+    assert zc.values == []
+    zc._slow_arm_mono = time.monotonic() - 1.0
+    zc.on_probe(0.0, 0.0, -72.94)
+    assert zc.values == [-72.94]
+    print("[PASS] probe echo ignored; same-Z slow probe still accepted")
 
 
 def test_excel_and_median_g54() -> None:
@@ -230,6 +248,7 @@ def test_layer3_controller_probe_row() -> None:
     assert ctrl.state == ctrl.State.PROBE_SLOW
     machstate.wpos_z = 0.012
     ctrl.row_ready.connect(rows.append)
+    ctrl._slow_arm_mono = time.monotonic() - 1.0
     ctrl.on_probe(0.0, 0.0, -69.988)
     assert rows
     assert rows[0]["verdict"] == "OK"

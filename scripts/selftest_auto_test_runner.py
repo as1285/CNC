@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -442,6 +443,7 @@ def test_z_centering_repeat_stats() -> None:
     c.on_probe(0.0, 0.0, -9.0)
     assert c.values == []
     assert c.stage == c.Stage.SLOW
+    c._slow_arm_mono = time.monotonic() - 1.0
     c.on_probe(0.0, 0.0, -10.001)
     assert c.values == [-10.001]
     assert c.stage == c.Stage.RETURN
@@ -449,6 +451,7 @@ def test_z_centering_repeat_stats() -> None:
     assert c.values == [-10.001]
     c.stage = c.Stage.FAST
     c.on_probe(0.0, 0.0, -9.1)
+    c._slow_arm_mono = time.monotonic() - 1.0
     c.on_probe(0.0, 0.0, -10.002)
     assert got and got[0]["result"] == "OK"
     assert got[0]["count"] == 2

@@ -39,16 +39,22 @@ def executor_has_pending(executor) -> bool:
     return bool(getattr(executor, "waiting", False) or getattr(executor, "queue", None))
 
 
-def probe_xyz_is_echo(
-    xyz: tuple[float, float, float],
-    last_fast: tuple[float, float, float] | None,
+# 快探 [PROBE:] 常会连到两遍；真慢探要先回退再走，会晚于该窗口。
+# 不能按坐标去重：慢探碰的是同一面，Z/XY 会几乎一样，会把真慢探丢掉后卡死。
+PROBE_ECHO_WINDOW_S = 0.40
+
+
+def probe_event_is_echo(
+    armed_at: float,
+    now: float | None = None,
     *,
-    tol: float = 0.15,
+    window_s: float = PROBE_ECHO_WINDOW_S,
 ) -> bool:
-    """同一触发点的重复 [PROBE:]（快探回包被当成慢探）。"""
-    if last_fast is None:
+    """快探刚触发后的重复回包；窗口外的才当慢探。"""
+    if armed_at <= 0:
         return False
-    return all(abs(float(a) - float(b)) <= float(tol) for a, b in zip(xyz, last_fast))
+    t = time.monotonic() if now is None else float(now)
+    return (t - float(armed_at)) < float(window_s)
 
 
 def machstate_is_alarm() -> bool:
@@ -161,7 +167,7 @@ class CenteringController(QObject):
         self.range_limit = 0.005
         self.use_median_z = False
         self._accepting_probe = False
-        self._last_fast_xyz: tuple[float, float, float] | None = None
+        self._slow_arm_mono = 0.0
         self._alarm_retries = 0
         self._alarm_recovering = False
         self._alarm_watch: QTimer | None = None
@@ -195,7 +201,7 @@ class CenteringController(QObject):
         self.use_median_z = bool(use_median_z)
         self.current_round = 0
         self._accepting_probe = False
-        self._last_fast_xyz = None
+        self._slow_arm_mono = 0.0
         self._alarm_retries = 0
         self._alarm_recovering = False
         self.slow_probe_history = {
@@ -221,7 +227,7 @@ class CenteringController(QObject):
     def _arm_fast_probe(self) -> None:
         """下一发 G38.2 才认 [PROBE:]，避免收尾/回程的迟到回包再入队。"""
         self.stage = self.Stage.FAST
-        self._last_fast_xyz = None
+        self._slow_arm_mono = 0.0
         self._accepting_probe = True
 
     def _start_alarm_watch(self) -> None:
@@ -313,11 +319,10 @@ class CenteringController(QObject):
         """外部在收到探针触发坐标时调用，按 state 分发到 Z 或 XY 处理。"""
         if not self.running or not self._accepting_probe:
             return
-        xyz = (float(x), float(y), float(z))
-        if self.stage == self.Stage.SLOW and probe_xyz_is_echo(xyz, self._last_fast_xyz):
+        if self.stage == self.Stage.SLOW and probe_event_is_echo(self._slow_arm_mono):
             return
         if self.stage == self.Stage.FAST:
-            self._last_fast_xyz = xyz
+            self._slow_arm_mono = time.monotonic()
         # =========================
         # Z
         # =========================
@@ -2693,7 +2698,7 @@ class ZCenteringRepeatController(QObject):
         self.fast_feed = 300
         self.slow_feed = 30
         self.last_result: dict = {}
-        self._last_fast_xyz: tuple[float, float, float] | None = None
+        self._slow_arm_mono = 0.0
 
     def start(self, times: int = 10, range_limit: float = 0.005) -> None:
         """从当前位置反复做 Z 快探+慢探，times 为慢探次数。"""
@@ -2710,7 +2715,7 @@ class ZCenteringRepeatController(QObject):
         self.values = []
         self.stage = self.Stage.FAST
         self.last_result = {}
-        self._last_fast_xyz = None
+        self._slow_arm_mono = 0.0
         self.start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
         self.progress.emit(
             f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
@@ -2722,9 +2727,8 @@ class ZCenteringRepeatController(QObject):
         """收到 [PROBE:] 后按快探/慢探推进；只采用慢探 Z。"""
         if not self.running:
             return
-        xyz = (float(x), float(y), float(z))
         if self.stage == self.Stage.FAST:
-            self._last_fast_xyz = xyz
+            self._slow_arm_mono = time.monotonic()
             self.executor.enqueue_list(
                 [
                     f"G91 G0 Z{self.backoff}",
@@ -2735,7 +2739,7 @@ class ZCenteringRepeatController(QObject):
             return
         if self.stage != self.Stage.SLOW:
             return
-        if probe_xyz_is_echo(xyz, self._last_fast_xyz):
+        if probe_event_is_echo(self._slow_arm_mono):
             return
 
         self.values.append(float(z))
@@ -2884,6 +2888,7 @@ class ZWorkZeroReprobeController(QObject):
         self._target_tool = 0
         self._tool_wait_started = 0.0
         self._idle_started = 0.0
+        self._slow_arm_mono = 0.0
         self.last_result: dict = {}
 
     def start(
@@ -2914,6 +2919,7 @@ class ZWorkZeroReprobeController(QObject):
         self.rows = []
         self.last_result = {}
         self.last_tool_length = None
+        self._slow_arm_mono = 0.0
         self.state = self.State.IDLE
         self.progress.emit(
             f"开始层3闭环：{self.total} 轮，刀号 {','.join(f'T{n}' for n in self.tools)}，"
@@ -2925,9 +2931,8 @@ class ZWorkZeroReprobeController(QObject):
         """只处理本控制器处于快探/慢探时的 [PROBE:]。"""
         if not self.running:
             return
-        xyz = (float(x), float(y), float(z))
         if self.state == self.State.PROBE_FAST:
-            self._last_fast_xyz = xyz
+            self._slow_arm_mono = time.monotonic()
             self.executor.enqueue_list(
                 [
                     f"G91 G0 Z{self.backoff}",
@@ -2938,7 +2943,7 @@ class ZWorkZeroReprobeController(QObject):
             return
         if self.state != self.State.PROBE_SLOW:
             return
-        if probe_xyz_is_echo(xyz, getattr(self, "_last_fast_xyz", None)):
+        if probe_event_is_echo(self._slow_arm_mono):
             return
         from common.state import machstate
         from utils.z_centering_stress import build_layer3_row
