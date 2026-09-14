@@ -58,6 +58,63 @@ def test_delta_and_layers() -> None:
     print("[PASS] delta / layers / tool cycle")
 
 
+def test_probe_echo_ignored_after_finish() -> None:
+    """快探回包不能当慢探；一轮结束后迟到 [PROBE:] 不得再入队 G38.2。"""
+    from controllers import CenteringController, probe_xyz_is_echo
+
+    assert probe_xyz_is_echo((-1.0, 2.0, -3.0), (-1.01, 2.0, -3.02))
+    assert not probe_xyz_is_echo((-1.0, 2.0, -3.0), (-1.0, 2.0, -4.0))
+
+    class _Client:
+        def send_text(self, cmd: str) -> None:
+            return None
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = _Client()
+            self.waiting = False
+            self.queue: list[str] = []
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+        def enqueue_list(self, cmds: list[str]) -> None:
+            self.cmds.extend(cmds)
+
+        def clear(self) -> None:
+            self.queue.clear()
+
+        def has_pending(self) -> bool:
+            return False
+
+    ctrl = CenteringController(_Ex())
+    ctrl.running = True
+    ctrl.state = ctrl.State.DOWN
+    ctrl.repeat_count = 3
+    ctrl.current_round = 0
+    ctrl.start_x = -126.0
+    ctrl.start_y = -81.0
+    ctrl.start_z = -72.0
+    ctrl._arm_fast_probe()
+    ctrl.on_probe(0.0, -110.4, -74.0)
+    assert ctrl.stage == ctrl.Stage.SLOW
+    n = len(ctrl.executor.cmds)
+    ctrl.on_probe(0.0, -110.4, -74.0)
+    assert len(ctrl.executor.cmds) == n
+    ctrl._accepting_probe = False
+    ctrl.on_probe(0.0, -109.4, -74.0)
+    assert len(ctrl.executor.cmds) == n
+    ctrl._finish()
+    before = [c for c in ctrl.executor.cmds if "G38.2" in str(c)]
+    ctrl.on_probe(0.0, -110.4, -74.0)
+    after = [c for c in ctrl.executor.cmds if "G38.2" in str(c)]
+    assert after == before
+    src = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    assert "_accepting_probe" in src and "_recover_probe_alarm" in src
+    print("[PASS] probe echo ignored; no stray G38.2 after finish")
+
+
 def test_excel_and_median_g54() -> None:
     """断言 Excel 写出，以及层2 中位数 Z 会进 G54。"""
     from controllers import (
@@ -237,6 +294,11 @@ def test_ui_tab_and_wiring() -> None:
     src = (ROOT / "controllers.py").read_text(encoding="utf-8")
     assert "use_median_z" in src
     assert "class ZWorkZeroReprobeController" in src
+    zs = (ROOT / "ui" / "modules" / "z_centering_stress_test.py").read_text(
+        encoding="utf-8"
+    )
+    assert "auto_unlock_enabled = False" in zs
+    assert "_wait_idle_then" in zs
     print("[PASS] UI tab + main window / spec wiring")
     app.processEvents()
 
@@ -244,6 +306,7 @@ def test_ui_tab_and_wiring() -> None:
 def main() -> int:
     """运行本文件离线自测。"""
     test_delta_and_layers()
+    test_probe_echo_ignored_after_finish()
     test_excel_and_median_g54()
     test_layer3_controller_probe_row()
     test_ui_tab_and_wiring()

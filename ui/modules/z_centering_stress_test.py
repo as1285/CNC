@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -154,7 +155,9 @@ class ZCenteringStressTestModule:
             "对准「分中完换刀再回工件零，表面偶发对不上」：层1 只探上表面看探针重复性；"
             "层2 固定位置整机分中，用多次 Z 中位数写 G54（G10 L20）；"
             "层3 换刀后回 G54 X0 Y0，从上方接近再慢探，ΔZ=复探机床Z−设零表面Z。"
-            "前置：探针下移后停在工件正上方；长度=Y、宽度=X，须接近实物。停止会急停并清队列。"
+            "前置：探针下移后停在工件正上方；长度=Y、宽度=X，须接近实物。"
+            "快探回包不会再当成慢探；一轮收尾后不再接探。探空（Alarm 5）会清队列、抬刀解锁后重试本轮，不会 $X 接着发剩余 G38.2。"
+            "停止会急停并清队列。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -310,7 +313,8 @@ class ZCenteringStressTestModule:
             on_exchange=lambda cmd: self._append(f"发送: {cmd}"),
         )
         self._executor = CommandExecutor(self._client)
-        self._executor.auto_unlock_enabled = True
+        # 探空 Alarm 5 后不能 $X 接着发队列里的 G38.2，由分中控制器自己抬刀重试
+        self._executor.auto_unlock_enabled = False
         self._z_ctrl = ZCenteringRepeatController(self._executor)
         self._center_ctrl = CenteringController(self._executor)
         self._reprobe_ctrl = ZWorkZeroReprobeController(self._executor)
@@ -525,6 +529,29 @@ class ZCenteringStressTestModule:
                 pass
             self._executor.clear()
 
+    def _wait_idle_then(self, callback, timeout_s: float = 30.0) -> None:
+        """等本页运动队列空闲再进下一层，避免层1抬刀未完就开层2。"""
+        self._layer_idle_cb = callback
+        self._layer_idle_deadline = time.monotonic() + float(timeout_s)
+        QTimer.singleShot(80, self._poll_layer_idle)
+
+    def _poll_layer_idle(self) -> None:
+        """层间空闲轮询。"""
+        if self._user_stop or not self._suite_active:
+            return
+        from controllers import executor_has_pending
+
+        if executor_has_pending(self._executor):
+            if time.monotonic() > getattr(self, "_layer_idle_deadline", 0.0):
+                self._append("层间等待超时，继续下一层")
+            else:
+                QTimer.singleShot(80, self._poll_layer_idle)
+                return
+        cb = getattr(self, "_layer_idle_cb", None)
+        self._layer_idle_cb = None
+        if cb:
+            cb()
+
     def _advance(self) -> None:
         """进入下一勾选层。"""
         if self._user_stop or not self._suite_active:
@@ -603,7 +630,7 @@ class ZCenteringStressTestModule:
             self._append(line)
         done = int(self._layer1.get("count") or 0)
         self._bump_progress(done)
-        self._advance()
+        self._wait_idle_then(self._advance)
 
     def _on_centering_finished(self, result: dict) -> None:
         """层2或层3前置设零结束。"""
@@ -631,7 +658,7 @@ class ZCenteringStressTestModule:
             return
         self._layer2 = payload
         self._bump_progress(int(self._l2_times.value() if self._l2_times else 10))
-        self._advance()
+        self._wait_idle_then(self._advance)
 
     def _on_layer3_row(self, row: dict) -> None:
         """层3每一轮写入表格。"""

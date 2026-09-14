@@ -77,6 +77,11 @@ class CommandExecutor:
         self.current_cmd = None
         self.state = self.State.READY
 
+    def has_pending(self) -> bool:
+        """队列未空或正在等当前指令完成。"""
+        with self.lock:
+            return bool(self.waiting or self.queue)
+
     def _normalize_idle_status(self, raw: str | None = None) -> str:
         """把 idle_status 规范为小写去空白字符串。"""
         value = machstate.idle_status if raw is None else raw

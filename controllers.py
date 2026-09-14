@@ -29,6 +29,33 @@ def format_g54_l20_axis_zero(axis: str) -> str:
     return f"G10 L20 P1 {ax}0"
 
 
+def executor_has_pending(executor) -> bool:
+    """执行器仍有未发完或未完成的指令。"""
+    if executor is None:
+        return False
+    has_pending = getattr(executor, "has_pending", None)
+    if callable(has_pending):
+        return bool(has_pending())
+    return bool(getattr(executor, "waiting", False) or getattr(executor, "queue", None))
+
+
+def probe_xyz_is_echo(
+    xyz: tuple[float, float, float],
+    last_fast: tuple[float, float, float] | None,
+    *,
+    tol: float = 0.15,
+) -> bool:
+    """同一触发点的重复 [PROBE:]（快探回包被当成慢探）。"""
+    if last_fast is None:
+        return False
+    return all(abs(float(a) - float(b)) <= float(tol) for a, b in zip(xyz, last_fast))
+
+
+def machstate_is_alarm() -> bool:
+    """周期状态为 Alarm。"""
+    return str(getattr(machstate, "idle_status", "") or "").strip().lower() == "alarm"
+
+
 class CenteringController(QObject):
     """
     当前逻辑：
@@ -133,6 +160,11 @@ class CenteringController(QObject):
         self.mode = "fixed"
         self.range_limit = 0.005
         self.use_median_z = False
+        self._accepting_probe = False
+        self._last_fast_xyz: tuple[float, float, float] | None = None
+        self._alarm_retries = 0
+        self._alarm_recovering = False
+        self._alarm_watch: QTimer | None = None
 
     # =========================================================
     # 启动
@@ -162,6 +194,10 @@ class CenteringController(QObject):
         self.range_limit = 0.05 if self.mode == "random" else 0.005
         self.use_median_z = bool(use_median_z)
         self.current_round = 0
+        self._accepting_probe = False
+        self._last_fast_xyz = None
+        self._alarm_retries = 0
+        self._alarm_recovering = False
         self.slow_probe_history = {
             "z": [],
             "xl": [],
@@ -180,12 +216,85 @@ class CenteringController(QObject):
         )
 
         self._begin_round()
+        self._start_alarm_watch()
+
+    def _arm_fast_probe(self) -> None:
+        """下一发 G38.2 才认 [PROBE:]，避免收尾/回程的迟到回包再入队。"""
+        self.stage = self.Stage.FAST
+        self._last_fast_xyz = None
+        self._accepting_probe = True
+
+    def _start_alarm_watch(self) -> None:
+        """分中过程中盯 Alarm，探空后清队列再抬刀续跑。"""
+        parent = self.parent() if callable(getattr(self, "parent", None)) else None
+        timer = self._alarm_watch
+        if timer is None:
+            timer = QTimer(parent if parent is not None else self)
+            timer.setInterval(200)
+            timer.timeout.connect(self._on_alarm_watch)
+            self._alarm_watch = timer
+        timer.start()
+
+    def _stop_alarm_watch(self) -> None:
+        """停止报警监视。"""
+        if self._alarm_watch is not None:
+            self._alarm_watch.stop()
+
+    def _on_alarm_watch(self) -> None:
+        """Alarm 5（探空）时清掉剩余 G38.2，解锁抬刀后重试本轮。"""
+        if not self.running or not machstate_is_alarm():
+            return
+        if self._alarm_recovering:
+            return
+        self._recover_probe_alarm()
+
+    def _recover_probe_alarm(self) -> None:
+        """探空后不要 $X 接着发队列里的慢探；抬回起点再开一轮。"""
+        if self._alarm_recovering:
+            return
+        self._alarm_recovering = True
+        self._stop_alarm_watch()
+        code = int(getattr(machstate, "alarm_code", 0) or 0)
+        self._accepting_probe = False
+        self._alarm_retries += 1
+        self.progress.emit(
+            f"探测报警 {code}（超过探测距离未触发），已清队列；"
+            f"抬刀解锁后重试本轮（{self._alarm_retries}/2）"
+        )
+        if self.executor is not None:
+            self.executor.clear()
+            try:
+                self.executor.client.send_text("$X")
+            except Exception:
+                pass
+        if self._alarm_retries > 2:
+            self.running = False
+            self.state = self.State.IDLE
+            self.progress.emit("探测报警重试次数用尽")
+            self.finished.emit(
+                {
+                    "result": "NG",
+                    "center": None,
+                    "detail": f"ALARM:{code}",
+                    "faces": {},
+                }
+            )
+            return
+        lift_z = self.start_z + self.safe_z
+        self.executor.enqueue_list(
+            [
+                f"G53 G90 G0 Z{lift_z:.4f}",
+                f"G53 G90 G0 X{self.start_x:.4f} Y{self.start_y:.4f}",
+                f"G53 G90 G0 Z{self.start_z:.4f}",
+            ]
+        )
+        QTimer.singleShot(80, self._wait_and_begin_next_round)
 
     def _begin_round(self):
         """启动一轮分中：Z → 左 → 右 → 前 → 后。"""
         self.data = {}
         self.state = self.State.Z
-        self.stage = self.Stage.FAST
+        self._arm_fast_probe()
 
         self.progress.emit(
             f"开始第 {self.current_round + 1}/{self.repeat_count} 次分中 Z探测"
@@ -194,14 +303,21 @@ class CenteringController(QObject):
         self.executor.enqueue(
             f"G91 G38.2 Z-100 F{self.fast_feed}"
         )
+        self._alarm_recovering = False
+        self._start_alarm_watch()
 
     # =========================================================
     # Probe回调
     # =========================================================
     def on_probe(self, x, y, z):
         """外部在收到探针触发坐标时调用，按 state 分发到 Z 或 XY 处理。"""
-        if not self.running:
+        if not self.running or not self._accepting_probe:
             return
+        xyz = (float(x), float(y), float(z))
+        if self.stage == self.Stage.SLOW and probe_xyz_is_echo(xyz, self._last_fast_xyz):
+            return
+        if self.stage == self.Stage.FAST:
+            self._last_fast_xyz = xyz
         # =========================
         # Z
         # =========================
@@ -282,6 +398,7 @@ class CenteringController(QObject):
             self.zero_z = z
             self.slow_probe_history["z"].append(z)
             self.progress.emit(f"分中测量 上表面Z值：{z}")
+            self._accepting_probe = False
 
             self.executor.enqueue(
                 # 抬高
@@ -289,9 +406,7 @@ class CenteringController(QObject):
             )
 
             self.state = self.State.LEFT
-            self.stage = self.Stage.FAST
-
-            self._move_to_left() #移动到左侧，z向下（self.safe_z + self.z_below），然后探测左边
+            self._wait_executor_idle(self._move_to_left)
 
     # =========================================================
     # XY探测统一处理
@@ -329,6 +444,7 @@ class CenteringController(QObject):
                 "yd": "后侧Y值",
             }.get(key, key)
             self.progress.emit(f"分中测量 {probe_label}：{value}")
+            self._accepting_probe = False
 
             self.executor.enqueue_list([
 
@@ -339,9 +455,7 @@ class CenteringController(QObject):
                 f"G91 G0 Z{self.safe_z+self.z_below}"
             ])
 
-            self.stage = self.Stage.FAST
-
-            self._next_step()
+            self._wait_executor_idle(self._next_step)
 
     # =========================================================
     # 下一步
@@ -391,6 +505,7 @@ class CenteringController(QObject):
         self.executor.enqueue(
             f"G91 G38.2 X100 F{self.fast_feed}"
         )
+        self._arm_fast_probe()
 
     # =========================================================
     # 移动：RIGHT
@@ -413,6 +528,7 @@ class CenteringController(QObject):
         self.executor.enqueue(
             f"G91 G38.2 X-100 F{self.fast_feed}"
         )
+        self._arm_fast_probe()
 
     # =========================================================
     # 移动：UP
@@ -440,6 +556,7 @@ class CenteringController(QObject):
         self.executor.enqueue(
             f"G91 G38.2 Y-100 F{self.fast_feed}"
         )
+        self._arm_fast_probe()
 
     # =========================================================
     # 移动：DOWN
@@ -462,6 +579,39 @@ class CenteringController(QObject):
         self.executor.enqueue(
             f"G91 G38.2 Y100 F{self.fast_feed}"
         )
+        self._arm_fast_probe()
+
+    def _wait_executor_idle(self, callback, timeout_s: float = 90.0) -> None:
+        """等队列发完且机床 Ready 再进入下一步，避免边走边探。"""
+        self._idle_cb = callback
+        self._idle_deadline = time.monotonic() + float(timeout_s)
+        QTimer.singleShot(50, self._poll_executor_idle)
+
+    def _poll_executor_idle(self) -> None:
+        """空闲轮询；探空则走报警恢复。"""
+        if not self.running:
+            return
+        if machstate_is_alarm():
+            self._recover_probe_alarm()
+            return
+        if executor_has_pending(self.executor):
+            if time.monotonic() > getattr(self, "_idle_deadline", 0.0):
+                self.progress.emit("等待运动完成超时，按探空恢复")
+                self._recover_probe_alarm()
+                return
+            QTimer.singleShot(50, self._poll_executor_idle)
+            return
+        idle = str(getattr(machstate, "idle_status", "") or "").strip().lower()
+        if idle and idle not in ("ready", ""):
+            if time.monotonic() > getattr(self, "_idle_deadline", 0.0):
+                self._recover_probe_alarm()
+                return
+            QTimer.singleShot(50, self._poll_executor_idle)
+            return
+        cb = getattr(self, "_idle_cb", None)
+        self._idle_cb = None
+        if cb:
+            cb()
 
     # =========================================================
     # 完成
@@ -556,6 +706,7 @@ class CenteringController(QObject):
 
     def _finish(self):
         """一轮分中结束；未达重复次数则回位后继续，否则汇总各面慢探极差。"""
+        self._accepting_probe = False
         self.current_round += 1
         self.progress.emit(f"第 {self.current_round}/{self.repeat_count} 次分中完成")
 
@@ -564,7 +715,7 @@ class CenteringController(QObject):
                 self._move_to_random_position()
             else:
                 self._return_to_start_position()
-            QTimer.singleShot(50, self._wait_and_begin_next_round)
+            QTimer.singleShot(80, self._wait_and_begin_next_round)
             return
 
         result = self._compute_repeat_errors()
@@ -588,6 +739,7 @@ class CenteringController(QObject):
         self.progress.emit("分中完成")
         self.running = False
         self.state = self.State.FINISH
+        self._stop_alarm_watch()
 
     def stop(self) -> None:
         """中止分中并急停清空队列。"""
@@ -595,6 +747,8 @@ class CenteringController(QObject):
             return
         self.running = False
         self.state = self.State.IDLE
+        self._accepting_probe = False
+        self._stop_alarm_watch()
         if self.executor is not None:
             try:
                 self.executor.client.send_text("0x85")
@@ -608,8 +762,11 @@ class CenteringController(QObject):
         """等执行器空闲后再启动下一轮分中。"""
         if not self.running:
             return
-        if self.executor.waiting:
-            QTimer.singleShot(50, self._wait_and_begin_next_round)
+        if machstate_is_alarm():
+            self._recover_probe_alarm()
+            return
+        if executor_has_pending(self.executor):
+            QTimer.singleShot(80, self._wait_and_begin_next_round)
             return
         self._begin_round()
 
@@ -2536,6 +2693,7 @@ class ZCenteringRepeatController(QObject):
         self.fast_feed = 300
         self.slow_feed = 30
         self.last_result: dict = {}
+        self._last_fast_xyz: tuple[float, float, float] | None = None
 
     def start(self, times: int = 10, range_limit: float = 0.005) -> None:
         """从当前位置反复做 Z 快探+慢探，times 为慢探次数。"""
@@ -2552,6 +2710,7 @@ class ZCenteringRepeatController(QObject):
         self.values = []
         self.stage = self.Stage.FAST
         self.last_result = {}
+        self._last_fast_xyz = None
         self.start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
         self.progress.emit(
             f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
@@ -2563,8 +2722,9 @@ class ZCenteringRepeatController(QObject):
         """收到 [PROBE:] 后按快探/慢探推进；只采用慢探 Z。"""
         if not self.running:
             return
-        del x, y
+        xyz = (float(x), float(y), float(z))
         if self.stage == self.Stage.FAST:
+            self._last_fast_xyz = xyz
             self.executor.enqueue_list(
                 [
                     f"G91 G0 Z{self.backoff}",
@@ -2574,6 +2734,8 @@ class ZCenteringRepeatController(QObject):
             self.stage = self.Stage.SLOW
             return
         if self.stage != self.Stage.SLOW:
+            return
+        if probe_xyz_is_echo(xyz, self._last_fast_xyz):
             return
 
         self.values.append(float(z))
@@ -2632,8 +2794,8 @@ class ZCenteringRepeatController(QObject):
         """等执行器空闲后再启动下一轮 Z 探测。"""
         if not self.running:
             return
-        if self.executor.waiting:
-            QTimer.singleShot(50, self._wait_and_begin_next)
+        if executor_has_pending(self.executor):
+            QTimer.singleShot(80, self._wait_and_begin_next)
             return
         self._begin_probe()
 
@@ -2644,6 +2806,25 @@ class ZCenteringRepeatController(QObject):
         lift_z = self.start_z + self.safe_z
         if self.executor is not None and not stopped:
             self.executor.enqueue(f"G53 G90 G0 Z{lift_z:.4f}")
+        if not stopped and executor_has_pending(self.executor):
+            self._pending_finish_stopped = False
+            QTimer.singleShot(80, self._wait_then_emit_z_finish)
+            return
+        self._emit_z_finish(stopped=stopped)
+
+    def _wait_then_emit_z_finish(self) -> None:
+        """抬刀完成后再通知套件进下一层。"""
+        if not self.running:
+            return
+        if executor_has_pending(self.executor):
+            QTimer.singleShot(80, self._wait_then_emit_z_finish)
+            return
+        self._emit_z_finish(stopped=False)
+
+    def _emit_z_finish(self, stopped: bool = False) -> None:
+        """真正发出层1 finished。"""
+        if not self.running and self.last_result:
+            return
         result = compute_z_centering_stats(
             self.values,
             self.range_limit,
@@ -2744,8 +2925,9 @@ class ZWorkZeroReprobeController(QObject):
         """只处理本控制器处于快探/慢探时的 [PROBE:]。"""
         if not self.running:
             return
-        del x, y
+        xyz = (float(x), float(y), float(z))
         if self.state == self.State.PROBE_FAST:
+            self._last_fast_xyz = xyz
             self.executor.enqueue_list(
                 [
                     f"G91 G0 Z{self.backoff}",
@@ -2755,6 +2937,8 @@ class ZWorkZeroReprobeController(QObject):
             self.state = self.State.PROBE_SLOW
             return
         if self.state != self.State.PROBE_SLOW:
+            return
+        if probe_xyz_is_echo(xyz, getattr(self, "_last_fast_xyz", None)):
             return
         from common.state import machstate
         from utils.z_centering_stress import build_layer3_row
