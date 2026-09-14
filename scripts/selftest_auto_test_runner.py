@@ -302,38 +302,61 @@ def test_runner_execution_hardening() -> None:
 
 
 def test_centering_g54_from_probe_center() -> None:
-    """断言分中中心写成 G10 L2，并会入队发给主控/小屏。"""
-    from controllers import CenteringController, format_g54_origin_from_mpos
-
-    assert format_g54_origin_from_mpos(-12.3, 4.5, -50.25) == (
-        "G10 L2 P1 X-12.3000 Y4.5000 Z-50.2500"
+    """断言按主轴中心落面后发 G10 L20 设 XYZ 零点（X 含 −56）。"""
+    from controllers import (
+        CenteringController,
+        PROBE_LEFT_OFFSET_X,
+        format_g54_l20_axis_zero,
+        spindle_mpos_from_probe_center,
     )
+
+    assert PROBE_LEFT_OFFSET_X == 56.0
+    assert format_g54_l20_axis_zero("X") == "G10 L20 P1 X0"
+    assert spindle_mpos_from_probe_center(-5.0, 2.0, -49.5) == (-61.0, 2.0, -49.5)
+
+    class _Client:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send_text(self, cmd: str) -> None:
+            self.sent.append(cmd)
 
     class _Ex:
         def __init__(self) -> None:
             self.cmds: list[str] = []
-            self.client = object()
+            self.client = _Client()
             self.waiting = False
 
         def enqueue(self, cmd: str) -> None:
             self.cmds.append(cmd)
 
     ctrl = CenteringController(_Ex())
+    ctrl.start_z = -40.0
     ctrl.data = {"xl": -20.0, "xr": 10.0, "yu": 8.0, "yd": -4.0}
     ctrl.zero_z = -49.5
     center = ctrl._compute_detected_center()
     assert center == (-5.0, 2.0, -49.5)
-    cmd = ctrl._apply_detected_center_as_work_zero(center)
-    assert cmd == "G10 L2 P1 X-5.0000 Y2.0000 Z-49.5000"
-    assert cmd in ctrl.executor.cmds
-    assert "G54" in ctrl.executor.cmds
+    summary = ctrl._apply_detected_center_as_work_zero(center)
+    assert "G10 L20" in summary
+    assert "X-61.0000" in summary
+    assert ctrl.executor.client.sent == ["M115"]
+    assert "G10 L20 P1 X0" in ctrl.executor.cmds
+    assert "G10 L20 P1 Y0" in ctrl.executor.cmds
+    assert "G10 L20 P1 Z0" in ctrl.executor.cmds
+    assert any(c.startswith("G53 G90 G0 X-61.0000 Y2.0000") for c in ctrl.executor.cmds)
+    assert any(c.startswith("G53 G90 G0 Z-49.5000") for c in ctrl.executor.cmds)
+    x0_at = ctrl.executor.cmds.index("G10 L20 P1 X0")
+    z_surface_at = next(
+        i for i, c in enumerate(ctrl.executor.cmds) if c.startswith("G53 G90 G0 Z-49.5000")
+    )
+    assert z_surface_at < x0_at
     src = (ROOT / "controllers.py").read_text(encoding="utf-8")
-    assert "work_coord_cmd" in src and "_apply_detected_center_as_work_zero" in src
+    assert "work_coord_cmd" in src and "G10 L20 P1" in src
     cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
         encoding="utf-8"
     )
-    assert "G10 L2" in cm
-    _ok("centering writes G54 origin via G10 L2")
+    assert "G10 L20" in cm
+    _ok("centering sets work zero via G10 L20 at spindle center")
 
 
 def test_z_centering_repeat_stats() -> None:

@@ -12,9 +12,21 @@ import re
 import time
 
 
-def format_g54_origin_from_mpos(x: float, y: float, z: float) -> str:
-    """把机床坐标设为 G54 原点，小屏工件坐标在该点显示 0。"""
-    return f"G10 L2 P1 X{x:.4f} Y{y:.4f} Z{z:.4f}"
+# 主轴相对左侧探针的 X 偏置（分中用探针，设工件零点/停车按主轴）。
+PROBE_LEFT_OFFSET_X = 56.0
+
+
+def spindle_mpos_from_probe_center(
+    cx: float, cy: float, cz: float
+) -> tuple[float, float, float]:
+    """探针测得的几何中心 → 主轴对准该中心时的机床坐标。"""
+    return (cx - PROBE_LEFT_OFFSET_X, cy, cz)
+
+
+def format_g54_l20_axis_zero(axis: str) -> str:
+    """Nestworks / 小屏设当前点为该轴工件零点。"""
+    ax = str(axis).strip().upper()[:1]
+    return f"G10 L20 P1 {ax}0"
 
 
 class CenteringController(QObject):
@@ -487,34 +499,46 @@ class CenteringController(QObject):
     def _apply_detected_center_as_work_zero(
         self, center: tuple[float, float, float]
     ) -> str:
-        """把探测中心写成 G54 原点，经队列发给主控/小屏。"""
+        """收探针 → 主轴走到几何中心并落到表面 → G10 L20 设 XYZ 零点 → 抬到表面+10。
+
+        小屏设零与控制台一致，用 L20（当前点=0）。原点必须按主轴（X−56），
+        不能按探针中心写 L2，否则停车后工件 X 会停在 −56，Z 仍停在抬刀高度。
+        """
         cx, cy, cz = center
-        cmd = format_g54_origin_from_mpos(cx, cy, cz)
+        sx, sy, sz = spindle_mpos_from_probe_center(cx, cy, cz)
+        lift_z = max(self.start_z + self.safe_z, sz + self.safe_z)
+        park_z = sz + 10.0
+        cmds = [
+            f"G53 G90 G0 Z{lift_z:.4f}",
+            f"G53 G90 G0 X{sx:.4f} Y{sy:.4f}",
+            f"G53 G90 G0 Z{sz:.4f}",
+            format_g54_l20_axis_zero("X"),
+            format_g54_l20_axis_zero("Y"),
+            format_g54_l20_axis_zero("Z"),
+            "G54",
+            f"G53 G90 G0 Z{park_z:.4f}",
+        ]
         self.progress.emit(
-            f"设置工件坐标：G54 原点 ← 机床 X{cx:.4f} Y{cy:.4f} Z{cz:.4f}（{cmd}）"
+            f"设置工件坐标：主轴对准中心 X{sx:.4f} Y{sy:.4f} 落到表面 Z{sz:.4f}，"
+            f"G10 L20 设 XYZ=0，再抬至 Z{park_z:.4f}"
         )
-        self.executor.enqueue(cmd)
-        self.executor.enqueue("G54")
-        return cmd
+        try:
+            self.executor.client.send_text("M115")
+        except Exception:
+            pass
+        for cmd in cmds:
+            self.executor.enqueue(cmd)
+        return (
+            f"G10 L20 P1 X0/Y0/Z0 @ X{sx:.4f} Y{sy:.4f} Z{sz:.4f}"
+        )
 
     def _move_to_detected_center(self):
-        """分中结束后移动到探测到的中心 XY 与物体上表面 Z。"""
+        """兼容旧调用：与设工件零点同一条落位路径。"""
         center = self._compute_detected_center()
         if center is None:
             self.progress.emit("分中结果不完整，无法移动到探测中心")
             return
-
-        center_x, center_y, surface_z = center
-        lift_z = self.start_z + self.safe_z
-        self.progress.emit(
-            f"移动到探测中心：先抬至 Z{lift_z:.4f}，"
-            f"再移动 X{center_x-56:.4f} Y{center_y:.4f} Z{surface_z:.4f}"
-        )
-        self.executor.enqueue_list([
-            f"G53 G90 G0 Z{lift_z:.4f}",
-            f"G53 G90 G0 X{center_x-56:.4f} Y{center_y:.4f}",
-            f"G53 G90 G0 Z{surface_z+10:.4f}",
-        ])
+        self._apply_detected_center_as_work_zero(center)
 
 
     def _finish(self):
@@ -535,16 +559,12 @@ class CenteringController(QObject):
         result["center"] = center
         if center is None:
             self.progress.emit("分中结果不完整，未设置工件坐标")
+            if self.repeat_count != 1:
+                self._return_to_start_position()
         else:
             result["work_coord_cmd"] = self._apply_detected_center_as_work_zero(center)
         self.finished.emit(result)
         self.progress.emit("分中完成")
-
-        if self.repeat_count == 1:
-            self.executor.client.send_text("M115")
-            self._move_to_detected_center()
-        else:
-            self._return_to_start_position()
         self.running = False
         self.state = self.State.FINISH
 
@@ -4112,7 +4132,6 @@ class TravelSurveyController(QObject):
 
 
 DRAWBAR_MS_BIT_INDEX = 28  # MS 位 29（1-based）：拉刀主轴，见 DRAWBAR_SPINDLE_STATUS
-PROBE_LEFT_OFFSET_X = 56.0
 
 
 class CalibrationCenteringPass(CenteringController):
