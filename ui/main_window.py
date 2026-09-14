@@ -6,7 +6,7 @@
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
   OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
-- 「换刀专项测试」「自动化测试」「WiFi连断稳定性」子页首次切换时再构建（启动时不预加载）
+- 「换刀专项测试」「自动化测试」「WiFi连断稳定性」「分中Z压测」子页首次切换时再构建（启动时不预加载）
 - 发令：``_send_command_async`` → 快/慢双队列 → ``send_command`` →
   ``SerialCommunication``；急停/``?`` 走快车道
 - 收包：实时读线程抽 ``<Ready|…>`` 写入 ``machstate``，再转给产测 / 自动化
@@ -909,6 +909,7 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_wifi_stability_hold", False):
             self._halt_production_test_for_serial_disconnect()
             self._halt_auto_test_runner_for_serial_disconnect()
+            self._halt_z_centering_stress_for_serial_disconnect()
             self._stop_console_pause_resume_cycle()
         self._refresh_screen_file_transfer_state()
         self._maybe_schedule_wifi_auto_reconnect()
@@ -983,6 +984,12 @@ class MainWindow(QMainWindow):
     def _halt_auto_test_runner_for_serial_disconnect(self) -> None:
         """串口断开时停止一键自动化测试并恢复状态。"""
         module = getattr(self, "auto_test_runner_module", None)
+        if module is not None:
+            module.halt_for_serial_disconnect()
+
+    def _halt_z_centering_stress_for_serial_disconnect(self) -> None:
+        """串口断开时停止分中Z压测。"""
+        module = getattr(self, "z_centering_stress_module", None)
         if module is not None:
             module.halt_for_serial_disconnect()
 
@@ -2951,7 +2958,7 @@ class MainWindow(QMainWindow):
         # 旧入口别名 → 「专项测试 / 自动化测试」
         if tab_name in ("稳定性测试", "一键自动化", "指令浸泡", "场景套件"):
             tab_name = "自动化测试"
-        # 「专项测试」内子页：回零 / 换刀专项 / 自动化测试 / WiFi 连断
+        # 「专项测试」内子页：回零 / 换刀专项 / 自动化测试 / WiFi 连断 / 分中Z压测
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is not None:
             for i in range(sub.count()):
@@ -2962,6 +2969,8 @@ class MainWindow(QMainWindow):
                         self._ensure_auto_test_runner_module()
                     elif tab_name == "WiFi连断稳定性":
                         self._ensure_wifi_stability_module()
+                    elif tab_name == "分中Z压测":
+                        self._ensure_z_centering_stress_module()
                     if self._switch_main_tab("专项测试"):
                         sub.setCurrentIndex(i)
                         return True
@@ -3531,6 +3540,13 @@ class MainWindow(QMainWindow):
             if runner is not None and runner.needs_serial_rx(response):
                 try:
                     runner.handle_serial_rx(response)
+                except Exception:
+                    pass
+            # 分中Z压测：PROBE / $201 需独立转发（不走产测全局 dispatch）
+            stress = getattr(self, "z_centering_stress_module", None)
+            if stress is not None and stress.needs_serial_rx(response):
+                try:
+                    stress.handle_serial_rx(response)
                 except Exception:
                     pass
 
@@ -5603,6 +5619,7 @@ class MainWindow(QMainWindow):
         self._ensure_tool_change_special_module()
         self._ensure_auto_test_runner_module()
         self._ensure_wifi_stability_module()
+        self._ensure_z_centering_stress_module()
         peri = getattr(self, "peripheral_test_module", None)
         if peri is not None:
             nb = getattr(peri, "peripheral_notebook", None)
@@ -5638,7 +5655,7 @@ class MainWindow(QMainWindow):
             self.schedule_ui(16, self._run_next_deferred_module_step)
 
     def _init_special_test_shell(self) -> None:
-        """专项测试外壳 + 回零页（换刀/自动化/WiFi 连断分后续帧）。"""
+        """专项测试外壳 + 回零页（换刀/自动化/WiFi/分中Z压测分后续帧）。"""
         from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
         from ui.modules.homing_test import HomingTestModule
@@ -5667,10 +5684,12 @@ class MainWindow(QMainWindow):
         sub.addTab(self._auto_test_runner_placeholder, "自动化测试")
         self._wifi_stability_placeholder = QWidget()
         sub.addTab(self._wifi_stability_placeholder, "WiFi连断稳定性")
+        self._z_centering_stress_placeholder = QWidget()
+        sub.addTab(self._z_centering_stress_placeholder, "分中Z压测")
         sub.currentChanged.connect(self._on_special_test_sub_tab_changed)
 
     def _on_special_test_sub_tab_changed(self, index: int) -> None:
-        """专项测试子页切换时按需构建换刀/自动化/WiFi 连断页。"""
+        """专项测试子页切换时按需构建换刀/自动化/WiFi/分中Z压测页。"""
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is None or index < 0:
             return
@@ -5684,6 +5703,8 @@ class MainWindow(QMainWindow):
             self._ensure_auto_test_runner_module()
         elif name == "WiFi连断稳定性":
             self._ensure_wifi_stability_module()
+        elif name == "分中Z压测":
+            self._ensure_z_centering_stress_module()
 
     def _ensure_tool_change_special_module(self) -> None:
         """首次进入换刀专项页时再导入并构建 UI。"""
@@ -5744,6 +5765,26 @@ class MainWindow(QMainWindow):
                 self.log,
             )
         self.wifi_stability_module.create_tab(sub, page=placeholder)
+
+    def _ensure_z_centering_stress_module(self) -> None:
+        """首次进入分中Z压测页时再导入并构建 UI。"""
+        placeholder = getattr(self, "_z_centering_stress_placeholder", None)
+        if placeholder is not None and placeholder.layout() is not None:
+            return
+        from ui.modules.z_centering_stress_test import ZCenteringStressTestModule
+
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if sub is None:
+            return
+        if getattr(self, "z_centering_stress_module", None) is None:
+            self.z_centering_stress_module = ZCenteringStressTestModule(
+                self,
+                self.notebook,
+                self._send_command_async,
+                self.serial_comm.is_connected,
+                self.log,
+            )
+        self.z_centering_stress_module.create_tab(sub, page=placeholder)
 
     def _init_peripheral_module(self) -> None:
         """延迟初始化外设测试页并挂到顶层标签。"""
@@ -7423,6 +7464,10 @@ class MainWindow(QMainWindow):
                 rt = getattr(self.wifi_stability_module, "result_text", None)
                 if rt is not None:
                     return rt
+            if sub_name == "分中Z压测" and getattr(self, "z_centering_stress_module", None):
+                rt = getattr(self.z_centering_stress_module, "result_text", None)
+                if rt is not None:
+                    return rt
         if tab_text == "机器":
             sub = getattr(self, "_machine_sub_notebook", None)
             sub_name = ""
@@ -8133,6 +8178,12 @@ class MainWindow(QMainWindow):
         if wifi_mod is not None:
             try:
                 wifi_mod.stop()
+            except Exception:
+                pass
+        stress_mod = getattr(self, "z_centering_stress_module", None)
+        if stress_mod is not None:
+            try:
+                stress_mod.shutdown()
             except Exception:
                 pass
         watchdog = getattr(self, "_ui_watchdog", None)

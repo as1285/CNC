@@ -185,6 +185,21 @@ def test_ui_wiring_merged_tabs() -> None:
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "生产测试需独立转发" in mw
     assert "module.handle_serial_rx(response)" in mw
+    assert "分中Z压测" in mw
+    assert "_ensure_z_centering_stress_module" in mw
+    zs = (ROOT / "ui" / "modules" / "z_centering_stress_test.py").read_text(
+        encoding="utf-8"
+    )
+    for needle in (
+        "层1 Z重复性",
+        "层2 整机分中",
+        "层3 换刀复探",
+        "ZWorkZeroReprobeController",
+        "use_median_z",
+        "G10 L20",
+        "handle_serial_rx",
+    ):
+        assert needle in zs, f"missing z-centering-stress wiring: {needle}"
     print("[PASS] UI wiring for merged tabs")
 
 
@@ -303,6 +318,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     special_titles = [special.tabText(i) for i in range(special.count())]
     assert "自动化测试" in special_titles, special_titles
     assert "WiFi连断稳定性" in special_titles, special_titles
+    assert "分中Z压测" in special_titles, special_titles
     assert "稳定性测试" not in special_titles, special_titles
     assert "一键自动化" not in special_titles, special_titles
     assert "指令浸泡" not in special_titles, special_titles

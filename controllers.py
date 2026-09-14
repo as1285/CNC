@@ -132,12 +132,24 @@ class CenteringController(QObject):
         # fixed：每次回到同一起点，极差标准 0.005mm；random：每轮换随机位置，标准 0.05mm
         self.mode = "fixed"
         self.range_limit = 0.005
+        self.use_median_z = False
 
     # =========================================================
     # 启动
     # =========================================================
-    def start(self, width, height, repeat_count: int = 5, mode: str = "fixed"):
-        """开始分中：width/height 为工件名义尺寸；repeat_count 为重复慢探（整轮分中）次数。"""
+    def start(
+        self,
+        width,
+        height,
+        repeat_count: int = 5,
+        mode: str = "fixed",
+        *,
+        use_median_z: bool = False,
+    ):
+        """开始分中：width/height 为工件名义尺寸；repeat_count 为重复慢探（整轮分中）次数。
+
+        ``use_median_z=True`` 时用多次上表面慢探的中位数写 G54，抗偶发飞点。
+        """
         if self.running:
             return
 
@@ -148,6 +160,7 @@ class CenteringController(QObject):
         self.repeat_count = max(1, int(repeat_count))
         self.mode = "random" if str(mode).strip().lower() == "random" else "fixed"
         self.range_limit = 0.05 if self.mode == "random" else 0.005
+        self.use_median_z = bool(use_median_z)
         self.current_round = 0
         self.slow_probe_history = {
             "z": [],
@@ -556,6 +569,14 @@ class CenteringController(QObject):
 
         result = self._compute_repeat_errors()
         center = self._compute_detected_center()
+        if center is not None and getattr(self, "use_median_z", False):
+            zs = list(self.slow_probe_history.get("z") or [])
+            if zs:
+                med = _median(zs)
+                center = (center[0], center[1], med)
+                self.progress.emit(
+                    f"上表面Z改用中位数 {med:.4f}（{len(zs)} 次）写 G54"
+                )
         result["center"] = center
         if center is None:
             self.progress.emit("分中结果不完整，未设置工件坐标")
@@ -567,6 +588,21 @@ class CenteringController(QObject):
         self.progress.emit("分中完成")
         self.running = False
         self.state = self.State.FINISH
+
+    def stop(self) -> None:
+        """中止分中并急停清空队列。"""
+        if not self.running:
+            return
+        self.running = False
+        self.state = self.State.IDLE
+        if self.executor is not None:
+            try:
+                self.executor.client.send_text("0x85")
+            except Exception:
+                pass
+            self.executor.clear()
+        self.progress.emit("分中已停止")
+        self.finished.emit({"result": "STOPPED", "center": None, "stopped": True})
 
     def _wait_and_begin_next_round(self):
         """等执行器空闲后再启动下一轮分中。"""
@@ -2625,6 +2661,277 @@ class ZCenteringRepeatController(QObject):
         self.progress.emit(f"Z轴分中极差总判定(标准<{self.range_limit}mm)：{result['result']}")
         # 收尾只走 finished，避免与 stats_changed 各刷一遍整表
         self.finished.emit(result)
+
+
+class ZWorkZeroReprobeController(QObject):
+    """层3：换刀 → G54 回 XY0 → 接近后慢探，比设零表面算 ΔZ。"""
+
+    progress = Signal(str)
+    row_ready = Signal(dict)
+    finished = Signal(dict)
+
+    class State:
+        """层3状态机阶段。"""
+
+        IDLE = "IDLE"
+        WAIT_TOOL = "WAIT_TOOL"
+        WAIT_APPROACH = "WAIT_APPROACH"
+        PROBE_FAST = "PROBE_FAST"
+        PROBE_SLOW = "PROBE_SLOW"
+        WAIT_LIFT = "WAIT_LIFT"
+
+    def __init__(self, executor: CommandExecutor):
+        """初始化换刀复探控制器。"""
+        super().__init__()
+        self.executor = executor
+        self.running = False
+        self.state = self.State.IDLE
+        self.total = 50
+        self.current = 0
+        self.tools: list[int] = [1, 0]
+        self.z_set = 0.0
+        self.delta_limit = 0.02
+        self.safe_z = 6.0
+        self.backoff = 1
+        self.fast_feed = 300
+        self.slow_feed = 30
+        self.approach_work_z = 2.0
+        self.park_work_z = 10.0
+        self.tool_timeout_s = 90.0
+        self.rows: list[dict] = []
+        self.last_tool_length: float | None = None
+        self._target_tool = 0
+        self._tool_wait_started = 0.0
+        self._idle_started = 0.0
+        self.last_result: dict = {}
+
+    def start(
+        self,
+        *,
+        cycles: int,
+        tools: list[int],
+        z_set: float,
+        delta_limit: float,
+    ) -> None:
+        """从已设好的 G54 开始循环：换刀 → 回工件零 → 复探。"""
+        if self.running:
+            return
+        if not executor_is_connected(self.executor):
+            self.progress.emit("请先连接设备")
+            return
+        nums = [int(n) for n in (tools or []) if 0 <= int(n) <= 99]
+        if not nums:
+            self.progress.emit("换刀号无效")
+            self.finished.emit({"result": "NG", "detail": "换刀号无效", "rows": []})
+            return
+        self.running = True
+        self.total = max(1, int(cycles))
+        self.tools = nums
+        self.z_set = float(z_set)
+        self.delta_limit = max(1e-6, float(delta_limit))
+        self.current = 0
+        self.rows = []
+        self.last_result = {}
+        self.last_tool_length = None
+        self.state = self.State.IDLE
+        self.progress.emit(
+            f"开始层3闭环：{self.total} 轮，刀号 {','.join(f'T{n}' for n in self.tools)}，"
+            f"设零Z={self.z_set:.4f}，ΔZ阈值<{self.delta_limit}mm"
+        )
+        self._begin_round()
+
+    def on_probe(self, x, y, z) -> None:
+        """只处理本控制器处于快探/慢探时的 [PROBE:]。"""
+        if not self.running:
+            return
+        del x, y
+        if self.state == self.State.PROBE_FAST:
+            self.executor.enqueue_list(
+                [
+                    f"G91 G0 Z{self.backoff}",
+                    f"G91 G38.2 Z-20 F{self.slow_feed}",
+                ]
+            )
+            self.state = self.State.PROBE_SLOW
+            return
+        if self.state != self.State.PROBE_SLOW:
+            return
+        from common.state import machstate
+        from utils.z_centering_stress import build_layer3_row
+
+        z_reprobe = float(z)
+        wpos_z = float(getattr(machstate, "wpos_z", 0.0) or 0.0)
+        row = build_layer3_row(
+            round_no=self.current,
+            tool=self._target_tool,
+            z_set=self.z_set,
+            z_reprobe=z_reprobe,
+            delta_limit=self.delta_limit,
+            tool_length=self.last_tool_length,
+            wpos_z=wpos_z,
+        )
+        self.rows.append(row)
+        self.progress.emit(
+            f"层3 第 {self.current}/{self.total} 轮 T{self._target_tool} "
+            f"复探Z={z_reprobe:.4f} ΔZ={row['delta_z']:+.4f} {row['verdict']}"
+        )
+        self.row_ready.emit(row)
+        self.executor.enqueue_list(
+            [
+                f"G91 G0 Z{self.safe_z}",
+                "M115",
+            ]
+        )
+        self.state = self.State.WAIT_LIFT
+        self._idle_started = time.monotonic()
+        QTimer.singleShot(50, self._wait_lift_then_next)
+
+    def on_dollar_params(self, values: dict[int, float]) -> None:
+        """从 ``$201`` 回包刷新刀长。"""
+        if not values:
+            return
+        if 201 in values:
+            try:
+                self.last_tool_length = float(values[201])
+            except (TypeError, ValueError):
+                pass
+
+    def stop(self) -> None:
+        """中止层3并急停。"""
+        if not self.running:
+            return
+        if self.executor is not None:
+            try:
+                self.executor.client.send_text("0x85")
+            except Exception:
+                pass
+            self.executor.clear()
+        self._finish(stopped=True)
+
+    def _begin_round(self) -> None:
+        """收探针并换下一把刀。"""
+        if not self.running:
+            return
+        if self.current >= self.total:
+            self._finish()
+            return
+        self.current += 1
+        self._target_tool = self.tools[(self.current - 1) % len(self.tools)]
+        self.last_tool_length = None
+        self.progress.emit(
+            f"层3 第 {self.current}/{self.total} 轮：M115 后换 T{self._target_tool}"
+        )
+        self.executor.enqueue("M115")
+        self.executor.enqueue(f"T{self._target_tool}")
+        self.state = self.State.WAIT_TOOL
+        self._tool_wait_started = time.monotonic()
+        QTimer.singleShot(80, self._wait_tool)
+
+    def _wait_tool(self) -> None:
+        """等换刀结束且刀号变为目标。"""
+        if not self.running or self.state != self.State.WAIT_TOOL:
+            return
+        if time.monotonic() - self._tool_wait_started > self.tool_timeout_s:
+            self._fail(f"换刀超时：期望 T{self._target_tool}")
+            return
+        from common.state import machstate
+
+        if str(getattr(machstate, "idle_status", "") or "").strip().lower() == "alarm":
+            self._fail(f"换刀中报警 {getattr(machstate, 'alarm_code', 0)}")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(80, self._wait_tool)
+            return
+        if int(getattr(machstate, "tool_number", -1)) != int(self._target_tool):
+            QTimer.singleShot(80, self._wait_tool)
+            return
+        self.executor.enqueue("$201")
+        self.state = self.State.WAIT_APPROACH
+        self._idle_started = time.monotonic()
+        QTimer.singleShot(50, self._wait_then_approach)
+
+    def _wait_then_approach(self) -> None:
+        """$201 入队完成后，G54 回 XY0 再接近表面。"""
+        if not self.running or self.state != self.State.WAIT_APPROACH:
+            return
+        if time.monotonic() - self._idle_started > 30.0:
+            self._fail("等待 $201 超时")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_then_approach)
+            return
+        self.progress.emit(
+            f"层3 回工件零：G54 X0 Y0，Z{self.park_work_z:g} → Z{self.approach_work_z:g}，再下探针"
+        )
+        self.executor.enqueue_list(
+            [
+                "G54",
+                "G90 G0 X0 Y0",
+                f"G90 G0 Z{self.park_work_z:.3f}",
+                f"G90 G0 Z{self.approach_work_z:.3f}",
+                "M116",
+            ]
+        )
+        self._idle_started = time.monotonic()
+        QTimer.singleShot(50, self._wait_then_probe)
+
+    def _wait_then_probe(self) -> None:
+        """到位后发 Z 快探。"""
+        if not self.running or self.state != self.State.WAIT_APPROACH:
+            return
+        if time.monotonic() - self._idle_started > 120.0:
+            self._fail("回工件零/下探针超时")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_then_probe)
+            return
+        self.state = self.State.PROBE_FAST
+        self.executor.enqueue(f"G91 G38.2 Z-100 F{self.fast_feed}")
+
+    def _wait_lift_then_next(self) -> None:
+        """抬刀收探针后再开下一轮。"""
+        if not self.running or self.state != self.State.WAIT_LIFT:
+            return
+        if time.monotonic() - self._idle_started > 60.0:
+            self._fail("复探后抬刀超时")
+            return
+        if self.executor.waiting:
+            QTimer.singleShot(50, self._wait_lift_then_next)
+            return
+        self._begin_round()
+
+    def _fail(self, detail: str) -> None:
+        """记失败并收尾。"""
+        self.progress.emit(f"层3 失败：{detail}")
+        self._finish(result="NG", detail=detail)
+
+    def _finish(self, stopped: bool = False, result: str | None = None, detail: str = "") -> None:
+        """汇总层3并发出 finished。"""
+        if not self.running and self.last_result:
+            return
+        from utils.z_centering_stress import summarize_layer3
+
+        summary = summarize_layer3(self.rows, self.delta_limit)
+        if stopped:
+            summary["result"] = "STOPPED"
+            summary["detail"] = detail or "已停止"
+        elif result:
+            summary["result"] = result
+            summary["detail"] = detail
+        else:
+            summary["detail"] = detail
+        if len(self.rows) < self.total and summary["result"] == "OK" and not stopped:
+            summary["result"] = "NG"
+            summary["detail"] = f"仅完成 {len(self.rows)}/{self.total}"
+        self.last_result = summary
+        self.running = False
+        self.state = self.State.IDLE
+        self.progress.emit(
+            f"层3 结束：{summary['result']}（{summary.get('ok_count', 0)}/"
+            f"{summary.get('count', 0)} OK，最大|ΔZ|="
+            f"{summary['max_abs_delta'] if summary.get('max_abs_delta') is not None else '—'}）"
+        )
+        self.finished.emit(summary)
 
 
 _grating_scale_reader = None

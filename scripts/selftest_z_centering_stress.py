@@ -1,0 +1,255 @@
+"""离线自测：分中 Z 压测纯逻辑、层3 行、Excel、专项页接线。"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def test_delta_and_layers() -> None:
+    """断言 ΔZ、换刀号解析与层顺序。"""
+    from utils.z_centering_stress import (
+        build_layer3_row,
+        compute_delta_z,
+        next_enabled_layer,
+        overall_suite_result,
+        parse_tool_cycle,
+        summarize_layer3,
+        verdict_delta_z,
+    )
+
+    assert parse_tool_cycle("1,0") == [1, 0]
+    assert parse_tool_cycle("T1 T0 T2") == [1, 0, 2]
+    assert parse_tool_cycle("") == []
+    assert abs(compute_delta_z(-69.91, -69.93) - 0.02) < 1e-9
+    assert verdict_delta_z(0.019, 0.02) == "OK"
+    assert verdict_delta_z(0.02, 0.02) == "NG"
+    assert next_enabled_layer({1: True, 2: True, 3: True}, None) == 1
+    assert next_enabled_layer({1: False, 2: True, 3: True}, None) == 2
+    assert next_enabled_layer({1: True, 2: False, 3: True}, 1) == 3
+    assert next_enabled_layer({1: True, 2: True, 3: False}, 2) is None
+    row = build_layer3_row(
+        round_no=3,
+        tool=1,
+        z_set=-70.0,
+        z_reprobe=-69.985,
+        delta_limit=0.02,
+        tool_length=12.5,
+        wpos_z=0.015,
+    )
+    assert row["verdict"] == "OK"
+    assert abs(row["delta_z"] - 0.015) < 1e-9
+    ng = build_layer3_row(
+        round_no=4, tool=0, z_set=-70.0, z_reprobe=-69.97, delta_limit=0.02
+    )
+    assert ng["verdict"] == "NG"
+    summary = summarize_layer3([row, ng], 0.02)
+    assert summary["result"] == "NG"
+    assert summary["ng_count"] == 1
+    assert summary["count"] == 2
+    assert overall_suite_result("OK", "OK", "NG") == "NG"
+    assert overall_suite_result("OK", None, "OK") == "OK"
+    assert overall_suite_result("OK", "STOPPED") == "STOPPED"
+    print("[PASS] delta / layers / tool cycle")
+
+
+def test_excel_and_median_g54() -> None:
+    """断言 Excel 写出，以及层2 中位数 Z 会进 G54。"""
+    from controllers import (
+        CenteringController,
+        compute_z_centering_stats,
+    )
+    from utils.z_centering_stress import write_z_centering_stress_excel
+
+    class _Client:
+        def send_text(self, cmd: str) -> None:
+            return None
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = _Client()
+            self.waiting = False
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+    ctrl = CenteringController(_Ex())
+    ctrl.use_median_z = True
+    ctrl.start_z = -40.0
+    ctrl.slow_probe_history = {"z": [-50.0, -50.02, -50.01]}
+    ctrl.data = {"xl": -20.0, "xr": 10.0, "yu": 8.0, "yd": -4.0}
+    ctrl.zero_z = -50.02
+    center = ctrl._compute_detected_center()
+    assert center[2] == -50.02
+    from controllers import _median
+
+    med = _median(ctrl.slow_probe_history["z"])
+    assert abs(med + 50.01) < 1e-9
+    summary = ctrl._apply_detected_center_as_work_zero((center[0], center[1], med))
+    assert "Z-50.0100" in summary
+
+    layer1 = compute_z_centering_stats([-10.0, -10.002, -10.001], 0.005, expected_count=3)
+    row = {
+        "layer": 3,
+        "round": 1,
+        "tool": 1,
+        "tool_length": 11.2,
+        "z_set": -70.0,
+        "z_reprobe": -69.99,
+        "delta_z": 0.01,
+        "wpos_z": 0.01,
+        "verdict": "OK",
+        "note": "",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "stress.xlsx"
+        written = write_z_centering_stress_excel(
+            path,
+            {
+                "result": "OK",
+                "layer1": layer1,
+                "layer2": {
+                    "result": "OK",
+                    "range_limit": 0.005,
+                    "center": (-5.0, 2.0, -50.01),
+                    "work_coord_cmd": "G10 L20",
+                    "faces": {"z": {"range_error": 0.002, "result": "OK"}},
+                },
+                "layer3": {"result": "OK", "rows": [row], "count": 1, "ng_count": 0},
+                "detail": "自测",
+            },
+        )
+        assert written.exists()
+        assert written.stat().st_size > 0
+    print("[PASS] excel + median Z for G54")
+
+
+def test_layer3_controller_probe_row() -> None:
+    """断言层3 慢探会算出 ΔZ 行。"""
+    from controllers import ZWorkZeroReprobeController
+    from common.state import machstate
+
+    class _Client:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send_text(self, cmd: str) -> None:
+            self.sent.append(cmd)
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.lists: list[list[str]] = []
+            self.client = _Client()
+            self.waiting = False
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+        def enqueue_list(self, cmds: list[str]) -> None:
+            self.lists.append(list(cmds))
+            self.cmds.extend(cmds)
+
+        def clear(self) -> None:
+            self.cmds.clear()
+
+    rows: list[dict] = []
+    ctrl = ZWorkZeroReprobeController(_Ex())
+    ctrl.running = True
+    ctrl.total = 2
+    ctrl.current = 1
+    ctrl.z_set = -70.0
+    ctrl.delta_limit = 0.02
+    ctrl._target_tool = 1
+    ctrl.last_tool_length = 12.0
+    ctrl.state = ctrl.State.PROBE_FAST
+    ctrl.on_probe(0.0, 0.0, -69.5)
+    assert ctrl.state == ctrl.State.PROBE_SLOW
+    machstate.wpos_z = 0.012
+    ctrl.row_ready.connect(rows.append)
+    ctrl.on_probe(0.0, 0.0, -69.988)
+    assert rows
+    assert rows[0]["verdict"] == "OK"
+    assert abs(rows[0]["delta_z"] - 0.012) < 1e-9
+    assert rows[0]["tool"] == 1
+    assert ctrl.state == ctrl.State.WAIT_LIFT
+    assert any("M115" in str(c) for c in ctrl.executor.cmds)
+    print("[PASS] layer3 probe ΔZ row")
+
+
+def test_ui_tab_and_wiring() -> None:
+    """断言专项页可构建，主窗口 / spec 已接线。"""
+    from PySide6.QtWidgets import QApplication, QTabWidget
+
+    from ui.modules.z_centering_stress_test import ZCenteringStressTestModule
+
+    app = QApplication.instance() or QApplication([])
+
+    class _FakeParent:
+        def run_on_ui(self, func, *args, **kwargs):
+            return func(*args, **kwargs) if kwargs else (func(*args) if args else func())
+
+        def log(self, message, level="INFO"):
+            return None
+
+        def acquire_rx_interest(self):
+            return None
+
+        def release_rx_interest(self):
+            return None
+
+    nb = QTabWidget()
+    mod = ZCenteringStressTestModule(
+        _FakeParent(),
+        nb,
+        lambda *a, **k: None,
+        lambda: False,
+        lambda *a, **k: None,
+    )
+    mod.create_tab(nb)
+    assert nb.count() == 1
+    assert nb.tabText(0) == "分中Z压测"
+    assert mod.result_text is not None
+    assert mod._cb_l1 is not None and mod._cb_l1.isChecked()
+    assert mod._cb_l3 is not None
+    assert "G10 L20" in (mod.result_text.toPlainText() or "") or "ΔZ" in str(
+        mod._cb_l3.toolTip()
+    )
+    assert not mod.running
+    mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    for needle in (
+        "_ensure_z_centering_stress_module",
+        "z_centering_stress_module",
+        "分中Z压测",
+        "_halt_z_centering_stress_for_serial_disconnect",
+        "stress.handle_serial_rx(response)",
+    ):
+        assert needle in mw, needle
+    spec = (ROOT / "CNC4TestTool.spec").read_text(encoding="utf-8")
+    assert "ui.modules.z_centering_stress_test" in spec
+    assert "utils.z_centering_stress" in spec
+    src = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    assert "use_median_z" in src
+    assert "class ZWorkZeroReprobeController" in src
+    print("[PASS] UI tab + main window / spec wiring")
+    app.processEvents()
+
+
+def main() -> int:
+    """运行本文件离线自测。"""
+    test_delta_and_layers()
+    test_excel_and_median_g54()
+    test_layer3_controller_probe_row()
+    test_ui_tab_and_wiring()
+    print("\nAll z_centering_stress selftests passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -356,6 +356,14 @@ def test_centering_g54_from_probe_center() -> None:
         encoding="utf-8"
     )
     assert "G10 L20" in cm
+    ctrl.use_median_z = True
+    ctrl.slow_probe_history = {"z": [-49.40, -49.50, -49.60]}
+    from controllers import _median
+
+    med = _median(ctrl.slow_probe_history["z"])
+    assert abs(med + 49.50) < 1e-9
+    src2 = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    assert "use_median_z" in src2
     _ok("centering sets work zero via G10 L20 at spindle center")
 
 
