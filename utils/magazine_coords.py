@@ -92,27 +92,43 @@ MAGAZINE_OFFSETS_VERT = magazine_offsets_from_tool1(DEFAULT_MAGAZINE_COORDS, 210
 MAGAZINE_OFFSETS_HORIZ = magazine_offsets_from_tool1(DEFAULT_MAGAZINE_COORDS, 228)
 
 
+def pick_tool1_xyz(*sources: dict[int, float], start: int) -> tuple[float, float, float] | None:
+    """从多个参号→浮点表中取某朝向 1 号刀 XYZ；按参数顺序优先（粘贴框先于输入框）。"""
+    need = (start, start + 1, start + 2)
+    for src in sources:
+        if not src:
+            continue
+        if all(p in src for p in need):
+            try:
+                return (float(src[start]), float(src[start + 1]), float(src[start + 2]))
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def compute_magazine_coords_from_tool1(
-    t1_vert: tuple[float, float, float],
-    t1_horiz: tuple[float, float, float],
+    t1_vert: tuple[float, float, float] | None,
+    t1_horiz: tuple[float, float, float] | None,
     *,
     offsets_vert: list[tuple[float, float, float]] | None = None,
     offsets_horiz: list[tuple[float, float, float]] | None = None,
 ) -> dict[int, float]:
-    """以校准后的 1 号刀 XYZ 换算整组刀库坐标（竖 $210–$227、横 $228–$245）。"""
+    """以校准后的 1 号刀 XYZ 换算刀库坐标。某一朝向为 ``None`` 时不生成该侧。"""
     ov = offsets_vert if offsets_vert is not None else MAGAZINE_OFFSETS_VERT
     oh = offsets_horiz if offsets_horiz is not None else MAGAZINE_OFFSETS_HORIZ
     out: dict[int, float] = {}
-    for slot, (dx, dy, dz) in enumerate(ov):
-        p = 210 + slot * 3
-        out[p] = t1_vert[0] + dx
-        out[p + 1] = t1_vert[1] + dy
-        out[p + 2] = t1_vert[2] + dz
-    for slot, (dx, dy, dz) in enumerate(oh):
-        p = 228 + slot * 3
-        out[p] = t1_horiz[0] + dx
-        out[p + 1] = t1_horiz[1] + dy
-        out[p + 2] = t1_horiz[2] + dz
+    if t1_vert is not None:
+        for slot, (dx, dy, dz) in enumerate(ov):
+            p = 210 + slot * 3
+            out[p] = t1_vert[0] + dx
+            out[p + 1] = t1_vert[1] + dy
+            out[p + 2] = t1_vert[2] + dz
+    if t1_horiz is not None:
+        for slot, (dx, dy, dz) in enumerate(oh):
+            p = 228 + slot * 3
+            out[p] = t1_horiz[0] + dx
+            out[p + 1] = t1_horiz[1] + dy
+            out[p + 2] = t1_horiz[2] + dz
     return out
 
 

@@ -15,6 +15,7 @@ from utils.magazine_coords import (
     MAGAZINE_OFFSETS_VERT,
     compute_magazine_coords_from_tool1,
     format_magazine_coord_batch,
+    pick_tool1_xyz,
 )
 
 
@@ -49,6 +50,24 @@ def main() -> int:
     assert abs(shifted[231] - (DEFAULT_MAGAZINE_COORDS[231] + 1.0)) < 1e-9
     text = format_magazine_coord_batch(got)
     assert "$210=-1.736" in text and "$245=-40.000" in text
+
+    paste_t1 = {210: -2.23366, 211: -31.55671, 212: -99.33}
+    factory_t1 = {
+        210: DEFAULT_MAGAZINE_COORDS[210],
+        211: DEFAULT_MAGAZINE_COORDS[211],
+        212: DEFAULT_MAGAZINE_COORDS[212],
+    }
+    picked = pick_tool1_xyz(paste_t1, factory_t1, start=210)
+    assert picked == (-2.23366, -31.55671, -99.33)
+    assert pick_tool1_xyz({}, factory_t1, start=210) == (
+        DEFAULT_MAGAZINE_COORDS[210],
+        DEFAULT_MAGAZINE_COORDS[211],
+        DEFAULT_MAGAZINE_COORDS[212],
+    )
+    assert pick_tool1_xyz({}, {}, start=210) is None
+    vert_only = compute_magazine_coords_from_tool1(picked, None)
+    assert 210 in vert_only and 213 in vert_only and 228 not in vert_only
+    assert abs(vert_only[213] - (-1.83366)) < 1e-5
     print("[PASS] magazine offsets round-trip + horizontal pitch")
     print("vert offsets (rel T1):")
     for i, o in enumerate(MAGAZINE_OFFSETS_VERT):
