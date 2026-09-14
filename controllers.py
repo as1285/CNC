@@ -39,6 +39,74 @@ def executor_has_pending(executor) -> bool:
     return bool(getattr(executor, "waiting", False) or getattr(executor, "queue", None))
 
 
+# 机床 Z 回零在 0，再往正方向会撞上极限。未刷到 ? 时 mpos_z 也常是默认 0。
+MACHINE_Z_CEILING = 0.0
+# 起点相对表面高过这么多，视为 mpos 没刷到（或从顶上开的），改用表面上方。
+START_Z_ABOVE_SURFACE_MAX = 40.0
+
+
+def mpos_z_is_usable(z: float, *, ceiling: float = MACHINE_Z_CEILING) -> bool:
+    """真实起点应明显低于上极限；0 既是默认值也是回零点，不能当抬刀基准。"""
+    return float(z) < float(ceiling) - 0.5
+
+
+def adopt_start_z_from_probe(
+    start_z: float,
+    probe_z: float,
+    backoff: float,
+    *,
+    ceiling: float = MACHINE_Z_CEILING,
+    max_above_surface: float = START_Z_ABOVE_SURFACE_MAX,
+) -> float:
+    """起点未刷新或远高于表面时，改为表面上方 backoff。"""
+    pz = float(probe_z)
+    sz = float(start_z)
+    if pz >= float(ceiling) - 0.5:
+        return sz
+    if (not mpos_z_is_usable(sz, ceiling=ceiling)) or (
+        sz - pz > float(max_above_surface)
+    ):
+        return pz + max(0.5, float(backoff))
+    return sz
+
+
+def g53_lift_z(
+    *refs: float | None,
+    extra: float,
+    ceiling: float = MACHINE_Z_CEILING,
+) -> float | None:
+    """有效参考机械 Z 的最高点 + extra，且不超过上极限；没有有效参考则 None。"""
+    usable = [
+        float(z)
+        for z in refs
+        if z is not None and mpos_z_is_usable(z, ceiling=ceiling)
+    ]
+    if not usable:
+        return None
+    return min(max(usable) + float(extra), float(ceiling))
+
+
+def g53_z_lift_cmds(
+    *,
+    start_z: float,
+    surface_z: float | None,
+    extra: float,
+    return_to_start: bool = False,
+    start_xy: tuple[float, float] | None = None,
+) -> list[str]:
+    """抬刀（必要时再回 XY / 起点 Z）。无有效机械 Z 时只发相对上抬，绝不 G53 冲到 +Z。"""
+    lift = g53_lift_z(start_z, surface_z, extra=extra)
+    if lift is None:
+        return [f"G91 G0 Z{float(extra):g}"]
+    cmds = [f"G53 G90 G0 Z{lift:.4f}"]
+    if start_xy is not None:
+        cmds.append(f"G53 G90 G0 X{start_xy[0]:.4f} Y{start_xy[1]:.4f}")
+    if return_to_start and mpos_z_is_usable(start_z):
+        dest = min(float(start_z), MACHINE_Z_CEILING)
+        cmds.append(f"G53 G90 G0 Z{dest:.4f}")
+    return cmds
+
+
 # 快探 [PROBE:] 常会连到两遍；真慢探要先回退再走，会晚于该窗口。
 # 不能按坐标去重：慢探碰的是同一面，Z/XY 会几乎一样，会把真慢探丢掉后卡死。
 PROBE_ECHO_WINDOW_S = 0.40
@@ -216,10 +284,17 @@ class CenteringController(QObject):
         self.start_y = machstate.mpos_y
         self.start_z = machstate.mpos_z
         mode_label = "随机位置" if self.mode == "random" else "固定位置"
-        self.progress.emit(
-            f"开始{mode_label}分中（极差标准<{self.range_limit}mm）："
-            f"X{self.start_x:.4f} Y{self.start_y:.4f} Z{self.start_z:.4f}"
-        )
+        if not mpos_z_is_usable(self.start_z):
+            self.progress.emit(
+                f"开始{mode_label}分中（极差标准<{self.range_limit}mm）："
+                f"X{self.start_x:.4f} Y{self.start_y:.4f} "
+                f"起点机械Z尚未刷新(记{self.start_z:.4f})，抬刀将按慢探表面计算"
+            )
+        else:
+            self.progress.emit(
+                f"开始{mode_label}分中（极差标准<{self.range_limit}mm）："
+                f"X{self.start_x:.4f} Y{self.start_y:.4f} Z{self.start_z:.4f}"
+            )
 
         self._begin_round()
         self._start_alarm_watch()
@@ -286,13 +361,14 @@ class CenteringController(QObject):
                 }
             )
             return
-        lift_z = self.start_z + self.safe_z
         self.executor.enqueue_list(
-            [
-                f"G53 G90 G0 Z{lift_z:.4f}",
-                f"G53 G90 G0 X{self.start_x:.4f} Y{self.start_y:.4f}",
-                f"G53 G90 G0 Z{self.start_z:.4f}",
-            ]
+            g53_z_lift_cmds(
+                start_z=self.start_z,
+                surface_z=self._surface_z(),
+                extra=self.safe_z,
+                return_to_start=True,
+                start_xy=(self.start_x, self.start_y),
+            )
         )
         QTimer.singleShot(80, self._wait_and_begin_next_round)
 
@@ -402,6 +478,7 @@ class CenteringController(QObject):
             # 工件表面高度
             self.zero_z = z
             self.slow_probe_history["z"].append(z)
+            self._adopt_start_z_from_probe(z)
             self.progress.emit(f"分中测量 上表面Z值：{z}")
             self._accepting_probe = False
 
@@ -621,18 +698,41 @@ class CenteringController(QObject):
     # =========================================================
     # 完成
     # =========================================================
+    def _surface_z(self) -> float | None:
+        """已记下的上表面机械 Z。"""
+        if hasattr(self, "zero_z"):
+            try:
+                return float(self.zero_z)
+            except (TypeError, ValueError):
+                pass
+        hist = (getattr(self, "slow_probe_history", None) or {}).get("z") or []
+        if hist:
+            return float(hist[-1])
+        return None
+
+    def _adopt_start_z_from_probe(self, probe_z: float) -> None:
+        """mpos 未刷新时，把抬刀/回起点基准改到表面上方。"""
+        adopted = adopt_start_z_from_probe(self.start_z, probe_z, self.backoff)
+        if abs(adopted - float(self.start_z)) > 1e-6:
+            self.progress.emit(
+                f"起点机械Z不可用(曾记{float(self.start_z):.4f})，"
+                f"已改为表面上方 Z{adopted:.4f}"
+            )
+            self.start_z = adopted
+
     def _return_to_start_position(self):
         """分中一轮结束后：先抬刀，再回到点击开始分中时记录的起点。"""
-        lift_z = self.start_z + self.safe_z
-        self.progress.emit(
-            f"回到分中起点：先抬至 Z{lift_z:.4f}，"
-            f"再移动 X{self.start_x:.4f} Y{self.start_y:.4f} Z{self.start_z:.4f}"
+        cmds = g53_z_lift_cmds(
+            start_z=self.start_z,
+            surface_z=self._surface_z(),
+            extra=self.safe_z,
+            return_to_start=True,
+            start_xy=(self.start_x, self.start_y),
         )
-        self.executor.enqueue_list([
-            f"G53 G90 G0 Z{lift_z:.4f}",
-            f"G53 G90 G0 X{self.start_x:.4f} Y{self.start_y:.4f}",
-            f"G53 G90 G0 Z{self.start_z:.4f}",
-        ])
+        self.progress.emit(
+            f"回到分中起点：{' '.join(cmds)}"
+        )
+        self.executor.enqueue_list(cmds)
 
     def _move_to_random_position(self):
         """随机位置分中：在工件范围内偏移后，从新起点再跑一轮。"""
@@ -640,15 +740,15 @@ class CenteringController(QObject):
         max_dy = max(1.0, float(self.height) / 4.0)
         nx = self.start_x + random.uniform(-max_dx, max_dx)
         ny = self.start_y + random.uniform(-max_dy, max_dy)
-        lift_z = self.start_z + self.safe_z
-        self.progress.emit(
-            f"随机位置分中：先抬至 Z{lift_z:.4f}，再移动 X{nx:.4f} Y{ny:.4f}"
+        cmds = g53_z_lift_cmds(
+            start_z=self.start_z,
+            surface_z=self._surface_z(),
+            extra=self.safe_z,
+            return_to_start=True,
+            start_xy=(nx, ny),
         )
-        self.executor.enqueue_list([
-            f"G53 G90 G0 Z{lift_z:.4f}",
-            f"G53 G90 G0 X{nx:.4f} Y{ny:.4f}",
-            f"G53 G90 G0 Z{self.start_z:.4f}",
-        ])
+        self.progress.emit(f"随机位置分中：{' '.join(cmds)}")
+        self.executor.enqueue_list(cmds)
         self.start_x = nx
         self.start_y = ny
 
@@ -674,8 +774,10 @@ class CenteringController(QObject):
         """
         cx, cy, cz = center
         sx, sy, sz = spindle_mpos_from_probe_center(cx, cy, cz)
-        lift_z = max(self.start_z + self.safe_z, sz + self.safe_z)
-        park_z = sz + 10.0
+        lift_z = g53_lift_z(self.start_z, sz, extra=self.safe_z)
+        if lift_z is None:
+            lift_z = min(sz + float(self.safe_z), MACHINE_Z_CEILING)
+        park_z = min(sz + 10.0, MACHINE_Z_CEILING)
         cmds = [
             f"G53 G90 G0 Z{lift_z:.4f}",
             f"G53 G90 G0 X{sx:.4f} Y{sy:.4f}",
@@ -2717,10 +2819,16 @@ class ZCenteringRepeatController(QObject):
         self.last_result = {}
         self._slow_arm_mono = 0.0
         self.start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
-        self.progress.emit(
-            f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
-            f"起点 Z{self.start_z:.4f}"
-        )
+        if not mpos_z_is_usable(self.start_z):
+            self.progress.emit(
+                f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
+                f"起点机械Z尚未刷新(记{self.start_z:.4f})，抬刀将按慢探表面计算"
+            )
+        else:
+            self.progress.emit(
+                f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
+                f"起点 Z{self.start_z:.4f}"
+            )
         self._begin_probe()
 
     def on_probe(self, x, y, z) -> None:
@@ -2742,7 +2850,15 @@ class ZCenteringRepeatController(QObject):
         if probe_event_is_echo(self._slow_arm_mono):
             return
 
-        self.values.append(float(z))
+        zf = float(z)
+        adopted = adopt_start_z_from_probe(self.start_z, zf, self.backoff)
+        if abs(adopted - float(self.start_z)) > 1e-6:
+            self.progress.emit(
+                f"起点机械Z不可用(曾记{float(self.start_z):.4f})，"
+                f"已改为表面上方 Z{adopted:.4f}"
+            )
+            self.start_z = adopted
+        self.values.append(zf)
         self.current = len(self.values)
         self.stage = self.Stage.RETURN
         if self.current == 1 or self.current % 10 == 0 or self.current >= self.total:
@@ -2786,12 +2902,13 @@ class ZCenteringRepeatController(QObject):
 
     def _return_to_start(self) -> None:
         """抬刀后回到点击开始时的机械 Z，保证每轮起点一致。"""
-        lift_z = self.start_z + self.safe_z
         self.executor.enqueue_list(
-            [
-                f"G53 G90 G0 Z{lift_z:.4f}",
-                f"G53 G90 G0 Z{self.start_z:.4f}",
-            ]
+            g53_z_lift_cmds(
+                start_z=self.start_z,
+                surface_z=self.values[-1] if self.values else None,
+                extra=self.safe_z,
+                return_to_start=True,
+            )
         )
 
     def _wait_and_begin_next(self) -> None:
@@ -2807,9 +2924,14 @@ class ZCenteringRepeatController(QObject):
         """汇总极差/精度并发出结果。"""
         if not self.running and self.last_result:
             return
-        lift_z = self.start_z + self.safe_z
         if self.executor is not None and not stopped:
-            self.executor.enqueue(f"G53 G90 G0 Z{lift_z:.4f}")
+            cmds = g53_z_lift_cmds(
+                start_z=self.start_z,
+                surface_z=self.values[-1] if self.values else None,
+                extra=self.safe_z,
+            )
+            self.progress.emit(f"抬刀 {' '.join(cmds)}")
+            self.executor.enqueue_list(cmds)
         if not stopped and executor_has_pending(self.executor):
             self._pending_finish_stopped = False
             QTimer.singleShot(80, self._wait_then_emit_z_finish)
@@ -4654,9 +4776,13 @@ class CalibrationCenteringPass(CenteringController):
         center = self._compute_detected_center()
         result = self._compute_repeat_errors()
         result["center"] = center
-        lift_z = self.start_z + self.safe_z
-        self.progress.emit(f"回到分中起点：先抬至 Z{lift_z:.4f}（校准分中只抬刀）")
-        self.executor.enqueue(f"G53 G90 G0 Z{lift_z:.4f}")
+        cmds = g53_z_lift_cmds(
+            start_z=self.start_z,
+            surface_z=self._surface_z(),
+            extra=self.safe_z,
+        )
+        self.progress.emit(f"回到分中起点：{' '.join(cmds)}（校准分中只抬刀）")
+        self.executor.enqueue_list(cmds)
         self.running = False
         self.state = self.State.FINISH
         if center is None:

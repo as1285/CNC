@@ -157,7 +157,7 @@ class ZCenteringStressTestModule:
             "层3 换刀后回 G54 X0 Y0，从上方接近再慢探，ΔZ=复探机床Z−设零表面Z。"
             "前置：探针下移后停在工件正上方；长度=Y、宽度=X，须接近实物。"
             "快探回包不会再当成慢探；一轮收尾后不再接探。探空（Alarm 5）会清队列、抬刀解锁后重试本轮，不会 $X 接着发剩余 G38.2。"
-            "停止会急停并清队列。"
+            "停止会急停并清队列。抬刀按慢探表面+安全高度，不会按未刷新的 Z0 冲到上限。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -486,7 +486,7 @@ class ZCenteringStressTestModule:
         self._append("=" * 48)
         self._append(f"开始分中Z压测 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         self._start_poll()
-        self._advance()
+        self._wait_mpos_then(self._advance)
 
     def stop(self) -> None:
         """用户停止：急停并收尾。"""
@@ -539,8 +539,12 @@ class ZCenteringStressTestModule:
         """层间空闲轮询。"""
         if self._user_stop or not self._suite_active:
             return
-        from controllers import executor_has_pending
+        from controllers import executor_has_pending, machstate_is_alarm
 
+        if machstate_is_alarm():
+            self._append("层间检测到报警，停止压测")
+            self._finish_suite("NG")
+            return
         if executor_has_pending(self._executor):
             if time.monotonic() > getattr(self, "_layer_idle_deadline", 0.0):
                 self._append("层间等待超时，继续下一层")
@@ -549,6 +553,44 @@ class ZCenteringStressTestModule:
                 return
         cb = getattr(self, "_layer_idle_cb", None)
         self._layer_idle_cb = None
+        if cb:
+            cb()
+
+    def _wait_mpos_then(self, callback, timeout_s: float = 2.0) -> None:
+        """等 ? 刷到机械坐标再开第一层，避免把默认 Z0 当成起点。"""
+        from common.state import machstate
+
+        self._mpos_cb = callback
+        self._mpos_deadline = time.monotonic() + float(timeout_s)
+        self._mpos_snapshot = (
+            float(getattr(machstate, "mpos_x", 0.0) or 0.0),
+            float(getattr(machstate, "mpos_y", 0.0) or 0.0),
+            float(getattr(machstate, "mpos_z", 0.0) or 0.0),
+        )
+        QTimer.singleShot(150, self._poll_mpos_ready)
+
+    def _poll_mpos_ready(self) -> None:
+        """状态刷新或超时后进入下一层。"""
+        if self._user_stop or not self._suite_active:
+            return
+        from common.state import machstate
+        from controllers import mpos_z_is_usable
+
+        xyz = (
+            float(getattr(machstate, "mpos_x", 0.0) or 0.0),
+            float(getattr(machstate, "mpos_y", 0.0) or 0.0),
+            float(getattr(machstate, "mpos_z", 0.0) or 0.0),
+        )
+        ready = mpos_z_is_usable(xyz[2]) or xyz != getattr(
+            self, "_mpos_snapshot", (0.0, 0.0, 0.0)
+        )
+        if not ready and time.monotonic() < getattr(self, "_mpos_deadline", 0.0):
+            QTimer.singleShot(80, self._poll_mpos_ready)
+            return
+        if not mpos_z_is_usable(xyz[2]):
+            self._append("机械Z尚未刷新，抬刀将按慢探表面计算")
+        cb = getattr(self, "_mpos_cb", None)
+        self._mpos_cb = None
         if cb:
             cb()
 

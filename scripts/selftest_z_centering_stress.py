@@ -133,6 +133,70 @@ def test_probe_echo_ignored_after_finish() -> None:
     print("[PASS] probe echo ignored; same-Z slow probe still accepted")
 
 
+def test_g53_lift_uses_surface_not_zero() -> None:
+    """起点 Z0（未刷到 ?）时抬刀必须按慢探表面，不能发 G53 Z6。"""
+    from controllers import (
+        CenteringController,
+        ZCenteringRepeatController,
+        adopt_start_z_from_probe,
+        g53_lift_z,
+        g53_z_lift_cmds,
+        mpos_z_is_usable,
+    )
+
+    assert not mpos_z_is_usable(0.0)
+    assert not mpos_z_is_usable(2.689)
+    assert mpos_z_is_usable(-64.127)
+    assert abs(adopt_start_z_from_probe(0.0, -72.897, 1.0) + 71.897) < 1e-6
+    assert abs(adopt_start_z_from_probe(-64.127, -72.897, 1.0) + 64.127) < 1e-6
+    assert g53_lift_z(0.0, -72.897, extra=6) == -66.897
+    assert abs(g53_lift_z(-64.127, -72.897, extra=6) + 58.127) < 1e-6
+    assert g53_lift_z(0.0, extra=6) is None
+    assert g53_z_lift_cmds(start_z=0.0, surface_z=-72.897, extra=6) == [
+        "G53 G90 G0 Z-66.8970"
+    ]
+    assert g53_z_lift_cmds(start_z=0.0, surface_z=None, extra=6) == ["G91 G0 Z6"]
+
+    class _Client:
+        def send_text(self, cmd: str) -> None:
+            return None
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = _Client()
+            self.waiting = False
+            self.queue: list[str] = []
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+        def enqueue_list(self, cmds: list[str]) -> None:
+            self.cmds.extend(cmds)
+
+        def has_pending(self) -> bool:
+            return False
+
+    zc = ZCenteringRepeatController(_Ex())
+    zc.running = True
+    zc.total = 1
+    zc.start_z = 0.0
+    zc.stage = zc.Stage.SLOW
+    zc._slow_arm_mono = time.monotonic() - 1.0
+    zc.on_probe(0.0, 0.0, -72.897)
+    assert abs(zc.start_z + 71.897) < 1e-6
+    assert any("Z-65.8970" in str(c) for c in zc.executor.cmds)
+    assert not any("Z6.0000" in str(c) for c in zc.executor.cmds)
+
+    ctrl = CenteringController(_Ex())
+    ctrl.start_z = 0.0
+    ctrl.safe_z = 6
+    ctrl._apply_detected_center_as_work_zero((-5.0, 2.0, -49.5))
+    assert any("Z-43.5000" in str(c) for c in ctrl.executor.cmds)
+    assert not any("Z6.0000" in str(c) for c in ctrl.executor.cmds)
+    print("[PASS] G53 lift uses surface, never Z6 from start 0")
+
+
 def test_excel_and_median_g54() -> None:
     """断言 Excel 写出，以及层2 中位数 Z 会进 G54。"""
     from controllers import (
@@ -318,6 +382,7 @@ def test_ui_tab_and_wiring() -> None:
     )
     assert "auto_unlock_enabled = False" in zs
     assert "_wait_idle_then" in zs
+    assert "_wait_mpos_then" in zs
     print("[PASS] UI tab + main window / spec wiring")
     app.processEvents()
 
@@ -326,6 +391,7 @@ def main() -> int:
     """运行本文件离线自测。"""
     test_delta_and_layers()
     test_probe_echo_ignored_after_finish()
+    test_g53_lift_uses_surface_not_zero()
     test_excel_and_median_g54()
     test_layer3_controller_probe_row()
     test_ui_tab_and_wiring()
