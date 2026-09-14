@@ -2971,9 +2971,10 @@ class ZCenteringRepeatController(QObject):
 
 
 class ZWorkZeroReprobeController(QObject):
-    """层3：换刀 → G54 回 XY0（只停安全高度）→ 还刀 T0 → 再下探针探 Z。
+    """层3：换刀 → G53 抬离刀库 → G54 X0 Y0 → 还刀 T0 → 再下探针探 Z。
 
-    不能带着刀走到工件 Z2 再 M116：刀长有误差时刀尖会先碰到工件。
+    取刀后主轴还在刀库，不能发 G54 Z：工件 Z10/Z2 会在刀库里往下扎。
+    也不能带着刀走到工件 Z2 再 M116：刀长有误差时刀尖会先碰到工件。
     """
 
     progress = Signal(str)
@@ -3009,6 +3010,8 @@ class ZWorkZeroReprobeController(QObject):
         self.slow_feed = 30
         self.approach_work_z = 2.0
         self.park_work_z = 10.0
+        # 换刀后主轴还在刀库：先抬到该机床 Z，再走 XY。与主窗口「工件回零」一致。
+        self.machine_clear_z = -10.0
         self.tool_timeout_s = 90.0
         self.rows: list[dict] = []
         self.last_tool_length: float | None = None
@@ -3166,23 +3169,22 @@ class ZWorkZeroReprobeController(QObject):
         self._idle_started = time.monotonic()
         QTimer.singleShot(50, self._wait_xy_then_return)
 
-    def _cmds_xy_safe(self) -> list[str]:
-        """先抬到安全工件 Z，再回 X0 Y0，绝不带着刀下到接近高度。"""
+    def _cmds_leave_magazine(self) -> list[str]:
+        """换刀/还刀后先 G53 抬离刀库，再 G54 走 X0 Y0；此时不得降工件 Z。"""
         return [
-            "G54",
-            f"G90 G0 Z{self.park_work_z:.3f}",
-            "G90 G0 X0 Y0",
+            f"G53 G90 G0 Z{self.machine_clear_z:.3f}",
+            "G54 G90 G0 X0 Y0",
         ]
 
     def _enqueue_deploy_probe(self) -> None:
-        """还刀后（或本就是 T0）再回安全高度、下探针，最后才接近表面。"""
+        """还刀后离开刀库，再下探针，最后才降到接近高度。"""
         self.progress.emit(
-            f"层3 还刀后下探针：G54 X0 Y0 Z{self.park_work_z:g}，M116，"
-            f"再 Z{self.approach_work_z:g} 探 Z"
+            f"层3 离开刀库后下探针：G53 Z{self.machine_clear_z:g} → G54 X0 Y0，"
+            f"M116，再 Z{self.approach_work_z:g} 探 Z"
         )
-        cmds = self._cmds_xy_safe() + [
+        cmds = self._cmds_leave_magazine() + [
             "M116",
-            f"G90 G0 Z{self.approach_work_z:.3f}",
+            f"G54 G90 G0 Z{self.approach_work_z:.3f}",
         ]
         self.executor.enqueue_list(cmds)
         self.state = self.State.WAIT_DEPLOY
@@ -3190,7 +3192,7 @@ class ZWorkZeroReprobeController(QObject):
         QTimer.singleShot(50, self._wait_then_probe)
 
     def _wait_xy_then_return(self) -> None:
-        """换刀后先回 XY0（安全高度），有刀则还刀，空刀再下探针。"""
+        """取刀后先抬离刀库再回 XY0；有刀则还刀，空刀再下探针。"""
         if not self.running or self.state != self.State.WAIT_XY_SAFE:
             return
         if time.monotonic() - self._idle_started > 30.0:
@@ -3200,9 +3202,10 @@ class ZWorkZeroReprobeController(QObject):
             QTimer.singleShot(50, self._wait_xy_then_return)
             return
         self.progress.emit(
-            f"层3 回工件零（安全高度 Z{self.park_work_z:g}），不带着刀接近表面"
+            f"层3 取刀后先 G53 Z{self.machine_clear_z:g} 离开刀库，再 G54 X0 Y0，"
+            f"不在刀库位置降工件 Z"
         )
-        self.executor.enqueue_list(self._cmds_xy_safe())
+        self.executor.enqueue_list(self._cmds_leave_magazine())
         if int(self._target_tool) != 0:
             self.state = self.State.WAIT_RETURN
             self._idle_started = time.monotonic()

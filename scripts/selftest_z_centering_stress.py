@@ -324,7 +324,7 @@ def test_layer3_controller_probe_row() -> None:
 
 
 def test_layer3_return_tool_before_probe() -> None:
-    """换刀后先还刀再 M116；接近 Z2 必须在探针下到位之后。"""
+    """取刀后先 G53 离刀库；还刀后再 M116；接近 Z2 必须在探针下到位之后。"""
     from common.state import machstate
     from controllers import ZWorkZeroReprobeController
 
@@ -356,8 +356,13 @@ def test_layer3_return_tool_before_probe() -> None:
         ctrl._idle_started = time.monotonic()
         ctrl._wait_xy_then_return()
         assert ctrl.state == ctrl.State.WAIT_RETURN
-        assert any("Z10.000" in str(c) for c in ctrl.executor.cmds)
+        assert any(str(c).startswith("G53 G90 G0 Z-10") for c in ctrl.executor.cmds)
+        assert any("G54 G90 G0 X0 Y0" in str(c) for c in ctrl.executor.cmds)
         assert not any("Z2.000" in str(c) for c in ctrl.executor.cmds)
+        assert not any(
+            str(c).startswith("G54 G90 G0 Z") or str(c).startswith("G90 G0 Z")
+            for c in ctrl.executor.cmds
+        )
         assert "M116" not in ctrl.executor.cmds
         ctrl._wait_then_return_tool()
         assert "T0" in ctrl.executor.cmds
@@ -367,10 +372,18 @@ def test_layer3_return_tool_before_probe() -> None:
         ctrl._wait_return_tool()
         assert "M116" in ctrl.executor.cmds
         assert ctrl.executor.cmds.index("T0") < ctrl.executor.cmds.index("M116")
+        g53_at = next(
+            i for i, c in enumerate(ctrl.executor.cmds) if str(c).startswith("G53 G90 G0 Z-10")
+        )
+        m116_at = ctrl.executor.cmds.index("M116")
         z2_at = next(
             i for i, c in enumerate(ctrl.executor.cmds) if "Z2.000" in str(c)
         )
-        assert z2_at > ctrl.executor.cmds.index("M116")
+        assert g53_at < m116_at < z2_at
+        assert any(
+            str(c).startswith("G53 G90 G0 Z-10")
+            for c in ctrl.executor.cmds[ctrl.executor.cmds.index("T0") : m116_at]
+        )
 
         ctrl0 = ZWorkZeroReprobeController(_Ex())
         ctrl0.running = True
