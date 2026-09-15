@@ -28,6 +28,9 @@ _CHANNEL_OPTIONS = (
     ("grpc.http2.max_pings_without_data", 0),
 )
 _HEARTBEAT_INTERVAL_SEC = 5.0
+# 连续约 3 个心跳周期无回包，视为心跳丢失，再探一次密码。
+_HEARTBEAT_STALE_SEC = 15.0
+_PASSWORD_PROBE_TIMEOUT_SEC = 3.0
 _CONNECT_PROBE_COMMAND = b"?"
 _IMAGE_FPS_LIMIT = 12.0
 _GRPC_TRANSIENT_MARKERS = (
@@ -104,7 +107,11 @@ class GrpcScreenBridge:
         self._stream_ready = threading.Event()
         self._stream_thread: threading.Thread | None = None
         self._heartbeat_thread: threading.Thread | None = None
+        self._heartbeat_watch_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
+        self._hb_lock = threading.Lock()
+        self._last_heartbeat_mono = 0.0
+        self._heartbeat_stale_handled = False
         self._last_error = ""
         self._last_error_code: grpc.StatusCode | None = None
         self.host = ""
@@ -223,6 +230,8 @@ class GrpcScreenBridge:
             self._open = True
             self._stream_ready.clear()
             self._heartbeat_stop.clear()
+            self._heartbeat_stale_handled = False
+            self._last_heartbeat_mono = time.monotonic()
             self._stream_thread = threading.Thread(
                 target=self._run_stream,
                 name="GrpcScreenStream",
@@ -235,6 +244,12 @@ class GrpcScreenBridge:
                 daemon=True,
             )
             self._heartbeat_thread.start()
+            self._heartbeat_watch_thread = threading.Thread(
+                target=self._run_heartbeat_watch,
+                name="GrpcScreenHbWatch",
+                daemon=True,
+            )
+            self._heartbeat_watch_thread.start()
             if not self._stream_ready.wait(timeout):
                 self.close()
                 return False, "小屏 gRPC 流建立超时"
@@ -269,8 +284,12 @@ class GrpcScreenBridge:
             self.close()
             return False, f"小屏 gRPC 连接失败: {e}"
 
+    def _note_heartbeat_rx(self) -> None:
+        """记下最近一次心跳回包时间。"""
+        self._last_heartbeat_mono = time.monotonic()
+
     def _run_heartbeat(self) -> None:
-        """后台线程：周期性发送 Heartbeat，鉴权失败时写入 ``_last_error``。"""
+        """后台线程：周期性发送 Heartbeat；鉴权失败或流结束时检查密码。"""
         assert self._stub is not None
 
         def _iter():
@@ -285,18 +304,110 @@ class GrpcScreenBridge:
         try:
             stream = self._stub.Heartbeat(_iter(), metadata=self._metadata)
             for _resp in stream:
+                self._note_heartbeat_rx()
                 if self._heartbeat_stop.is_set():
                     break
         except grpc.RpcError as e:
-            # 鉴权失败时记下来，供 connect 映射为「密码错误」
+            if self._closing or self._heartbeat_stop.is_set():
+                return
+            self._last_error_code = e.code()
+            self._last_error = e.details() or e.code().name
             if e.code() in (
                 grpc.StatusCode.UNAUTHENTICATED,
                 grpc.StatusCode.PERMISSION_DENIED,
             ):
-                self._last_error_code = e.code()
-                self._last_error = e.details() or e.code().name
                 self._open = False
-                self._notify_link_lost(self._last_error)
+                auth = self._password_error_message(self._last_error, e.code())
+                self._notify_link_lost(auth or "小屏 gRPC 密码已更改，已断开连接")
+                return
+            self._on_heartbeat_stale()
+        else:
+            if not self._closing and self._open:
+                self._on_heartbeat_stale()
+
+    def _run_heartbeat_watch(self) -> None:
+        """心跳回包超时后主动探密码；变了或探失败都断开。"""
+        while self._open and not self._heartbeat_stop.is_set():
+            if self._heartbeat_stop.wait(1.0):
+                return
+            last = self._last_heartbeat_mono
+            if last <= 0:
+                continue
+            if (time.monotonic() - last) >= _HEARTBEAT_STALE_SEC:
+                self._on_heartbeat_stale()
+                return
+
+    def _query_password_changed(self) -> tuple[bool, str]:
+        """另开短连接用当前 Access Code 探一次心跳。
+
+        返回 ``(密码已变, 原因)``。探通说明密码未变；鉴权失败说明已改密。
+        """
+        host = (self.host or "").strip()
+        port = int(self.port or 0)
+        if not host or port <= 0:
+            return False, "小屏 gRPC 心跳超时（对端无响应）"
+        channel = None
+        try:
+            channel = grpc.insecure_channel(
+                f"{host}:{port}",
+                options=_CHANNEL_OPTIONS,
+            )
+            grpc.channel_ready_future(channel).result(
+                timeout=_PASSWORD_PROBE_TIMEOUT_SEC
+            )
+            stub = grpcdata_pb2_grpc.GrpcDataStub(channel)
+
+            def _once():
+                yield grpcdata_pb2.HeartbeatRequest(
+                    client_timestamp_ms=int(time.time() * 1000),
+                )
+
+            stream = stub.Heartbeat(
+                _once(),
+                metadata=self._metadata,
+                timeout=_PASSWORD_PROBE_TIMEOUT_SEC,
+            )
+            for _resp in stream:
+                return False, "小屏 gRPC 心跳超时（链路空闲被断开）"
+            return False, "小屏 gRPC 心跳超时（对端无响应）"
+        except grpc.FutureTimeoutError:
+            return False, "小屏 gRPC 心跳超时（对端无响应）"
+        except grpc.RpcError as e:
+            detail = e.details() or e.code().name
+            if e.code() in (
+                grpc.StatusCode.UNAUTHENTICATED,
+                grpc.StatusCode.PERMISSION_DENIED,
+            ):
+                auth = self._password_error_message(detail, e.code())
+                return True, auth or "小屏 gRPC 密码已更改，已断开连接"
+            auth = self._password_error_message(detail, e.code())
+            if auth:
+                return True, auth
+            return False, detail or "小屏 gRPC 心跳超时（对端无响应）"
+        except OSError:
+            return False, "小屏 gRPC 心跳超时（对端无响应）"
+        finally:
+            if channel is not None:
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+
+    def _on_heartbeat_stale(self) -> None:
+        """心跳丢失：先查密码是否已改，再断开并通知上层。"""
+        with self._hb_lock:
+            if self._closing or self._heartbeat_stale_handled or not self._open:
+                return
+            self._heartbeat_stale_handled = True
+        changed, detail = self._query_password_changed()
+        if self._closing:
+            return
+        self._open = False
+        if changed:
+            self._last_error = detail
+            self._notify_link_lost("小屏 gRPC 密码已更改，已断开连接")
+            return
+        self._notify_link_lost(detail or "小屏 gRPC 心跳超时（链路空闲被断开）")
 
     def _run_stream(self) -> None:
         """后台线程：建立 sendMessage 双向流，接收并分发主控/联调回包。"""
@@ -622,6 +733,9 @@ class GrpcScreenBridge:
         self._open = False
         self._heartbeat_stop.set()
         self._request_queue.put(None)
+        if self._heartbeat_watch_thread and self._heartbeat_watch_thread.is_alive():
+            self._heartbeat_watch_thread.join(timeout=1.0)
+        self._heartbeat_watch_thread = None
         if self._heartbeat_thread and self._heartbeat_thread.is_alive():
             self._heartbeat_thread.join(timeout=1.0)
         self._heartbeat_thread = None

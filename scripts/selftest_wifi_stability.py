@@ -306,6 +306,7 @@ def test_grpc_timeout_reason_is_transient() -> None:
     assert grpc_link_lost_is_transient(raw)
     assert grpc_link_lost_is_transient(pretty)
     assert not grpc_link_lost_is_transient("小屏 gRPC 密码错误: denied")
+    assert not grpc_link_lost_is_transient("小屏 gRPC 密码已更改，已断开连接")
     assert not grpc_link_lost_is_transient("UNAUTHENTICATED")
     seen: list[str] = []
     from core.grpc_screen_bridge import GrpcScreenBridge
@@ -332,6 +333,40 @@ def test_grpc_link_lost_notifies_once() -> None:
     bridge._notify_link_lost("after close")
     assert seen == ["stream gone"]
     _ok("gRPC link-lost debounce + close ignored")
+
+
+def test_heartbeat_stale_probes_password_then_disconnects() -> None:
+    """心跳丢失后先探密码：改密不重连；未改密按心跳超时断开。"""
+    from core.grpc_screen_bridge import (
+        GrpcScreenBridge,
+        grpc_link_lost_is_transient,
+    )
+
+    seen: list[str] = []
+    changed = GrpcScreenBridge()
+    changed._open = True
+    changed.set_link_lost_callback(seen.append)
+    changed._query_password_changed = lambda: (True, "denied")
+    changed._on_heartbeat_stale()
+    assert changed._open is False
+    assert seen and "密码已更改" in seen[0]
+    assert not grpc_link_lost_is_transient(seen[0])
+    changed._on_heartbeat_stale()
+    assert len(seen) == 1
+
+    seen2: list[str] = []
+    alive = GrpcScreenBridge()
+    alive._open = True
+    alive.set_link_lost_callback(seen2.append)
+    alive._query_password_changed = lambda: (
+        False,
+        "小屏 gRPC 心跳超时（链路空闲被断开）",
+    )
+    alive._on_heartbeat_stale()
+    assert alive._open is False
+    assert seen2 and "心跳超时" in seen2[0]
+    assert grpc_link_lost_is_transient(seen2[0])
+    _ok("heartbeat stale probes password then disconnects")
 
 
 def test_grpc_disconnect_oserror_is_io_failure() -> None:
@@ -393,6 +428,7 @@ def main() -> int:
     test_ui_module_and_main_window_wiring()
     test_grpc_timeout_reason_is_transient()
     test_grpc_link_lost_notifies_once()
+    test_heartbeat_stale_probes_password_then_disconnects()
     test_grpc_disconnect_oserror_is_io_failure()
     test_status_poll_does_not_interrupt()
     test_disconnect_stale_wifi_port()
