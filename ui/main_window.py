@@ -1594,6 +1594,11 @@ class MainWindow(QMainWindow):
             ),
             ("$V", "获取版本号", "[version:1.0.1]"),
             (
+                "$REV=id=A",
+                "OTA回退到A/B分区",
+                "id=0主控 1刀库 3主轴末端 6副控；例 $REV=0=A / $REV=1=B",
+            ),
+            (
                 "$PL",
                 "子模块通信丢包率",
                 "[[loss_time,send,loss,prob],…] 共7路",

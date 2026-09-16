@@ -28,6 +28,8 @@ OTA_ACTIVE_REPORT_MARKERS = (
     b"MSG:",
     b"G-code lock",
     b"Please unlock",
+    b"$REV=",
+    b"[REV",
 )
 
 

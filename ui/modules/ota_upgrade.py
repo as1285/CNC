@@ -4,7 +4,8 @@
 （``ymodem_128_filename_socket``）；串口监控里带 ENTER_OTA_MODE / UPDATE_* 的
 上报会镜像到本页日志。
 
-操作：选本地固件、选 APP 或 Bootloader、进入 OTA、看进度条与版本回读。
+操作：选本地固件、选 APP 或 Bootloader、进入 OTA、看进度条与版本回读；
+也可按 ``$REV=id=A|B`` 把主控/刀库/主轴末端/副控回退到 A 或 B 分区。
 历史写入 SQLite ``ota_test.db``（``core.database.DatabaseManager``）。
 日志批量刷到本页文本框，避免每行一次 ``run_on_ui`` 卡主线程。
 
@@ -38,6 +39,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.ota_rollback import (
+    OTA_ROLLBACK_TARGETS,
+    build_rev_command,
+    opposite_zone,
+    read_target_zone,
+    response_looks_rejected,
+    rollback_target_by_key,
+)
 from core.ota_upgrade import OTAUpgrade
 from ui.qt_style import (
     PAD_PAGE,
@@ -152,6 +161,7 @@ class OTAUpgradeModule:
         self._ota_log_max_lines = 1000
         self._ota_log_flush_ms = 50
         self._ota_log_batch_max = 40
+        self._rollback_busy = False
 
     @property
     def db_manager(self):
@@ -288,24 +298,36 @@ class OTAUpgradeModule:
         return _target_by_key(str(key) if key else None)
 
     def _save_ota_target_pref(self) -> None:
-        """保存当前 AB 升级目标偏好。"""
+        """保存当前 AB 升级目标与回退模块偏好。"""
         try:
             merged = self._load_ota_ui_prefs()
             merged["ab_upgrade_target"] = self._current_ab_upgrade_target()["key"]
+            combo = getattr(self, "rollback_target_combo", None)
+            if combo is not None:
+                key = combo.currentData()
+                if key:
+                    merged["rollback_target"] = str(key)
             self._save_ota_ui_prefs(merged)
         except Exception:
             pass
 
     def _restore_ota_target_pref(self, prefs: dict) -> None:
-        """从偏好配置恢复 AB 升级目标下拉框选择。"""
+        """从偏好配置恢复 AB 升级目标与回退模块下拉框。"""
         combo = getattr(self, "ab_upgrade_target_combo", None)
-        if combo is None:
-            return
-        target = _target_by_key(prefs.get("ab_upgrade_target"))
-        for i in range(combo.count()):
-            if combo.itemData(i) == target["key"]:
-                combo.setCurrentIndex(i)
-                return
+        if combo is not None:
+            target = _target_by_key(prefs.get("ab_upgrade_target"))
+            for i in range(combo.count()):
+                if combo.itemData(i) == target["key"]:
+                    combo.setCurrentIndex(i)
+                    break
+        rev_combo = getattr(self, "rollback_target_combo", None)
+        if rev_combo is not None:
+            rev = rollback_target_by_key(prefs.get("rollback_target"))
+            for i in range(rev_combo.count()):
+                if rev_combo.itemData(i) == rev["key"]:
+                    rev_combo.setCurrentIndex(i)
+                    break
+            self._refresh_rollback_cmd_label()
 
     def _apply_ota_log_font(self, *_args):
         """应用 OTA 日志字体大小并保存到偏好配置。"""
@@ -461,6 +483,44 @@ class OTAUpgradeModule:
         ymodem_layout.addLayout(transfer_row)
         inner_layout.addWidget(ymodem_frame)
 
+        # --- OTA 回退 $REV=id=A|B ---
+        rev_frame = QWidget()
+        rev_row = QHBoxLayout(rev_frame)
+        rev_row.setContentsMargins(0, 0, 0, 0)
+        rev_row.setSpacing(3)
+        rev_row.addWidget(QLabel("OTA回退:"))
+        self.rollback_target_combo = QComboBox()
+        for target in OTA_ROLLBACK_TARGETS:
+            self.rollback_target_combo.addItem(
+                f"{target['label']} (id={target['rev_id']})",
+                target["key"],
+            )
+        tune_form_control(self.rollback_target_combo, chars=16, fixed=True)
+        self.rollback_target_combo.setToolTip(
+            "协议：$REV=id=A|B。id=0 主控、1 刀库、3 主轴末端、6 副控。"
+            "与上方升级命令码 0x01/0x06 不是同一套编号。"
+        )
+        self.rollback_target_combo.currentIndexChanged.connect(self._on_rollback_target_changed)
+        rev_row.addWidget(self.rollback_target_combo)
+        self.rollback_cmd_label = QLabel("$REV=0=A / $REV=0=B")
+        self.rollback_cmd_label.setToolTip("当前模块将发送的两条回退命令")
+        rev_row.addWidget(self.rollback_cmd_label)
+        self.rollback_btn_a = _ota_btn("回退到 A", lambda: self.start_rollback("A"), role="primary")
+        self.rollback_btn_b = _ota_btn("回退到 B", lambda: self.start_rollback("B"), role="primary")
+        self.rollback_btn_other = _ota_btn(
+            "回退到另一套",
+            self.start_rollback_opposite,
+            tip="先 $V 看当前分区，再切到另一套",
+        )
+        self.rollback_btn_query = _ota_btn("查当前分区", self.query_rollback_zone)
+        rev_row.addWidget(self.rollback_btn_a)
+        rev_row.addWidget(self.rollback_btn_b)
+        rev_row.addWidget(self.rollback_btn_other)
+        rev_row.addWidget(self.rollback_btn_query)
+        rev_row.addStretch(1)
+        inner_layout.addWidget(rev_frame)
+        self._refresh_rollback_cmd_label()
+
         # --- 自动化测试 + 状态同一行区 ---
         test_frame = QWidget()
         test_grid = QGridLayout(test_frame)
@@ -580,6 +640,283 @@ class OTAUpgradeModule:
                 self.bin_path_edit_b.setText(file_path)
             self.save_config()
     
+    def _current_rollback_target(self) -> dict:
+        """当前 OTA 回退下拉框对应的协议目标。"""
+        combo = getattr(self, "rollback_target_combo", None)
+        key = combo.currentData() if combo is not None else None
+        return rollback_target_by_key(str(key) if key else None)
+
+    def _refresh_rollback_cmd_label(self) -> None:
+        """刷新回退命令预览。"""
+        label = getattr(self, "rollback_cmd_label", None)
+        if label is None:
+            return
+        target = self._current_rollback_target()
+        rid = target["rev_id"]
+        label.setText(f"$REV={rid}=A / $REV={rid}=B")
+
+    def _on_rollback_target_changed(self, *_args) -> None:
+        """回退模块变更时更新命令预览并记住选择。"""
+        self._refresh_rollback_cmd_label()
+        self._save_ota_target_pref()
+
+    def _set_rollback_busy(self, busy: bool) -> None:
+        """回退进行中禁用按钮，避免连点。"""
+        self._rollback_busy = bool(busy)
+        enabled = not self._rollback_busy
+        for name in (
+            "rollback_btn_a",
+            "rollback_btn_b",
+            "rollback_btn_other",
+            "rollback_btn_query",
+            "rollback_target_combo",
+        ):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(enabled)
+
+    def query_rollback_zone(self) -> None:
+        """发 $V 并在日志里标出当前模块分区。"""
+        if not self.serial_comm.is_connected():
+            self.log_callback("未连接，无法查询版本分区", "ERROR")
+            return
+        if self._rollback_busy:
+            return
+        target = self._current_rollback_target()
+        threading.Thread(
+            target=self._query_rollback_zone,
+            args=(target,),
+            daemon=True,
+            name="OtaRollbackQuery",
+        ).start()
+
+    def _query_rollback_zone(self, target: dict) -> None:
+        """后台查询 $V 并解析当前模块 A/B。"""
+        self._run_ui(self._set_rollback_busy, True)
+        try:
+            self.log_callback(f"查询{target['label']}当前分区…")
+            success, response = self.ota_upgrade.send_app_command("$V")
+            if not success:
+                self.log_callback(f"查询版本失败: {response}", "ERROR")
+                return
+            zone, text = read_target_zone(response or "", target)
+            if zone:
+                self.log_callback(
+                    f"{target['label']}当前在 {zone.upper()} 套（{text or '已识别分区'}）"
+                )
+            elif text:
+                self.log_callback(
+                    f"{target['label']}版本={text}，未能从版本号看出 A/B",
+                    "WARNING",
+                )
+            else:
+                self.log_callback(
+                    f"{target['label']}的 $V 字段未找到，请看完整回包",
+                    "WARNING",
+                )
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+
+    def start_rollback_opposite(self) -> None:
+        """先查当前分区，再回退到另一套。"""
+        if not self.serial_comm.is_connected():
+            self.log_callback("未连接，无法回退", "ERROR")
+            return
+        if self._rollback_busy:
+            return
+        target = self._current_rollback_target()
+        if not self._confirm_main_rollback(target, "另一套"):
+            return
+        threading.Thread(
+            target=self._rollback_opposite_worker,
+            args=(target,),
+            daemon=True,
+            name="OtaRollbackOpposite",
+        ).start()
+
+    def start_rollback(self, zone: str) -> None:
+        """回退当前模块到指定 A/B 分区。"""
+        if not self.serial_comm.is_connected():
+            self.log_callback("未连接，无法回退", "ERROR")
+            return
+        if self._rollback_busy:
+            return
+        target = self._current_rollback_target()
+        try:
+            cmd = build_rev_command(target["rev_id"], zone)
+        except ValueError as exc:
+            self.log_callback(str(exc), "ERROR")
+            return
+        if not self._confirm_main_rollback(target, str(zone).upper()):
+            return
+        threading.Thread(
+            target=self._rollback_worker,
+            args=(target, str(zone).upper(), cmd),
+            daemon=True,
+            name="OtaRollback",
+        ).start()
+
+    def _confirm_main_rollback(self, target: dict, zone_label: str) -> bool:
+        """主控回退可能重启，先确认。"""
+        if not target.get("may_reboot"):
+            return True
+        rid = target["rev_id"]
+        box = QMessageBox.question(
+            self.parent,
+            "确认主控回退",
+            f"将让主控切到「{zone_label}」套（编号 {rid}）。\n"
+            "主控可能重启，连接会断开，需要重新连上再查版本。\n确定继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return box == QMessageBox.StandardButton.Yes
+
+    def _rollback_opposite_worker(self, target: dict) -> None:
+        """查当前分区后回退到另一套。"""
+        self._run_ui(self._set_rollback_busy, True)
+        try:
+            self.log_callback(f"回退到另一套：先查{target['label']}当前分区…")
+            success, response = self.ota_upgrade.send_app_command("$V")
+            if not success:
+                self.log_callback(f"查询版本失败: {response}", "ERROR")
+                return
+            zone, text = read_target_zone(response or "", target)
+            if not zone:
+                self.log_callback(
+                    f"看不出{target['label']}当前是 A 还是 B（{text or '无版本字段'}），"
+                    "请手动点「回退到 A」或「回退到 B」",
+                    "ERROR",
+                )
+                return
+            dest = opposite_zone(zone)
+            cmd = build_rev_command(target["rev_id"], dest)
+            self.log_callback(f"{target['label']}当前 {zone.upper()} 套（{text}），准备发 {cmd}")
+            self._rollback_once(target, dest, cmd, version_before=text)
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+
+    def _rollback_worker(self, target: dict, zone: str, cmd: str) -> None:
+        """后台执行指定分区回退。"""
+        self._run_ui(self._set_rollback_busy, True)
+        try:
+            success, response = self.ota_upgrade.send_app_command("$V")
+            before = ""
+            if success:
+                _zone, before = read_target_zone(response or "", target)
+                if _zone:
+                    self.log_callback(f"{target['label']}回退前在 {_zone.upper()} 套（{before}）")
+            self._rollback_once(target, zone, cmd, version_before=before)
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+
+    def _rollback_once(
+        self,
+        target: dict,
+        zone: str,
+        cmd: str,
+        *,
+        version_before: str,
+    ) -> None:
+        """发送 $REV 并复查 $V；主控断开时按待确认处理。"""
+        start = time.time()
+        self.log_callback(f"发送回退: {cmd}（{target['label']} → {zone} 套）")
+        success, response = self.ota_upgrade.send_app_command(cmd)
+        resp_text = str(response or "")
+        disconnected = (not success) and any(
+            key in resp_text for key in ("未连接", "断开", "关闭", "closed", "UNAVAILABLE")
+        )
+        if success and response_looks_rejected(resp_text):
+            self.log_callback(f"回退被拒绝: {resp_text}", "ERROR")
+            self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
+            return
+        if not success and not (target.get("may_reboot") and disconnected):
+            self.log_callback(f"回退发送失败: {resp_text}", "ERROR")
+            self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
+            return
+        if target.get("may_reboot"):
+            self.log_callback("主控可能正在重启，等待后复查版本…")
+            time.sleep(4)
+
+        after_zone, after_text, query_ok = self._poll_rollback_zone(target, zone)
+        if after_zone == zone.lower():
+            self.log_callback(f"回退成功：{target['label']} 已在 {zone} 套（{after_text}）")
+            self._record_rollback(target, version_before, after_text, "PASS", cmd, start)
+            return
+        if query_ok and after_zone and after_zone != zone.lower():
+            self.log_callback(
+                f"回退后分区不符：期望 {zone}，实际 {after_zone.upper()}（{after_text}）",
+                "ERROR",
+            )
+            self._record_rollback(target, version_before, after_text, "FAIL", cmd, start)
+            return
+        if target.get("may_reboot") and not self.serial_comm.is_connected():
+            self.log_callback(
+                "连接已断开。请重新连上后点「查当前分区」确认是否已切到目标套",
+                "WARNING",
+            )
+            self._record_rollback(target, version_before, after_text, "待确认", cmd, start)
+            return
+        self.log_callback(
+            f"回退后未能确认分区（{after_text or resp_text or '无回包'}），请再点「查当前分区」",
+            "WARNING",
+        )
+        self._record_rollback(
+            target, version_before, after_text, "待确认", resp_text or cmd, start
+        )
+
+    def _poll_rollback_zone(
+        self, target: dict, expected_zone: str
+    ) -> tuple[str | None, str, bool]:
+        """回退后多次 $V，直到读到目标分区或次数用尽。"""
+        last_text = ""
+        last_zone = None
+        want = expected_zone.lower()
+        attempts = 8 if target.get("may_reboot") else 4
+        for attempt in range(1, attempts + 1):
+            if not self.serial_comm.is_connected():
+                return last_zone, last_text, False
+            self.log_callback(f"回退后查询版本（第 {attempt}/{attempts} 次）…")
+            success, response = self.ota_upgrade.send_app_command("$V")
+            if success:
+                zone, text = read_target_zone(response or "", target)
+                last_text = text or last_text
+                if zone:
+                    last_zone = zone
+                if zone == want:
+                    return zone, text, True
+                if zone:
+                    self.log_callback(
+                        f"{target['label']}暂为 {zone.upper()} 套，继续等待切到 {expected_zone}…"
+                    )
+            else:
+                self.log_callback(f"查询版本失败: {response}", "WARNING")
+            if attempt < attempts:
+                time.sleep(2)
+        return last_zone, last_text, last_zone is not None
+
+    def _record_rollback(
+        self,
+        target: dict,
+        version_before: str,
+        version_after: str,
+        result: str,
+        detail: str,
+        start: float,
+    ) -> None:
+        """写入 OTA 历史记录。"""
+        try:
+            self.db_manager.add_test_record(
+                f"OTA回退 {target['label']}",
+                target["label"],
+                version_before or "",
+                version_after or "",
+                result,
+                detail or "",
+                upgrade_time=time.time() - start,
+            )
+        except Exception as exc:
+            self.log_callback(f"回退记录未写入: {exc}", "WARNING")
+
     def send_app_command(self, command):
         """发送APP模式指令"""
         if not self.serial_comm.is_connected():
