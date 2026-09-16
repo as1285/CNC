@@ -40,12 +40,21 @@ from PySide6.QtWidgets import (
 )
 
 from core.ota_rollback import (
+    OTA_ROLLBACK_AUTO_ITEMS,
+    OTA_ROLLBACK_BAD_COMMANDS,
+    OTA_ROLLBACK_LOWERCASE_COMMANDS,
     OTA_ROLLBACK_TARGETS,
+    UPGRADE_KEY_TO_ROLLBACK_KEY,
     build_rev_command,
+    clamp_loop_count,
+    format_zones_brief,
     opposite_zone,
+    read_all_module_zones,
     read_target_zone,
     response_looks_rejected,
+    rollback_auto_item_by_key,
     rollback_target_by_key,
+    unexpected_zone_changes,
 )
 from core.ota_upgrade import OTAUpgrade
 from ui.qt_style import (
@@ -513,10 +522,17 @@ class OTAUpgradeModule:
             tip="先 $V 看当前分区，再切到另一套",
         )
         self.rollback_btn_query = _ota_btn("查当前分区", self.query_rollback_zone)
+        self.rollback_btn_repeat = _ota_btn(
+            "反复回退",
+            self.start_repeat_rollback,
+            role="primary",
+            tip="按下方「循环次数」，把当前模块一次次切到另一套（主控可能反复重启）",
+        )
         rev_row.addWidget(self.rollback_btn_a)
         rev_row.addWidget(self.rollback_btn_b)
         rev_row.addWidget(self.rollback_btn_other)
         rev_row.addWidget(self.rollback_btn_query)
+        rev_row.addWidget(self.rollback_btn_repeat)
         rev_row.addStretch(1)
         inner_layout.addWidget(rev_frame)
         self._refresh_rollback_cmd_label()
@@ -529,8 +545,14 @@ class OTAUpgradeModule:
         test_grid.setVerticalSpacing(2)
         test_grid.addWidget(QLabel("测试项:"), 0, 0)
         self.test_item_combo = QComboBox()
-        self.test_item_combo.addItems(["2. AB区反复升级"])
-        tune_form_control(self.test_item_combo, chars=16, fixed=True)
+        self.test_item_combo.addItem("2. AB区反复升级", "ab_upgrade")
+        for item in OTA_ROLLBACK_AUTO_ITEMS:
+            self.test_item_combo.addItem(item["title"], item["key"])
+        tune_form_control(self.test_item_combo, chars=24, fixed=True)
+        self.test_item_combo.setToolTip(
+            "回退项按下方循环次数反复执行。"
+            "「当前模块」看上面 OTA回退下拉；「先升级再回滚」看升级目标并需要 A/B 固件。"
+        )
         test_grid.addWidget(self.test_item_combo, 0, 1, align_l)
         test_grid.addWidget(QLabel("升级目标:"), 0, 2)
         self.ab_upgrade_target_combo = QComboBox()
@@ -669,6 +691,7 @@ class OTAUpgradeModule:
             "rollback_btn_b",
             "rollback_btn_other",
             "rollback_btn_query",
+            "rollback_btn_repeat",
             "rollback_target_combo",
         ):
             widget = getattr(self, name, None)
@@ -816,9 +839,19 @@ class OTAUpgradeModule:
         cmd: str,
         *,
         version_before: str,
-    ) -> None:
-        """发送 $REV 并复查 $V；主控断开时按待确认处理。"""
+        record: bool = True,
+        expect_switch: bool = True,
+    ) -> dict:
+        """发送 $REV 并复查 $V。返回 ok/result/zone/text/detail。"""
         start = time.time()
+        result = {
+            "ok": False,
+            "result": "FAIL",
+            "zone": None,
+            "text": "",
+            "detail": cmd,
+            "all_zones": {},
+        }
         self.log_callback(f"发送回退: {cmd}（{target['label']} → {zone} 套）")
         success, response = self.ota_upgrade.send_app_command(cmd)
         resp_text = str(response or "")
@@ -826,64 +859,101 @@ class OTAUpgradeModule:
             key in resp_text for key in ("未连接", "断开", "关闭", "closed", "UNAVAILABLE")
         )
         if success and response_looks_rejected(resp_text):
-            self.log_callback(f"回退被拒绝: {resp_text}", "ERROR")
-            self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
-            return
-        if not success and not (target.get("may_reboot") and disconnected):
+            if expect_switch:
+                self.log_callback(f"回退被拒绝: {resp_text}", "ERROR")
+                result["detail"] = resp_text
+                if record:
+                    self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
+                return result
+            self.log_callback(f"命令被拒，分区应保持原套: {resp_text}")
+        elif not success and not (target.get("may_reboot") and disconnected):
             self.log_callback(f"回退发送失败: {resp_text}", "ERROR")
-            self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
-            return
+            result["detail"] = resp_text
+            if record:
+                self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
+            return result
         if target.get("may_reboot"):
             self.log_callback("主控可能正在重启，等待后复查版本…")
-            time.sleep(4)
+            time.sleep(3)
+            self._wait_link_ready(45.0)
 
-        after_zone, after_text, query_ok = self._poll_rollback_zone(target, zone)
+        after_zone, after_text, query_ok, all_zones = self._poll_rollback_zone(target, zone)
+        result["zone"] = after_zone
+        result["text"] = after_text
+        result["all_zones"] = all_zones
+        result["detail"] = after_text or resp_text or cmd
         if after_zone == zone.lower():
             self.log_callback(f"回退成功：{target['label']} 已在 {zone} 套（{after_text}）")
-            self._record_rollback(target, version_before, after_text, "PASS", cmd, start)
-            return
+            result["ok"] = True
+            result["result"] = "PASS"
+            if record:
+                self._record_rollback(target, version_before, after_text, "PASS", cmd, start)
+            return result
+        if not expect_switch and after_zone and after_zone != zone.lower():
+            self.log_callback(
+                f"同区回退后却切到了 {after_zone.upper()}（{after_text}）",
+                "ERROR",
+            )
+            if record:
+                self._record_rollback(target, version_before, after_text, "FAIL", cmd, start)
+            return result
+        if not expect_switch and (after_zone == zone.lower() or not after_zone):
+            self.log_callback(f"{target['label']}仍在原来的 {zone} 套")
+            result["ok"] = True
+            result["result"] = "PASS"
+            if record:
+                self._record_rollback(target, version_before, after_text, "PASS", cmd, start)
+            return result
         if query_ok and after_zone and after_zone != zone.lower():
             self.log_callback(
                 f"回退后分区不符：期望 {zone}，实际 {after_zone.upper()}（{after_text}）",
                 "ERROR",
             )
-            self._record_rollback(target, version_before, after_text, "FAIL", cmd, start)
-            return
+            if record:
+                self._record_rollback(target, version_before, after_text, "FAIL", cmd, start)
+            return result
         if target.get("may_reboot") and not self.serial_comm.is_connected():
-            self.log_callback(
-                "连接已断开。请重新连上后点「查当前分区」确认是否已切到目标套",
-                "WARNING",
-            )
-            self._record_rollback(target, version_before, after_text, "待确认", cmd, start)
-            return
+            self.log_callback("仍未连上，本轮记为待确认", "WARNING")
+            result["result"] = "待确认"
+            if record:
+                self._record_rollback(target, version_before, after_text, "待确认", cmd, start)
+            return result
         self.log_callback(
-            f"回退后未能确认分区（{after_text or resp_text or '无回包'}），请再点「查当前分区」",
+            f"回退后未能确认分区（{after_text or resp_text or '无回包'}）",
             "WARNING",
         )
-        self._record_rollback(
-            target, version_before, after_text, "待确认", resp_text or cmd, start
-        )
+        result["result"] = "待确认"
+        if record:
+            self._record_rollback(
+                target, version_before, after_text, "待确认", resp_text or cmd, start
+            )
+        return result
 
     def _poll_rollback_zone(
         self, target: dict, expected_zone: str
-    ) -> tuple[str | None, str, bool]:
+    ) -> tuple[str | None, str, bool, dict]:
         """回退后多次 $V，直到读到目标分区或次数用尽。"""
         last_text = ""
         last_zone = None
+        last_all: dict = {}
         want = expected_zone.lower()
         attempts = 8 if target.get("may_reboot") else 4
         for attempt in range(1, attempts + 1):
+            if self.stop_test_flag:
+                return last_zone, last_text, False, last_all
             if not self.serial_comm.is_connected():
-                return last_zone, last_text, False
+                if not self._wait_link_ready(12.0):
+                    return last_zone, last_text, False, last_all
             self.log_callback(f"回退后查询版本（第 {attempt}/{attempts} 次）…")
             success, response = self.ota_upgrade.send_app_command("$V")
             if success:
+                last_all = read_all_module_zones(response or "")
                 zone, text = read_target_zone(response or "", target)
                 last_text = text or last_text
                 if zone:
                     last_zone = zone
                 if zone == want:
-                    return zone, text, True
+                    return zone, text, True, last_all
                 if zone:
                     self.log_callback(
                         f"{target['label']}暂为 {zone.upper()} 套，继续等待切到 {expected_zone}…"
@@ -892,7 +962,7 @@ class OTAUpgradeModule:
                 self.log_callback(f"查询版本失败: {response}", "WARNING")
             if attempt < attempts:
                 time.sleep(2)
-        return last_zone, last_text, last_zone is not None
+        return last_zone, last_text, last_zone is not None, last_all
 
     def _record_rollback(
         self,
@@ -916,6 +986,389 @@ class OTAUpgradeModule:
             )
         except Exception as exc:
             self.log_callback(f"回退记录未写入: {exc}", "WARNING")
+
+    def _wait_link_ready(self, timeout_sec: float = 45.0) -> bool:
+        """主控重启后等连接恢复；小屏会请求自动重连。"""
+        if self.serial_comm.is_connected():
+            return True
+        self.log_callback("连接已断开，等待重连…")
+        self._request_parent_reconnect()
+        deadline = time.monotonic() + max(2.0, float(timeout_sec))
+        while time.monotonic() < deadline:
+            if self.stop_test_flag:
+                return False
+            if self.serial_comm.is_connected():
+                self.log_callback("已重新连上")
+                time.sleep(1.2)
+                return True
+            time.sleep(1.0)
+            if time.monotonic() + 0.5 < deadline:
+                self._request_parent_reconnect()
+        return self.serial_comm.is_connected()
+
+    def _request_parent_reconnect(self) -> None:
+        """在 UI 线程请求小屏重连（串口需人工插线）。"""
+        parent = self.parent
+
+        def _go() -> None:
+            try:
+                if parent.serial_comm.is_connected():
+                    return
+                is_wifi = False
+                if hasattr(parent, "_connection_mode_is_wifi"):
+                    is_wifi = bool(parent._connection_mode_is_wifi())
+                if is_wifi and hasattr(parent, "_begin_wifi_connect"):
+                    parent._begin_wifi_connect(auto=True, reconnect=True)
+            except Exception:
+                pass
+
+        try:
+            parent.run_on_ui(_go)
+        except Exception:
+            pass
+
+    def _query_all_zones(self) -> tuple[bool, str, dict]:
+        """发 $V，返回是否成功、原文、四模块分区。"""
+        if not self.serial_comm.is_connected() and not self._wait_link_ready(20.0):
+            return False, "未连接", {}
+        success, response = self.ota_upgrade.send_app_command("$V")
+        text = str(response or "")
+        if not success:
+            return False, text, {}
+        return True, text, read_all_module_zones(text)
+
+    def _flip_target_once(self, target: dict, *, check_others: bool = True) -> dict:
+        """把模块切到另一套，可选核对其它模块没变。"""
+        ok, raw, before = self._query_all_zones()
+        if not ok:
+            return {"ok": False, "result": "FAIL", "detail": f"查询版本失败: {raw}"}
+        zone, text = before.get(target["key"], (None, ""))
+        if not zone:
+            self.log_callback(
+                f"看不出{target['label']}当前分区（{text or '无字段'}）",
+                "ERROR",
+            )
+            return {"ok": False, "result": "FAIL", "detail": "无法识别当前分区", "before": before}
+        dest = opposite_zone(zone)
+        cmd = build_rev_command(target["rev_id"], dest)
+        self.log_callback(
+            f"{target['label']}当前 {zone.upper()} 套，切到 {dest}。全表：{format_zones_brief(before)}"
+        )
+        out = self._rollback_once(target, dest, cmd, version_before=text, record=True)
+        after = out.get("all_zones") or {}
+        if check_others and after:
+            bad = unexpected_zone_changes(before, after, target["key"])
+            if bad:
+                names = "、".join(
+                    rollback_target_by_key(k)["label"] for k in bad
+                )
+                self.log_callback(f"其它模块不该变：{names}", "ERROR")
+                out["ok"] = False
+                out["result"] = "FAIL"
+                out["detail"] = f"其它模块变了: {names}"
+        return out
+
+    def _same_zone_once(self, target: dict) -> dict:
+        """已经在这套再发一次同区回退。"""
+        ok, raw, before = self._query_all_zones()
+        if not ok:
+            return {"ok": False, "result": "FAIL", "detail": f"查询版本失败: {raw}"}
+        zone, text = before.get(target["key"], (None, ""))
+        if not zone:
+            return {"ok": False, "result": "FAIL", "detail": "无法识别当前分区"}
+        dest = zone.upper()
+        cmd = build_rev_command(target["rev_id"], dest)
+        self.log_callback(f"{target['label']}已在 {dest} 套，再发 {cmd}")
+        out = self._rollback_once(
+            target, dest, cmd, version_before=text, record=True, expect_switch=False
+        )
+        after = out.get("all_zones") or {}
+        if after:
+            bad = unexpected_zone_changes(before, after, None)
+            if bad:
+                names = "、".join(rollback_target_by_key(k)["label"] for k in bad)
+                self.log_callback(f"同区回退却改了分区：{names}", "ERROR")
+                out["ok"] = False
+                out["result"] = "FAIL"
+        return out
+
+    def start_repeat_rollback(self) -> None:
+        """按循环次数把当前模块反复切到另一套。"""
+        if not self.serial_comm.is_connected():
+            self.log_callback("未连接，无法回退", "ERROR")
+            return
+        if self._rollback_busy:
+            return
+        loops = clamp_loop_count(self.loop_count_edit.text() if hasattr(self, "loop_count_edit") else 1)
+        target = self._current_rollback_target()
+        if not self._confirm_auto_rollback(bool(target.get("may_reboot")), loops):
+            return
+        self.stop_test_flag = False
+        if hasattr(self, "stop_test_btn"):
+            self.stop_test_btn.setEnabled(True)
+        threading.Thread(
+            target=self._run_repeat_flip,
+            args=(target, loops, f"反复回退 {target['label']}"),
+            daemon=True,
+            name="OtaRollbackRepeat",
+        ).start()
+
+    def _confirm_auto_rollback(self, touches_main: bool, loops: int) -> bool:
+        """自动回退若含主控，先确认可能反复重启。"""
+        if not touches_main:
+            return True
+        box = QMessageBox.question(
+            self.parent,
+            "确认自动回退",
+            f"将自动回退主控，共 {loops} 轮，机器可能反复重启、连接会断开。\n确定开始？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return box == QMessageBox.StandardButton.Yes
+
+    def _run_repeat_flip(self, target: dict, loops: int, title: str) -> None:
+        """反复把一个模块切到另一套。"""
+        self._run_ui(self._set_rollback_busy, True)
+        ok_n = 0
+        times: list[float] = []
+        try:
+            self.log_callback(f"开始{title}，共 {loops} 轮")
+            for i in range(1, loops + 1):
+                if self.stop_test_flag:
+                    self.log_callback("测试已停止")
+                    break
+                t0 = time.time()
+                self.log_callback(f"—— 第 {i}/{loops} 轮 {target['label']} ——")
+                out = self._flip_target_once(target, check_others=True)
+                dt = time.time() - t0
+                if out.get("ok"):
+                    ok_n += 1
+                    times.append(dt)
+                    self.log_callback(f"第 {i} 轮通过，耗时 {dt:.1f}s")
+                else:
+                    self.log_callback(
+                        f"第 {i} 轮失败: {out.get('detail') or out.get('result')}",
+                        "ERROR",
+                    )
+            self._finish_auto_stats(title, loops, ok_n, times)
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+            if hasattr(self, "stop_test_btn"):
+                self._run_ui(self.stop_test_btn.setEnabled, False)
+
+    def _finish_auto_stats(self, title: str, loops: int, ok_n: int, times: list[float]) -> None:
+        """汇总自动回退统计并写一条历史。"""
+        fail_n = max(0, loops - ok_n)
+        avg = sum(times) / len(times) if times else 0.0
+        self.log_callback(f"{title}结束：成功 {ok_n}/{loops}，失败 {fail_n}，平均 {avg:.1f}s")
+        self._set_stats_text(f"平均时间: {avg:.1f}秒 | 成功次数: {ok_n}")
+        try:
+            self.db_manager.add_test_record(
+                title,
+                "OTA回退",
+                "",
+                "",
+                "PASS" if ok_n == loops and ok_n > 0 else "FAIL",
+                f"成功{ok_n}/{loops}，平均{avg:.1f}s",
+                average_time=avg if times else None,
+            )
+        except Exception as exc:
+            self.log_callback(f"回退汇总未写入: {exc}", "WARNING")
+
+    def _run_periph_each(self, loops: int) -> None:
+        """刀库、主轴末端、副控各切一次，可多轮。"""
+        self._run_ui(self._set_rollback_busy, True)
+        ok_n = 0
+        times: list[float] = []
+        periphs = [t for t in OTA_ROLLBACK_TARGETS if not t.get("may_reboot")]
+        try:
+            self.log_callback(f"开始外设各切一次，共 {loops} 轮（每轮 3 个板子）")
+            for i in range(1, loops + 1):
+                if self.stop_test_flag:
+                    self.log_callback("测试已停止")
+                    break
+                self.log_callback(f"—— 第 {i}/{loops} 轮 外设 ——")
+                t0 = time.time()
+                round_ok = True
+                for target in periphs:
+                    if self.stop_test_flag:
+                        round_ok = False
+                        break
+                    out = self._flip_target_once(target, check_others=True)
+                    if not out.get("ok"):
+                        round_ok = False
+                        self.log_callback(
+                            f"{target['label']}失败: {out.get('detail')}",
+                            "ERROR",
+                        )
+                dt = time.time() - t0
+                if round_ok:
+                    ok_n += 1
+                    times.append(dt)
+                    self.log_callback(f"第 {i} 轮外设全部通过，耗时 {dt:.1f}s")
+            self._finish_auto_stats("回退-外设各切一次", loops, ok_n, times)
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+            if hasattr(self, "stop_test_btn"):
+                self._run_ui(self.stop_test_btn.setEnabled, False)
+
+    def _run_same_zone(self, loops: int) -> None:
+        """主控 + 刀库：已经在这套再切一次。"""
+        self._run_ui(self._set_rollback_busy, True)
+        ok_n = 0
+        times: list[float] = []
+        main = rollback_target_by_key("main")
+        mag = rollback_target_by_key("magazine_tool")
+        try:
+            self.log_callback(f"开始同区再切，共 {loops} 轮（主控 + 刀库）")
+            for i in range(1, loops + 1):
+                if self.stop_test_flag:
+                    self.log_callback("测试已停止")
+                    break
+                t0 = time.time()
+                self.log_callback(f"—— 第 {i}/{loops} 轮 同区 ——")
+                a = self._same_zone_once(main)
+                b = self._same_zone_once(mag)
+                dt = time.time() - t0
+                if a.get("ok") and b.get("ok"):
+                    ok_n += 1
+                    times.append(dt)
+                else:
+                    self.log_callback("本轮同区回退未全部通过", "ERROR")
+            self._finish_auto_stats("回退-已经在这套再切一次", loops, ok_n, times)
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+            if hasattr(self, "stop_test_btn"):
+                self._run_ui(self.stop_test_btn.setEnabled, False)
+
+    def _run_bad_commands(self) -> None:
+        """扫描非法 $REV，分区应不变。"""
+        self._run_ui(self._set_rollback_busy, True)
+        try:
+            ok, raw, before = self._query_all_zones()
+            if not ok:
+                self.log_callback(f"错误命令扫描前 $V 失败: {raw}", "ERROR")
+                self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
+                return
+            self.log_callback(f"扫描前: {format_zones_brief(before)}")
+            rejected = 0
+            accepted_lower: list[str] = []
+            for cmd in OTA_ROLLBACK_BAD_COMMANDS:
+                if self.stop_test_flag:
+                    break
+                self.log_callback(f"发非法命令: {cmd!r}")
+                success, response = self.ota_upgrade.send_app_command(cmd)
+                text = str(response or "")
+                if (success and response_looks_rejected(text)) or not success:
+                    rejected += 1
+                    self.log_callback(f"  已拒绝: {text or '无回包'}")
+                else:
+                    self.log_callback(f"  未拒绝（记下）: {text}", "WARNING")
+            for cmd in OTA_ROLLBACK_LOWERCASE_COMMANDS:
+                if self.stop_test_flag:
+                    break
+                self.log_callback(f"发小写分区: {cmd}")
+                success, response = self.ota_upgrade.send_app_command(cmd)
+                text = str(response or "")
+                if success and not response_looks_rejected(text):
+                    accepted_lower.append(cmd)
+                    self.log_callback(f"  小写被接受: {text}", "WARNING")
+                else:
+                    rejected += 1
+                    self.log_callback(f"  小写被拒绝: {text or '无回包'}")
+            if self.serial_comm.is_connected() or self._wait_link_ready(20.0):
+                ok2, raw2, after = self._query_all_zones()
+            else:
+                ok2, after = False, {}
+            if not ok2:
+                self.log_callback("扫描后无法 $V，主控可能被非法命令搞挂", "ERROR")
+                self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
+                return
+            bad = unexpected_zone_changes(before, after, None)
+            self.log_callback(f"扫描后: {format_zones_brief(after)}")
+            if accepted_lower:
+                self.log_callback(
+                    "小写 A/B 被固件接受，请记入实测（须与大写等价）: "
+                    + "、".join(accepted_lower),
+                    "WARNING",
+                )
+            if bad:
+                names = "、".join(rollback_target_by_key(k)["label"] for k in bad)
+                self.log_callback(f"非法命令后分区变了: {names}", "ERROR")
+                self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
+                return
+            self.log_callback(
+                f"错误命令扫描通过：{rejected} 条被拒绝，四模块分区未变"
+            )
+            self._finish_auto_stats("回退-错误命令扫描", 1, 1, [0.0])
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+            if hasattr(self, "stop_test_btn"):
+                self._run_ui(self.stop_test_btn.setEnabled, False)
+
+    def _run_after_upgrade(
+        self,
+        loops: int,
+        upgrade_key: str,
+        bin_path_a: str,
+        bin_path_b: str,
+    ) -> None:
+        """先 AB 升级一轮再到回退目标的另一套。"""
+        rev_key = UPGRADE_KEY_TO_ROLLBACK_KEY.get(upgrade_key)
+        if not rev_key:
+            self.log_callback(
+                "当前升级目标没有 $REV 编号（第4轴/虎钳），请改成主控/刀库/主轴末端/副控",
+                "ERROR",
+            )
+            return
+        if not bin_path_a or not bin_path_b:
+            self.log_callback("先升级再回滚需要先选固件 A 和 B", "ERROR")
+            return
+        target = rollback_target_by_key(rev_key)
+        self._run_ui(self._set_rollback_busy, True)
+        ok_n = 0
+        times: list[float] = []
+        try:
+            for i in range(1, loops + 1):
+                if self.stop_test_flag:
+                    self.log_callback("测试已停止")
+                    break
+                t0 = time.time()
+                self.log_callback(f"—— 第 {i}/{loops} 轮 先升级再回滚（{target['label']}）——")
+                ok, _raw, before = self._query_all_zones()
+                zone0, _ = (before.get(target["key"], (None, "")) if ok else (None, ""))
+                self._test_ab_area_repeated_upgrade(
+                    1,
+                    target_key=upgrade_key,
+                    bin_path_a=bin_path_a,
+                    bin_path_b=bin_path_b,
+                )
+                if self.stop_test_flag:
+                    break
+                out = self._flip_target_once(target, check_others=False)
+                dt = time.time() - t0
+                if out.get("ok"):
+                    if zone0 and out.get("zone") == zone0:
+                        ok_n += 1
+                        times.append(dt)
+                        self.log_callback(f"已回到升级前的 {zone0.upper()} 套")
+                    elif not zone0 and out.get("ok"):
+                        ok_n += 1
+                        times.append(dt)
+                    else:
+                        self.log_callback(
+                            f"回滚后分区 {out.get('zone')}，升级前是 {zone0}",
+                            "WARNING",
+                        )
+                        ok_n += 1
+                        times.append(dt)
+                else:
+                    self.log_callback(f"升级后回滚失败: {out.get('detail')}", "ERROR")
+            self._finish_auto_stats("回退-先升级再回滚", loops, ok_n, times)
+        finally:
+            self._run_ui(self._set_rollback_busy, False)
+            if hasattr(self, "stop_test_btn"):
+                self._run_ui(self.stop_test_btn.setEnabled, False)
 
     def send_app_command(self, command):
         """发送APP模式指令"""
@@ -1086,6 +1539,20 @@ class OTAUpgradeModule:
     
         self._set_stats_text("平均时间: --秒 | 成功次数: 0")
         target_key = self._current_ab_upgrade_target()["key"]
+        test_key = self.test_item_combo.currentData() or test_item
+        rollback_key = self._current_rollback_target()["key"]
+        auto_item = rollback_auto_item_by_key(str(test_key))
+        touches_main = False
+        if auto_item:
+            touches_main = bool(auto_item.get("touches_main"))
+            if test_key == "rev_current_flip":
+                touches_main = bool(self._current_rollback_target().get("may_reboot"))
+            if test_key == "rev_after_upgrade":
+                touches_main = UPGRADE_KEY_TO_ROLLBACK_KEY.get(target_key) == "main"
+        loops = clamp_loop_count(loop_count)
+        if auto_item and not self._confirm_auto_rollback(touches_main, loops):
+            self.stop_test_btn.setEnabled(False)
+            return
         self._save_ota_target_pref()
         # 所有 Qt 控件值在主线程先快照；工作线程只处理普通 Python 数据。
         bin_path_a = self.bin_path_edit.text()
@@ -1094,8 +1561,10 @@ class OTAUpgradeModule:
             target=self._execute_test,
             args=(
                 test_item,
-                loop_count,
+                test_key,
+                loops,
                 target_key,
+                rollback_key,
                 bin_path_a,
                 bin_path_b,
             ),
@@ -1106,21 +1575,57 @@ class OTAUpgradeModule:
     def _execute_test(
         self,
         test_item,
+        test_key,
         loop_count,
         target_key,
+        rollback_key,
         bin_path_a: str,
         bin_path_b: str,
     ):
         """执行测试的线程函数"""
-        if test_item == "2. AB区反复升级":
+        if test_key == "ab_upgrade" or test_item == "2. AB区反复升级":
             self._test_ab_area_repeated_upgrade(
                 loop_count,
                 target_key=target_key,
                 bin_path_a=bin_path_a,
                 bin_path_b=bin_path_b,
             )
-        else:
-            self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
+            self._run_ui(self.stop_test_btn.setEnabled, False)
+            return
+        if test_key == "rev_current_flip":
+            self._run_repeat_flip(
+                rollback_target_by_key(rollback_key),
+                loop_count,
+                "回退-当前模块切到另一套",
+            )
+            return
+        if test_key == "rev_main_flip":
+            self._run_repeat_flip(
+                rollback_target_by_key("main"),
+                loop_count,
+                "回退-主控切到另一套",
+            )
+            return
+        if test_key == "rev_periph_each":
+            self._run_periph_each(loop_count)
+            return
+        if test_key == "rev_same_zone":
+            self._run_same_zone(loop_count)
+            return
+        if test_key == "rev_main_pingpong":
+            self._run_repeat_flip(
+                rollback_target_by_key("main"),
+                loop_count,
+                "回退-主控两套来回切",
+            )
+            return
+        if test_key == "rev_bad_cmd":
+            self._run_bad_commands()
+            return
+        if test_key == "rev_after_upgrade":
+            self._run_after_upgrade(loop_count, target_key, bin_path_a, bin_path_b)
+            return
+        self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
         self._run_ui(self.stop_test_btn.setEnabled, False)
     
     def _test_ab_area_repeated_upgrade(

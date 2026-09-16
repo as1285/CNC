@@ -10,13 +10,21 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.ota_rollback import (
+    OTA_ROLLBACK_AUTO_ITEMS,
+    OTA_ROLLBACK_BAD_COMMANDS,
     OTA_ROLLBACK_TARGETS,
+    UPGRADE_KEY_TO_ROLLBACK_KEY,
     build_rev_command,
+    clamp_loop_count,
+    format_zones_brief,
     opposite_zone,
+    read_all_module_zones,
     read_target_zone,
     response_looks_rejected,
+    rollback_auto_item_by_key,
     rollback_target_by_key,
     rollback_target_by_rev_id,
+    unexpected_zone_changes,
 )
 
 
@@ -90,12 +98,41 @@ def test_reject_detect() -> None:
     _ok("reject detect")
 
 
+def test_auto_catalog_and_zones() -> None:
+    """断言自动化项、非法命令表与四模块快照。"""
+    keys = [i["key"] for i in OTA_ROLLBACK_AUTO_ITEMS]
+    assert len(keys) == len(set(keys))
+    assert rollback_auto_item_by_key("rev_main_pingpong")["uses_loop"]
+    assert "ab_upgrade" not in keys
+    assert "$REV=2=A" in OTA_ROLLBACK_BAD_COMMANDS
+    assert "$REV=0=C" in OTA_ROLLBACK_BAD_COMMANDS
+    assert clamp_loop_count("3") == 3
+    assert clamp_loop_count("x") == 1
+    sample = (
+        "[main-version:1.0.0-B,magazine_tool-version:1.0.1-A,"
+        "spindle_end-version:1.0.2-A,vice-version:1.0.3-B]"
+    )
+    zones = read_all_module_zones(sample)
+    assert zones["main"][0] == "b"
+    assert zones["sub_controller"][0] == "b"
+    after = dict(zones)
+    after["magazine_tool"] = ("b", "1.0.1-B")
+    assert unexpected_zone_changes(zones, after, "main") == ["magazine_tool"]
+    assert unexpected_zone_changes(zones, after, "magazine_tool") == []
+    brief = format_zones_brief(zones)
+    assert "主控=B" in brief and "刀库=A" in brief
+    assert UPGRADE_KEY_TO_ROLLBACK_KEY["main"] == "main"
+    assert "extended_axis" not in UPGRADE_KEY_TO_ROLLBACK_KEY
+    _ok("auto catalog + zone snapshot")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_build_rev_command()
     test_target_map()
     test_read_zone_and_opposite()
     test_reject_detect()
+    test_auto_catalog_and_zones()
     print("all ok")
     return 0
 

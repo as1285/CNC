@@ -122,3 +122,135 @@ def response_looks_rejected(text: str) -> bool:
     if not low.strip():
         return False
     return bool(re.search(r"\berror\b|\bfail\b|未实现|unimplemented", low))
+
+
+def read_all_module_zones(response: str) -> dict[str, tuple[str | None, str]]:
+    """从一次 ``$V`` 读取四模块分区。"""
+    return {t["key"]: read_target_zone(response, t) for t in OTA_ROLLBACK_TARGETS}
+
+
+def unexpected_zone_changes(
+    before: dict[str, tuple[str | None, str]],
+    after: dict[str, tuple[str | None, str]],
+    changed_key: str | None = None,
+) -> list[str]:
+    """返回不该变却变了的模块 key。"""
+    bad: list[str] = []
+    for key, (zone0, _) in before.items():
+        if changed_key and key == changed_key:
+            continue
+        zone1 = (after.get(key) or (None, ""))[0]
+        if zone0 and zone1 and zone0 != zone1:
+            bad.append(key)
+    return bad
+
+
+def format_zones_brief(zones: dict[str, tuple[str | None, str]]) -> str:
+    """四模块分区一句话。"""
+    parts: list[str] = []
+    labels = {t["key"]: t["label"] for t in OTA_ROLLBACK_TARGETS}
+    for key in ("main", "magazine_tool", "spindle_end", "sub_controller"):
+        zone, text = zones.get(key, (None, ""))
+        mark = zone.upper() if zone else "?"
+        extra = f" {text}" if text and zone else ""
+        parts.append(f"{labels.get(key, key)}={mark}{extra}")
+    return "；".join(parts)
+
+
+# 自动化测试项（测试下拉里的 data）
+OTA_ROLLBACK_AUTO_ITEMS: tuple[dict, ...] = (
+    {
+        "key": "rev_current_flip",
+        "title": "回退-当前模块切到另一套",
+        "uses_loop": True,
+        "touches_main": False,
+    },
+    {
+        "key": "rev_main_flip",
+        "title": "回退-主控切到另一套",
+        "uses_loop": True,
+        "touches_main": True,
+    },
+    {
+        "key": "rev_periph_each",
+        "title": "回退-外设各切一次",
+        "uses_loop": True,
+        "touches_main": False,
+    },
+    {
+        "key": "rev_same_zone",
+        "title": "回退-已经在这套再切一次",
+        "uses_loop": True,
+        "touches_main": True,
+    },
+    {
+        "key": "rev_main_pingpong",
+        "title": "回退-主控两套来回切",
+        "uses_loop": True,
+        "touches_main": True,
+    },
+    {
+        "key": "rev_bad_cmd",
+        "title": "回退-错误命令扫描",
+        "uses_loop": False,
+        "touches_main": False,
+    },
+    {
+        "key": "rev_after_upgrade",
+        "title": "回退-先升级再回滚",
+        "uses_loop": True,
+        "touches_main": True,
+    },
+)
+
+# 非法/残缺命令：应被拒绝，四模块分区不变（小写单独观察）
+OTA_ROLLBACK_BAD_COMMANDS: tuple[str, ...] = (
+    "$REV=2=A",
+    "$REV=4=A",
+    "$REV=5=A",
+    "$REV=7=A",
+    "$REV=99=A",
+    "$REV=-1=A",
+    "$REV=0=C",
+    "$REV=1=AB",
+    "$REV=3=1",
+    "$REV",
+    "$REV=",
+    "$REV==A",
+    "$REV=0=",
+    "$REV=A=0",
+    "$REV=0=A=x",
+    "$REV=01=A",
+    "$REV=0 =A",
+    "$REV =0=A",
+)
+
+OTA_ROLLBACK_LOWERCASE_COMMANDS: tuple[str, ...] = (
+    "$REV=0=a",
+    "$REV=1=b",
+)
+
+# 升级目标 key → 回退目标 key（第4轴/虎钳无 $REV）
+UPGRADE_KEY_TO_ROLLBACK_KEY: dict[str, str] = {
+    "main": "main",
+    "magazine_tool": "magazine_tool",
+    "spindle_end": "spindle_end",
+    "sub_controller": "sub_controller",
+}
+
+
+def rollback_auto_item_by_key(key: str | None) -> dict | None:
+    """按自动化项 key 查找。"""
+    for item in OTA_ROLLBACK_AUTO_ITEMS:
+        if item["key"] == key:
+            return item
+    return None
+
+
+def clamp_loop_count(value) -> int:
+    """循环次数至少 1。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, n)
