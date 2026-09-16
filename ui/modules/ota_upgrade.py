@@ -5,7 +5,7 @@
 上报会镜像到本页日志。
 
 操作：选本地固件、选 APP 或 Bootloader、进入 OTA、看进度条与版本回读；
-也可按 ``$REV=id=A|B`` 把主控/刀库/主轴末端/副控回退到 A 或 B 分区。
+也可按 ``$REV=id=A|B`` 把主控/刀库/主轴末端/第四轴/虎钳/副控回退到 A 或 B 分区。
 历史写入 SQLite ``ota_test.db``（``core.database.DatabaseManager``）。
 日志批量刷到本页文本框，避免每行一次 ``run_on_ui`` 卡主线程。
 
@@ -506,8 +506,8 @@ class OTAUpgradeModule:
             )
         tune_form_control(self.rollback_target_combo, chars=16, fixed=True)
         self.rollback_target_combo.setToolTip(
-            "协议：$REV=id=A|B。id=0 主控、1 刀库、3 主轴末端、6 副控。"
-            "与上方升级命令码 0x01/0x06 不是同一套编号。"
+            "协议：$REV=id=A|B。id=0 主控、1 刀库、3 主轴末端、4 第四轴、5 虎钳、6 副控。"
+            "与上方升级命令码不是同一套编号（升级 0x06 是刀库，这里 6 是副控）。"
         )
         self.rollback_target_combo.currentIndexChanged.connect(self._on_rollback_target_changed)
         rev_row.addWidget(self.rollback_target_combo)
@@ -1028,7 +1028,7 @@ class OTAUpgradeModule:
             pass
 
     def _query_all_zones(self) -> tuple[bool, str, dict]:
-        """发 $V，返回是否成功、原文、四模块分区。"""
+        """发 $V，返回是否成功、原文、各模块分区。"""
         if not self.serial_comm.is_connected() and not self._wait_link_ready(20.0):
             return False, "未连接", {}
         success, response = self.ota_upgrade.send_app_command("$V")
@@ -1176,13 +1176,15 @@ class OTAUpgradeModule:
             self.log_callback(f"回退汇总未写入: {exc}", "WARNING")
 
     def _run_periph_each(self, loops: int) -> None:
-        """刀库、主轴末端、副控各切一次，可多轮。"""
+        """刀库、主轴末端、第四轴、虎钳、副控各切一次，可多轮。"""
         self._run_ui(self._set_rollback_busy, True)
         ok_n = 0
         times: list[float] = []
         periphs = [t for t in OTA_ROLLBACK_TARGETS if not t.get("may_reboot")]
         try:
-            self.log_callback(f"开始外设各切一次，共 {loops} 轮（每轮 3 个板子）")
+            self.log_callback(
+                f"开始外设各切一次，共 {loops} 轮（每轮 {len(periphs)} 个板子）"
+            )
             for i in range(1, loops + 1):
                 if self.stop_test_flag:
                     self.log_callback("测试已停止")
@@ -1298,7 +1300,7 @@ class OTAUpgradeModule:
                 self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
                 return
             self.log_callback(
-                f"错误命令扫描通过：{rejected} 条被拒绝，四模块分区未变"
+                f"错误命令扫描通过：{rejected} 条被拒绝，各模块分区未变"
             )
             self._finish_auto_stats("回退-错误命令扫描", 1, 1, [0.0])
         finally:
@@ -1317,7 +1319,7 @@ class OTAUpgradeModule:
         rev_key = UPGRADE_KEY_TO_ROLLBACK_KEY.get(upgrade_key)
         if not rev_key:
             self.log_callback(
-                "当前升级目标没有 $REV 编号（第4轴/虎钳），请改成主控/刀库/主轴末端/副控",
+                "当前升级目标没有对应的 $REV 编号，请换一个模块",
                 "ERROR",
             )
             return

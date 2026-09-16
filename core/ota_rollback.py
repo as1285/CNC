@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """OTA 回退：``$REV=id=A|B`` 把指定模块切到 A/B 分区。
 
-协议编号与升级页 Bootloader 命令码不是同一套：
-id=0 主控、id=1 刀库、id=3 主轴末端、id=6 副控制器。
+id=0 主控、id=1 刀库、id=3 主轴末端、id=4 第四轴、id=5 虎钳、id=6 副控制器。
+与升级页 Bootloader 命令码不是同一套（升级 0x06 是刀库，这里 6 是副控）。
 """
 from __future__ import annotations
 
 import re
 
-OTA_ROLLBACK_REV_IDS = frozenset({0, 1, 3, 6})
+OTA_ROLLBACK_REV_IDS = frozenset({0, 1, 3, 4, 5, 6})
 OTA_ROLLBACK_ZONES = frozenset({"A", "B"})
 
 OTA_ROLLBACK_TARGETS: tuple[dict, ...] = (
@@ -31,6 +31,20 @@ OTA_ROLLBACK_TARGETS: tuple[dict, ...] = (
         "label": "主轴末端",
         "rev_id": 3,
         "version_fields": ("spindle_end-version",),
+        "may_reboot": False,
+    },
+    {
+        "key": "extended_axis",
+        "label": "第四轴",
+        "rev_id": 4,
+        "version_fields": ("extended-axis-version",),
+        "may_reboot": False,
+    },
+    {
+        "key": "extended_vise",
+        "label": "虎钳",
+        "rev_id": 5,
+        "version_fields": ("extended-vise-version",),
         "may_reboot": False,
     },
     {
@@ -125,7 +139,7 @@ def response_looks_rejected(text: str) -> bool:
 
 
 def read_all_module_zones(response: str) -> dict[str, tuple[str | None, str]]:
-    """从一次 ``$V`` 读取四模块分区。"""
+    """从一次 ``$V`` 读取各回退模块分区。"""
     return {t["key"]: read_target_zone(response, t) for t in OTA_ROLLBACK_TARGETS}
 
 
@@ -146,14 +160,13 @@ def unexpected_zone_changes(
 
 
 def format_zones_brief(zones: dict[str, tuple[str | None, str]]) -> str:
-    """四模块分区一句话。"""
+    """各模块分区一句话。"""
     parts: list[str] = []
-    labels = {t["key"]: t["label"] for t in OTA_ROLLBACK_TARGETS}
-    for key in ("main", "magazine_tool", "spindle_end", "sub_controller"):
-        zone, text = zones.get(key, (None, ""))
+    for target in OTA_ROLLBACK_TARGETS:
+        zone, text = zones.get(target["key"], (None, ""))
         mark = zone.upper() if zone else "?"
         extra = f" {text}" if text and zone else ""
-        parts.append(f"{labels.get(key, key)}={mark}{extra}")
+        parts.append(f"{target['label']}={mark}{extra}")
     return "；".join(parts)
 
 
@@ -203,11 +216,9 @@ OTA_ROLLBACK_AUTO_ITEMS: tuple[dict, ...] = (
     },
 )
 
-# 非法/残缺命令：应被拒绝，四模块分区不变（小写单独观察）
+# 非法/残缺命令：应被拒绝，各模块分区不变（小写单独观察）
 OTA_ROLLBACK_BAD_COMMANDS: tuple[str, ...] = (
     "$REV=2=A",
-    "$REV=4=A",
-    "$REV=5=A",
     "$REV=7=A",
     "$REV=99=A",
     "$REV=-1=A",
@@ -230,11 +241,13 @@ OTA_ROLLBACK_LOWERCASE_COMMANDS: tuple[str, ...] = (
     "$REV=1=b",
 )
 
-# 升级目标 key → 回退目标 key（第4轴/虎钳无 $REV）
+# 升级目标 key → 回退目标 key
 UPGRADE_KEY_TO_ROLLBACK_KEY: dict[str, str] = {
     "main": "main",
     "magazine_tool": "magazine_tool",
     "spindle_end": "spindle_end",
+    "extended_axis": "extended_axis",
+    "extended_vise": "extended_vise",
     "sub_controller": "sub_controller",
 }
 

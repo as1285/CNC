@@ -1596,7 +1596,7 @@ class MainWindow(QMainWindow):
             (
                 "$REV=id=A",
                 "OTA回退到A/B分区",
-                "id=0主控 1刀库 3主轴末端 6副控；例 $REV=0=A / $REV=1=B",
+                "id=0主控 1刀库 3主轴末端 4第四轴 5虎钳 6副控；例 $REV=0=A / $REV=5=B",
             ),
             (
                 "$PL",
