@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import threading
 import logging
@@ -104,6 +105,13 @@ def format_serial_chunk_with_parse(label: str, raw: bytes, *, max_hex_chars: int
     if not raw:
         return f"{label}: (空)"
     parsed = parse_fe_fe_payload_strings(raw)
+    if not parsed:
+        try:
+            plain = raw.decode("utf-8", errors="ignore").strip()
+        except Exception:
+            plain = ""
+        if plain and re.search(r"(?i)error:\s*\d+", plain):
+            parsed = enrich_grbl_error_lines(plain)
     hx = _hex_spaced(raw)
     if len(hx) > max_hex_chars:
         hx = hx[:max_hex_chars] + f" …(共 {len(raw)} 字节，已截断显示)"
@@ -202,6 +210,7 @@ class OTAUpgrade:
                 response_str = strip_cnc_status_report_lines(plain)
             else:
                 response_str = strip_cnc_status_report_lines(response_str)
+            response_str = enrich_grbl_error_lines(response_str)
 
             # 检查响应中的序列号是否与发送的序列号匹配
             if 'sequence' in response_info:
@@ -294,6 +303,12 @@ class OTAUpgrade:
             if response:
                 self._log(format_serial_chunk_with_parse("接收数据", response))
             response_str = strip_cnc_status_report_lines(parse_fe_fe_payload_strings(response))
+            if not response_str:
+                plain = (response_info.get("payload_text") or "").strip()
+                if not plain and response:
+                    plain = response.decode("utf-8", errors="ignore")
+                response_str = strip_cnc_status_report_lines(plain)
+            response_str = enrich_grbl_error_lines(response_str)
             
             # 检查响应中的序列号是否与发送的序列号匹配
             if 'sequence' in response_info:

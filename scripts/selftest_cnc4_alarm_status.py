@@ -147,6 +147,14 @@ def test_grbl_error_product_table() -> None:
     assert "负数" in (get_grbl_error_explanation(4) or "")
     assert "模态组" in (get_grbl_error_explanation(21) or "")
     assert "最大允许值" in (get_grbl_error_explanation(38) or "")
+    assert "系统命令" in (get_grbl_error_explanation(3) or "")
+    from utils.grbl_errors import enrich_grbl_error_lines
+
+    assert "系统命令" in enrich_grbl_error_lines("error:3")
+    from core.ota_upgrade import format_serial_chunk_with_parse
+
+    parsed = format_serial_chunk_with_parse("接收数据", b"error:3\n")
+    assert "解析" in parsed and "系统命令" in parsed
     codes = [c for c, _d in iter_grbl_error_table()]
     assert "1" in codes and "38" in codes
     text = format_grbl_error_table_text()

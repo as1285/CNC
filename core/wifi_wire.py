@@ -303,6 +303,10 @@ def format_wifi_response_text(data: bytes, *, max_chars: int = 4000) -> str:
     if not display:
         display = " ".join(f"{b:02X}" for b in data)
 
+    from utils.grbl_errors import enrich_grbl_error_lines
+
+    display = enrich_grbl_error_lines(display)
+
     if len(display) > max_chars:
         return display[:max_chars] + f" …(共 {len(display)} 字符，已截断显示)"
     return display
