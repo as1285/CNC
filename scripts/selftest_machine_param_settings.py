@@ -31,13 +31,19 @@ def test_spec_has_50_and_defaults() -> None:
     rows = dict(iter_machine_param_spec_rows())
     assert 50 in rows, "协议表缺少 $50"
     assert "A轴" in rows[50] and "360" in rows[50]
-    assert machine_param_default(50) == "0"
+    assert machine_param_default(50) == "1"
     assert machine_param_default(0) == "20"
     assert machine_param_default(30) == "18000"
+    assert machine_param_default(36) == "60"
+    assert machine_param_default(49) == "1"
     assert machine_param_default(103) == "720"
+    assert machine_param_default(150) == "0"
+    assert machine_param_default(161) == "0"
     assert machine_param_default(245) == "50.000"
-    assert machine_param_default(51) == "0"
+    assert machine_param_default(51) == "1"
     assert machine_param_default(52) == "3000"
+    assert machine_param_default(53) == "1"
+    assert machine_param_default(54) == "1"
     assert machine_param_default(56) == "200"
     assert machine_param_default(246) == "0.000"
     assert machine_param_default(255) == "0"
@@ -47,7 +53,7 @@ def test_spec_has_50_and_defaults() -> None:
     assert machine_param_default(61) == "0"
     assert machine_param_default(123) == "100"
     assert machine_param_default(256) == "0"
-    assert len(iter_machine_param_spec_rows()) == 117
+    assert len(iter_machine_param_spec_rows()) == 129
     missing = [n for n, _ in iter_machine_param_spec_rows() if n not in MACHINE_PARAM_DEFAULTS]
     assert not missing, f"缺默认值: {missing}"
     extra = set(MACHINE_PARAM_DEFAULTS) - set(rows)
@@ -71,7 +77,7 @@ def test_format_includes_desc_and_default() -> None:
     body = format_machine_param_lines(["$50=0", "ok"])
     assert "$50 = 0" in body
     assert "A轴" in body
-    assert "默认 0" in body
+    assert "默认 1" in body
     assert "ok" in body
     _ok("format $50 desc")
 
@@ -108,6 +114,9 @@ def test_desc_covers_user_table() -> None:
     assert 60 in MACHINE_PARAM_DOLLAR_DESC
     assert 61 in MACHINE_PARAM_DOLLAR_DESC
     assert 256 in MACHINE_PARAM_DOLLAR_DESC
+    assert 150 in MACHINE_PARAM_DOLLAR_DESC
+    assert 161 in MACHINE_PARAM_DOLLAR_DESC
+    assert "节距补偿" in MACHINE_PARAM_DOLLAR_DESC[150]
     assert "RS485" in MACHINE_PARAM_DOLLAR_DESC[60]
     assert "螺杆" in MACHINE_PARAM_DOLLAR_DESC[61]
     assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
