@@ -160,7 +160,6 @@ class OTAUpgradeModule:
         self.ota_upgrade = OTAUpgrade(serial_comm)
         self.ota_upgrade.set_log_callback(self.log)
         self._db_manager = None
-        self.create_ota_tab()
         # 停止测试标志
         self.stop_test_flag = False
         self._last_progress_ui = -1
@@ -171,6 +170,8 @@ class OTAUpgradeModule:
         self._ota_log_flush_ms = 50
         self._ota_log_batch_max = 40
         self._rollback_busy = False
+        self._reconnect_request_mono = 0.0
+        self.create_ota_tab()
 
     @property
     def db_manager(self):
@@ -203,10 +204,8 @@ class OTAUpgradeModule:
 
         if batch and hasattr(self, "log_text") and self.log_text is not None:
             try:
-                for log_message in batch:
-                    self.log_text.appendPlainText(log_message.rstrip("\n"))
-                if self.log_text.document().blockCount() > self._ota_log_max_lines:
-                    self.log_text.clear()
+                chunk = "\n".join(log_message.rstrip("\n") for log_message in batch)
+                self.log_text.appendPlainText(chunk)
                 scroll_text_to_end(self.log_text)
             except RuntimeError:
                 pass
@@ -597,6 +596,7 @@ class OTAUpgradeModule:
         log_toolbar.addWidget(self.ota_log_font_spin)
         log_layout.addLayout(log_toolbar)
         log_outer, self.log_text = make_scroll_text(log_frame, read_only=False, mono_size=fs)
+        self.log_text.setMaximumBlockCount(self._ota_log_max_lines)
         log_layout.addWidget(log_outer, 1)
         self.ota_splitter.addWidget(log_frame)
         self.ota_splitter.setStretchFactor(0, 1)
@@ -1008,6 +1008,11 @@ class OTAUpgradeModule:
 
     def _request_parent_reconnect(self) -> None:
         """在 UI 线程请求小屏重连（串口需人工插线）。"""
+        now = time.monotonic()
+        last = float(getattr(self, "_reconnect_request_mono", 0.0) or 0.0)
+        if last and now - last < 3.0:
+            return
+        self._reconnect_request_mono = now
         parent = self.parent
 
         def _go() -> None:

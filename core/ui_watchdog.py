@@ -268,6 +268,9 @@ class UIWatchdog:
                             f"；串口队列慢={sq.qsize() if sq else '-'} "
                             f"快={fq.qsize() if fq else '-'}"
                         )
+                    running = getattr(w, "_ui_dispatch_running", "") or ""
+                    if running:
+                        extra += f"；当前UI回调={running}"
                 except Exception:
                     pass
                 summary = (

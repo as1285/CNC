@@ -405,6 +405,8 @@ class MainWindow(QMainWindow):
 
     def _execute_ui_call(self, func, args, kwargs) -> None:
         """主线程安全执行已派发的 UI 回调，忽略控件销毁导致的 RuntimeError。"""
+        label = getattr(func, "__qualname__", getattr(func, "__name__", repr(func)))
+        self._ui_dispatch_running = str(label)
         try:
             if kwargs:
                 func(*args, **kwargs)
@@ -414,19 +416,27 @@ class MainWindow(QMainWindow):
                 func()
         except Exception as exc:
             self._report_ui_callback_error(func, exc)
+        finally:
+            self._ui_dispatch_running = ""
 
     def _drain_ui_dispatch_queue(self) -> None:
-        """主线程：合并处理积压的 run_on_ui 回调，避免频繁点击时事件队列爆炸。"""
-        max_per_tick = 48
-        with self._ui_dispatch_lock:
-            batch = []
-            for _ in range(min(max_per_tick, len(self._ui_dispatch_queue))):
-                batch.append(self._ui_dispatch_queue.popleft())
+        """主线程：按时间片处理积压的 run_on_ui，避免一批回调堵死心跳。"""
+        max_per_tick = 16
+        budget_sec = 0.012
+        started = time.monotonic()
+        processed = 0
         wd = getattr(self, "_ui_watchdog", None)
-        if wd is not None:
-            wd.notify_activity()
-        for func, args, kwargs in batch:
+        while processed < max_per_tick:
+            with self._ui_dispatch_lock:
+                if self._closing or not self._ui_dispatch_queue:
+                    break
+                func, args, kwargs = self._ui_dispatch_queue.popleft()
+            if wd is not None:
+                wd.notify_activity()
             self._execute_ui_call(func, args, kwargs)
+            processed += 1
+            if time.monotonic() - started >= budget_sec:
+                break
 
         reschedule = False
         with self._ui_dispatch_lock:
@@ -434,7 +444,7 @@ class MainWindow(QMainWindow):
                 self._ui_dispatch_queue.clear()
                 self._ui_dispatch_armed = False
             elif self._ui_dispatch_queue:
-                # 当前批次只处理固定数量；显式再次唤醒，否则第 49 个及之后的
+                # 当前批次只处理固定数量/时限；显式再次唤醒，否则后续
                 # 回调会一直留在队列里，表现为界面“突然不再更新”。
                 reschedule = True
             else:
@@ -532,6 +542,7 @@ class MainWindow(QMainWindow):
         self._ui_dispatch_queue: deque[tuple] = deque()
         self._ui_dispatch_lock = threading.Lock()
         self._ui_dispatch_armed = False
+        self._ui_dispatch_running = ""
         self._closing = False
         self._ui_dispatch.connect(self._drain_ui_dispatch_queue, Qt.ConnectionType.QueuedConnection)
         # 初始化配置管理器
@@ -2560,11 +2571,13 @@ class MainWindow(QMainWindow):
             self.run_on_ui(self._flush_log_ui_pending)
 
     def _flush_log_ui_pending(self) -> None:
-        """主线程一次性筛选并追加已合并的日志。"""
+        """主线程分片追加已合并的日志，避免一次写入过多卡住心跳。"""
+        max_chunk = 80
         with self._log_ui_lock:
-            batch_logs = self._log_ui_pending
-            self._log_ui_pending = []
-            self._log_ui_flush_scheduled = False
+            batch_logs = self._log_ui_pending[:max_chunk]
+            del self._log_ui_pending[:max_chunk]
+            more = bool(self._log_ui_pending)
+            self._log_ui_flush_scheduled = more
         if (
             not batch_logs
             or self._closing
@@ -2573,20 +2586,23 @@ class MainWindow(QMainWindow):
             or not hasattr(self, "log_text")
             or not _widget_alive(self.log_text)
         ):
+            if more and not self._closing:
+                self.schedule_ui(0, self._flush_log_ui_pending)
             return
         visible = [
             (msg, level)
             for msg, level in batch_logs
             if self._log_entry_matches_filters(msg, level)
         ]
-        if not visible:
-            return
-        try:
-            chunk = "\n".join(message.rstrip("\n") for message, _level in visible)
-            self.log_text.appendPlainText(chunk)
-            scroll_text_to_end(self.log_text)
-        except RuntimeError:
-            pass
+        if visible:
+            try:
+                chunk = "\n".join(message.rstrip("\n") for message, _level in visible)
+                self.log_text.appendPlainText(chunk)
+                scroll_text_to_end(self.log_text)
+            except RuntimeError:
+                pass
+        if more:
+            self.schedule_ui(0, self._flush_log_ui_pending)
     
     def _is_log_realtime_refresh_enabled(self) -> bool:
         """日志页「实时刷新」开关；默认关，开启后才刷新下方日志区并记录空闲上报。"""
@@ -3523,6 +3539,25 @@ class MainWindow(QMainWindow):
         self._protocol_scan_summary_last = now
         return True
 
+    def _test_modules_need_serial_rx(self, response: bytes) -> bool:
+        """工作线程可调用：是否有测试页要处理该 RX（无需回主线程）。"""
+        if not response:
+            return False
+        for attr in (
+            "production_test_module",
+            "auto_test_runner_module",
+            "z_centering_stress_module",
+        ):
+            module = getattr(self, attr, None)
+            if module is None:
+                continue
+            try:
+                if module.needs_serial_rx(response):
+                    return True
+            except Exception:
+                return True
+        return False
+
     def _maybe_refresh_machine_status_popup(self, response: bytes) -> None:
         """从串口响应中提取状态行并调度机器状态弹窗刷新。"""
         if not response:
@@ -3555,10 +3590,12 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
 
-        if threading.current_thread() is threading.main_thread():
-            deliver_to_test_modules()
-        else:
-            self.run_on_ui(deliver_to_test_modules)
+        # 空闲周期上报不要每包都占 UI 派发；只有测试页声明需要时才回主线程。
+        if self._test_modules_need_serial_rx(response):
+            if threading.current_thread() is threading.main_thread():
+                deliver_to_test_modules()
+            else:
+                self.run_on_ui(deliver_to_test_modules)
 
         from core.cnc4_protocol import extract_cnc4_bracket_status_line_from_rx
         from core.machine_status_parse import (
@@ -4964,7 +5001,7 @@ class MainWindow(QMainWindow):
     
 
     def _trim_result_text_widget(self, text_widget, max_lines=1000):
-        """限制多行 Text 行数，避免无限增长（丢弃最旧行，不清空整框）。"""
+        """限制多行 Text 行数，一次删掉溢出块，避免逐行 remove 卡死 UI。"""
         try:
             if not text_widget or not _widget_alive(text_widget):
                 return
@@ -4972,11 +5009,17 @@ class MainWindow(QMainWindow):
             if overflow <= 0:
                 return
             cursor = text_widget.textCursor()
-            cursor.movePosition(cursor.MoveOperation.Start)
-            for _ in range(overflow):
-                cursor.select(cursor.SelectionType.BlockUnderCursor)
+            cursor.beginEditBlock()
+            try:
+                cursor.movePosition(cursor.MoveOperation.Start)
+                cursor.movePosition(
+                    cursor.MoveOperation.NextBlock,
+                    cursor.MoveMode.KeepAnchor,
+                    overflow,
+                )
                 cursor.removeSelectedText()
-                cursor.deleteChar()
+            finally:
+                cursor.endEditBlock()
         except RuntimeError:
             pass
 

@@ -23,6 +23,11 @@ def main() -> int:
     src = (ROOT / "core" / "ui_watchdog.py").read_text(encoding="utf-8")
     assert "PreciseTimer" in src
     assert "resume_from_pause" in src
+    assert "当前UI回调" in src
+    mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "budget_sec" in mw
+    assert "_test_modules_need_serial_rx" in mw
+    assert "beginEditBlock" in mw
     print("selftest_ui_watchdog: OK")
     return 0
 

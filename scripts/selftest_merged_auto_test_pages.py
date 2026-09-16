@@ -204,7 +204,7 @@ def test_ui_wiring_merged_tabs() -> None:
 
 
 def test_main_window_dispatch_drains_multiple_batches(app: QApplication) -> None:
-    """回归：超过单批 48 个后台 UI 回调时，后续批次仍会被继续唤醒。"""
+    """回归：超过单批数量的后台 UI 回调时，后续批次仍会被继续唤醒。"""
     from ui.main_window import MainWindow
 
     window = MainWindow.__new__(MainWindow)
@@ -234,6 +234,29 @@ def test_main_window_dispatch_drains_multiple_batches(app: QApplication) -> None
     assert seen == list(range(130)), (len(seen), seen[-5:])
     window.deleteLater()
     print("[PASS] MainWindow UI dispatch drains >48 callbacks")
+
+
+def test_idle_status_rx_does_not_need_test_modules() -> None:
+    """空闲周期上报不应声明需要回主线程分发给测试页。"""
+    from ui.main_window import MainWindow
+
+    window = MainWindow.__new__(MainWindow)
+    window.production_test_module = None
+    window.auto_test_runner_module = None
+    window.z_centering_stress_module = None
+    assert window._test_modules_need_serial_rx(b"<Ready|MPos:0.0>") is False
+
+    class _Need:
+        """测试替身：仅对探针行声明需要 RX。"""
+
+        def needs_serial_rx(self, rx: bytes) -> bool:
+            """探针行才需要。"""
+            return b"[PROBE:" in rx
+
+    window.production_test_module = _Need()
+    assert window._test_modules_need_serial_rx(b"<Ready|MPos:0.0>") is False
+    assert window._test_modules_need_serial_rx(b"[PROBE:1.2]") is True
+    print("[PASS] idle status RX skips test-module UI dispatch")
 
 
 def test_serial_response_wait_is_cancellable() -> None:
@@ -913,6 +936,7 @@ def main() -> int:
     sync_tests = [
         test_imports,
         test_ui_wiring_merged_tabs,
+        test_idle_status_rx_does_not_need_test_modules,
         test_serial_response_wait_is_cancellable,
         test_wifi_wire_unlock_payload_gets_newline,
         test_soft_limit_xy_start_and_params,
