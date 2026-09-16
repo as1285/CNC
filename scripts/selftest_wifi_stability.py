@@ -369,6 +369,35 @@ def test_heartbeat_stale_probes_password_then_disconnects() -> None:
     _ok("heartbeat stale probes password then disconnects")
 
 
+def test_heartbeat_unimplemented_keeps_connection() -> None:
+    """小屏未实现 Heartbeat 时不得把 UNIMPLEMENTED 当成断连。"""
+    from core.grpc_screen_bridge import GrpcScreenBridge
+
+    seen: list[str] = []
+    skip = GrpcScreenBridge()
+    skip._open = True
+    skip._heartbeat_unsupported = True
+    skip.set_link_lost_callback(seen.append)
+    skip._on_heartbeat_stale()
+    assert skip._open is True
+    assert seen == []
+
+    probe = GrpcScreenBridge()
+    probe._open = True
+    probe.set_link_lost_callback(seen.append)
+
+    def _unimplemented():
+        probe._heartbeat_unsupported = True
+        return False, ""
+
+    probe._query_password_changed = _unimplemented
+    probe._on_heartbeat_stale()
+    assert probe._open is True
+    assert seen == []
+    assert GrpcScreenBridge._password_error_message("UNIMPLEMENTED") is None
+    _ok("Heartbeat UNIMPLEMENTED keeps connection")
+
+
 def test_grpc_disconnect_oserror_is_io_failure() -> None:
     """断言小屏 gRPC 断开文案会走主动断开/同步顶部状态。"""
     from ui.main_window import _exception_indicates_serial_io_failure
@@ -429,6 +458,7 @@ def main() -> int:
     test_grpc_timeout_reason_is_transient()
     test_grpc_link_lost_notifies_once()
     test_heartbeat_stale_probes_password_then_disconnects()
+    test_heartbeat_unimplemented_keeps_connection()
     test_grpc_disconnect_oserror_is_io_failure()
     test_status_poll_does_not_interrupt()
     test_disconnect_stale_wifi_port()

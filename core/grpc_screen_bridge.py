@@ -31,6 +31,13 @@ _HEARTBEAT_INTERVAL_SEC = 5.0
 # 连续约 3 个心跳周期无回包，视为心跳丢失，再探一次密码。
 _HEARTBEAT_STALE_SEC = 15.0
 _PASSWORD_PROBE_TIMEOUT_SEC = 3.0
+# 部分小屏未实现 Heartbeat RPC，会回 UNIMPLEMENTED；不能当断连。
+_HEARTBEAT_OPTIONAL_CODES = frozenset(
+    {
+        grpc.StatusCode.UNIMPLEMENTED,
+        grpc.StatusCode.NOT_FOUND,
+    }
+)
 _CONNECT_PROBE_COMMAND = b"?"
 _IMAGE_FPS_LIMIT = 12.0
 _GRPC_TRANSIENT_MARKERS = (
@@ -112,6 +119,7 @@ class GrpcScreenBridge:
         self._hb_lock = threading.Lock()
         self._last_heartbeat_mono = 0.0
         self._heartbeat_stale_handled = False
+        self._heartbeat_unsupported = False
         self._last_error = ""
         self._last_error_code: grpc.StatusCode | None = None
         self.host = ""
@@ -170,9 +178,8 @@ class GrpcScreenBridge:
             "access code",
             "access_code",
             "unauthenticated",
-            "permission",
+            "permission denied",
             "unauthorized",
-            "auth",
             "密码",
             "鉴权",
             "未授权",
@@ -231,7 +238,8 @@ class GrpcScreenBridge:
             self._stream_ready.clear()
             self._heartbeat_stop.clear()
             self._heartbeat_stale_handled = False
-            self._last_heartbeat_mono = time.monotonic()
+            self._heartbeat_unsupported = False
+            self._last_heartbeat_mono = 0.0
             self._stream_thread = threading.Thread(
                 target=self._run_stream,
                 name="GrpcScreenStream",
@@ -312,6 +320,9 @@ class GrpcScreenBridge:
                 return
             self._last_error_code = e.code()
             self._last_error = e.details() or e.code().name
+            if e.code() in _HEARTBEAT_OPTIONAL_CODES:
+                self._heartbeat_unsupported = True
+                return
             if e.code() in (
                 grpc.StatusCode.UNAUTHENTICATED,
                 grpc.StatusCode.PERMISSION_DENIED,
@@ -322,13 +333,20 @@ class GrpcScreenBridge:
                 return
             self._on_heartbeat_stale()
         else:
-            if not self._closing and self._open:
+            if (
+                not self._closing
+                and self._open
+                and self._last_heartbeat_mono > 0
+                and not self._heartbeat_unsupported
+            ):
                 self._on_heartbeat_stale()
 
     def _run_heartbeat_watch(self) -> None:
         """心跳回包超时后主动探密码；变了或探失败都断开。"""
         while self._open and not self._heartbeat_stop.is_set():
             if self._heartbeat_stop.wait(1.0):
+                return
+            if self._heartbeat_unsupported:
                 return
             last = self._last_heartbeat_mono
             if last <= 0:
@@ -374,6 +392,9 @@ class GrpcScreenBridge:
             return False, "小屏 gRPC 心跳超时（对端无响应）"
         except grpc.RpcError as e:
             detail = e.details() or e.code().name
+            if e.code() in _HEARTBEAT_OPTIONAL_CODES:
+                self._heartbeat_unsupported = True
+                return False, ""
             if e.code() in (
                 grpc.StatusCode.UNAUTHENTICATED,
                 grpc.StatusCode.PERMISSION_DENIED,
@@ -398,9 +419,15 @@ class GrpcScreenBridge:
         with self._hb_lock:
             if self._closing or self._heartbeat_stale_handled or not self._open:
                 return
+            if self._heartbeat_unsupported:
+                return
             self._heartbeat_stale_handled = True
         changed, detail = self._query_password_changed()
         if self._closing:
+            return
+        if self._heartbeat_unsupported or (not changed and not detail):
+            with self._hb_lock:
+                self._heartbeat_stale_handled = False
             return
         self._open = False
         if changed:
