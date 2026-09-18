@@ -29,6 +29,17 @@ def coerce_send_command_response(response) -> bytes | None:
     return None
 
 
+def is_sn_entry_exchange_command(command) -> bool:
+    """HWTD 写入或 REQUEST_SN 回读需要更长的收包窗口。"""
+    if isinstance(command, str):
+        head = command.strip().upper()
+        return head.startswith("HWTD") or head.startswith("REQUEST_SN_HWVERSION")
+    if isinstance(command, (bytes, bytearray)):
+        head = bytes(command[:24]).split(b"\x00", 1)[0].upper()
+        return head.startswith(b"HWTD") or head.startswith(b"REQUEST_SN_HWVERSION")
+    return False
+
+
 def extract_sn_from_hwtd(cmd: str) -> str | None:
     """从 ``HWTD:...|SN|...`` 文本取第 7 个字段（SN）。"""
     try:
@@ -142,6 +153,9 @@ def judge_hwtd_write_response(
     low = text.lower()
     if "error:" in low or "fail" in low:
         return False, f"小屏回失败：{text.strip()[:160]}"
+    stripped = text.strip()
+    if stripped.lower() in {"ok", "ok.", "success", "done"} or stripped == "0":
+        return True, f"写入成功（{stripped}）"
     return False, "未解析到响应码"
 
 

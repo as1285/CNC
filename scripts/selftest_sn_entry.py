@@ -72,7 +72,22 @@ def test_judge_hwtd_write_response() -> None:
     assert not ok and should_fallback_sn_readback(msg)
     ok, msg = judge_hwtd_write_response(b"<Ready|MPos:0,0,0,0>", "H012608001A0003A")
     assert not ok and should_fallback_sn_readback(msg)
+    ok, msg = judge_hwtd_write_response(b"ok\n", "H012608001A0003A")
+    assert ok and "ok" in msg.lower(), msg
     _ok("judge HWTD write response")
+
+
+def test_is_sn_entry_exchange_command() -> None:
+    """断言 HWTD 文本/二进制载荷和 REQUEST_SN 都走加长收包。"""
+    from utils.sn_entry import is_sn_entry_exchange_command
+
+    assert is_sn_entry_exchange_command(
+        "HWTD:1|16|0|5|3|0|H012608001A0003A|0|20260709"
+    )
+    assert is_sn_entry_exchange_command(b"HWTD:" + b"\x00" * 8)
+    assert is_sn_entry_exchange_command("REQUEST_SN_HWVERSION")
+    assert not is_sn_entry_exchange_command("?")
+    _ok("SN entry exchange command detect")
 
 
 def test_parse_report_sn_hwversion() -> None:
@@ -93,6 +108,8 @@ def test_wiring() -> None:
     assert "judge_hwtd_write_response" in src
     assert "REQUEST_SN_HWVERSION" in src
     assert "send_command(to_send, quick_debug_ui=False)" in src
+    assert "_is_sn_entry_exchange_command" in src
+    assert "_sn_entry_wait_monitor_sn" in src
     assert "超时未收到小屏回读" not in src
     _ok("SN entry wiring")
 
@@ -108,6 +125,7 @@ def main() -> int:
     test_extract_sn_from_hwtd()
     test_parse_ctrl_ack_error_code()
     test_judge_hwtd_write_response()
+    test_is_sn_entry_exchange_command()
     test_parse_report_sn_hwversion()
     test_wiring()
     print("selftest_sn_entry: OK")
