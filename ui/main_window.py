@@ -3158,7 +3158,7 @@ class MainWindow(QMainWindow):
                 break
 
     def _ctx_sn_entry_placeholder(self) -> None:
-        """弹出 SN 写入对话框：发送后等待小屏回读 REPORT_SN_HWVERSION 并比对 SN 判定成功/失败。"""
+        """弹出 SN 写入对话框：同步发送 HWTD，按小屏响应码判定；必要时再回读 SN。"""
         if not self.serial_comm.is_connected():
             QMessageBox.warning(self, "提示", "请先连接设备")
             return
@@ -3177,7 +3177,7 @@ class MainWindow(QMainWindow):
         text, ok = QInputDialog.getMultiLineText(
             self,
             "SN录入小屏",
-            f"{mode_hint}\n请输入 SN 写入指令（每行一条 HWTD，确认后分开发送，回读 SN 一致即成功）：",
+            f"{mode_hint}\n请输入 SN 写入指令（每行一条 HWTD，确认后分开发送，按小屏响应码判定；有回读则再比对 SN）：",
             getattr(self, "_last_sn_entry_value", default_sn_commands),
         )
         if not ok:
@@ -3211,26 +3211,18 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _extract_sn_from_hwtd(cmd: str) -> str | None:
         """从 ``HWTD:...|SN|...`` 文本取第 7 个字段（SN）。"""
-        try:
-            fields = cmd.split("|")
-            return fields[6].strip() if len(fields) >= 7 else None
-        except Exception:
-            return None
+        from utils.sn_entry import extract_sn_from_hwtd
+
+        return extract_sn_from_hwtd(cmd)
 
     def _maybe_capture_sn_entry_response(self, response: bytes) -> None:
         """串口回包里若含 REPORT_SN_HWVERSION，唤醒等待中的 SN 录入线程。"""
         state = getattr(self, "_sn_entry_pending", None)
         if not state:
             return
-        if b"REPORT_SN_HWVERSION" not in response:
-            return
-        text = response.decode("utf-8", errors="ignore")
-        try:
-            from utils.machine_profile import parse_report_sn_hwversion
+        from utils.sn_entry import parse_report_sn_from_response
 
-            parsed = parse_report_sn_hwversion(text)
-        except Exception:
-            parsed = None
+        parsed = parse_report_sn_from_response(response)
         if parsed is None:
             return
         _hw, sn = parsed
@@ -3244,49 +3236,48 @@ class MainWindow(QMainWindow):
         payloads: list[bytes] | None,
         is_wifi: bool,
     ) -> None:
-        """后台逐条发送 HWTD，等待回读 SN 比对，结果汇总到日志与弹窗。"""
-        import time
+        """后台逐条同步发送 HWTD，按响应码（必要时再回读 SN）判定成功/失败。"""
+        from utils.sn_entry import (
+            coerce_send_command_response,
+            extract_sn_from_hwtd,
+            judge_hwtd_write_response,
+            should_fallback_sn_readback,
+        )
 
         results: list[tuple[str, bool, str]] = []
         for idx, cmd in enumerate(commands, 1):
-            expected_sn = self._extract_sn_from_hwtd(cmd) or ""
+            expected_sn = extract_sn_from_hwtd(cmd) or ""
             self.log(f"SN录入小屏: [{idx}/{len(commands)}] 发送 {cmd}", "INFO")
-            self._sn_entry_pending = {
-                "expected_sn": expected_sn,
-                "event": threading.Event(),
-                "lock": threading.Lock(),
-                "response_sn": None,
-            }
+            to_send: str | bytes = cmd if is_wifi else (payloads[idx - 1] if payloads else b"")
             try:
-                if is_wifi:
-                    self._send_command_async(cmd, quick_debug_ui=False)
-                else:
-                    payload = payloads[idx - 1] if payloads else b""
-                    self._send_command_async(payload, quick_debug_ui=False)
+                response = self.send_command(to_send, quick_debug_ui=False)
             except Exception as e:
                 self.log(f"SN录入小屏: [{idx}] 发送失败: {e}", "ERROR")
                 results.append((cmd, False, f"发送失败: {e}"))
-                self._sn_entry_pending = None
                 continue
 
-            got = self._sn_entry_pending["event"].wait(timeout=5.0)
-            with self._sn_entry_pending["lock"]:
-                resp_sn = self._sn_entry_pending["response_sn"]
-            self._sn_entry_pending = None
-
-            if not got or resp_sn is None:
-                msg = "超时未收到小屏回读"
-                self.log(f"SN录入小屏: [{idx}] {msg}", "ERROR")
-                results.append((cmd, False, msg))
-                continue
-            if expected_sn and resp_sn == expected_sn:
-                msg = f"写入成功（回读 SN={resp_sn}）"
-                self.log(f"SN录入小屏: [{idx}] {msg}", "INFO")
-                results.append((cmd, True, msg))
-            else:
-                msg = f"写入失败：期望 SN={expected_sn}，回读 SN={resp_sn}"
-                self.log(f"SN录入小屏: [{idx}] {msg}", "ERROR")
-                results.append((cmd, False, msg))
+            raw = coerce_send_command_response(response)
+            ok, msg = judge_hwtd_write_response(raw, expected_sn)
+            if not ok and should_fallback_sn_readback(msg):
+                self.log(
+                    f"SN录入小屏: [{idx}] {msg}，改发 REQUEST_SN_HWVERSION 回读",
+                    "WARNING",
+                )
+                try:
+                    readback = self.send_command("REQUEST_SN_HWVERSION", quick_debug_ui=False)
+                except Exception as e:
+                    readback = None
+                    msg = f"{msg}；回读发送失败: {e}"
+                else:
+                    rb = coerce_send_command_response(readback)
+                    ok2, msg2 = judge_hwtd_write_response(rb, expected_sn)
+                    if ok2:
+                        ok, msg = True, msg2
+                    elif rb:
+                        msg = f"{msg}；回读：{msg2}"
+            level = "INFO" if ok else "ERROR"
+            self.log(f"SN录入小屏: [{idx}] {msg}", level)
+            results.append((cmd, ok, msg))
 
         lines = []
         ok_count = sum(1 for _, ok, _ in results if ok)
