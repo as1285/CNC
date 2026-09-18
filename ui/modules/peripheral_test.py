@@ -336,6 +336,14 @@ class PeripheralTestModule:
                 self._peripheral_prefetch_started = True
                 sched(200, self._prefetch_next_peripheral_sub_tab)
 
+    def _send_show_result(self, cmd: str) -> None:
+        """按钮发令：右侧测试结果写出「发送了什么 / 返回了什么」。"""
+        rt = getattr(self, "result_text", None)
+        ui_ctx = (rt, False) if rt is not None else None
+        self.send_command(
+            cmd, quick_debug_ui=True, ui_context=ui_ctx, clear_result=True
+        )
+
     def _pbtn(self, text, slot, small=True, max_width=0, min_width=0):
         """创建外设页统一样式按钮并绑定回调。"""
         b = QPushButton(text)
@@ -1285,11 +1293,11 @@ class PeripheralTestModule:
         ml = QVBoxLayout(manual)
         ml.setContentsMargins(8, 14, 8, 8)
         row = QHBoxLayout()
-        row.addWidget(self._pbtn("A轴回零($HA)", lambda: self.send_command("$HA"), max_width=110))
+        row.addWidget(self._pbtn("A轴回零($HA)", lambda: self._send_show_result("$HA"), max_width=110))
         row.addWidget(
             self._pbtn(
                 "正转一步",
-                lambda: self.send_command(
+                lambda: self._send_show_result(
                     f"G91 G1 A{(self._fa_aging_step.text() or '5').strip() or '5'} "
                     f"F{(self._fa_aging_feed.text() or '20000').strip() or '20000'}"
                 ),
@@ -1299,7 +1307,7 @@ class PeripheralTestModule:
         row.addWidget(
             self._pbtn(
                 "反转一步",
-                lambda: self.send_command(
+                lambda: self._send_show_result(
                     f"G91 G1 A-{(self._fa_aging_step.text() or '5').strip() or '5'} "
                     f"F{(self._fa_aging_feed.text() or '20000').strip() or '20000'}"
                 ),

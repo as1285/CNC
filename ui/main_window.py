@@ -7515,6 +7515,12 @@ class MainWindow(QMainWindow):
             return text or ""
         return self._strip_cnc_status_report_lines(text)
 
+    @staticmethod
+    def _format_clicked_command_result_block(sent: str, raw_text: str, filtered_text: str) -> str:
+        """按钮发令后写入测试结果：始终带上发送内容和回包。"""
+        shown = (filtered_text or "").strip() or (raw_text or "").strip() or "（无回包）"
+        return f"已发送: {sent}\n\n响应:\n{shown}\n"
+
     def _resolve_test_result_widget_for_send_command(self):
         """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
         try:
@@ -7974,7 +7980,8 @@ class MainWindow(QMainWindow):
                 ):
                     if _clear_result_widget:
                         self._clear_text_widget_safe(rt)
-                    block = f"已发送(gRPC): {wire_log}\n\n未收到响应\n"
+                    sent = command.strip() if isinstance(command, str) else wire_log
+                    block = self._format_clicked_command_result_block(sent, "", "")
                     self._run_on_ui_thread(self.insert_test_result_block, rt, block)
                 return None
 
@@ -7984,14 +7991,20 @@ class MainWindow(QMainWindow):
                 and rt is not None
                 and not self._should_skip_status_poll_exchange_log(command, rt)
             ):
+                raw_response_text = response_text
                 response_text = self._filter_test_result_response_text(response_text, rt)
-                if not response_text:
-                    return response
+                sent = command.strip() if isinstance(command, str) else wire_log
+                block = self._format_clicked_command_result_block(
+                    sent, raw_response_text, response_text
+                )
                 if _clear_result_widget:
                     self._clear_text_widget_safe(rt)
-                block = f"已发送(gRPC): {wire_log}\n\n响应(ASCII):\n{response_text}\n"
                 self._run_on_ui_thread(self.insert_test_result_block, rt, block)
-                if not is_single_board and not self._is_production_test_result_widget(rt):
+                if (
+                    response_text
+                    and not is_single_board
+                    and not self._is_production_test_result_widget(rt)
+                ):
                     self._append_wifi_peripheral_response_parse(command, rt, wire, wire_log, response)
                 self._maybe_refresh_machine_info_from_rx(command, rt, response)
                 self._maybe_refresh_machine_info_from_rx(

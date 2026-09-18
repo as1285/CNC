@@ -434,6 +434,25 @@ def test_peripheral_magazine_inner_tabs() -> None:
     print("[PASS] peripheral magazine inner tabs + outer order")
 
 
+def test_format_clicked_command_result_block() -> None:
+    """按钮发令结果框：过滤后为空时仍展示原始回包。"""
+    from ui.main_window import MainWindow
+
+    block = MainWindow._format_clicked_command_result_block(
+        "$HA", "<Ready|MPos:0.000,0.000,0.000,1.000>", ""
+    )
+    assert "已发送: $HA" in block
+    assert "<Ready|MPos:" in block
+    block = MainWindow._format_clicked_command_result_block(
+        "G91 G1 A5 F20000", "", "$210=1.554474"
+    )
+    assert "已发送: G91 G1 A5 F20000" in block
+    assert "$210=1.554474" in block
+    block = MainWindow._format_clicked_command_result_block("$HA", "", "")
+    assert "（无回包）" in block
+    print("[PASS] clicked command result block")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     _patch_connected()
@@ -450,6 +469,7 @@ def main() -> int:
         test_wifi_ip_history,
         test_window_geometry_helpers,
         test_peripheral_magazine_inner_tabs,
+        test_format_clicked_command_result_block,
     ]
     for fn in sync_tests:
         try:
