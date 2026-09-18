@@ -166,6 +166,8 @@ def test_ui_wiring_merged_tabs() -> None:
         "探针/激光",
         "开始随机位置分中",
         "开始固定位置分中",
+        "停止",
+        "_stop_centering",
         "打开激光",
         "获取平台高度",
         "获取物体高度",

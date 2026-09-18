@@ -458,6 +458,14 @@ class CompleteMachinePanel:
                 compact=True,
             )
         )
+        act.addWidget(
+            QPushButton(
+                page,
+                text="停止",
+                command=self._stop_centering,
+                compact=True,
+            )
+        )
         self.centering_export_btn = QPushButton(
             page, text="导出Excel", command=self._export_centering_excel, compact=True
         )
@@ -535,6 +543,28 @@ class CompleteMachinePanel:
             f"开始{mode_label}分中：治具 {w:g}×{h:g} mm，次数={times}"
         )
         ctrl.start(w, h, repeat_count=times, mode=mode)
+
+    def _stop_centering(self) -> None:
+        """中止当前整机随机/固定位置分中。"""
+        ctrl = self.host._controllers.get("centering")
+        if ctrl is None:
+            QMessageBox.warning(self.host.parent, "提示", "分中控制器未就绪")
+            return
+        if not getattr(ctrl, "running", False):
+            status = getattr(self, "centering_status_label", None)
+            if status is not None:
+                status.setText("分中状态：当前未在运行")
+            self.host._append_log("分中未在运行，无需停止")
+            return
+        self.host._append_log("正在停止分中…")
+        status = getattr(self, "centering_status_label", None)
+        if status is not None:
+            status.setText("分中状态：正在停止…")
+        try:
+            ctrl.stop()
+        except Exception as exc:
+            QMessageBox.warning(self.host.parent, "提示", f"停止分中失败：{exc}")
+            self.host._append_log(f"停止分中失败：{exc}")
 
     def show_centering_result(self, result: dict) -> None:
         """把整机分中结束结果刷到探针页状态行（重点展示 Z 轴误差统计）。"""
