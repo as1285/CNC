@@ -171,6 +171,8 @@ def test_ui_wiring_merged_tabs() -> None:
         "获取物体高度",
         "Z轴误差统计",
         "show_centering_result",
+        "导出Excel",
+        "_export_centering_excel",
         "获取sn和小屏固件版本",
         "REQUEST_SN_HWVERSION",
         "风扇吹渣喷雾",

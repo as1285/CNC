@@ -458,8 +458,14 @@ class CompleteMachinePanel:
                 compact=True,
             )
         )
+        self.centering_export_btn = QPushButton(
+            page, text="导出Excel", command=self._export_centering_excel, compact=True
+        )
+        self.centering_export_btn.setEnabled(False)
+        act.addWidget(self.centering_export_btn)
         act.addStretch(1)
         lay.addLayout(act)
+        self._last_centering_result: dict = {}
         self.centering_status_label = QLabel(page, text="分中状态：尚未开始")
         self.centering_status_label.setWordWrap(True)
         lay.addWidget(self.centering_status_label)
@@ -521,6 +527,10 @@ class CompleteMachinePanel:
         zlab = getattr(self, "centering_z_stats_label", None)
         if zlab is not None:
             zlab.setText("Z轴误差统计：测试中…")
+        export_btn = getattr(self, "centering_export_btn", None)
+        if export_btn is not None:
+            export_btn.setEnabled(False)
+        self._last_centering_result = {}
         self.host._append_log(
             f"开始{mode_label}分中：治具 {w:g}×{h:g} mm，次数={times}"
         )
@@ -530,13 +540,17 @@ class CompleteMachinePanel:
         """把整机分中结束结果刷到探针页状态行（重点展示 Z 轴误差统计）。"""
         from controllers import format_z_centering_report_lines
 
+        self._last_centering_result = dict(result or {})
         status = getattr(self, "centering_status_label", None)
         zlab = getattr(self, "centering_z_stats_label", None)
+        export_btn = getattr(self, "centering_export_btn", None)
         if result.get("stopped"):
             if status is not None:
                 status.setText("分中状态：已停止")
             if zlab is not None:
                 zlab.setText("Z轴误差统计：—")
+            if export_btn is not None:
+                export_btn.setEnabled(False)
             return
         mode = result.get("mode") or "fixed"
         mode_label = "随机位置" if mode == "random" else "固定位置"
@@ -548,9 +562,12 @@ class CompleteMachinePanel:
                 f"（极差标准 {limit_text}）"
             )
         z_stats = result.get("z_stats") or {}
+        has_z = bool(z_stats.get("values") or [])
+        if export_btn is not None:
+            export_btn.setEnabled(has_z)
         if zlab is None:
             return
-        if not (z_stats.get("values") or []):
+        if not has_z:
             zlab.setText("Z轴误差统计：无上表面慢探数据")
             return
         lines = format_z_centering_report_lines(
@@ -559,6 +576,52 @@ class CompleteMachinePanel:
             sample_limit=12,
         )
         zlab.setText("\n".join(lines))
+
+    def _export_centering_excel(self) -> None:
+        """把最近一次整机分中的 Z 误差与各面极差导出为 Excel。"""
+        from datetime import datetime
+        from pathlib import Path
+
+        from PySide6.QtWidgets import QApplication, QFileDialog
+
+        from utils.z_centering_excel import write_machine_centering_excel
+
+        result = dict(getattr(self, "_last_centering_result", None) or {})
+        z_stats = result.get("z_stats") or {}
+        if not (z_stats.get("values") or z_stats.get("samples")):
+            QMessageBox.information(
+                self.host.parent,
+                "提示",
+                "暂无分中数据可导出，请先完成一次随机/固定位置分中",
+            )
+            return
+        default_dir = Path(__file__).resolve().parents[2] / "output"
+        try:
+            default_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            default_dir = Path.home()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        mode = result.get("mode") or "fixed"
+        prefix = "centering_random" if mode == "random" else "centering_fixed"
+        path, _ = QFileDialog.getSaveFileName(
+            self.host.parent,
+            "导出整机分中误差",
+            str(default_dir / f"{prefix}_{stamp}.xlsx"),
+            "Excel (*.xlsx)",
+        )
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            written = write_machine_centering_excel(path, result)
+        except Exception as exc:
+            QMessageBox.critical(self.host.parent, "导出失败", str(exc))
+            self.host._append_log(f"整机分中 Excel 导出失败: {exc}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.host._append_log(f"整机分中误差已导出: {written}")
+        QMessageBox.information(self.host.parent, "成功", f"Excel 已导出:\n{written}")
 
     def _refresh_laser_then(self, callback) -> None:
         """先发 ? 再延时回调当前激光测距。"""

@@ -103,6 +103,81 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
     return out
 
 
+def write_machine_centering_excel(path: str | Path, result: dict) -> Path:
+    """整机多次分中导出：Z 逐次/汇总 + 各面极差。
+
+    ``result`` 为 ``CenteringController`` 结束结果（含 ``z_stats`` / ``faces``）。
+    """
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    z_stats = dict(result.get("z_stats") or {})
+    if not (z_stats.get("values") or z_stats.get("samples")):
+        raise ValueError("无 Z 轴慢探数据可导出")
+
+    # 先写 Z 两表，再追加「各面极差」「分中信息」
+    write_z_centering_excel(out, z_stats)
+    from openpyxl import load_workbook
+
+    wb = load_workbook(out)
+    faces = result.get("faces") or {}
+    face_labels = {"z": "上", "xl": "左", "xr": "右", "yu": "前", "yd": "后"}
+    face_ws = wb.create_sheet("各面极差")
+    face_ws.append(("面", "次数", "最小(mm)", "最大(mm)", "极差(mm)", "判定", "逐次慢探(mm)"))
+    for cell in face_ws[1]:
+        cell.font = Font(bold=True)
+    for key, label in face_labels.items():
+        info = faces.get(key) or {}
+        values = list(info.get("values") or [])
+        face_ws.append(
+            [
+                label,
+                len(values),
+                info.get("min"),
+                info.get("max"),
+                info.get("range_error"),
+                info.get("result", "—"),
+                ", ".join(f"{v:.4f}" for v in values),
+            ]
+        )
+        r = face_ws.max_row
+        for col in (3, 4, 5):
+            cell = face_ws.cell(r, col)
+            if isinstance(cell.value, float):
+                cell.number_format = _MM_FORMAT
+    _autosize(face_ws, (8, 8, 12, 12, 12, 8, 48))
+
+    info_ws = wb.create_sheet("分中信息")
+    info_ws.append(("项目", "数值"))
+    info_ws["A1"].font = Font(bold=True)
+    info_ws["B1"].font = Font(bold=True)
+    mode = result.get("mode") or "fixed"
+    mode_label = "随机位置" if mode == "random" else "固定位置"
+    center = result.get("center")
+    center_text = ""
+    if center and len(center) >= 3:
+        center_text = f"X{center[0]:.4f} Y{center[1]:.4f} Z{center[2]:.4f}"
+    meta_rows = [
+        ("导出时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("分中模式", mode_label),
+        ("总判定", result.get("result", "—")),
+        ("分中次数", result.get("repeat_count")),
+        ("极差标准(mm)", result.get("range_limit")),
+        ("探测中心", center_text),
+        ("工件零点命令", result.get("work_coord_cmd") or ""),
+    ]
+    for key, value in meta_rows:
+        if isinstance(value, float):
+            info_ws.append((key, value))
+            info_ws.cell(info_ws.max_row, 2).number_format = _MM_FORMAT
+        elif value is None:
+            info_ws.append((key, ""))
+        else:
+            info_ws.append((key, value))
+    _autosize(info_ws, (18, 40))
+    wb.save(out)
+    return out
+
+
 def _autosize(ws, widths: tuple[int, ...]) -> None:
     """按预设列宽设置工作表。"""
     for idx, width in enumerate(widths, start=1):

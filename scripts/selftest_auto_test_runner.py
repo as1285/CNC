@@ -517,7 +517,10 @@ def test_z_centering_excel_export() -> None:
     from openpyxl import load_workbook
 
     from controllers import compute_z_centering_stats
-    from utils.z_centering_excel import write_z_centering_excel
+    from utils.z_centering_excel import (
+        write_machine_centering_excel,
+        write_z_centering_excel,
+    )
 
     result = compute_z_centering_stats(
         [-70.1660, -70.1690, -70.1780],
@@ -541,6 +544,45 @@ def test_z_centering_excel_export() -> None:
         assert "总判定" in keys
         assert "极差(mm)" in keys
         assert "3σ(mm)" in keys
+
+        machine = {
+            "result": "NG",
+            "mode": "fixed",
+            "range_limit": 0.005,
+            "repeat_count": 3,
+            "z_stats": result,
+            "faces": {
+                "z": {
+                    "values": result["values"],
+                    "min": result["min"],
+                    "max": result["max"],
+                    "range_error": result["range_error"],
+                    "result": "NG",
+                },
+                "xl": {"values": [-20.0], "min": -20.0, "max": -20.0, "range_error": 0.0, "result": "OK"},
+            },
+            "center": (-5.0, 2.0, -70.17),
+            "work_coord_cmd": "G10 L20 P1 X0/Y0/Z0",
+        }
+        mpath = Path(tmp) / "machine_centering.xlsx"
+        mwritten = write_machine_centering_excel(mpath, machine)
+        mwb = load_workbook(mwritten)
+        assert "逐次数据" in mwb.sheetnames
+        assert "汇总统计" in mwb.sheetnames
+        assert "各面极差" in mwb.sheetnames
+        assert "分中信息" in mwb.sheetnames
+        face = mwb["各面极差"]
+        assert face.cell(1, 1).value == "面"
+        assert face.cell(2, 1).value == "上"
+        info = mwb["分中信息"]
+        info_keys = [info.cell(r, 1).value for r in range(1, info.max_row + 1)]
+        assert "分中模式" in info_keys
+        assert "探测中心" in info_keys
+    cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
+        encoding="utf-8"
+    )
+    assert "_export_centering_excel" in cm
+    assert "导出Excel" in cm
     _ok("z centering excel export")
 
 
