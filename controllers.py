@@ -928,11 +928,26 @@ class CenteringController(QObject):
         self.progress.emit(
             f"{mode_label}分中极差总判定(标准<{self.range_limit}mm)：{overall}"
         )
+        z_values = list(self.slow_probe_history.get("z") or [])
+        z_stats = compute_z_centering_stats(
+            z_values,
+            self.range_limit,
+            expected_count=self.repeat_count,
+            final=True,
+            start_z=getattr(self, "start_z", None),
+            include_samples=True,
+        )
+        if z_values:
+            self.progress.emit(
+                f"Z轴误差统计：{z_stats.get('detail') or z_stats.get('result', '—')}"
+            )
         return {
             "faces": summary,
             "result": overall,
             "mode": self.mode,
             "range_limit": self.range_limit,
+            "repeat_count": self.repeat_count,
+            "z_stats": z_stats,
         }
 
 

@@ -410,7 +410,8 @@ class CompleteMachinePanel:
                 page,
                 "使用定制测试块自动分中。结束后主轴走到几何中心并落到表面，"
                 "用 G10 L20 把当前点设为 G54 的 X/Y/Z=0（与小屏设零相同），再抬到表面+10。"
-                "固定位置分中极差标准 < 0.005mm；随机位置分中极差标准 < 0.05mm。",
+                "固定位置分中极差标准 < 0.005mm；随机位置分中极差标准 < 0.05mm。"
+                "「分中次数」>1 时会重复整轮分中，并统计 Z 轴误差（均值/极差/标准差/3σ/逐次偏差）。",
             )
         )
         lay.addWidget(
@@ -459,6 +460,12 @@ class CompleteMachinePanel:
         )
         act.addStretch(1)
         lay.addLayout(act)
+        self.centering_status_label = QLabel(page, text="分中状态：尚未开始")
+        self.centering_status_label.setWordWrap(True)
+        lay.addWidget(self.centering_status_label)
+        self.centering_z_stats_label = QLabel(page, text="Z轴误差统计：—")
+        self.centering_z_stats_label.setWordWrap(True)
+        lay.addWidget(self.centering_z_stats_label)
         laser = QHBoxLayout()
         laser.addWidget(
             QPushButton(
@@ -506,7 +513,52 @@ class CompleteMachinePanel:
             QMessageBox.warning(self.host.parent, "提示", "长/宽须为数字")
             return
         self.host._start_poll()
-        ctrl.start(w, h, repeat_count=int(self.probe_repeat.value()), mode=mode)
+        mode_label = "随机位置" if mode == "random" else "固定位置"
+        times = int(self.probe_repeat.value())
+        status = getattr(self, "centering_status_label", None)
+        if status is not None:
+            status.setText(f"分中状态：{mode_label}进行中（计划 {times} 次）…")
+        zlab = getattr(self, "centering_z_stats_label", None)
+        if zlab is not None:
+            zlab.setText("Z轴误差统计：测试中…")
+        self.host._append_log(
+            f"开始{mode_label}分中：治具 {w:g}×{h:g} mm，次数={times}"
+        )
+        ctrl.start(w, h, repeat_count=times, mode=mode)
+
+    def show_centering_result(self, result: dict) -> None:
+        """把整机分中结束结果刷到探针页状态行（重点展示 Z 轴误差统计）。"""
+        from controllers import format_z_centering_report_lines
+
+        status = getattr(self, "centering_status_label", None)
+        zlab = getattr(self, "centering_z_stats_label", None)
+        if result.get("stopped"):
+            if status is not None:
+                status.setText("分中状态：已停止")
+            if zlab is not None:
+                zlab.setText("Z轴误差统计：—")
+            return
+        mode = result.get("mode") or "fixed"
+        mode_label = "随机位置" if mode == "random" else "固定位置"
+        limit = result.get("range_limit")
+        limit_text = f"<{limit}mm" if limit is not None else "—"
+        if status is not None:
+            status.setText(
+                f"分中状态：{mode_label}结束 → {result.get('result', '—')} "
+                f"（极差标准 {limit_text}）"
+            )
+        z_stats = result.get("z_stats") or {}
+        if zlab is None:
+            return
+        if not (z_stats.get("values") or []):
+            zlab.setText("Z轴误差统计：无上表面慢探数据")
+            return
+        lines = format_z_centering_report_lines(
+            z_stats,
+            include_samples=len(z_stats.get("values") or []) <= 12,
+            sample_limit=12,
+        )
+        zlab.setText("\n".join(lines))
 
     def _refresh_laser_then(self, callback) -> None:
         """先发 ? 再延时回调当前激光测距。"""

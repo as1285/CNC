@@ -368,6 +368,56 @@ def test_centering_g54_from_probe_center() -> None:
     _ok("centering sets work zero via G10 L20 at spindle center")
 
 
+def test_centering_z_error_stats() -> None:
+    """断言多次分中汇总时附带 Z 轴误差统计（均值/极差/3σ）。"""
+    from controllers import CenteringController
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = type("C", (), {"send_text": lambda self, cmd: None})()
+            self.waiting = False
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+        def clear(self) -> None:
+            self.cmds.clear()
+
+    ctrl = CenteringController(_Ex())
+    ctrl.repeat_count = 3
+    ctrl.range_limit = 0.005
+    ctrl.mode = "fixed"
+    ctrl.start_z = -40.0
+    ctrl.slow_probe_history = {
+        "z": [-49.500, -49.501, -49.502],
+        "xl": [-20.0, -20.001, -20.0],
+        "xr": [10.0, 10.0, 10.001],
+        "yu": [8.0, 8.0, 8.0],
+        "yd": [-4.0, -4.0, -4.0],
+    }
+    result = ctrl._compute_repeat_errors()
+    assert result["result"] == "OK"
+    z_stats = result.get("z_stats") or {}
+    assert z_stats.get("count") == 3
+    assert abs(z_stats.get("range_error", 9) - 0.002) < 1e-9
+    assert z_stats.get("mean") is not None
+    assert z_stats.get("stdev") is not None
+    assert z_stats.get("sigma3") is not None
+    assert len(z_stats.get("samples") or []) == 3
+    assert result["faces"]["z"]["range_error"] is not None
+
+    cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
+        encoding="utf-8"
+    )
+    assert "show_centering_result" in cm
+    assert "Z轴误差统计" in cm
+    pt = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
+    assert "z_stats" in pt
+    assert "format_z_centering_report_lines" in pt
+    _ok("centering multi-round Z error stats")
+
+
 def test_z_centering_repeat_stats() -> None:
     """断言 Z 轴分中误差：极差/均值判定与停止收尾。"""
     from controllers import ZCenteringRepeatController, compute_z_centering_stats
@@ -679,6 +729,7 @@ def main() -> int:
     test_registry_timeout_est_params()
     test_runner_execution_hardening()
     test_centering_g54_from_probe_center()
+    test_centering_z_error_stats()
     test_z_centering_repeat_stats()
     test_z_centering_excel_export()
     test_zprobe_controller_reports_result()

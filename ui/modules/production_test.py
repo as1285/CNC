@@ -501,18 +501,47 @@ class ProductionTestModule:
             self._stop_poll()
 
     def _on_centering_finished(self, result: dict) -> None:
-        """记录自动分中各面极差与判定。"""
+        """记录自动分中各面极差、Z 轴误差统计与判定。"""
+        if result.get("stopped"):
+            self._append_log("分中已停止")
+            if self._complete_machine is not None:
+                self._complete_machine.show_centering_result(result)
+            if not self._any_test_running():
+                self._stop_poll()
+            return
         faces = result.get("faces") or {}
         face_names = {"z": "上", "xl": "左", "xr": "右", "yu": "前", "yd": "后"}
-        lines = [f"分中总判定：{result.get('result', '—')}", "—— 各面慢探极差 ——"]
+        mode = result.get("mode") or "fixed"
+        mode_label = "随机位置" if mode == "random" else "固定位置"
+        limit = result.get("range_limit")
+        limit_text = f"<{limit}mm" if limit is not None else "—"
+        lines = [
+            f"{mode_label}分中总判定：{result.get('result', '—')}（极差标准 {limit_text}）",
+            "—— 各面慢探极差 ——",
+        ]
         for key, label in face_names.items():
             info = faces.get(key) or {}
             rng = info.get("range_error")
             verdict = info.get("result", "—")
+            values = info.get("values") or []
             if rng is None:
                 lines.append(f"{label}面：无数据 ({verdict})")
             else:
-                lines.append(f"{label}面 极差={rng:.4f}mm ({verdict})")
+                values_text = ", ".join(f"{v:.4f}" for v in values)
+                lines.append(
+                    f"{label}面 极差={rng:.4f}mm ({verdict})  "
+                    f"慢探{len(values)}次 [{values_text}]"
+                )
+        z_stats = result.get("z_stats") or {}
+        if z_stats.get("values"):
+            sample_n = len(z_stats.get("values") or [])
+            lines.extend(
+                format_z_centering_report_lines(
+                    z_stats,
+                    include_samples=sample_n <= 20,
+                    sample_limit=20,
+                )
+            )
         center = result.get("center")
         if center:
             cx, cy, cz = center
@@ -522,6 +551,8 @@ class ProductionTestModule:
         elif result.get("center") is None and "center" in result:
             lines.append("探测中心不完整，未设置工件坐标")
         self._append_log("\n".join(lines))
+        if self._complete_machine is not None:
+            self._complete_machine.show_centering_result(result)
         if not self._any_test_running():
             self._stop_poll()
 
