@@ -142,6 +142,26 @@ def test_auto_catalog_and_zones() -> None:
     _ok("auto catalog + zone snapshot")
 
 
+def test_upgrade_target_version_fields() -> None:
+    """虎钳/副控升级目标必须读对 $V 字段，不能互相串。"""
+    from ui.modules.ota_upgrade import OTA_UPGRADE_TARGETS, extract_version_text
+
+    by_key = {t["key"]: t for t in OTA_UPGRADE_TARGETS}
+    assert by_key["extended_vise"]["version_field"] == "extended-vise-version"
+    assert by_key["sub_controller"]["version_field"] == "vice-version"
+    sample = (
+        "vice-version:1.0.10-b\n"
+        "extended-vise-version:1.0.4-b\n"
+        "main-version:1.0.40-b"
+    )
+    assert extract_version_text(sample, "extended-vise-version") == "1.0.4-b"
+    assert extract_version_text(sample, "vice-version") == "1.0.10-b"
+    vise = rollback_target_by_key("extended_vise")
+    z, text = read_target_zone(sample, vise)
+    assert z == "b" and text == "1.0.4-b"
+    _ok("upgrade/rollback vise version fields")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_build_rev_command()
@@ -149,6 +169,7 @@ def main() -> int:
     test_read_zone_and_opposite()
     test_reject_detect()
     test_auto_catalog_and_zones()
+    test_upgrade_target_version_fields()
     print("all ok")
     return 0
 

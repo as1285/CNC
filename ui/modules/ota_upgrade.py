@@ -82,7 +82,7 @@ OTA_UPGRADE_TARGETS = (
         "key": "sub_controller",
         "label": "副控制器",
         "command": 0x02,
-        "version_field": "sub-version",
+        "version_field": "vice-version",
     },
     {
         "key": "spindle_end",
@@ -100,7 +100,7 @@ OTA_UPGRADE_TARGETS = (
         "key": "extended_vise",
         "label": "虎钳",
         "command": 0x05,
-        "version_field": "vice-version",
+        "version_field": "extended-vise-version",
     },
     {
         "key": "magazine_tool",
@@ -121,29 +121,16 @@ def _target_by_key(key: str | None) -> dict:
 
 def parse_version_ab_zone(response: str, version_field: str) -> str | None:
     """从 $V 响应指定 version 字段中解析 AB 区：返回 'a' 或 'b'，无法识别则 None。"""
-    if not response:
-        return None
-    m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
-    if not m:
-        return None
-    ver = m.group(1).strip().lower()
-    for suffix in ("-a", "_a", "/a"):
-        if ver.endswith(suffix):
-            return "a"
-    for suffix in ("-b", "_b", "/b"):
-        if ver.endswith(suffix):
-            return "b"
-    if ver.endswith("a"):
-        return "a"
-    if ver.endswith("b"):
-        return "b"
-    return None
+    from core.ota_rollback import parse_ab_suffix
+
+    return parse_ab_suffix(extract_version_text(response, version_field))
 
 
 def extract_version_text(response: str, version_field: str) -> str:
     """从指定版本字段中提取版本文本。"""
-    m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
-    return m.group(1).strip() if m else ""
+    from core.ota_rollback import extract_version_field
+
+    return extract_version_field(response, version_field)
 
 
 class OTAUpgradeModule:
@@ -154,7 +141,7 @@ class OTAUpgradeModule:
         self.parent = parent
         self.notebook = notebook
         self.serial_comm = serial_comm
-        self.log_callback = log_callback
+        self._host_log = log_callback
         # 设置SerialCommunication的log_callback，确保外设日志显示在OTA模块中
         self.serial_comm.set_log_callback(self.log)
         self.ota_upgrade = OTAUpgrade(serial_comm)
@@ -225,15 +212,16 @@ class OTAUpgradeModule:
             self._queue_ota_log_ui(log_message)
 
     def log(self, message, level="INFO"):
-        """记录日志到OTA升级标签页的日志显示区域"""
+        """记录到 OTA 页日志，并同步到主窗口日志。"""
         text = str(message)
-        if self.log_callback:
+        host = getattr(self, "_host_log", None)
+        if host:
             if "\n" in text:
                 for line in text.splitlines():
                     if line.strip():
-                        self.log_callback(line, level)
+                        host(line, level)
             else:
-                self.log_callback(text, level)
+                host(text, level)
         if hasattr(self, "log_text"):
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             for line in text.splitlines():
@@ -701,7 +689,7 @@ class OTAUpgradeModule:
     def query_rollback_zone(self) -> None:
         """发 $V 并在日志里标出当前模块分区。"""
         if not self.serial_comm.is_connected():
-            self.log_callback("未连接，无法查询版本分区", "ERROR")
+            self.log("未连接，无法查询版本分区", "ERROR")
             return
         if self._rollback_busy:
             return
@@ -717,23 +705,23 @@ class OTAUpgradeModule:
         """后台查询 $V 并解析当前模块 A/B。"""
         self._run_ui(self._set_rollback_busy, True)
         try:
-            self.log_callback(f"查询{target['label']}当前分区…")
+            self.log(f"查询{target['label']}当前分区…")
             success, response = self.ota_upgrade.send_app_command("$V")
             if not success:
-                self.log_callback(f"查询版本失败: {response}", "ERROR")
+                self.log(f"查询版本失败: {response}", "ERROR")
                 return
             zone, text = read_target_zone(response or "", target)
             if zone:
-                self.log_callback(
+                self.log(
                     f"{target['label']}当前在 {zone.upper()} 套（{text or '已识别分区'}）"
                 )
             elif text:
-                self.log_callback(
+                self.log(
                     f"{target['label']}版本={text}，未能从版本号看出 A/B",
                     "WARNING",
                 )
             else:
-                self.log_callback(
+                self.log(
                     f"{target['label']}的 $V 字段未找到，请看完整回包",
                     "WARNING",
                 )
@@ -743,7 +731,7 @@ class OTAUpgradeModule:
     def start_rollback_opposite(self) -> None:
         """先查当前分区，再回退到另一套。"""
         if not self.serial_comm.is_connected():
-            self.log_callback("未连接，无法回退", "ERROR")
+            self.log("未连接，无法回退", "ERROR")
             return
         if self._rollback_busy:
             return
@@ -760,7 +748,7 @@ class OTAUpgradeModule:
     def start_rollback(self, zone: str) -> None:
         """回退当前模块到指定 A/B 分区。"""
         if not self.serial_comm.is_connected():
-            self.log_callback("未连接，无法回退", "ERROR")
+            self.log("未连接，无法回退", "ERROR")
             return
         if self._rollback_busy:
             return
@@ -768,7 +756,7 @@ class OTAUpgradeModule:
         try:
             cmd = build_rev_command(target["rev_id"], zone)
         except ValueError as exc:
-            self.log_callback(str(exc), "ERROR")
+            self.log(str(exc), "ERROR")
             return
         if not self._confirm_main_rollback(target, str(zone).upper()):
             return
@@ -798,22 +786,28 @@ class OTAUpgradeModule:
         """查当前分区后回退到另一套。"""
         self._run_ui(self._set_rollback_busy, True)
         try:
-            self.log_callback(f"回退到另一套：先查{target['label']}当前分区…")
+            self.log(f"回退到另一套：先查{target['label']}当前分区…")
             success, response = self.ota_upgrade.send_app_command("$V")
             if not success:
-                self.log_callback(f"查询版本失败: {response}", "ERROR")
+                self.log(f"查询版本失败: {response}", "ERROR")
                 return
             zone, text = read_target_zone(response or "", target)
             if not zone:
-                self.log_callback(
-                    f"看不出{target['label']}当前是 A 还是 B（{text or '无版本字段'}），"
-                    "请手动点「回退到 A」或「回退到 B」",
-                    "ERROR",
+                fields = " / ".join(target.get("version_fields") or ())
+                msg = (
+                    f"看不出{target['label']}当前是 A 还是 B"
+                    f"（字段 {fields}={text or '未找到'}）。"
+                    "版本号末尾需要带 -A/-B 才能自动切另一套；"
+                    "请改点「回退到 A」或「回退到 B」。"
+                )
+                self.log(msg, "ERROR")
+                self._run_ui(
+                    lambda m=msg: QMessageBox.warning(self.parent, "无法自动回退", m)
                 )
                 return
             dest = opposite_zone(zone)
             cmd = build_rev_command(target["rev_id"], dest)
-            self.log_callback(f"{target['label']}当前 {zone.upper()} 套（{text}），准备发 {cmd}")
+            self.log(f"{target['label']}当前 {zone.upper()} 套（{text}），准备发 {cmd}")
             self._rollback_once(target, dest, cmd, version_before=text)
         finally:
             self._run_ui(self._set_rollback_busy, False)
@@ -827,7 +821,7 @@ class OTAUpgradeModule:
             if success:
                 _zone, before = read_target_zone(response or "", target)
                 if _zone:
-                    self.log_callback(f"{target['label']}回退前在 {_zone.upper()} 套（{before}）")
+                    self.log(f"{target['label']}回退前在 {_zone.upper()} 套（{before}）")
             self._rollback_once(target, zone, cmd, version_before=before)
         finally:
             self._run_ui(self._set_rollback_busy, False)
@@ -852,7 +846,7 @@ class OTAUpgradeModule:
             "detail": cmd,
             "all_zones": {},
         }
-        self.log_callback(f"发送回退: {cmd}（{target['label']} → {zone} 套）")
+        self.log(f"发送回退: {cmd}（{target['label']} → {zone} 套）")
         success, response = self.ota_upgrade.send_app_command(cmd)
         resp_text = str(response or "")
         disconnected = (not success) and any(
@@ -860,20 +854,20 @@ class OTAUpgradeModule:
         )
         if success and response_looks_rejected(resp_text):
             if expect_switch:
-                self.log_callback(f"回退被拒绝: {resp_text}", "ERROR")
+                self.log(f"回退被拒绝: {resp_text}", "ERROR")
                 result["detail"] = resp_text
                 if record:
                     self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
                 return result
-            self.log_callback(f"命令被拒，分区应保持原套: {resp_text}")
+            self.log(f"命令被拒，分区应保持原套: {resp_text}")
         elif not success and not (target.get("may_reboot") and disconnected):
-            self.log_callback(f"回退发送失败: {resp_text}", "ERROR")
+            self.log(f"回退发送失败: {resp_text}", "ERROR")
             result["detail"] = resp_text
             if record:
                 self._record_rollback(target, version_before, "", "FAIL", resp_text, start)
             return result
         if target.get("may_reboot"):
-            self.log_callback("主控可能正在重启，等待后复查版本…")
+            self.log("主控可能正在重启，等待后复查版本…")
             time.sleep(3)
             self._wait_link_ready(45.0)
 
@@ -883,14 +877,14 @@ class OTAUpgradeModule:
         result["all_zones"] = all_zones
         result["detail"] = after_text or resp_text or cmd
         if after_zone == zone.lower():
-            self.log_callback(f"回退成功：{target['label']} 已在 {zone} 套（{after_text}）")
+            self.log(f"回退成功：{target['label']} 已在 {zone} 套（{after_text}）")
             result["ok"] = True
             result["result"] = "PASS"
             if record:
                 self._record_rollback(target, version_before, after_text, "PASS", cmd, start)
             return result
         if not expect_switch and after_zone and after_zone != zone.lower():
-            self.log_callback(
+            self.log(
                 f"同区回退后却切到了 {after_zone.upper()}（{after_text}）",
                 "ERROR",
             )
@@ -898,14 +892,14 @@ class OTAUpgradeModule:
                 self._record_rollback(target, version_before, after_text, "FAIL", cmd, start)
             return result
         if not expect_switch and (after_zone == zone.lower() or not after_zone):
-            self.log_callback(f"{target['label']}仍在原来的 {zone} 套")
+            self.log(f"{target['label']}仍在原来的 {zone} 套")
             result["ok"] = True
             result["result"] = "PASS"
             if record:
                 self._record_rollback(target, version_before, after_text, "PASS", cmd, start)
             return result
         if query_ok and after_zone and after_zone != zone.lower():
-            self.log_callback(
+            self.log(
                 f"回退后分区不符：期望 {zone}，实际 {after_zone.upper()}（{after_text}）",
                 "ERROR",
             )
@@ -913,12 +907,12 @@ class OTAUpgradeModule:
                 self._record_rollback(target, version_before, after_text, "FAIL", cmd, start)
             return result
         if target.get("may_reboot") and not self.serial_comm.is_connected():
-            self.log_callback("仍未连上，本轮记为待确认", "WARNING")
+            self.log("仍未连上，本轮记为待确认", "WARNING")
             result["result"] = "待确认"
             if record:
                 self._record_rollback(target, version_before, after_text, "待确认", cmd, start)
             return result
-        self.log_callback(
+        self.log(
             f"回退后未能确认分区（{after_text or resp_text or '无回包'}）",
             "WARNING",
         )
@@ -944,7 +938,7 @@ class OTAUpgradeModule:
             if not self.serial_comm.is_connected():
                 if not self._wait_link_ready(12.0):
                     return last_zone, last_text, False, last_all
-            self.log_callback(f"回退后查询版本（第 {attempt}/{attempts} 次）…")
+            self.log(f"回退后查询版本（第 {attempt}/{attempts} 次）…")
             success, response = self.ota_upgrade.send_app_command("$V")
             if success:
                 last_all = read_all_module_zones(response or "")
@@ -955,11 +949,11 @@ class OTAUpgradeModule:
                 if zone == want:
                     return zone, text, True, last_all
                 if zone:
-                    self.log_callback(
+                    self.log(
                         f"{target['label']}暂为 {zone.upper()} 套，继续等待切到 {expected_zone}…"
                     )
             else:
-                self.log_callback(f"查询版本失败: {response}", "WARNING")
+                self.log(f"查询版本失败: {response}", "WARNING")
             if attempt < attempts:
                 time.sleep(2)
         return last_zone, last_text, last_zone is not None, last_all
@@ -985,20 +979,20 @@ class OTAUpgradeModule:
                 upgrade_time=time.time() - start,
             )
         except Exception as exc:
-            self.log_callback(f"回退记录未写入: {exc}", "WARNING")
+            self.log(f"回退记录未写入: {exc}", "WARNING")
 
     def _wait_link_ready(self, timeout_sec: float = 45.0) -> bool:
         """主控重启后等连接恢复；小屏会请求自动重连。"""
         if self.serial_comm.is_connected():
             return True
-        self.log_callback("连接已断开，等待重连…")
+        self.log("连接已断开，等待重连…")
         self._request_parent_reconnect()
         deadline = time.monotonic() + max(2.0, float(timeout_sec))
         while time.monotonic() < deadline:
             if self.stop_test_flag:
                 return False
             if self.serial_comm.is_connected():
-                self.log_callback("已重新连上")
+                self.log("已重新连上")
                 time.sleep(1.2)
                 return True
             time.sleep(1.0)
@@ -1049,14 +1043,14 @@ class OTAUpgradeModule:
             return {"ok": False, "result": "FAIL", "detail": f"查询版本失败: {raw}"}
         zone, text = before.get(target["key"], (None, ""))
         if not zone:
-            self.log_callback(
+            self.log(
                 f"看不出{target['label']}当前分区（{text or '无字段'}）",
                 "ERROR",
             )
             return {"ok": False, "result": "FAIL", "detail": "无法识别当前分区", "before": before}
         dest = opposite_zone(zone)
         cmd = build_rev_command(target["rev_id"], dest)
-        self.log_callback(
+        self.log(
             f"{target['label']}当前 {zone.upper()} 套，切到 {dest}。全表：{format_zones_brief(before)}"
         )
         out = self._rollback_once(target, dest, cmd, version_before=text, record=True)
@@ -1067,7 +1061,7 @@ class OTAUpgradeModule:
                 names = "、".join(
                     rollback_target_by_key(k)["label"] for k in bad
                 )
-                self.log_callback(f"其它模块不该变：{names}", "ERROR")
+                self.log(f"其它模块不该变：{names}", "ERROR")
                 out["ok"] = False
                 out["result"] = "FAIL"
                 out["detail"] = f"其它模块变了: {names}"
@@ -1083,7 +1077,7 @@ class OTAUpgradeModule:
             return {"ok": False, "result": "FAIL", "detail": "无法识别当前分区"}
         dest = zone.upper()
         cmd = build_rev_command(target["rev_id"], dest)
-        self.log_callback(f"{target['label']}已在 {dest} 套，再发 {cmd}")
+        self.log(f"{target['label']}已在 {dest} 套，再发 {cmd}")
         out = self._rollback_once(
             target, dest, cmd, version_before=text, record=True, expect_switch=False
         )
@@ -1092,7 +1086,7 @@ class OTAUpgradeModule:
             bad = unexpected_zone_changes(before, after, None)
             if bad:
                 names = "、".join(rollback_target_by_key(k)["label"] for k in bad)
-                self.log_callback(f"同区回退却改了分区：{names}", "ERROR")
+                self.log(f"同区回退却改了分区：{names}", "ERROR")
                 out["ok"] = False
                 out["result"] = "FAIL"
         return out
@@ -1100,7 +1094,7 @@ class OTAUpgradeModule:
     def start_repeat_rollback(self) -> None:
         """按循环次数把当前模块反复切到另一套。"""
         if not self.serial_comm.is_connected():
-            self.log_callback("未连接，无法回退", "ERROR")
+            self.log("未连接，无法回退", "ERROR")
             return
         if self._rollback_busy:
             return
@@ -1137,21 +1131,21 @@ class OTAUpgradeModule:
         ok_n = 0
         times: list[float] = []
         try:
-            self.log_callback(f"开始{title}，共 {loops} 轮")
+            self.log(f"开始{title}，共 {loops} 轮")
             for i in range(1, loops + 1):
                 if self.stop_test_flag:
-                    self.log_callback("测试已停止")
+                    self.log("测试已停止")
                     break
                 t0 = time.time()
-                self.log_callback(f"—— 第 {i}/{loops} 轮 {target['label']} ——")
+                self.log(f"—— 第 {i}/{loops} 轮 {target['label']} ——")
                 out = self._flip_target_once(target, check_others=True)
                 dt = time.time() - t0
                 if out.get("ok"):
                     ok_n += 1
                     times.append(dt)
-                    self.log_callback(f"第 {i} 轮通过，耗时 {dt:.1f}s")
+                    self.log(f"第 {i} 轮通过，耗时 {dt:.1f}s")
                 else:
-                    self.log_callback(
+                    self.log(
                         f"第 {i} 轮失败: {out.get('detail') or out.get('result')}",
                         "ERROR",
                     )
@@ -1165,7 +1159,7 @@ class OTAUpgradeModule:
         """汇总自动回退统计并写一条历史。"""
         fail_n = max(0, loops - ok_n)
         avg = sum(times) / len(times) if times else 0.0
-        self.log_callback(f"{title}结束：成功 {ok_n}/{loops}，失败 {fail_n}，平均 {avg:.1f}s")
+        self.log(f"{title}结束：成功 {ok_n}/{loops}，失败 {fail_n}，平均 {avg:.1f}s")
         self._set_stats_text(f"平均时间: {avg:.1f}秒 | 成功次数: {ok_n}")
         try:
             self.db_manager.add_test_record(
@@ -1178,7 +1172,7 @@ class OTAUpgradeModule:
                 average_time=avg if times else None,
             )
         except Exception as exc:
-            self.log_callback(f"回退汇总未写入: {exc}", "WARNING")
+            self.log(f"回退汇总未写入: {exc}", "WARNING")
 
     def _run_periph_each(self, loops: int) -> None:
         """刀库、主轴末端、第四轴、虎钳、副控各切一次，可多轮。"""
@@ -1187,14 +1181,14 @@ class OTAUpgradeModule:
         times: list[float] = []
         periphs = [t for t in OTA_ROLLBACK_TARGETS if not t.get("may_reboot")]
         try:
-            self.log_callback(
+            self.log(
                 f"开始外设各切一次，共 {loops} 轮（每轮 {len(periphs)} 个板子）"
             )
             for i in range(1, loops + 1):
                 if self.stop_test_flag:
-                    self.log_callback("测试已停止")
+                    self.log("测试已停止")
                     break
-                self.log_callback(f"—— 第 {i}/{loops} 轮 外设 ——")
+                self.log(f"—— 第 {i}/{loops} 轮 外设 ——")
                 t0 = time.time()
                 round_ok = True
                 for target in periphs:
@@ -1204,7 +1198,7 @@ class OTAUpgradeModule:
                     out = self._flip_target_once(target, check_others=True)
                     if not out.get("ok"):
                         round_ok = False
-                        self.log_callback(
+                        self.log(
                             f"{target['label']}失败: {out.get('detail')}",
                             "ERROR",
                         )
@@ -1212,7 +1206,7 @@ class OTAUpgradeModule:
                 if round_ok:
                     ok_n += 1
                     times.append(dt)
-                    self.log_callback(f"第 {i} 轮外设全部通过，耗时 {dt:.1f}s")
+                    self.log(f"第 {i} 轮外设全部通过，耗时 {dt:.1f}s")
             self._finish_auto_stats("回退-外设各切一次", loops, ok_n, times)
         finally:
             self._run_ui(self._set_rollback_busy, False)
@@ -1227,13 +1221,13 @@ class OTAUpgradeModule:
         main = rollback_target_by_key("main")
         mag = rollback_target_by_key("magazine_tool")
         try:
-            self.log_callback(f"开始同区再切，共 {loops} 轮（主控 + 刀库）")
+            self.log(f"开始同区再切，共 {loops} 轮（主控 + 刀库）")
             for i in range(1, loops + 1):
                 if self.stop_test_flag:
-                    self.log_callback("测试已停止")
+                    self.log("测试已停止")
                     break
                 t0 = time.time()
-                self.log_callback(f"—— 第 {i}/{loops} 轮 同区 ——")
+                self.log(f"—— 第 {i}/{loops} 轮 同区 ——")
                 a = self._same_zone_once(main)
                 b = self._same_zone_once(mag)
                 dt = time.time() - t0
@@ -1241,7 +1235,7 @@ class OTAUpgradeModule:
                     ok_n += 1
                     times.append(dt)
                 else:
-                    self.log_callback("本轮同区回退未全部通过", "ERROR")
+                    self.log("本轮同区回退未全部通过", "ERROR")
             self._finish_auto_stats("回退-已经在这套再切一次", loops, ok_n, times)
         finally:
             self._run_ui(self._set_rollback_busy, False)
@@ -1254,57 +1248,57 @@ class OTAUpgradeModule:
         try:
             ok, raw, before = self._query_all_zones()
             if not ok:
-                self.log_callback(f"错误命令扫描前 $V 失败: {raw}", "ERROR")
+                self.log(f"错误命令扫描前 $V 失败: {raw}", "ERROR")
                 self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
                 return
-            self.log_callback(f"扫描前: {format_zones_brief(before)}")
+            self.log(f"扫描前: {format_zones_brief(before)}")
             rejected = 0
             accepted_lower: list[str] = []
             for cmd in OTA_ROLLBACK_BAD_COMMANDS:
                 if self.stop_test_flag:
                     break
-                self.log_callback(f"发非法命令: {cmd!r}")
+                self.log(f"发非法命令: {cmd!r}")
                 success, response = self.ota_upgrade.send_app_command(cmd)
                 text = str(response or "")
                 if (success and response_looks_rejected(text)) or not success:
                     rejected += 1
-                    self.log_callback(f"  已拒绝: {text or '无回包'}")
+                    self.log(f"  已拒绝: {text or '无回包'}")
                 else:
-                    self.log_callback(f"  未拒绝（记下）: {text}", "WARNING")
+                    self.log(f"  未拒绝（记下）: {text}", "WARNING")
             for cmd in OTA_ROLLBACK_LOWERCASE_COMMANDS:
                 if self.stop_test_flag:
                     break
-                self.log_callback(f"发小写分区: {cmd}")
+                self.log(f"发小写分区: {cmd}")
                 success, response = self.ota_upgrade.send_app_command(cmd)
                 text = str(response or "")
                 if success and not response_looks_rejected(text):
                     accepted_lower.append(cmd)
-                    self.log_callback(f"  小写被接受: {text}", "WARNING")
+                    self.log(f"  小写被接受: {text}", "WARNING")
                 else:
                     rejected += 1
-                    self.log_callback(f"  小写被拒绝: {text or '无回包'}")
+                    self.log(f"  小写被拒绝: {text or '无回包'}")
             if self.serial_comm.is_connected() or self._wait_link_ready(20.0):
                 ok2, raw2, after = self._query_all_zones()
             else:
                 ok2, after = False, {}
             if not ok2:
-                self.log_callback("扫描后无法 $V，主控可能被非法命令搞挂", "ERROR")
+                self.log("扫描后无法 $V，主控可能被非法命令搞挂", "ERROR")
                 self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
                 return
             bad = unexpected_zone_changes(before, after, None)
-            self.log_callback(f"扫描后: {format_zones_brief(after)}")
+            self.log(f"扫描后: {format_zones_brief(after)}")
             if accepted_lower:
-                self.log_callback(
+                self.log(
                     "小写 A/B 被固件接受，请记入实测（须与大写等价）: "
                     + "、".join(accepted_lower),
                     "WARNING",
                 )
             if bad:
                 names = "、".join(rollback_target_by_key(k)["label"] for k in bad)
-                self.log_callback(f"非法命令后分区变了: {names}", "ERROR")
+                self.log(f"非法命令后分区变了: {names}", "ERROR")
                 self._finish_auto_stats("回退-错误命令扫描", 1, 0, [])
                 return
-            self.log_callback(
+            self.log(
                 f"错误命令扫描通过：{rejected} 条被拒绝，各模块分区未变"
             )
             self._finish_auto_stats("回退-错误命令扫描", 1, 1, [0.0])
@@ -1323,13 +1317,13 @@ class OTAUpgradeModule:
         """先 AB 升级一轮再到回退目标的另一套。"""
         rev_key = UPGRADE_KEY_TO_ROLLBACK_KEY.get(upgrade_key)
         if not rev_key:
-            self.log_callback(
+            self.log(
                 "当前升级目标没有对应的 $REV 编号，请换一个模块",
                 "ERROR",
             )
             return
         if not bin_path_a or not bin_path_b:
-            self.log_callback("先升级再回滚需要先选固件 A 和 B", "ERROR")
+            self.log("先升级再回滚需要先选固件 A 和 B", "ERROR")
             return
         target = rollback_target_by_key(rev_key)
         self._run_ui(self._set_rollback_busy, True)
@@ -1338,10 +1332,10 @@ class OTAUpgradeModule:
         try:
             for i in range(1, loops + 1):
                 if self.stop_test_flag:
-                    self.log_callback("测试已停止")
+                    self.log("测试已停止")
                     break
                 t0 = time.time()
-                self.log_callback(f"—— 第 {i}/{loops} 轮 先升级再回滚（{target['label']}）——")
+                self.log(f"—— 第 {i}/{loops} 轮 先升级再回滚（{target['label']}）——")
                 ok, _raw, before = self._query_all_zones()
                 zone0, _ = (before.get(target["key"], (None, "")) if ok else (None, ""))
                 self._test_ab_area_repeated_upgrade(
@@ -1358,19 +1352,19 @@ class OTAUpgradeModule:
                     if zone0 and out.get("zone") == zone0:
                         ok_n += 1
                         times.append(dt)
-                        self.log_callback(f"已回到升级前的 {zone0.upper()} 套")
+                        self.log(f"已回到升级前的 {zone0.upper()} 套")
                     elif not zone0 and out.get("ok"):
                         ok_n += 1
                         times.append(dt)
                     else:
-                        self.log_callback(
+                        self.log(
                             f"回滚后分区 {out.get('zone')}，升级前是 {zone0}",
                             "WARNING",
                         )
                         ok_n += 1
                         times.append(dt)
                 else:
-                    self.log_callback(f"升级后回滚失败: {out.get('detail')}", "ERROR")
+                    self.log(f"升级后回滚失败: {out.get('detail')}", "ERROR")
             self._finish_auto_stats("回退-先升级再回滚", loops, ok_n, times)
         finally:
             self._run_ui(self._set_rollback_busy, False)
@@ -1380,7 +1374,7 @@ class OTAUpgradeModule:
     def send_app_command(self, command):
         """发送APP模式指令"""
         if not self.serial_comm.is_connected():
-            self.log_callback("串口未连接，无法发送 APP 指令", "ERROR")
+            self.log("串口未连接，无法发送 APP 指令", "ERROR")
             return
         threading.Thread(target=self._send_app_command, args=(command,), daemon=True).start()
     
@@ -1389,16 +1383,16 @@ class OTAUpgradeModule:
         success, response = self.ota_upgrade.send_app_command(command)
         if success:
             if response and str(response).strip():
-                self.log_callback(f"指令响应: {response}")
+                self.log(f"指令响应: {response}")
             # 更新模式显示
             self._set_mode_text(f"当前模式: {self.ota_upgrade.get_current_mode()}")
         else:
-            self.log_callback(f"发送指令失败: {response}", "ERROR")
+            self.log(f"发送指令失败: {response}", "ERROR")
     
     def send_bootloader_command(self, command):
         """发送Bootloader模式指令"""
         if not self.serial_comm.is_connected():
-            self.log_callback("串口未连接，无法发送 Bootloader 指令", "ERROR")
+            self.log("串口未连接，无法发送 Bootloader 指令", "ERROR")
             return
         threading.Thread(target=self._send_bootloader_command, args=(command,), daemon=True).start()
     
@@ -1407,11 +1401,11 @@ class OTAUpgradeModule:
         success, response = self.ota_upgrade.send_bootloader_command(command)
         if success:
             if response and str(response).strip():
-                self.log_callback(f"指令响应: {response}")
+                self.log(f"指令响应: {response}")
             # 更新模式显示
             self._set_mode_text(f"当前模式: {self.ota_upgrade.get_current_mode()}")
         else:
-            self.log_callback(f"发送指令失败: {response}", "ERROR")
+            self.log(f"发送指令失败: {response}", "ERROR")
     
     def send_dev_boot_command(self, command, dev_name):
         """发送开发板进入升级模式指令"""
@@ -1461,7 +1455,7 @@ class OTAUpgradeModule:
     
         # 去除模式校验，直接开始传输
         current_mode = self.ota_upgrade.get_current_mode()
-        self.log_callback(f"当前模式: {current_mode}, 直接开始传输")
+        self.log(f"当前模式: {current_mode}, 直接开始传输")
     
         threading.Thread(
             target=self._ymodem_transfer,
@@ -1481,14 +1475,14 @@ class OTAUpgradeModule:
         self._last_progress_ui = -1
         if success:
             self._set_progress_ui(100.0)
-            self.log_callback("Ymodem传输成功")
+            self.log("Ymodem传输成功")
         else:
             self._set_progress_ui(0.0)
-            self.log_callback(f"Ymodem传输失败: {message}", "ERROR")
+            self.log(f"Ymodem传输失败: {message}", "ERROR")
 
     def _ymodem_transfer(self, bin_path):
         """Ymodem传输的线程函数"""
-        self.log_callback(f"开始Ymodem传输: {bin_path}")
+        self.log(f"开始Ymodem传输: {bin_path}")
         self._last_progress_ui = -1
         self.parent.run_on_ui(self._ymodem_transfer_ui_begin)
 
@@ -1521,10 +1515,10 @@ class OTAUpgradeModule:
         """自动检测模式的线程函数"""
         success, mode = self.ota_upgrade.detect_mode()
         if success:
-            self.log_callback(f"模式检测成功: {mode}")
+            self.log(f"模式检测成功: {mode}")
             self._set_mode_text(f"当前模式: {mode}")
         else:
-            self.log_callback(f"模式检测失败: {mode}", "ERROR")
+            self.log(f"模式检测失败: {mode}", "ERROR")
     
     def execute_test(self):
         """执行测试"""
@@ -1632,7 +1626,7 @@ class OTAUpgradeModule:
         if test_key == "rev_after_upgrade":
             self._run_after_upgrade(loop_count, target_key, bin_path_a, bin_path_b)
             return
-        self.log_callback(f"未知或不支持的测试项: {test_item}", "ERROR")
+        self.log(f"未知或不支持的测试项: {test_item}", "ERROR")
         self._run_ui(self.stop_test_btn.setEnabled, False)
     
     def _test_ab_area_repeated_upgrade(
@@ -1649,7 +1643,7 @@ class OTAUpgradeModule:
         target_command = target["command"]
         version_field = target["version_field"]
         if not bin_path_a or not bin_path_b:
-            self.log_callback("请选择固件文件A和B", "ERROR")
+            self.log("请选择固件文件A和B", "ERROR")
             return
     
         try:
@@ -1666,7 +1660,7 @@ class OTAUpgradeModule:
         def _record_round_failure(round_index: int, reason: str) -> None:
             """记录单轮升级失败原因并写入数据库。"""
             failed_rounds.append((round_index, reason))
-            self.log_callback(f"第{round_index}次升级失败，继续下一轮: {reason}", "ERROR")
+            self.log(f"第{round_index}次升级失败，继续下一轮: {reason}", "ERROR")
             self.db_manager.add_test_record(
                 f"{target_label}AB区反复升级(第{round_index}次)",
                 target_label,
@@ -1681,11 +1675,11 @@ class OTAUpgradeModule:
             if self.stop_test_flag:
                 return
             try:
-                self.log_callback(f"第{round_index}次失败后尝试停止升级并退出 Bootloader...")
+                self.log(f"第{round_index}次失败后尝试停止升级并退出 Bootloader...")
                 self.ota_upgrade.send_bootloader_command(0xFF)
                 self.ota_upgrade.exit_bootloader(should_stop=lambda: self.stop_test_flag)
             except Exception as e:
-                self.log_callback(f"第{round_index}次失败后恢复退出异常: {e}", "WARNING")
+                self.log(f"第{round_index}次失败后恢复退出异常: {e}", "WARNING")
 
         def _query_changed_version_after_upgrade(
             round_index: int,
@@ -1697,11 +1691,11 @@ class OTAUpgradeModule:
             for attempt in range(1, 9):
                 if self.stop_test_flag:
                     return False, last_response, None, "测试已停止"
-                self.log_callback(f"第{round_index}次升级后查询版本号（第 {attempt}/8 次）...")
+                self.log(f"第{round_index}次升级后查询版本号（第 {attempt}/8 次）...")
                 success, response = self.ota_upgrade.send_app_command("$V")
                 last_response = response or ""
                 if not success:
-                    self.log_callback(f"第{round_index}次升级后查询版本号失败: {response}", "WARNING")
+                    self.log(f"第{round_index}次升级后查询版本号失败: {response}", "WARNING")
                 else:
                     new_zone = parse_version_ab_zone(response, version_field)
                     new_text = extract_version_text(response, version_field)
@@ -1709,7 +1703,7 @@ class OTAUpgradeModule:
                         return True, response, new_zone, new_text
                     if before_text and new_text and new_text != before_text:
                         return True, response, new_zone, new_text
-                    self.log_callback(
+                    self.log(
                         f"第{round_index}次版本暂未变化: {new_text or response[:120]}",
                         "WARNING",
                     )
@@ -1721,16 +1715,16 @@ class OTAUpgradeModule:
             round_no = i + 1
             # 检查是否需要停止测试
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
         
-            self.log_callback(f"开始第{round_no}次AB区反复升级（目标: {target_label}）...")
+            self.log(f"开始第{round_no}次AB区反复升级（目标: {target_label}）...")
         
             # 记录开始时间
             start_time = time.time()
         
             # 第一步：查询版本号
-            self.log_callback("查询版本号...")
+            self.log("查询版本号...")
             success, response = self.ota_upgrade.send_app_command("$V")
             if not success:
                 _record_round_failure(round_no, f"升级前查询版本号失败: {response}")
@@ -1740,13 +1734,13 @@ class OTAUpgradeModule:
             version_text = extract_version_text(response, version_field)
             if not current_version:
                 ver_text = version_text or response[:120]
-                self.log_callback(
+                self.log(
                     f"无法识别{target_label}当前 AB 区（{version_field}: {ver_text}），"
                     "本轮按循环序号交替使用 A/B 固件并跳过 AB 后缀校验",
                     "WARNING",
                 )
             else:
-                self.log_callback(
+                self.log(
                     f"{target_label}当前版本: {'A' if current_version == 'a' else 'B'}区 "
                     f"({version_text})"
                 )
@@ -1765,20 +1759,20 @@ class OTAUpgradeModule:
                 upgrade_path = bin_path_b
                 target_version = "B区"
         
-            self.log_callback(f"准备升级{target_label}到{target_version}: {upgrade_path}")
+            self.log(f"准备升级{target_label}到{target_version}: {upgrade_path}")
         
             # 第二步：进入Boot模式
-            self.log_callback("进入Bootloader模式...")
+            self.log("进入Bootloader模式...")
             self.ota_upgrade.send_app_command("$REBOOT")
             time.sleep(3)
         
             # 检查是否需要停止测试
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
         
             # 第三步：发送目标升级指令
-            self.log_callback(f"发送{target_label}升级指令 0x{target_command:02X}...")
+            self.log(f"发送{target_label}升级指令 0x{target_command:02X}...")
             success, response = self.ota_upgrade.send_bootloader_command(target_command)
             if not success:
                 _record_round_failure(round_no, f"发送升级指令失败: {response}")
@@ -1788,11 +1782,11 @@ class OTAUpgradeModule:
         
             # 检查是否需要停止测试
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
         
             # 第四步：Ymodem传输
-            self.log_callback(f"开始传输{target_label}{target_version}固件...")
+            self.log(f"开始传输{target_label}{target_version}固件...")
             success, message = self.ota_upgrade.ymodem_send_file(upgrade_path)
             if not success:
                 _record_round_failure(round_no, f"固件传输失败: {message}")
@@ -1801,18 +1795,18 @@ class OTAUpgradeModule:
         
             # 检查是否需要停止测试
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
         
             # 传输完成后：等待 3s → 停止升级(0xFF) → 退出 Bootloader(0xEE) → 查询版本
-            self.log_callback("文件传输完成，等待 3 秒后发送停止升级与退出 Bootloader…")
+            self.log("文件传输完成，等待 3 秒后发送停止升级与退出 Bootloader…")
             time.sleep(3)
 
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
 
-            self.log_callback("发送停止升级指令 0xFF…")
+            self.log("发送停止升级指令 0xFF…")
             success, response = self.ota_upgrade.send_bootloader_command(0xFF)
             if not success:
                 _record_round_failure(round_no, f"停止升级失败: {response}")
@@ -1820,7 +1814,7 @@ class OTAUpgradeModule:
                 continue
 
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
 
             success, response = self.ota_upgrade.exit_bootloader(
@@ -1831,7 +1825,7 @@ class OTAUpgradeModule:
                 continue
 
             if self.stop_test_flag:
-                self.log_callback("测试已停止")
+                self.log("测试已停止")
                 return
 
             expected_zone = "b" if current_version == "a" else "a" if current_version == "b" else None
@@ -1845,12 +1839,12 @@ class OTAUpgradeModule:
                 continue
 
             if expected_zone is None:
-                self.log_callback(
+                self.log(
                     f"{target_label}升级到{target_version}完成，当前版本: "
                     f"{new_version_text or response[:120]}（未做 AB 后缀校验）"
                 )
             elif new_zone == expected_zone:
-                self.log_callback(
+                self.log(
                     f"{target_label}升级到{target_version}成功 ({new_version_text})"
                 )
             else:
@@ -1865,15 +1859,15 @@ class OTAUpgradeModule:
             end_time = time.time()
             upgrade_time = end_time - start_time
             upgrade_times.append((round_no, upgrade_time))
-            self.log_callback(f"第{round_no}次升级耗时: {upgrade_time:.2f}秒")
+            self.log(f"第{round_no}次升级耗时: {upgrade_time:.2f}秒")
     
         # 计算平均升级时间
         if upgrade_times:
             average_time = sum(upgrade_time for _, upgrade_time in upgrade_times) / len(upgrade_times)
             success_count = len(upgrade_times)
             fail_count = len(failed_rounds)
-            self.log_callback(f"{target_label} AB区反复升级完成")
-            self.log_callback(
+            self.log(f"{target_label} AB区反复升级完成")
+            self.log(
                 f"共执行{loop_count}次，成功{success_count}次，失败{fail_count}次，"
                 f"成功平均升级时间: {average_time:.2f}秒"
             )
@@ -1891,7 +1885,7 @@ class OTAUpgradeModule:
             self._set_stats_text(f"平均时间: {average_time:.2f}秒 | 成功次数: {success_count} | 失败次数: {fail_count}")
         else:
             fail_count = len(failed_rounds)
-            self.log_callback(f"{target_label}AB区反复升级完成，成功0次，失败{fail_count}次", "ERROR")
+            self.log(f"{target_label}AB区反复升级完成，成功0次，失败{fail_count}次", "ERROR")
             self.db_manager.add_test_record(
                 f"{target_label}AB区反复升级", target_label, "", "", "FAIL", f"共执行{loop_count}次，成功0次，失败{fail_count}次"
             )
@@ -1924,7 +1918,7 @@ class OTAUpgradeModule:
     def stop_test(self):
         """停止测试"""
         self.stop_test_flag = True
-        self.log_callback("正在停止测试...")
+        self.log("正在停止测试...")
     
     def load_config(self):
         """加载配置（统计区仅反映最近一次执行结果，不用历史库汇总覆盖）"""

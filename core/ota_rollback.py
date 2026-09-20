@@ -117,7 +117,12 @@ def extract_version_field(response: str, version_field: str) -> str:
     """从 ``$V`` 文本提取指定 version 字段。"""
     if not response or not version_field:
         return ""
-    m = re.search(rf"{re.escape(version_field)}:([^,\]|]+)", response, re.IGNORECASE)
+    # 停在空白/逗号/括号，避免多行 $V 把后续字段粘进来。
+    m = re.search(
+        rf"{re.escape(version_field)}:\s*([^\s,\]|;]+)",
+        response,
+        re.IGNORECASE,
+    )
     return m.group(1).strip() if m else ""
 
 
