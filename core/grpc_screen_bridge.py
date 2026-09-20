@@ -30,6 +30,9 @@ _CHANNEL_OPTIONS = (
 _HEARTBEAT_INTERVAL_SEC = 5.0
 # 连续约 3 个心跳周期无回包，视为心跳丢失，再探一次密码。
 _HEARTBEAT_STALE_SEC = 15.0
+# 小屏会持续转发周期状态。切 WiFi 后 TCP 常半开且 Heartbeat 未实现，
+# 这段时间完全无回包就主动断开，避免界面一直停在上次的「就绪」。
+_RX_IDLE_DISCONNECT_SEC = 10.0
 _PASSWORD_PROBE_TIMEOUT_SEC = 3.0
 # 部分小屏未实现 Heartbeat RPC，会回 UNIMPLEMENTED；不能当断连。
 _HEARTBEAT_OPTIONAL_CODES = frozenset(
@@ -58,6 +61,7 @@ _GRPC_TRANSIENT_MARKERS = (
     "连接被重置",
     "连接已中止",
     "流已断开",
+    "对端无响应",
 )
 
 
@@ -118,6 +122,7 @@ class GrpcScreenBridge:
         self._heartbeat_stop = threading.Event()
         self._hb_lock = threading.Lock()
         self._last_heartbeat_mono = 0.0
+        self._last_rx_mono = 0.0
         self._heartbeat_stale_handled = False
         self._heartbeat_unsupported = False
         self._last_error = ""
@@ -240,6 +245,7 @@ class GrpcScreenBridge:
             self._heartbeat_stale_handled = False
             self._heartbeat_unsupported = False
             self._last_heartbeat_mono = 0.0
+            self._last_rx_mono = time.monotonic()
             self._stream_thread = threading.Thread(
                 target=self._run_stream,
                 name="GrpcScreenStream",
@@ -342,17 +348,24 @@ class GrpcScreenBridge:
                 self._on_heartbeat_stale()
 
     def _run_heartbeat_watch(self) -> None:
-        """心跳回包超时后主动探密码；变了或探失败都断开。"""
+        """心跳回包超时后探密码；无周期数据时也断开。
+
+        部分小屏没有 Heartbeat RPC，切 WiFi 后 TCP 半开不会报错，
+        这时只能靠 sendMessage 长时间无回包来判定链路已死。
+        """
         while self._open and not self._heartbeat_stop.is_set():
             if self._heartbeat_stop.wait(1.0):
                 return
-            if self._heartbeat_unsupported:
-                return
-            last = self._last_heartbeat_mono
-            if last <= 0:
-                continue
-            if (time.monotonic() - last) >= _HEARTBEAT_STALE_SEC:
-                self._on_heartbeat_stale()
+            now = time.monotonic()
+            if not self._heartbeat_unsupported:
+                last = self._last_heartbeat_mono
+                if last > 0 and (now - last) >= _HEARTBEAT_STALE_SEC:
+                    self._on_heartbeat_stale()
+                    if not self._open:
+                        return
+            last_rx = self._last_rx_mono
+            if last_rx > 0 and (now - last_rx) >= _RX_IDLE_DISCONNECT_SEC:
+                self._on_data_silence()
                 return
 
     def _query_password_changed(self) -> tuple[bool, str]:
@@ -436,6 +449,17 @@ class GrpcScreenBridge:
             return
         self._notify_link_lost(detail or "小屏 gRPC 心跳超时（链路空闲被断开）")
 
+    def _on_data_silence(self) -> None:
+        """周期数据中断：对端已不可达（例如小屏切换了 WiFi）。"""
+        with self._hb_lock:
+            if self._closing or not self._open or self._link_lost_notified:
+                return
+            last_rx = self._last_rx_mono
+            if last_rx <= 0 or (time.monotonic() - last_rx) < _RX_IDLE_DISCONNECT_SEC:
+                return
+            self._open = False
+        self._notify_link_lost("小屏 gRPC 长时间无数据（对端无响应）")
+
     def _run_stream(self) -> None:
         """后台线程：建立 sendMessage 双向流，接收并分发主控/联调回包。"""
         assert self._stub is not None
@@ -512,6 +536,7 @@ class GrpcScreenBridge:
         """将字节追加到串口风格 RX 缓冲（供 ``read`` / ``in_waiting``）。"""
         if not data:
             return
+        self._last_rx_mono = time.monotonic()
         with self._rx_lock:
             self._rx.extend(data)
 

@@ -398,6 +398,39 @@ def test_heartbeat_unimplemented_keeps_connection() -> None:
     _ok("Heartbeat UNIMPLEMENTED keeps connection")
 
 
+def test_rx_silence_disconnects_without_heartbeat() -> None:
+    """无 Heartbeat 时，长时间无回包仍要断开（小屏切 WiFi、TCP 半开）。"""
+    import time
+
+    from core.grpc_screen_bridge import (
+        GrpcScreenBridge,
+        grpc_link_lost_is_transient,
+    )
+
+    seen: list[str] = []
+    dead = GrpcScreenBridge()
+    dead._open = True
+    dead._heartbeat_unsupported = True
+    dead._last_rx_mono = time.monotonic() - 30.0
+    dead.set_link_lost_callback(seen.append)
+    dead._on_data_silence()
+    assert dead._open is False
+    assert seen and "对端无响应" in seen[0]
+    assert grpc_link_lost_is_transient(seen[0])
+    dead._on_data_silence()
+    assert len(seen) == 1
+
+    fresh = GrpcScreenBridge()
+    fresh._open = True
+    fresh._last_rx_mono = time.monotonic()
+    fresh.set_link_lost_callback(seen.append)
+    fresh._on_data_silence()
+    assert fresh._open is True
+    fresh._ingest_bytes(b"<Ready|MPos:0>")
+    assert time.monotonic() - fresh._last_rx_mono < 1.0
+    _ok("RX silence disconnects even without Heartbeat")
+
+
 def test_grpc_disconnect_oserror_is_io_failure() -> None:
     """断言小屏 gRPC 断开文案会走主动断开/同步顶部状态。"""
     from ui.main_window import _exception_indicates_serial_io_failure
@@ -459,6 +492,7 @@ def main() -> int:
     test_grpc_link_lost_notifies_once()
     test_heartbeat_stale_probes_password_then_disconnects()
     test_heartbeat_unimplemented_keeps_connection()
+    test_rx_silence_disconnects_without_heartbeat()
     test_grpc_disconnect_oserror_is_io_failure()
     test_status_poll_does_not_interrupt()
     test_disconnect_stale_wifi_port()
