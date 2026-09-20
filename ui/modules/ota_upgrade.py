@@ -13,7 +13,6 @@ OTA 期间占用串口锁，其它页发令可能等待或失败；升级中途�
 """
 import json
 import os
-import re
 import threading
 import time
 from datetime import datetime
