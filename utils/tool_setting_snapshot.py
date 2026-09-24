@@ -1,8 +1,9 @@
-"""对刀测试：本地保存 / 还原 $200–$202、$210–$245 快照。"""
+"""对刀测试：按设备 IP 把校准后的刀库坐标存进本地 SQLite，供清空或恢复默认后还原。"""
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -20,9 +21,95 @@ def app_data_root() -> Path:
 
 
 def tool_setting_snapshot_path(root: Path | None = None) -> Path:
-    """本地快照文件路径：``config/tool_setting_snapshot.json``。"""
+    """旧版单文件快照路径：``config/tool_setting_snapshot.json``。"""
     base = root if root is not None else app_data_root()
     return base / "config" / "tool_setting_snapshot.json"
+
+
+def tool_coords_db_path(root: Path | None = None) -> Path:
+    """按 IP 存放校准刀库坐标的本地库：``config/tool_coords.db``。"""
+    base = root if root is not None else app_data_root()
+    return base / "config" / "tool_coords.db"
+
+
+def normalize_device_ip(ip: str) -> str:
+    """去掉空白；空字符串视为未指定设备。"""
+    return (ip or "").strip()
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    """打开库并确保按 IP 的刀库坐标表存在。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS device_tool_coords (
+            ip TEXT PRIMARY KEY,
+            saved_at TEXT NOT NULL,
+            params_json TEXT NOT NULL
+        )
+        """
+    )
+    return conn
+
+
+def save_device_tool_coords(
+    ip: str, params: dict[int, str], *, db_path: Path | None = None
+) -> dict[str, Any]:
+    """把校准后的刀具参数写入指定 IP。返回写入的快照字典。"""
+    key = normalize_device_ip(ip)
+    if not key:
+        raise ValueError("未填写设备 IP，无法按机器保存刀库坐标")
+    snapshot = build_snapshot(params)
+    if not snapshot["params"]:
+        raise ValueError("没有可保存的刀具参数")
+    path = db_path if db_path is not None else tool_coords_db_path()
+    conn = _connect(path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO device_tool_coords (ip, saved_at, params_json)
+            VALUES (?, ?, ?)
+            ON CONFLICT(ip) DO UPDATE SET
+                saved_at = excluded.saved_at,
+                params_json = excluded.params_json
+            """,
+            (key, snapshot["saved_at"], json.dumps(snapshot["params"], ensure_ascii=False)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    snapshot["ip"] = key
+    return snapshot
+
+
+def load_device_tool_coords(
+    ip: str, *, db_path: Path | None = None
+) -> tuple[dict[int, str], str]:
+    """读取指定 IP 的校准刀库坐标。该 IP 无记录时抛 FileNotFoundError。"""
+    key = normalize_device_ip(ip)
+    if not key:
+        raise ValueError("未填写设备 IP，无法读取该机器的刀库坐标")
+    path = db_path if db_path is not None else tool_coords_db_path()
+    if not path.is_file():
+        raise FileNotFoundError(f"尚未保存任何设备的刀库坐标：{path}")
+    conn = _connect(path)
+    try:
+        row = conn.execute(
+            "SELECT saved_at, params_json FROM device_tool_coords WHERE ip = ?",
+            (key,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise FileNotFoundError(f"设备 {key} 还没有校准刀库坐标")
+    saved_at = str(row[0] or "")
+    try:
+        raw = json.loads(row[1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"设备 {key} 的刀库坐标已损坏：{exc}") from exc
+    params, _when = parse_snapshot({"version": SNAPSHOT_VERSION, "params": raw, "saved_at": saved_at})
+    return params, saved_at
 
 
 def build_snapshot(params: dict[int, str], *, saved_at: str | None = None) -> dict[str, Any]:

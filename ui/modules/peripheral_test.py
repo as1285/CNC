@@ -1898,8 +1898,9 @@ class PeripheralTestModule:
         top.addStretch(1)
         lay.addLayout(top)
         hint = QLabel(
-            "先「从设备读取 ($T)」核对后可「保存到本地」；之后「一键还原」会填入并写回设备。"
-            "其它页发 $T 时也会同步更新本页参数。"
+            "校准后的刀库坐标按当前小屏 IP 存进本地数据库，不同设备互不影响。"
+            "机器恢复出厂默认或清空刀库后，点「一键还原本地备份」写回这台 IP 的校准值。"
+            "先「从设备读取 ($T)」核对，再「保存到本地」。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -1909,6 +1910,9 @@ class PeripheralTestModule:
         self._tool_setting_snapshot_label.setWordWrap(True)
         lay.addWidget(self._tool_setting_snapshot_label)
         self._refresh_tool_setting_snapshot_label()
+        combo = getattr(self.parent, "wifi_ip_combo", None)
+        if combo is not None:
+            combo.currentTextChanged.connect(lambda _t: self._refresh_tool_setting_snapshot_label())
 
         batch_gb = QGroupBox("一键设置刀库坐标 ($210–$245)")
         batch_l = QVBoxLayout(batch_gb)
@@ -2006,7 +2010,7 @@ class PeripheralTestModule:
         tip = QLabel(
             "数据来源：发送 $T 后固件回显的 $200–$202、$210–$245。"
             "读回后会按 1 号刀自动换算其余并填入；确认无误后点「按1号刀换算并发送」写回设备。"
-            "「保存到本地」备份当前页参数，「一键还原本地备份」填入并写回设备（不同于出厂默认坐标）。"
+            "「保存到本地」按当前小屏 IP 写入校准刀库；「一键还原本地备份」把这台设备的校准值写回（不同于出厂默认坐标）。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -2317,29 +2321,47 @@ class PeripheralTestModule:
                 edit.setPlainText(mag)
         return n
 
+    def _current_device_ip(self) -> str:
+        """当前小屏 IP，刀库校准按这个地址分开存放。"""
+        var = getattr(self.parent, "wifi_ip_var", None)
+        if var is None:
+            return ""
+        try:
+            return str(var.get() or "").strip()
+        except Exception:
+            return ""
+
     def _refresh_tool_setting_snapshot_label(self) -> None:
-        """刷新本地快照状态提示。"""
-        from utils.tool_setting_snapshot import load_snapshot_file, tool_setting_snapshot_path
+        """刷新当前 IP 在本地库中的校准刀库状态。"""
+        from utils.tool_setting_snapshot import load_device_tool_coords, tool_coords_db_path
 
         label = getattr(self, "_tool_setting_snapshot_label", None)
         if label is None:
             return
-        path = tool_setting_snapshot_path()
+        ip = self._current_device_ip()
+        path = tool_coords_db_path()
+        if not ip:
+            label.setText(f"本地刀库库：请先填写小屏 IP。数据库 {path}")
+            return
         try:
-            params, saved_at = load_snapshot_file(path)
+            params, saved_at = load_device_tool_coords(ip)
         except FileNotFoundError:
-            label.setText(f"本地备份：尚无（将保存到 {path}）")
+            label.setText(f"设备 {ip}：尚无校准刀库（保存后写入 {path}）")
             return
         except ValueError as exc:
-            label.setText(f"本地备份：文件异常（{exc}）→ {path}")
+            label.setText(f"设备 {ip}：记录异常（{exc}）")
             return
         when = saved_at or "未知时间"
-        label.setText(f"本地备份：{when}，共 {len(params)} 项 → {path}")
+        label.setText(f"设备 {ip}：{when} 已存 {len(params)} 项校准刀库 → {path}")
 
     def _save_tool_setting_snapshot(self) -> None:
-        """把当前界面上的刀具/刀库参数保存到本地 JSON。"""
-        from utils.tool_setting_snapshot import save_snapshot_file, tool_setting_snapshot_path
+        """把当前界面上的刀具/刀库参数按 IP 写入本地数据库。"""
+        from utils.tool_setting_snapshot import save_device_tool_coords, tool_coords_db_path
 
+        ip = self._current_device_ip()
+        if not ip:
+            QMessageBox.warning(self.parent, "提示", "请先在顶部填写小屏 IP，再按设备保存刀库坐标。")
+            return
         params = self._collect_tool_setting_params_from_ui()
         if not params:
             QMessageBox.warning(
@@ -2348,49 +2370,54 @@ class PeripheralTestModule:
                 "当前无可保存数值。请先「从设备读取 ($T)」或填写下方参数后再保存。",
             )
             return
-        path = tool_setting_snapshot_path()
+        path = tool_coords_db_path()
         try:
-            snapshot = save_snapshot_file(path, params)
-        except OSError as exc:
-            QMessageBox.warning(self.parent, "保存失败", f"无法写入本地文件：\n{path}\n{exc}")
+            snapshot = save_device_tool_coords(ip, params)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self.parent, "保存失败", f"无法写入本地数据库：\n{path}\n{exc}")
             return
         self._refresh_tool_setting_snapshot_label()
         self.log(
-            f"对刀测试: 已保存本地刀具快照 {len(params)} 项 "
+            f"对刀测试: 已保存设备 {ip} 的校准刀库 {len(params)} 项 "
             f"({snapshot.get('saved_at', '')}) → {path}",
             "INFO",
         )
         QMessageBox.information(
             self.parent,
             "已保存",
-            f"已保存 {len(params)} 项刀具信息到本地：\n{path}\n"
+            f"已把 {len(params)} 项校准刀库存到设备 {ip}：\n{path}\n"
             f"时间：{snapshot.get('saved_at', '')}",
         )
 
     def _restore_tool_setting_snapshot(self) -> None:
-        """一键还原本地备份：填入界面并写回设备。"""
-        from utils.tool_setting_snapshot import load_snapshot_file, tool_setting_snapshot_path
+        """一键还原当前 IP 的校准刀库：填入界面并写回设备。"""
+        from utils.tool_setting_snapshot import load_device_tool_coords, tool_coords_db_path
 
-        path = tool_setting_snapshot_path()
+        ip = self._current_device_ip()
+        path = tool_coords_db_path()
+        if not ip:
+            QMessageBox.warning(self.parent, "提示", "请先在顶部填写小屏 IP，再还原这台设备的刀库坐标。")
+            return
         try:
-            params, saved_at = load_snapshot_file(path)
+            params, saved_at = load_device_tool_coords(ip)
         except FileNotFoundError:
             QMessageBox.warning(
                 self.parent,
                 "提示",
-                f"尚未找到本地备份。\n请先「从设备读取 ($T)」再「保存到本地」。\n路径：{path}",
+                f"设备 {ip} 还没有校准刀库。\n"
+                f"请先「从设备读取 ($T)」再「保存到本地」。\n数据库：{path}",
             )
             return
         except ValueError as exc:
-            QMessageBox.warning(self.parent, "还原失败", f"本地快照无效：\n{exc}\n{path}")
+            QMessageBox.warning(self.parent, "还原失败", f"设备 {ip} 的刀库记录无效：\n{exc}")
             return
 
         when = saved_at or "未知时间"
         preview_keys = sorted(params)
         preview = (
-            f"将还原本地备份（{when}，共 {len(params)} 项）并写回设备。\n"
+            f"将把设备 {ip} 的校准刀库（{when}，共 {len(params)} 项）写回当前机器。\n"
             f"范围：${preview_keys[0]}–${preview_keys[-1]}\n"
-            f"文件：{path}\n确定继续？"
+            f"用于刀库被恢复默认或清空之后复原。\n确定继续？"
         )
         reply = QMessageBox.question(
             self.parent,
@@ -2409,7 +2436,7 @@ class PeripheralTestModule:
             )
         self._refresh_tool_setting_snapshot_label()
         self.log(
-            f"对刀测试: 已一键还原本地备份并发送 {n} 项 "
+            f"对刀测试: 已还原设备 {ip} 的校准刀库并发送 {n} 项 "
             f"({when}, ${preview_keys[0]}–${preview_keys[-1]})",
             "INFO",
         )

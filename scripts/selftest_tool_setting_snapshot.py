@@ -15,9 +15,12 @@ from utils.tool_setting_snapshot import (  # noqa: E402
     TOOL_SETTING_PARAM_IDS,
     build_snapshot,
     format_params_as_dollar_lines,
+    load_device_tool_coords,
     load_snapshot_file,
     parse_snapshot,
+    save_device_tool_coords,
     save_snapshot_file,
+    tool_coords_db_path,
     tool_setting_snapshot_path,
 )
 
@@ -74,6 +77,30 @@ def test_format_magazine_only() -> None:
     _ok("format magazine-only lines")
 
 
+def test_device_db_is_keyed_by_ip() -> None:
+    """断言两台设备的校准刀库互不覆盖。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = Path(tmp) / "config" / "tool_coords.db"
+        assert tool_coords_db_path(Path(tmp)) == db
+        save_device_tool_coords("192.168.7.206", {210: "-29.811", 211: "-100.000"}, db_path=db)
+        save_device_tool_coords("192.168.7.183", {210: "1.544", 211: "-50.000"}, db_path=db)
+        a, when_a = load_device_tool_coords("192.168.7.206", db_path=db)
+        b, _when_b = load_device_tool_coords(" 192.168.7.183 ", db_path=db)
+        assert a[210] == "-29.811"
+        assert b[210] == "1.544"
+        assert when_a
+        save_device_tool_coords("192.168.7.206", {210: "-1.000"}, db_path=db)
+        again, _ = load_device_tool_coords("192.168.7.206", db_path=db)
+        assert again == {210: "-1.000"}
+        assert load_device_tool_coords("192.168.7.183", db_path=db)[0][210] == "1.544"
+        try:
+            load_device_tool_coords("10.0.0.9", db_path=db)
+        except FileNotFoundError:
+            _ok("tool coords follow device IP")
+            return
+    raise AssertionError("missing IP should raise FileNotFoundError")
+
+
 def test_parse_rejects_empty() -> None:
     """断言空 params 快照抛 ValueError。"""
     try:
@@ -90,6 +117,7 @@ def main() -> int:
     test_build_and_parse_roundtrip()
     test_save_load_file()
     test_format_magazine_only()
+    test_device_db_is_keyed_by_ip()
     test_parse_rejects_empty()
     print("selftest_tool_setting_snapshot: all passed")
     return 0
