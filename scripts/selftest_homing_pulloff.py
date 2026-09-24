@@ -116,6 +116,9 @@ def test_short_rev_dist_and_targets() -> None:
     assert abs(targets["Z"] + 5.0) < 1e-6
     assert mod._mpos_at_targets([-159.0, -159.0, -5.0], targets)
     assert not mod._mpos_at_targets([-50.0, -50.0, -5.0], targets)
+    start = [0.0, 0.0, 0.0, 0.0]
+    assert not mod._left_start(start, start, targets)
+    assert mod._left_start([-10.0, 0.0, 0.0, 0.0], start, targets)
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
     assert "_wait_rev_at_target" in src
     assert "min(dist, 50.0)" not in src

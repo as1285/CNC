@@ -612,17 +612,41 @@ class HomingTestModule:
                 return False
         return True
 
+    def _left_start(
+        self,
+        coords: list[float] | None,
+        start_mpos: list[float] | None,
+        targets: dict[str, float],
+    ) -> bool:
+        """任一预移轴相对起点移动超过到位容差，视为已经走开。"""
+        if not coords or not start_mpos or not targets:
+            return False
+        for ax in targets:
+            idx = _AXIS_INDEX.get(ax, -1)
+            if idx < 0 or idx >= len(coords) or idx >= len(start_mpos):
+                continue
+            if abs(coords[idx] - start_mpos[idx]) > _REV_POS_TOL_MM:
+                return True
+        return False
+
     def _wait_rev_at_target(
         self,
         *,
         targets: dict[str, float],
         timeout_sec: float,
         label: str = "反向移动",
+        start_mpos: list[float] | None = None,
     ) -> tuple[bool, str]:
-        """等到 Idle 且 MPos 接近预移目标后再继续回零。"""
+        """坐标落到预移距离且回到 Idle/Ready 后才允许发回零。
+
+        未识别的状态不能当成已停。必须先看到离开起点或运动态，
+        再连续两拍停在目标上，避免运动刚启动就把 $H 发出去。
+        """
         t0 = time.time()
         last_progress = 0.0
         last_pos = ""
+        saw_leave = False
+        settled = 0
         while time.time() - t0 < timeout_sec:
             if self._stop.is_set():
                 return False, "已停止"
@@ -647,11 +671,16 @@ class HomingTestModule:
                     "INFO",
                 )
                 last_progress = now
+            if self._is_busy_status(st_text) or self._left_start(coords, start_mpos, targets):
+                saw_leave = True
             at_target = self._mpos_at_targets(coords, targets)
-            if at_target and (
-                self._is_idle_status(st_text) or not self._is_busy_status(st_text)
-            ):
-                return True, f"{label}到位 MPos:[{last_pos}]"
+            idle = self._is_idle_status(st_text)
+            if saw_leave and at_target and idle and not self._is_busy_status(st_text):
+                settled += 1
+                if settled >= 2:
+                    return True, f"{label}到位 MPos:[{last_pos}]"
+            else:
+                settled = 0
             time.sleep(0.15)
         hint = f" 最后MPos:[{last_pos}]" if last_pos else ""
         if targets:
@@ -939,7 +968,9 @@ class HomingTestModule:
                 return True, "已跳过（主控拒绝预移指令）"
             return False, fault
         if targets:
-            ok, detail = self._wait_rev_at_target(targets=targets, timeout_sec=wait_sec)
+            ok, detail = self._wait_rev_at_target(
+                targets=targets, timeout_sec=wait_sec, start_mpos=start_mpos
+            )
         else:
             ok, detail = self._wait_idle(timeout_sec=wait_sec, label="反向移动")
         if not ok:
