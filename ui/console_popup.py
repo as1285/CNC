@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QFont
 from PySide6.QtWidgets import (
     QComboBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from ui.qt_style import FONT_PT_UI, UI_FAMILY
 
 _STEP_OPTIONS = ("0.1mm", "0.5mm", "1mm", "5mm", "10mm", "50mm")
+_STEP_CUSTOM = "自定义"
 _RATE_OPTIONS = ("100", "500", "1000", "2000", "5000", "10000")
 
 _PANEL_STYLE = """
@@ -159,8 +160,17 @@ QComboBox#ConsoleParamCombo {
     border: 1px solid #cccccc;
     border-radius: 6px;
     min-height: 30px;
+    min-width: 88px;
     padding: 2px 8px;
     font-size: 12px;
+}
+QComboBox#ConsoleParamCombo QLineEdit {
+    background: transparent;
+    color: #222222;
+    border: none;
+    padding: 0;
+    selection-background-color: #c5d8f0;
+    selection-color: #222222;
 }
 QLabel#ConsoleParamLabel {
     color: #222222;
@@ -333,9 +343,13 @@ class ConsolePopup(QWidget):
         self._step_combo.setObjectName("ConsoleParamCombo")
         self._step_combo.setEditable(True)
         self._step_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self._step_combo.setToolTip("可手动输入距离，例如 2.5 或 2.5mm")
-        self._step_combo.addItems(_STEP_OPTIONS)
+        self._step_combo.setToolTip("选预设，或选「自定义」后输入距离，例如 2.5 或 2.5mm")
+        self._step_combo.addItems([*_STEP_OPTIONS, _STEP_CUSTOM])
         self._step_combo.setCurrentText("5mm")
+        self._step_combo.activated.connect(self._on_step_activated)
+        step_edit = self._step_combo.lineEdit()
+        if step_edit is not None:
+            step_edit.setPlaceholderText("输入 mm")
 
         rate_lbl = QLabel("速率:", panel)
         rate_lbl.setObjectName("ConsoleParamLabel")
@@ -456,9 +470,20 @@ class ConsolePopup(QWidget):
             except ValueError:
                 label.setText(raw)
 
+    def _on_step_activated(self, index: int) -> None:
+        """选中「自定义」后清空并聚焦，让用户直接输入毫米数。"""
+        if self._step_combo.itemText(index) != _STEP_CUSTOM:
+            return
+        edit = self._step_combo.lineEdit()
+        if edit is None:
+            return
+        edit.clear()
+        edit.setPlaceholderText("输入 mm")
+        QTimer.singleShot(0, edit.setFocus)
+
     def _step_value(self) -> str:
         """读取并校验控制台点动步距。"""
-        text = self._step_combo.currentText().lower().replace("mm", "").strip()
+        text = self._step_combo.currentText().lower().replace("mm", "").replace(_STEP_CUSTOM, "").strip()
         try:
             value = float(text)
         except ValueError:

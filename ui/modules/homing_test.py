@@ -29,6 +29,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -102,7 +105,11 @@ class HomingTestModule:
         tab = QWidget()
         target.addTab(tab, "回零测试")
         root = QVBoxLayout(tab)
-        apply_compact_layout(root, spacing=6)
+        apply_compact_layout(root, spacing=0)
+
+        controls = QWidget()
+        body = QVBoxLayout(controls)
+        apply_compact_layout(body, spacing=6)
 
         hint = QLabel(
             "单轴 $HX…$HA / 全轴 $H；可先反向预移（短距或最远行程）再回零，完成后要求 MPos≈0。"
@@ -116,7 +123,7 @@ class HomingTestModule:
             "再离开限位（短距或按 $130–$132 移到最远），最后正式回零；"
             "开始前会探测是否接受 A 轴指令；反复测试会等待结束并检测 Alarm。"
         )
-        root.addWidget(hint)
+        body.addWidget(hint)
 
         prep = QGroupBox("回零前反向移动")
         prep_l = QHBoxLayout(prep)
@@ -161,7 +168,7 @@ class HomingTestModule:
         self._rev_feed.setToolTip("预移进给；最远行程建议 1000～3000")
         prep_l.addWidget(self._rev_feed)
         prep_l.addStretch(1)
-        root.addWidget(prep)
+        body.addWidget(prep)
         self._sync_rev_dist_edits()
 
         oneshot = QGroupBox("单次回零")
@@ -179,7 +186,7 @@ class HomingTestModule:
             btn.clicked.connect(lambda _=False, k=key: self._start_oneshot(k))
             oneshot_l.addWidget(btn)
         oneshot_l.addStretch(1)
-        root.addWidget(oneshot)
+        body.addWidget(oneshot)
 
         auto = QGroupBox("反复测试")
         auto_l = QVBoxLayout(auto)
@@ -209,7 +216,7 @@ class HomingTestModule:
         row.addWidget(btn_stop)
         row.addStretch(1)
         auto_l.addLayout(row)
-        root.addWidget(auto)
+        body.addWidget(auto)
 
         pulloff = QGroupBox("回零回抽验证")
         pulloff_l = QVBoxLayout(pulloff)
@@ -266,7 +273,7 @@ class HomingTestModule:
         prow.addWidget(btn_pulloff_stop)
         prow.addStretch(1)
         pulloff_l.addLayout(prow)
-        root.addWidget(pulloff)
+        body.addWidget(pulloff)
 
         travel = QGroupBox("行程摸底")
         travel_l = QVBoxLayout(travel)
@@ -302,7 +309,7 @@ class HomingTestModule:
         trow.addWidget(self._travel_stop_btn)
         trow.addStretch(1)
         travel_l.addLayout(trow)
-        root.addWidget(travel)
+        body.addWidget(travel)
         self._update_travel_tip()
 
         soft = QGroupBox("软限位功能测")
@@ -356,7 +363,7 @@ class HomingTestModule:
         srow.addWidget(btn_sl_stop)
         srow.addStretch(1)
         soft_l.addLayout(srow)
-        root.addWidget(soft)
+        body.addWidget(soft)
 
         principle = QGroupBox("回零原理回归")
         principle_l = QVBoxLayout(principle)
@@ -402,7 +409,7 @@ class HomingTestModule:
         rrow.addWidget(btn_reg_stop)
         rrow.addStretch(1)
         principle_l.addLayout(rrow)
-        root.addWidget(principle)
+        body.addWidget(principle)
 
         result = QGroupBox("测试结果")
         result_l = QVBoxLayout(result)
@@ -415,7 +422,25 @@ class HomingTestModule:
             result, height_lines=18, mono_size=9, pin_scroll_top=True
         )
         result_l.addWidget(_wrap, 1)
-        root.addWidget(result, 1)
+        result.setMinimumHeight(280)
+        result.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(controls)
+        scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(6)
+        splitter.addWidget(scroll)
+        splitter.addWidget(result)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([360, 420])
+        root.addWidget(splitter)
 
     def _append(self, text: str) -> None:
         """线程安全追加结果。"""

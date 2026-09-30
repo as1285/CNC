@@ -2453,7 +2453,7 @@ class PeripheralTestModule:
             return
 
         def apply():
-            """在 UI 线程把 $T 回显参数填入对刀输入框/粘贴框，并按 1 号刀自动换算其余（仅填入）。"""
+            """在 UI 线程把 $T 回显原样填入对刀输入框和粘贴框。"""
             n = 0
             for param, val in mapping.items():
                 entry = self._tool_setting_entries.get(param)
@@ -2473,40 +2473,6 @@ class PeripheralTestModule:
                 self.log(f"对刀测试: 已从 $T 回显更新 {n} 个参数字段", "INFO")
             # 同步「对刀设置」坐标标签（由生产测试迁入的刀位显示）
             self._ts_apply_coords_from_mapping(mapping)
-            # 设备上常出现「只改了1号刀、其余仍是旧绝对值」；读回后自动换算填入，避免结构不一致
-            coords = self._build_magazine_coords_from_tool1_entries()
-            if coords is None:
-                return
-            changed = False
-            for param, num in coords.items():
-                entry = self._tool_setting_entries.get(param)
-                if entry is None:
-                    continue
-                new_s = f"{num:.3f}"
-                old_s = (entry.text() or "").strip()
-                try:
-                    if old_s and abs(float(old_s) - num) < 5e-4:
-                        continue
-                except ValueError:
-                    pass
-                if param in (210, 211, 212, 228, 229, 230):
-                    # 1 号刀以设备回显为准，不覆盖
-                    continue
-                if old_s != new_s:
-                    changed = True
-            if changed:
-                self._apply_magazine_coords_dict(coords, send=False)
-                # 恢复 1 号刀为设备原值（防止换算路径改写格式）
-                for param in (210, 211, 212, 228, 229, 230):
-                    if param in mapping:
-                        entry = self._tool_setting_entries.get(param)
-                        if entry is not None:
-                            entry.setText(mapping[param])
-                self.log(
-                    "对刀测试: 已按1号刀自动换算其余刀位并填入（未发送；"
-                    "确认后点「按1号刀换算并发送」）",
-                    "INFO",
-                )
 
         try:
             self.parent.run_on_ui(apply)

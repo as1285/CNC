@@ -18,7 +18,6 @@ hiddenimports = [
     'ymodem.Platform',
     'ymodem.Protocol',
     'pygcode',
-    'gscrib',
     'grpc',
     # 主窗口内惰性 import，需显式收录
     'ui.modules.single_board_test',
@@ -87,7 +86,73 @@ excludes = [
     # esptool 可选依赖，烧录走外部工具时不打进包，可缩短 Analysis
     'cv2',
     'skimage',
+    # gscrib 只用于简单 G 代码生成，缺失时走标准库 random。它会拖进 numpy / Pillow。
+    'gscrib',
+    'numpy',
+    'PIL',
+    'grpc_tools',
+    'PySide6.QtQuick',
+    'PySide6.QtQml',
+    'PySide6.QtPdf',
+    'PySide6.QtPdfWidgets',
+    'PySide6.QtOpenGL',
+    'PySide6.QtOpenGLWidgets',
+    'PySide6.QtNetwork',
+    'PySide6.QtSvg',
+    'PySide6.QtSvgWidgets',
+    'PySide6.QtVirtualKeyboard',
 ]
+
+# 界面实际只用 Qt Widgets / Gui / Core / SerialPort。这些 DLL 不在它们的导入表里。
+_DROP_DLLS = {
+    'opengl32sw.dll',
+    'qt6quick.dll',
+    'qt6qml.dll',
+    'qt6qmlmodels.dll',
+    'qt6qmlmeta.dll',
+    'qt6qmlworkerscript.dll',
+    'qt6pdf.dll',
+    'qt6opengl.dll',
+    'qt6svg.dll',
+    'qt6virtualkeyboard.dll',
+    'qt6network.dll',
+    'qtnetwork.pyd',
+}
+_KEEP_PLUGINS = {
+    'platforms/qwindows.dll',
+    'imageformats/qgif.dll',
+    'imageformats/qico.dll',
+    'imageformats/qjpeg.dll',
+}
+_KEEP_QM = {
+    'qtbase_zh_cn.qm',
+    'qtserialport_zh_cn.qm',
+}
+
+
+def _norm(path):
+    return str(path).replace('\\', '/').lower()
+
+
+def _keep_binary(entry):
+    name = _norm(entry[0])
+    base = name.rsplit('/', 1)[-1]
+    if base in _DROP_DLLS:
+        return False
+    if 'numpy' in name or name.startswith('pil/') or '/pil/' in name:
+        return False
+    if '/plugins/' in name:
+        return name.split('/plugins/', 1)[1] in _KEEP_PLUGINS
+    return True
+
+
+def _keep_data(entry):
+    name = _norm(entry[0])
+    if 'numpy' in name or name.startswith('pil/') or '/pil/' in name or 'grpc_tools' in name:
+        return False
+    if '/translations/' in name and name.endswith('.qm'):
+        return name.rsplit('/', 1)[-1] in _KEEP_QM
+    return True
 
 a = Analysis(
     ['main.py'],
@@ -102,6 +167,8 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+a.binaries = [entry for entry in a.binaries if _keep_binary(entry)]
+a.datas = [entry for entry in a.datas if _keep_data(entry)]
 pyz = PYZ(a.pure)
 
 exe = EXE(
