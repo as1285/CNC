@@ -7848,6 +7848,94 @@ class MainWindow(QMainWindow):
             parts.append(f"\n指令: {command!r}\n")
         self._run_on_ui_thread(self.insert_test_result_block, rt, "".join(parts))
 
+    @staticmethod
+    def _command_streams_long_settings(command) -> bool:
+        """``$$`` / ``$A`` / ``$PL`` 会持续回多行，需要边收边刷结果区。"""
+        if not isinstance(command, str):
+            return False
+        return command.strip().upper() in {"$$", "$A", "$PL"}
+
+    def _start_long_rx_preview(self, command, result_widget):
+        """长回包预览：业务字节增加时合并成一次 UI 刷新，不占用端口锁。"""
+        state = {
+            "lock": threading.Lock(),
+            "latest": None,
+            "scheduled": False,
+            "closed": False,
+            "stamp": None,
+            "command": command,
+            "widget": result_widget,
+        }
+
+        def callback(buf: bytes, holder=state) -> None:
+            """读包线程：记下最新缓冲，并保证主线程只有一次刷新在排队。"""
+            with holder["lock"]:
+                if holder["closed"]:
+                    return
+                holder["latest"] = buf
+                if holder["scheduled"]:
+                    return
+                holder["scheduled"] = True
+            self.run_on_ui(self._flush_long_rx_preview, holder)
+
+        state["callback"] = callback
+        return state
+
+    def _close_long_rx_preview(self, state) -> None:
+        """读包结束后关掉预览，避免迟到的刷新盖住最终结果。"""
+        if not state:
+            return
+        with state["lock"]:
+            state["closed"] = True
+            state["latest"] = None
+
+    def _flush_long_rx_preview(self, state) -> None:
+        """主线程：用当前已收到的业务数据刷新协议区和机器参数树。"""
+        with state["lock"]:
+            if state["closed"]:
+                state["scheduled"] = False
+                return
+            data = state["latest"]
+            state["latest"] = None
+            state["scheduled"] = False
+        if not data:
+            return
+        widget = state["widget"]
+        try:
+            if widget is None or not _widget_alive(widget):
+                return
+        except RuntimeError:
+            return
+        response_text = self._filter_test_result_response_text(
+            format_wifi_response_text(data, max_chars=20000),
+            widget,
+        )
+        shown = (response_text or "").strip()
+        if not shown:
+            return
+        command = state["command"]
+        sent = command.strip() if isinstance(command, str) else ""
+        block = self._format_clicked_command_result_block(sent, shown, shown)
+        if state["stamp"] is None:
+            state["stamp"] = test_result_timestamp_line()
+        try:
+            widget.setPlainText(state["stamp"] + block)
+            scroll_text_to_end(widget)
+        except RuntimeError:
+            return
+        mp = getattr(self, "machine_params_module", None)
+        if (
+            mp is not None
+            and widget is getattr(mp, "result_text", None)
+            and isinstance(command, str)
+            and command.strip().startswith("$")
+        ):
+            from core.machine_param_settings import parse_dollar_settings_from_rx
+
+            values = parse_dollar_settings_from_rx(data)
+            if values:
+                mp._apply_machine_param_values(values)
+
     def send_command(
         self,
         command,
@@ -7948,6 +8036,23 @@ class MainWindow(QMainWindow):
                         "idle_sec": 1.5,
                     }
 
+        rx_preview = None
+        if read_kw and self._command_streams_long_settings(command):
+            preview_rt, _preview_board = self._send_command_ui_context(
+                quick_debug_ui, _ui_context
+            )
+            if (
+                quick_debug_ui
+                and preview_rt is not None
+                and not self._should_skip_status_poll_exchange_log(command, preview_rt)
+            ):
+                rx_preview = self._start_long_rx_preview(command, preview_rt)
+                read_kw = {
+                    **read_kw,
+                    "on_progress": rx_preview["callback"],
+                    "idle_ignores_status": command.strip() == "$$",
+                }
+
         if self.serial_comm.is_wifi_mode:
             wire = command_to_wifi_wire(command)
             wire_log = format_wifi_wire_log(wire)
@@ -7960,6 +8065,8 @@ class MainWindow(QMainWindow):
                 raise
             else:
                 self._last_peripheral_send_attempt = None
+            finally:
+                self._close_long_rx_preview(rx_preview)
 
             response = self._recover_status_poll_response(
                 command, response or b"", wifi=True
@@ -8086,6 +8193,8 @@ class MainWindow(QMainWindow):
             raise
         else:
             self._last_peripheral_send_attempt = None
+        finally:
+            self._close_long_rx_preview(rx_preview)
 
         response = self._recover_status_poll_response(
             command, response or b"", wifi=False

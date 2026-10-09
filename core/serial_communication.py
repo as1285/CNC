@@ -35,6 +35,31 @@ RESPONSE_LONG_RX_IDLE_SEC = 0.4
 SERIAL_POLL_INTERVAL_SEC = 0.01
 
 
+def _business_rx_for_idle(data: bytes | bytearray) -> bytes:
+    """去掉周期状态后的业务字节，供「静默结束」判断。
+
+    ``<Ready|MPos:...>`` 和 ``MS:...|BP:...`` 会在整段 ``$$`` 期间持续到达。
+    若把它们算进最后一次收包时间，静默窗口永远到不了，读取会一直耗到总超时，
+    机器参数页也要等超时才显示。未收齐的 ``<`` 状态尾巴同样不计入。
+    """
+    if not data:
+        return b""
+    stripped = strip_cnc_status_reports_from_rx(bytes(data))
+    kept: list[bytes] = []
+    for line in stripped.splitlines(keepends=True):
+        body = line.strip()
+        if body.startswith(b"MS:") and b"|" in body and b"$" not in body:
+            continue
+        kept.append(line)
+    stripped = b"".join(kept)
+    lt = stripped.rfind(b"<")
+    if lt >= 0 and b">" not in stripped[lt:]:
+        tail = stripped[lt:]
+        if b"$" not in tail and b"\xfe" not in tail and b"\xFE" not in tail:
+            stripped = stripped[:lt]
+    return stripped
+
+
 def _response_buffer_has_incomplete_fe_fe(data: bytes) -> bool:
     """缓冲区末尾是否仍有未收齐的 FE FE…FA 帧（按载荷长度推算）。"""
     if not data or len(data) < 2:
@@ -136,11 +161,14 @@ class SerialCommunication:
         *,
         total_timeout: float | None = None,
         idle_sec: float | None = None,
+        on_progress=None,
+        idle_ignores_status: bool = False,
     ) -> bytes:
         """发送载荷并读取响应（与 send_command 共用 _port_lock）。
 
         串口模式发送完整 FE FE … FA 帧；小屏 gRPC 模式仅发送裸载荷（如 ``M138``、``0x18``）。
         ``total_timeout`` / ``idle_sec`` 可覆盖默认读包时序（如 ``$A`` 长响应）。
+        ``on_progress`` 在业务字节增加时回调当前缓冲（持有端口锁，回调内不可再抢锁）。
         """
         self._begin_rx_interest()
         try:
@@ -160,6 +188,8 @@ class SerialCommunication:
                     port_lock_held=True,
                     total_timeout=total_timeout,
                     idle_sec=idle_sec,
+                    on_progress=on_progress,
+                    idle_ignores_status=idle_ignores_status,
                 )
         finally:
             self._end_rx_interest()
@@ -464,11 +494,16 @@ class SerialCommunication:
         port_lock_held: bool = False,
         total_timeout: float | None = None,
         idle_sec: float | None = None,
+        on_progress=None,
+        idle_ignores_status: bool = False,
     ):
-        """发送后读取响应：总超时内读满缓冲区，收到字节后若线路静默 idle_sec 则结束。
+        """发送后读取响应：总超时内读满缓冲区，静默 idle_sec 则结束。
 
         ``port_lock_held=True`` 时调用方已持有 ``port_lock``，避免实时监控线程抢读应答。
-        若缓冲区末尾仍有未收齐的 FE FE 帧，即使短暂静默也会继续等，避免 ``$A`` 等长包截断。
+        ``idle_ignores_status=True`` 时，周期状态（``<Ready|...>`` / ``MS:...``）不刷新静默计时，
+        避免 ``$$`` 被心跳拖到总超时。``$A`` 等多帧长间隔不要开，以免半包返回。
+        若缓冲区末尾仍有未收齐的 FE FE 帧，即使短暂静默也会继续等。
+        ``on_progress`` 仅在业务字节变长时调用，且至少间隔 120ms。
         """
         if self._io_cancel.wait(POST_SEND_SETTLE_SEC):
             return b""
@@ -477,6 +512,9 @@ class SerialCommunication:
         response = bytearray()
         start = time.monotonic()
         last_rx = start
+        last_business_rx = start
+        business_len = 0
+        last_progress = 0.0
         total = float(total_timeout) if total_timeout is not None else RESPONSE_TOTAL_TIMEOUT_SEC
         idle = float(idle_sec) if idle_sec is not None else RESPONSE_RX_IDLE_SEC
 
@@ -500,13 +538,31 @@ class SerialCommunication:
                 else:
                     with self._port_lock:
                         chunk = _read_available()
+                now = time.monotonic()
                 if chunk:
                     response.extend(chunk)
-                    last_rx = time.monotonic()
-                elif response and (time.monotonic() - last_rx) >= idle:
-                    if _response_buffer_has_incomplete_fe_fe(response):
-                        # 帧没收齐：继续等到总超时，避免 toolData 半截返回
-                        continue
+                    last_rx = now
+                    business_len_now = len(_business_rx_for_idle(response))
+                    if business_len_now > business_len:
+                        business_len = business_len_now
+                        last_business_rx = now
+                        if on_progress is not None and (
+                            last_progress <= 0.0 or (now - last_progress) >= 0.12
+                        ):
+                            last_progress = now
+                            try:
+                                on_progress(bytes(response))
+                            except Exception:
+                                pass
+                silent = bool(response) and not chunk and (now - last_rx) >= idle
+                business_idle = (
+                    idle_ignores_status
+                    and business_len > 0
+                    and (now - last_business_rx) >= idle
+                )
+                if (silent or business_idle) and not _response_buffer_has_incomplete_fe_fe(
+                    response
+                ):
                     break
             except Exception as e:
                 self._notify_io_failure(e, "read_response")

@@ -262,6 +262,8 @@ class MachineParamsModule:
         if self._param_tree is None:
             return
         matched = 0
+        tree = self._param_tree
+        tree.setUpdatesEnabled(False)
         self._applying_params = True
         try:
             for num, item in self._param_tree_items.items():
@@ -278,6 +280,7 @@ class MachineParamsModule:
                 item.setText(1, val)
         finally:
             self._applying_params = False
+            tree.setUpdatesEnabled(True)
         if self._param_status_label is not None:
             if values:
                 self._param_status_label.setText(
