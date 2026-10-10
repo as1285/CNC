@@ -286,6 +286,14 @@ def format_rate_override_banner(data: dict[str, Any] | None) -> str:
     return f"进给倍率 {feed_txt}\n主轴倍率 {spin_txt}"
 
 
+def format_rate_override_toolbar(data: dict[str, Any] | None) -> str:
+    """连接栏右上角单行：进给倍率与主轴倍率。"""
+    feed, spindle = rate_override_pair(data)
+    feed_txt = f"{feed[0]}: {feed[1]}%" if feed else "—"
+    spin_txt = f"{spindle[0]}: {spindle[1]}%" if spindle else "—"
+    return f"进给倍率 {feed_txt}   主轴倍率 {spin_txt}"
+
+
 def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str, str]]:
     """生成 (字段, 当前值, 含义) 列表。"""
     if not data:

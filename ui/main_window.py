@@ -926,6 +926,7 @@ class MainWindow(QMainWindow):
         self._last_status_rx_mono = 0.0
         self._last_periodic_status_badge = None
         self._apply_periodic_status_badge("周期: —", "off")
+        self._reset_rate_override_toolbar()
         if not getattr(self, "_wifi_stability_hold", False):
             self._halt_production_test_for_serial_disconnect()
             self._halt_auto_test_runner_for_serial_disconnect()
@@ -1095,6 +1096,7 @@ class MainWindow(QMainWindow):
         self._last_status_rx_line = None
         self._last_status_rx_mono = 0.0
         self._apply_periodic_status_badge("周期: —", "off")
+        self._reset_rate_override_toolbar()
 
     def _on_grpc_link_lost(self, reason: str) -> None:
         """小屏 gRPC 流意外结束后，同步顶部连接栏；超时类断流稍后再连。"""
@@ -1783,6 +1785,13 @@ class MainWindow(QMainWindow):
         )
         row.addWidget(self._serial_advanced_btn)
         row.addStretch(1)
+        self._rate_override_label = QLabel(
+            bar, text="进给倍率 —   主轴倍率 —", font=FONT_STATUS
+        )
+        self._rate_override_label.setToolTip(
+            "周期上报里的进给倍率（FR/FB）与主轴倍率（SR/SF），随状态实时刷新"
+        )
+        row.addWidget(self._rate_override_label)
         self._periodic_status_label = QLabel(bar, text="周期: —", font=FONT_STATUS)
         self._periodic_status_label.setToolTip(
             "周期上报设备状态（<Idle|Moving|Alarm:…>），随 gRPC/串口实时刷新"
@@ -3681,6 +3690,7 @@ class MainWindow(QMainWindow):
             parsed,
         )
         self._last_machine_status_parsed = merged
+        self._queue_rate_override_toolbar(merged)
         rows = build_machine_status_table_rows(merged)
         if not rows:
             return
@@ -3712,6 +3722,31 @@ class MainWindow(QMainWindow):
         label.setText(text)
         label.setStyleSheet(status_badge_qss(kind))
 
+    def _reset_rate_override_toolbar(self) -> None:
+        """断开后清掉右上角进给/主轴倍率。"""
+        self._last_rate_override_toolbar = None
+        self._pending_rate_override_toolbar = None
+        self._apply_rate_override_toolbar("进给倍率 —   主轴倍率 —")
+
+    def _queue_rate_override_toolbar(self, parsed: dict | None) -> None:
+        """周期上报里的进给/主轴倍率有变化时，排队刷新右上角。"""
+        from core.machine_status_parse import format_rate_override_toolbar
+
+        text = format_rate_override_toolbar(parsed)
+        if text == getattr(self, "_last_rate_override_toolbar", None):
+            return
+        if text == getattr(self, "_pending_rate_override_toolbar", None):
+            return
+        self._pending_rate_override_toolbar = text
+        self._schedule_machine_status_popup_ui_refresh()
+
+    def _apply_rate_override_toolbar(self, text: str) -> None:
+        """更新连接栏右上角进给倍率与主轴倍率。"""
+        label = getattr(self, "_rate_override_label", None)
+        if label is None:
+            return
+        label.setText(text)
+
     def _schedule_machine_status_popup_ui_refresh(self) -> None:
         """合并机器状态/控制台坐标刷新请求，延迟回到 UI 线程更新。"""
         if getattr(self, "_machine_status_popup_ui_scheduled", False):
@@ -3726,6 +3761,11 @@ class MainWindow(QMainWindow):
                 self._apply_periodic_status_badge(*badge)
                 self._last_periodic_status_badge = badge
                 self._pending_periodic_status_badge = None
+            rate = getattr(self, "_pending_rate_override_toolbar", None)
+            if rate is not None:
+                self._apply_rate_override_toolbar(rate)
+                self._last_rate_override_toolbar = rate
+                self._pending_rate_override_toolbar = None
             popup = getattr(self, "_machine_status_popup", None)
             rows = getattr(self, "_pending_machine_status_rows", None)
             if popup is not None and popup.isVisible() and rows:

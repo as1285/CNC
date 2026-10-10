@@ -14,6 +14,7 @@ from core.machine_status_parse import (
     build_machine_status_table_rows,
     format_periodic_status_badge,
     format_rate_override_banner,
+    format_rate_override_toolbar,
     merge_machine_status_snapshots,
     parse_machine_status_text,
 )
@@ -211,6 +212,8 @@ def main() -> int:
     )
     banner = format_rate_override_banner(live)
     assert banner == "进给倍率 FR: 150%\n主轴倍率 SR: 100%", banner
+    toolbar = format_rate_override_toolbar(live)
+    assert toolbar == "进给倍率 FR: 150%   主轴倍率 SR: 100%", toolbar
     assert "加工速率倍率" in {r[0] for r in build_machine_status_table_rows(live)}
 
     picked = extract_cnc4_bracket_status_line_from_rx(old_line + new_line)
