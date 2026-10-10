@@ -52,6 +52,11 @@ def test_wiring() -> None:
     assert 'f"$49={val}"' in src or '"$49=' in src
     mp = (ROOT / "ui" / "modules" / "machine_params.py").read_text(encoding="utf-8")
     assert "_sync_safety_mode_from_dollar_settings" in mp
+    assert "_sync_soft_limit_from_dollar_settings" in src
+    assert "_toggle_soft_limit" in src
+    assert "软限位:—" in src
+    assert 'f"$20={val}"' in src
+    assert "_sync_soft_limit_from_dollar_settings" in mp
     # 静态方法体仍在主窗口
     assert "def _dollar_value_as_on" in src
     _ok("wiring")

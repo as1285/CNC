@@ -2,7 +2,7 @@
 
 本文件是最大的 UI 模块，负责总线而不是单个测试项：
 
-- 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，安全模式、丢包监控、自动解锁
+- 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，软限位、安全模式、丢包监控、自动解锁
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
   OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
@@ -726,6 +726,15 @@ class MainWindow(QMainWindow):
         _estop_lbl.setObjectName("statusDanger")
         top_row.addWidget(_estop_lbl)
         top_row.addSpacing(8)
+
+        self._soft_limit_on = False
+        self._soft_limit_btn = QPushButton(
+            top_frame, text="软限位:—", command=self._toggle_soft_limit, toolbar=True
+        )
+        self._soft_limit_btn.setToolTip(
+            "显示固件 $20（启用软限位）真实状态；点击切换并下发 $20=0/1"
+        )
+        top_row.addWidget(self._soft_limit_btn)
 
         self._safety_mode_on = False
         self._safety_btn = QPushButton(
@@ -4382,12 +4391,12 @@ class MainWindow(QMainWindow):
             self.run_on_ui(apply)
 
     def _refresh_safety_mode_from_device(self) -> None:
-        """向设备查 ``$$``，用其中的 ``$49`` 刷新安全模式按钮。"""
+        """向设备查 ``$$``，用其中的 ``$49`` / ``$20`` 刷新安全模式与软限位按钮。"""
         if not self.serial_comm.is_connected():
             return
 
         def worker() -> None:
-            """后台发送 $$ 并用 $49 刷新安全模式。"""
+            """后台发送 $$ 并用 $49 / $20 刷新安全模式与软限位。"""
             try:
                 resp = self.send_command(
                     "$$", quick_debug_ui=False, log_level="DEBUG"
@@ -4404,10 +4413,48 @@ class MainWindow(QMainWindow):
 
             values = parse_dollar_settings_from_rx(bytes(raw))
             self._sync_safety_mode_from_dollar_settings(values)
+            self._sync_soft_limit_from_dollar_settings(values)
 
         threading.Thread(
             target=worker, daemon=True, name="SafetyModeSync"
         ).start()
+
+    def _toggle_soft_limit(self) -> None:
+        """切换软限位（$20），按钮文案以固件回读为准。"""
+        if not self.serial_comm.is_connected():
+            QMessageBox.warning(self, "提示", "请先连接设备后再切换软限位")
+            return
+        new_on = not bool(self._soft_limit_on)
+        val = "1" if new_on else "0"
+        # 先乐观刷新，随后用 $$ 纠正
+        self._apply_soft_limit_ui(new_on)
+        self._send_command_async(f"$20={val}")
+        self.schedule_ui(600, self._refresh_safety_mode_from_device)
+
+    def _apply_soft_limit_ui(self, on: bool) -> None:
+        """更新顶部软限位按钮文案（开/关）。"""
+        self._soft_limit_on = bool(on)
+        btn = getattr(self, "_soft_limit_btn", None)
+        if btn is None:
+            return
+        btn.setText(f"软限位:{'开' if self._soft_limit_on else '关'}")
+
+    def _sync_soft_limit_from_dollar_settings(self, values: dict[int, str] | None) -> None:
+        """从 ``$$`` / ``$N=`` 解析结果同步顶部软限位（$20）。"""
+        if not values or 20 not in values:
+            return
+        on = self._dollar_value_as_on(values.get(20))
+        if on is None:
+            return
+
+        def apply() -> None:
+            """主线程按 $20 同步软限位按钮。"""
+            self._apply_soft_limit_ui(on)
+
+        if threading.current_thread() is threading.main_thread():
+            apply()
+        else:
+            self.run_on_ui(apply)
 
     def _auto_unlock_toggle_label(self) -> str:
         """顶部自动解锁开关文案。"""
@@ -7603,19 +7650,19 @@ class MainWindow(QMainWindow):
             and command.strip().startswith("$")
         ):
             mp.schedule_params_update_from_rx(response)
-        # 任意 $$ / $49 回包都同步顶部安全模式（不依赖当前是否在机器参数页）
+        # 任意 $$ / $49 / $20 回包都同步顶部安全模式与软限位（不依赖当前是否在机器参数页）
         if isinstance(command, str) and response:
             cmd = command.strip()
-            if cmd == "$$" or cmd.startswith("$49"):
+            if cmd == "$$" or cmd.startswith("$49") or cmd.startswith("$20"):
                 try:
                     from core.machine_param_settings import parse_dollar_settings_from_rx
 
                     raw = response if isinstance(response, (bytes, bytearray)) else str(response).encode(
                         "utf-8", errors="replace"
                     )
-                    self._sync_safety_mode_from_dollar_settings(
-                        parse_dollar_settings_from_rx(bytes(raw))
-                    )
+                    values = parse_dollar_settings_from_rx(bytes(raw))
+                    self._sync_safety_mode_from_dollar_settings(values)
+                    self._sync_soft_limit_from_dollar_settings(values)
                 except Exception:
                     pass
 

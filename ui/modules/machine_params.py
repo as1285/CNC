@@ -293,6 +293,9 @@ class MachineParamsModule:
         sync = getattr(self.parent, "_sync_safety_mode_from_dollar_settings", None)
         if callable(sync):
             sync(values)
+        sync_soft = getattr(self.parent, "_sync_soft_limit_from_dollar_settings", None)
+        if callable(sync_soft):
+            sync_soft(values)
 
     def _clear_result(self) -> None:
         """清空协议结果并恢复参数树默认状态。"""
