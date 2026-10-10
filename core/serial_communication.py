@@ -284,7 +284,9 @@ class SerialCommunication:
                 self._response_wait_cancel.clear()
             return True, msg
         except Exception as e:
-            return False, f"小屏 gRPC 连接失败: {str(e)}"
+            from core.grpc_screen_bridge import format_grpc_connect_failure
+
+            return False, format_grpc_connect_failure(str(e))
 
     def connect(self, port, baudrate, data_bits, stop_bits, parity, flow_control="None", timeout=None):
         """连接串口"""

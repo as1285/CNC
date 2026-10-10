@@ -65,6 +65,46 @@ _GRPC_TRANSIENT_MARKERS = (
 )
 
 
+def format_grpc_status_zh(detail: str, code: grpc.StatusCode | None = None) -> str:
+    """把 gRPC 状态码/英文详情收成短中文（连接失败弹窗用）。"""
+    name = ""
+    if code is not None:
+        try:
+            name = code.name
+        except Exception:
+            name = str(code)
+    text = (detail or "").strip()
+    blob = f"{name}\n{text}".upper()
+    # 常见 StatusCode
+    if "UNIMPLEMENTED" in blob:
+        return "小屏未实现该接口（协议版本不匹配或功能未开通）"
+    if "UNAVAILABLE" in blob:
+        return "小屏暂时不可用（服务未就绪或网络不通）"
+    if "DEADLINE_EXCEEDED" in blob or "DEADLINE EXCEEDED" in blob:
+        return "连接超时（对端无响应）"
+    if "UNAUTHENTICATED" in blob:
+        return "鉴权失败（密码错误或未授权）"
+    if "PERMISSION_DENIED" in blob:
+        return "权限不足（密码错误或无访问权限）"
+    if "NOT_FOUND" in blob:
+        return "小屏未找到对应服务"
+    if "RESOURCE_EXHAUSTED" in blob:
+        return "小屏资源不足或连接数已满"
+    if "INTERNAL" in blob:
+        return "小屏内部错误"
+    if "UNKNOWN" in blob and len(text) <= 20:
+        return "未知错误"
+    # 已是中文则原样返回
+    if text and any("\u4e00" <= ch <= "\u9fff" for ch in text):
+        return text
+    return text or name or "未知错误"
+
+
+def format_grpc_connect_failure(detail: str, code: grpc.StatusCode | None = None) -> str:
+    """连接失败完整提示：前缀 + 中文原因。"""
+    return f"小屏 gRPC 连接失败: {format_grpc_status_zh(detail, code)}"
+
+
 def format_grpc_link_lost_reason(reason: str) -> str:
     """把 gRPC/WinSock 断流原文收成短中文，避免整段英文刷日志。"""
     text = (reason or "").strip()
@@ -83,6 +123,12 @@ def format_grpc_link_lost_reason(reason: str) -> str:
         return "小屏 gRPC 连接已中止"
     if "stream removed" in low or "stream closed" in low:
         return "小屏 gRPC 流已断开"
+    if "unimplemented" in low:
+        return "小屏 gRPC 已断开: 小屏未实现该接口（协议版本不匹配或功能未开通）"
+    # 其它英文状态码尽量中文化
+    zh = format_grpc_status_zh(text)
+    if zh != text:
+        return f"小屏 gRPC 已断开: {zh}"
     return text
 
 
@@ -271,7 +317,9 @@ class GrpcScreenBridge:
                 err = self._last_error or "流已断开"
                 auth = self._password_error_message(err, self._last_error_code)
                 self.close()
-                return False, auth or f"小屏 gRPC 连接失败: {err}"
+                return False, auth or format_grpc_connect_failure(
+                    err, self._last_error_code
+                )
             probe_timeout = min(max(float(timeout), 1.0), 3.0)
             if not self._verify_data_channel(probe_timeout):
                 err = self._last_error
@@ -280,7 +328,9 @@ class GrpcScreenBridge:
                 if auth:
                     return False, auth
                 if err:
-                    return False, f"小屏 gRPC 连接失败: {err}"
+                    return False, format_grpc_connect_failure(
+                        err, self._last_error_code
+                    )
                 return (
                     False,
                     "小屏 gRPC 已连通，但未收到主控数据；可能小屏已被其他设备连接或未转发数据",
@@ -293,10 +343,10 @@ class GrpcScreenBridge:
             self.close()
             detail = e.details() or e.code().name
             auth = self._password_error_message(detail, e.code())
-            return False, auth or f"小屏 gRPC 连接失败: {detail}"
+            return False, auth or format_grpc_connect_failure(detail, e.code())
         except OSError as e:
             self.close()
-            return False, f"小屏 gRPC 连接失败: {e}"
+            return False, format_grpc_connect_failure(str(e))
 
     def _note_heartbeat_rx(self) -> None:
         """记下最近一次心跳回包时间。"""
