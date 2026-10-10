@@ -13,6 +13,7 @@ from core.cnc4_protocol import decode_ms_status_field_for_ui
 from core.machine_status_parse import (
     build_machine_status_table_rows,
     format_periodic_status_badge,
+    format_rate_override_banner,
     merge_machine_status_snapshots,
     parse_machine_status_text,
 )
@@ -205,6 +206,13 @@ def main() -> int:
         + b"0" * 42
         + b">\n"
     )
+    live = parse_machine_status_text(
+        "<Ready|WPos:0,0,0,0|MPos:0,0,0,0|F:0|SR:100|FR:150|FS:0,0|MS:" + ("0" * 42) + ">"
+    )
+    banner = format_rate_override_banner(live)
+    assert banner == "进给倍率 FR: 150%\n主轴倍率 SR: 100%", banner
+    assert "加工速率倍率" in {r[0] for r in build_machine_status_table_rows(live)}
+
     picked = extract_cnc4_bracket_status_line_from_rx(old_line + new_line)
     assert picked is not None and "BS:" in picked and "LS:" in picked
 

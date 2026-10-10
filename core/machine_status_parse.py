@@ -259,6 +259,33 @@ def _split_coords(prefix: str, raw: Any, axes: tuple[str, ...]) -> list[tuple[st
     return rows
 
 
+def rate_override_pair(data: dict[str, Any] | None) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
+    """从状态字典取出进给倍率与主轴倍率，返回 ``((键, 值), (键, 值))``。"""
+    src = data or {}
+    feed: tuple[str, str] | None = None
+    if "FB" in src:
+        feed = ("FB", str(src["FB"]))
+    elif "FR" in src:
+        feed = ("FR", str(src["FR"]))
+    spindle: tuple[str, str] | None = None
+    sf_pct = src.get("SFpct")
+    if _is_spindle_override_sf(sf_pct):
+        spindle = ("SR" if "SR" in src else "SF", str(sf_pct))
+    elif _is_spindle_override_sf(src.get("SF")):
+        spindle = ("SF", str(src["SF"]))
+    elif "SR" in src:
+        spindle = ("SR", str(src["SR"]))
+    return feed, spindle
+
+
+def format_rate_override_banner(data: dict[str, Any] | None) -> str:
+    """机器信息页顶栏：进给倍率（FR/FB）与主轴倍率（SR/SF）。"""
+    feed, spindle = rate_override_pair(data)
+    feed_txt = f"{feed[0]}: {feed[1]}%" if feed else "—"
+    spin_txt = f"{spindle[0]}: {spindle[1]}%" if spindle else "—"
+    return f"进给倍率 {feed_txt}\n主轴倍率 {spin_txt}"
+
+
 def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str, str]]:
     """生成 (字段, 当前值, 含义) 列表。"""
     if not data:

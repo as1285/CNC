@@ -29,6 +29,7 @@ from core.cnc4_protocol import (
     extract_ms_digit_run_from_rx,
     format_cnc4_status_full,
 )
+from core.machine_status_parse import format_rate_override_banner, parse_machine_status_text
 from core.packet_loss_pl import format_pl_table, parse_pl_from_response
 from ui.qt_style import apply_compact_layout, FONT_UI_SMALL, PAD_PAGE, make_scroll_text
 from utils.crc_utils import calculate_crc
@@ -54,6 +55,7 @@ class MachineInfoModule:
         self.log = log
         self.result_text = None
         self._status_fields_text = None
+        self._rate_label = None
         self._ms_tree = None
         self._ms_raw_label = None
         self._ms_note_label = None
@@ -92,6 +94,14 @@ class MachineInfoModule:
         st_lf = QGroupBox("状态行字段分解 (Grbl / 协议)")
         st_layout = QVBoxLayout(st_lf)
         apply_compact_layout(st_layout, margins=(8, 14, 8, 8), spacing=4)
+        self._rate_label = QLabel("进给倍率 —\n主轴倍率 —")
+        rate_font = QFont(FONT_UI_SMALL, 10)
+        rate_font.setBold(True)
+        self._rate_label.setFont(rate_font)
+        self._rate_label.setWordWrap(True)
+        self._rate_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._rate_label.setToolTip("来自状态行 FR/FB（进给倍率）与 SR/SF（主轴倍率），不随下方列表滚动")
+        st_layout.addWidget(self._rate_label)
         st_outer, self._status_fields_text = make_scroll_text(
             st_lf, height_lines=10, read_only=True, mono_size=9
         )
@@ -193,16 +203,23 @@ class MachineInfoModule:
         status_block = (
             format_cnc4_status_full(bracket, omit_ms_bit_decode=True) if bracket else ""
         )
+        banner = (
+            format_rate_override_banner(parse_machine_status_text(bracket))
+            if bracket
+            else ""
+        )
 
         def apply():
             """在 UI 线程刷新 MS 表和状态字段文本。"""
             self._apply_ms_table(ms, rows, note)
-            self._apply_status_fields_block(status_block)
+            self._apply_status_fields_block(status_block, banner)
 
         self.parent.run_on_ui(apply)
 
-    def _apply_status_fields_block(self, block: str) -> None:
-        """将解析出的状态行字段文本写入左侧结果框。"""
+    def _apply_status_fields_block(self, block: str, banner: str = "") -> None:
+        """将解析出的状态行字段文本写入左侧结果框，倍率固定在列表上方。"""
+        if self._rate_label is not None:
+            self._rate_label.setText(banner or "进给倍率 —\n主轴倍率 —")
         tw = self._status_fields_text
         if tw is None:
             return
@@ -240,6 +257,8 @@ class MachineInfoModule:
         if self._status_fields_text is not None:
             self._status_fields_text.clear()
             self._status_fields_text.setReadOnly(True)
+        if self._rate_label is not None:
+            self._rate_label.setText("进给倍率 —\n主轴倍率 —")
         if self._ms_tree is not None:
             self._ms_tree.clear()
         if self._ms_raw_label is not None:
