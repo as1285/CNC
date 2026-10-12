@@ -21,10 +21,14 @@ def test_alarm_table_complete() -> None:
     from core.cnc4_alarm_status import (
         ALARM_CODE_DESCRIPTION,
         ALARM_CODE_TRIGGER,
+        format_alarm_code_table_text,
         iter_alarm_code_table,
     )
 
-    assert len(ALARM_CODE_DESCRIPTION) == 40
+    assert len(ALARM_CODE_DESCRIPTION) == 41
+    assert 40 not in ALARM_CODE_DESCRIPTION
+    assert ALARM_CODE_DESCRIPTION[11].startswith("电机报警")
+    assert "11-x" in ALARM_CODE_DESCRIPTION[11]
     assert ALARM_CODE_DESCRIPTION[23].startswith("松刀")
     assert "加紧电机" in ALARM_CODE_DESCRIPTION[23]
     assert ALARM_CODE_DESCRIPTION[24].startswith("主轴变频器故障")
@@ -32,10 +36,15 @@ def test_alarm_table_complete() -> None:
     assert "换刀/还刀时" in ALARM_CODE_DESCRIPTION[34]
     assert "变频器参数" in ALARM_CODE_DESCRIPTION[35]
     assert "$53" in ALARM_CODE_DESCRIPTION[39]
+    assert "没读到刀" in ALARM_CODE_DESCRIPTION[41]
     assert "Alarm:24-xx-yy" in ALARM_CODE_TRIGGER[24] or "24-xx-yy" in ALARM_CODE_TRIGGER[24]
+    assert "11-x" in ALARM_CODE_TRIGGER[11]
     rows = iter_alarm_code_table()
-    assert rows[0][0] == 0 and rows[-1][0] == 39
-    _ok("alarm table 0-39")
+    assert rows[0][0] == 0 and rows[-1][0] == 41
+    text = format_alarm_code_table_text()
+    assert "11-x" in text and "24-xx-yy" in text and "没读到刀" in text
+    assert "Ready" in text and "换刀中" in text
+    _ok("alarm table 0-41")
 
 
 def test_enrich_and_explain() -> None:
@@ -58,6 +67,12 @@ def test_enrich_and_explain() -> None:
     detail = explain_cnc4_alarm_status_payload("Alarm:24-1-8")
     assert detail and "变频器" in detail and "触发:" in detail
     assert "一级子码 1" in describe_alarm_24_subcodes(1, 8)
+    motor = enrich_cnc4_alarm_lines("Alarm:11-2")
+    assert "电机报警-2" in motor
+    motor_expl = explain_cnc4_alarm_status_payload("Alarm:11-4")
+    assert motor_expl and "电机报警-4" in motor_expl and "触发:" in motor_expl
+    assert "没读到刀" in (explain_cnc4_alarm_status_payload("Alarm:41") or "")
+    assert explain_cnc4_alarm_status_payload("ATC") == "换刀中"
     _ok("enrich + explain + Alarm:24-xx-yy")
 
 
@@ -132,6 +147,8 @@ def test_menu_wiring() -> None:
     assert "enrich_cnc4_alarm_lines" in src
     assert "iter_grbl_error_table" in src
     assert "addTab(error_table, \"error\")" in src
+    assert "addTab(status_table, \"状态\")" in src
+    assert "iter_status_word_table" in src
     assert "height_lines=2" in src and "fixed=True" in src
     _ok("main_window alarm table menu")
 

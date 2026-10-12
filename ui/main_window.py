@@ -86,12 +86,14 @@ from core.cnc4_protocol import (
     strip_cnc_status_reports_from_rx,
 )
 from core.cnc4_alarm_status import (
+    alarm_code_display,
     alarm_code_from_status,
     enrich_cnc4_alarm_lines,
     explain_cnc4_alarm_status_payload,
     format_alarm_code_table_text,
     is_soft_estop_alarm,
     iter_alarm_code_table,
+    iter_status_word_table,
     should_auto_unlock_on_status,
 )
 from core.tool_data_format import format_tool_data_from_rx, format_tool_data_response
@@ -3033,7 +3035,7 @@ class MainWindow(QMainWindow):
         self._show_console_popup()
 
     def _show_alarm_code_table(self) -> None:
-        """工具菜单：Alarm 0–39 与 error 错误码对照表。"""
+        """工具菜单：Alarm、error 与状态字对照表。"""
         from PySide6.QtWidgets import (
             QDialog,
             QDialogButtonBox,
@@ -3069,7 +3071,7 @@ class MainWindow(QMainWindow):
         for code, desc, trig in iter_alarm_code_table():
             row = alarm_table.rowCount()
             alarm_table.insertRow(row)
-            alarm_table.setItem(row, 0, QTableWidgetItem(str(code)))
+            alarm_table.setItem(row, 0, QTableWidgetItem(alarm_code_display(code)))
             alarm_table.setItem(row, 1, QTableWidgetItem(desc))
             alarm_table.setItem(row, 2, QTableWidgetItem(trig))
         tabs.addTab(alarm_table, "Alarm")
@@ -3091,6 +3093,24 @@ class MainWindow(QMainWindow):
             error_table.setItem(row, 0, QTableWidgetItem(f"error:{code}"))
             error_table.setItem(row, 1, QTableWidgetItem(desc))
         tabs.addTab(error_table, "error")
+
+        status_table = QTableWidget(dlg)
+        status_table.setColumnCount(2)
+        status_table.setHorizontalHeaderLabels(["状态", "说明"])
+        status_table.setRowCount(0)
+        status_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        status_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        status_table.setAlternatingRowColors(True)
+        status_hdr = status_table.horizontalHeader()
+        status_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        status_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        status_table.verticalHeader().setVisible(False)
+        for word, desc in iter_status_word_table():
+            row = status_table.rowCount()
+            status_table.insertRow(row)
+            status_table.setItem(row, 0, QTableWidgetItem(word))
+            status_table.setItem(row, 1, QTableWidgetItem(desc))
+        tabs.addTab(status_table, "状态")
         root.addWidget(tabs)
 
         link = QLabel(
