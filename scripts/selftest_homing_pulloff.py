@@ -34,7 +34,9 @@ def test_homing_pulloff_wire() -> None:
     assert "TravelSurveyController" in src
     assert "最远行程" in src
     assert '_rev_mode.addItem("最远行程", "far")' in src or 'addItem("最远行程"' in src
-    assert "_far_axis_dist" in src
+    assert "_reverse_to_hard_limits" in src
+    assert "far_hard_limit_seek_cmd" in src
+    assert "_far_axis_dist" not in src
     assert "软限位功能测" in src
     assert "_start_soft_limit_motion" in src
     _ok("homing_test pulloff + principle regression + travel survey + far prep")
@@ -67,23 +69,37 @@ def test_pulloff_span_logic() -> None:
     _ok("pulloff tolerance window")
 
 
-def test_far_axis_dist() -> None:
-    """断言最远行程取自 $130–$132 减去余量。"""
-    from utils.machine_profile import build_machine_profile
-    from ui.modules.homing_test import HomingTestModule, _FAR_TRAVEL_MARGIN_MM
-
-    class _Dummy:
-        """测试替身：占位宿主，供 HomingTestModule 构造。"""
-        pass
-
-    mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
-    profile = build_machine_profile(
-        dollar_text="$130=240.000\n$131=206.000\n$132=127.000\n$27=5\n"
+def test_far_hard_limit_travel() -> None:
+    """最远行程不读 $130–$132，撞硬限位的位移才是最大行程。"""
+    from ui.modules.homing_test import (
+        _FAR_SEEK_FEED,
+        _FAR_SEEK_MM,
+        alarm_code_in_text,
+        far_hard_limit_backoff_cmd,
+        far_hard_limit_seek_cmd,
+        far_travel_mm,
     )
-    assert abs(mod._far_axis_dist(profile, "X") - (240.0 - _FAR_TRAVEL_MARGIN_MM)) < 1e-6
-    assert abs(mod._far_axis_dist(profile, "Y") - (206.0 - _FAR_TRAVEL_MARGIN_MM)) < 1e-6
-    assert abs(mod._far_axis_dist(profile, "Z") - (127.0 - _FAR_TRAVEL_MARGIN_MM)) < 1e-6
-    _ok("far axis dist from $130–$132")
+
+    cmd = far_hard_limit_seek_cmd("X", "-")
+    assert cmd == f"G21 G91 G1 X-{_FAR_SEEK_MM:g} F{_FAR_SEEK_FEED:g}"
+    assert "$" not in cmd
+    assert far_hard_limit_seek_cmd("Y", "+") == (
+        f"G21 G91 G1 Y+{_FAR_SEEK_MM:g} F{_FAR_SEEK_FEED:g}"
+    )
+    assert far_hard_limit_backoff_cmd("Z", "-") == "G21 G91 G1 Z+5 F300"
+    assert abs(far_travel_mm(0.0, -195.0) - 195.0) < 1e-6
+    assert abs(far_travel_mm(-1.0, -196.5) - 195.5) < 1e-6
+    assert alarm_code_in_text("<Alarm:1|MPos:-195.000,-195.000,-130.000>") == 1
+    assert alarm_code_in_text("<Alarm:2|MPos:0,0,0>") == 2
+    assert alarm_code_in_text("<Ready|MPos:0,0,0>") is None
+    src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
+    start = src.index("def _reverse_to_hard_limits")
+    end = src.index("\n    def ", start + 10)
+    body = src[start:end]
+    assert "_fetch_machine_profile" not in body
+    assert "travel_mm" not in body
+    assert "_far_axis_dist" not in body
+    _ok("far travel is hard-limit delta, not $130–$132")
 
 
 def test_short_rev_dist_and_targets() -> None:
@@ -130,7 +146,7 @@ def main() -> int:
     test_homing_pulloff_wire()
     test_parse_is_homed()
     test_pulloff_span_logic()
-    test_far_axis_dist()
+    test_far_hard_limit_travel()
     test_short_rev_dist_and_targets()
     print("all ok")
     return 0

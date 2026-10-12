@@ -4,8 +4,8 @@
 
 回零：
 - 指令 ``$HX/$HY/$HZ/$HA/$H``；开始前探测是否接受 A 轴
-- 推荐「回零前反向移动」：先确认已在零附近，再短距离开限位，或按 ``$$``
-  的 $130–$132 移到行程−5mm，最后正式回零；完成后要求 MPos≈0
+- 推荐「回零前反向移动」：先确认已在零附近，再短距离开限位，或沿所选方向
+  一直走到硬限位（Alarm:1，该位移即最大行程，不读 ``$$``），最后正式回零；完成后要求 MPos≈0
 - 反复测试统计耗时，检测 Alarm / Grbl error
 
 行程摸底：回零后以 F50 撞两侧硬限位，测实际行程（与生产测试三轴同类，
@@ -62,13 +62,49 @@ _HOMING_CMDS = {
 }
 _XYZ = ("X", "Y", "Z")
 _XYZA = ("X", "Y", "Z", "A")
-# 最远行程预移：相对 $130–$132 留边，避免踩软限位
-_FAR_TRAVEL_MARGIN_MM = 5.0
+# 最远行程：相对走一段足够长的距离，直到硬限位 Alarm:1；这段不是行程值
+_FAR_SEEK_MM = 3000.0
+# 撞硬限位固定低速，与行程摸底 F50 一致，不用界面进给（界面可能是 5000）
+_FAR_SEEK_FEED = 50.0
+# 撞上后沿反方向退开，松开开关再回零
+_FAR_LIMIT_BACKOFF_MM = 5.0
+_FAR_LIMIT_BACKOFF_FEED = 300.0
 # 短距预移上限（旧 50mm 会把 159 截成 50，走完就回零）
 _REV_DIST_MAX_MM = 500.0
 # 预移到位判定：MPos 相对目标允许偏差
 _REV_POS_TOL_MM = 2.0
 _AXIS_INDEX = {"X": 0, "Y": 1, "Z": 2, "A": 3}
+_RE_ALARM_CODE = re.compile(r"(?i)alarm:\s*(\d+)")
+
+
+def alarm_code_in_text(text: str) -> int | None:
+    """从状态或应答里取出 Alarm 编号；没有则返回 None。"""
+    m = _RE_ALARM_CODE.search(text or "")
+    if not m:
+        return None
+    return int(m.group(1))
+
+
+def far_hard_limit_seek_cmd(axis: str, sign: str) -> str:
+    """沿所选方向相对走一段足够长的距离，直到硬限位把运动截断。"""
+    ax = (axis or "X").upper()
+    step = "+" if str(sign).strip() == "+" else "-"
+    return f"G21 G91 G1 {ax}{step}{_FAR_SEEK_MM:g} F{_FAR_SEEK_FEED:g}"
+
+
+def far_hard_limit_backoff_cmd(axis: str, sign: str) -> str:
+    """撞限位后沿反方向退开，让开关松开。"""
+    ax = (axis or "X").upper()
+    back = "-" if str(sign).strip() == "+" else "+"
+    return (
+        f"G21 G91 G1 {ax}{back}{_FAR_LIMIT_BACKOFF_MM:g} "
+        f"F{_FAR_LIMIT_BACKOFF_FEED:g}"
+    )
+
+
+def far_travel_mm(start: float, hit: float) -> float:
+    """硬限位触发位置相对起点的距离，即该方向最大行程。"""
+    return abs(float(hit) - float(start))
 
 
 class HomingTestModule:
@@ -98,6 +134,8 @@ class HomingTestModule:
         self._travel_stop_btn: QPushButton | None = None
         self._travel_checks: dict[str, QCheckBox] = {}
         self._travel_repeat: QLineEdit | None = None
+        # 最远行程若把原本开启的 $20 关掉，回到零位后再写回
+        self._far_soft_was_on = False
 
     def create_tab(self, notebook=None) -> None:
         """创建回零测试页；notebook 可挂到「专项测试」子页。"""
@@ -120,7 +158,7 @@ class HomingTestModule:
         hint.setWordWrap(True)
         hint.setToolTip(
             "勾选「回零前反向移动」时，先确认 MPos 是否在零位（不在则先回零），"
-            "再离开限位（短距或按 $130–$132 移到最远），最后正式回零；"
+            "再离开限位（短距，或沿方向走到硬限位），最后正式回零；"
             "开始前会探测是否接受 A 轴指令；反复测试会等待结束并检测 Alarm。"
         )
         body.addWidget(hint)
@@ -140,7 +178,8 @@ class HomingTestModule:
         tune_form_control(self._rev_mode, chars=10, fixed=True)
         self._rev_mode.setToolTip(
             "短距：按下方 X/Y/Z 距离预移；"
-            f"最远行程：读 $$ 的 $130–$132，各轴移到行程−{_FAR_TRAVEL_MARGIN_MM:g}mm 后再回零"
+            "最远行程：不读 $$，各轴沿所选方向以 F50 走到硬限位（Alarm:1），"
+            "触发位置相对起点的距离即为最大行程，退开 5mm 后再回零"
         )
         self._rev_mode.currentIndexChanged.connect(self._sync_rev_dist_edits)
         prep_l.addWidget(self._rev_mode)
@@ -165,7 +204,9 @@ class HomingTestModule:
         prep_l.addWidget(QLabel("进给F:"))
         self._rev_feed = QLineEdit("1000")
         tune_form_control(self._rev_feed, chars=6, fixed=True)
-        self._rev_feed.setToolTip("预移进给；最远行程建议 1000～3000")
+        self._rev_feed.setToolTip(
+            "短距预移进给。最远行程撞硬限位固定 F50，不用此框，避免高速撞击"
+        )
         prep_l.addWidget(self._rev_feed)
         prep_l.addStretch(1)
         body.addWidget(prep)
@@ -724,23 +765,26 @@ class HomingTestModule:
         return "short"
 
     def _sync_rev_dist_edits(self, *_args) -> None:
-        """最远行程模式禁用短距输入框。"""
+        """最远行程模式禁用短距输入框（距离不参与计算）。"""
         far = self._rev_mode_id() == "far"
-        for edit in (self._rev_dist_x, self._rev_dist_y, self._rev_dist_z):
+        for ax, edit in (
+            ("X", self._rev_dist_x),
+            ("Y", self._rev_dist_y),
+            ("Z", self._rev_dist_z),
+        ):
             edit.setEnabled(not far)
-
-    def _far_axis_dist(self, profile: MachineProfile, axis: str) -> float:
-        """按 $130–$132 计算最远预移距离（留边避免软限位）。"""
-        travel = float(profile.travel_mm(axis))
-        d = travel - _FAR_TRAVEL_MARGIN_MM
-        if d < 1.0:
-            d = max(1.0, travel * 0.9)
-        return max(0.0, min(d, travel))
+            if far:
+                edit.setToolTip("最远行程不使用此距离，撞到硬限位才记最大行程")
+            else:
+                edit.setToolTip(
+                    f"{ax} 轴短距预移距离(mm)，填 0 则该轴不预移；"
+                    f"上限 {_REV_DIST_MAX_MM:g}mm；到位后再发回零"
+                )
 
     def _rev_params(self) -> tuple[bool, str, dict[str, float], float, str]:
         """返回 (启用, 符号+/-, 各轴距离mm, 进给, 模式)。
 
-        短距：A 轴沿用 Z 距离；最远行程：距离占位为 0，真正数值在预移时按 $$ 计算。
+        短距：A 轴沿用 Z 距离；最远行程不使用这些距离。
         """
         enabled = bool(self._rev_enable.isChecked())
         mode = self._rev_mode_id()
@@ -1005,6 +1049,251 @@ class HomingTestModule:
             return False, detail
         return True, detail
 
+    def _abort_far_motion(self) -> None:
+        """缓停并解锁，避免没撞到限位时轴还在走。"""
+        self._append("  停止走向硬限位: 缓停\n")
+        try:
+            self.send_command(chr(0x19), quick_debug_ui=False, log_level="INFO")
+        except Exception:
+            pass
+        time.sleep(0.2)
+        try:
+            self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+        except Exception:
+            pass
+
+    def _restore_g90(self) -> None:
+        """预移结束后回到绝对坐标。"""
+        try:
+            self.send_command("G90", quick_debug_ui=False, log_level="INFO")
+        except Exception:
+            pass
+
+    def _maybe_restore_far_soft_limit(self) -> None:
+        """回到零位后再打开软限位；停在行程外时不写 $20=1。"""
+        if not self._far_soft_was_on:
+            return
+        st = self._query_status_text()
+        coords = None if st.startswith("__query_fail__:") else self._parse_mpos(st)
+        near = bool(coords) and all(abs(float(c)) <= 1.0 for c in coords[:3])
+        if not near:
+            self._append("软限位保持关闭（不在零位，未写回 $20=1）\n")
+            return
+        self._append("恢复软限位: $20=1\n")
+        try:
+            self.send_command("$20=1", quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            self._append(f"恢复软限位失败: {e}\n")
+            return
+        self._far_soft_was_on = False
+
+    def _wait_until_hard_limit(
+        self,
+        *,
+        axis: str,
+        start_pos: float | None,
+        timeout_sec: float,
+        label: str,
+    ) -> tuple[str, str]:
+        """轮询直到硬限位 Alarm:1。见过运动后又停稳且无报警，视为没撞到。"""
+        t0 = time.time()
+        last_progress = 0.0
+        saw_motion = False
+        idle_hits = 0
+        last_move_pos = start_pos
+        last_move_at = t0
+        while time.time() - t0 < timeout_sec:
+            if self._stop.is_set():
+                return "stop", "已停止"
+            st_text = self._query_status_text()
+            if st_text.startswith("__query_fail__:"):
+                return "fault", f"状态查询失败: {st_text.split(':', 1)[-1]}"
+            if self._is_alarm1_text(st_text):
+                return "alarm1", st_text
+            code = alarm_code_in_text(st_text)
+            if code is not None:
+                return "fault", st_text
+            fault = self._fault_from_text(st_text, status_poll=True)
+            if fault:
+                return "fault", fault
+            pos = self._mpos_axis(axis, st_text)
+            now = time.time()
+            if pos is not None and (
+                last_move_pos is None or abs(pos - last_move_pos) > 0.5
+            ):
+                last_move_pos = pos
+                last_move_at = now
+            if (
+                pos is not None
+                and start_pos is not None
+                and abs(pos - start_pos) > 1.0
+            ):
+                saw_motion = True
+            if self._is_busy_status(st_text):
+                saw_motion = True
+            if now - last_progress >= 2.0:
+                shown = f"{pos:.3f}" if pos is not None else "—"
+                self._append(
+                    f"  {label}中… {now - t0:.0f}s "
+                    f"状态={self._status_name(st_text) or '?'} MPos.{axis}={shown}\n"
+                )
+                last_progress = now
+            moved = (
+                last_move_pos is not None
+                and start_pos is not None
+                and abs(last_move_pos - start_pos) > 1.0
+            )
+            if moved and now - last_move_at > 8.0:
+                return "stall", st_text
+            if self._is_idle_status(st_text) and saw_motion:
+                idle_hits += 1
+                if idle_hits >= 2:
+                    return "idle", st_text
+            else:
+                idle_hits = 0
+            if self._is_idle_status(st_text) and not saw_motion and now - t0 > 10.0:
+                return "nostart", st_text
+            time.sleep(0.2)
+        return "timeout", f"{label}超时 {timeout_sec:.0f}s"
+
+    def _wait_backoff_idle(self, *, timeout_sec: float = 20.0, label: str = "退离限位") -> tuple[bool, str]:
+        """短退让：见过运动或超过 1s 后的 Idle/Ready 即完成。"""
+        t0 = time.time()
+        saw_busy = False
+        while time.time() - t0 < timeout_sec:
+            if self._stop.is_set():
+                return False, "已停止"
+            st_text = self._query_status_text()
+            if st_text.startswith("__query_fail__:"):
+                return False, f"状态查询失败: {st_text.split(':', 1)[-1]}"
+            if "<alarm" in (st_text or "").lower() or alarm_code_in_text(st_text) is not None:
+                snippet = st_text.strip().replace("\n", " ")
+                return False, f"{label}触发报警: {snippet[:160]}"
+            if self._is_busy_status(st_text):
+                saw_busy = True
+            elif self._is_idle_status(st_text) and (saw_busy or time.time() - t0 > 1.0):
+                return True, f"{label}完成"
+            time.sleep(0.15)
+        return False, f"{label}超时 {timeout_sec:.0f}s"
+
+    def _backoff_hard_limit(self, axis: str, sign: str) -> tuple[bool, str]:
+        """解锁并退开硬限位开关。"""
+        try:
+            self.send_command("$X", quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            return False, f"{axis} 解锁失败: {e}"
+        time.sleep(0.3)
+        cmd = far_hard_limit_backoff_cmd(axis, sign)
+        self._append(f"  [{axis}] 退离硬限位: {cmd}\n")
+        try:
+            resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            return False, f"{axis} 退离发送失败: {e}"
+        text = self._rx_text(resp)
+        if self._is_alarm1_text(text) or (
+            alarm_code_in_text(text) not in (None,) and "<alarm" in text.lower()
+        ):
+            snippet = text.strip().replace("\n", " ")
+            return False, f"{axis} 退离时再次报警: {snippet[:160]}"
+        return self._wait_backoff_idle(label=f"{axis}退离限位")
+
+    def _seek_one_hard_limit(self, axis: str, sign: str) -> tuple[bool, str]:
+        """单轴走到硬限位，用触发位移作为最大行程，然后退开。"""
+        start_text = self._query_status_text()
+        start_pos = None
+        if not start_text.startswith("__query_fail__:"):
+            start_pos = self._mpos_axis(axis, start_text)
+        cmd = far_hard_limit_seek_cmd(axis, sign)
+        timeout = max(90.0, min(900.0, (_FAR_SEEK_MM / _FAR_SEEK_FEED) * 60.0 + 20.0))
+        self._append(f"  [{axis}] 走向硬限位: {cmd}\n")
+        try:
+            resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            return False, f"{axis} 发送失败: {e}"
+        text = self._rx_text(resp)
+        if self._is_alarm1_text(text):
+            outcome, detail = "alarm1", text
+        else:
+            code = alarm_code_in_text(text)
+            if code == 2:
+                self._abort_far_motion()
+                return False, f"{axis} 触发软限位 Alarm:2，未到硬限位"
+            fault = self._fault_from_text(text, status_poll=bool(self._status_name(text)))
+            if fault:
+                self._abort_far_motion()
+                return False, f"{axis} {fault}"
+            outcome, detail = self._wait_until_hard_limit(
+                axis=axis,
+                start_pos=start_pos,
+                timeout_sec=timeout,
+                label=f"{axis}撞硬限位",
+            )
+        if outcome == "stop":
+            self._abort_far_motion()
+            return False, "已停止"
+        if outcome != "alarm1":
+            self._abort_far_motion()
+            if outcome == "idle":
+                return False, f"{axis} 走完 {_FAR_SEEK_MM:g}mm 仍未触发硬限位"
+            if outcome == "nostart":
+                return False, f"{axis} 指令已发但未开始运动"
+            if outcome == "stall":
+                return False, f"{axis} 位置不再变化且未触发硬限位，已停止"
+            if alarm_code_in_text(detail) == 2:
+                return False, f"{axis} 触发软限位 Alarm:2，未到硬限位"
+            return False, f"{axis} 未撞到硬限位: {detail}"
+        pos = self._mpos_axis(axis, detail)
+        if pos is None:
+            st2 = self._query_status_text()
+            pos = self._mpos_axis(axis, st2)
+        if pos is None:
+            self._backoff_hard_limit(axis, sign)
+            return False, f"{axis} 已 Alarm:1 但未解析到 MPos"
+        if start_pos is None:
+            travel = abs(pos)
+            where = "起点未知"
+        else:
+            travel = far_travel_mm(start_pos, pos)
+            where = f"起点 {start_pos:.3f}"
+        self._append(
+            f"  [{axis}] 硬限位 MPos={pos:.3f}（{where}）→ 最大行程 {travel:.3f} mm\n"
+        )
+        ok_back, back_detail = self._backoff_hard_limit(axis, sign)
+        if not ok_back:
+            return False, back_detail
+        return True, f"{axis} 最大行程 {travel:.3f} mm"
+
+    def _reverse_to_hard_limits(self, axes: tuple[str, ...] | list[str], sign: str) -> tuple[bool, str]:
+        """XYZ 分轴撞硬限位。不读 $130–$132。"""
+        seek_axes = [ax for ax in axes if ax in _XYZ]
+        if not seek_axes:
+            return True, "最远行程只测 XYZ，已跳过"
+        was_on = bool(getattr(self.parent, "_soft_limit_on", False)) or self._far_soft_was_on
+        self._far_soft_was_on = was_on
+        self._append(
+            f"最远行程: 不读 $$，方向{sign}，走到硬限位 Alarm:1 记为最大行程，"
+            f"进给 F{_FAR_SEEK_FEED:g}\n"
+        )
+        self._append("关闭软限位: $20=0\n")
+        try:
+            self.send_command("$20=0", quick_debug_ui=False, log_level="INFO")
+        except Exception as e:
+            self._append(f"关闭软限位失败: {e}\n")
+        time.sleep(0.3)
+        parts: list[str] = []
+        try:
+            for ax in seek_axes:
+                if self._stop.is_set():
+                    self._abort_far_motion()
+                    return False, "已停止"
+                ok, detail = self._seek_one_hard_limit(ax, sign)
+                if not ok:
+                    return False, detail
+                parts.append(detail)
+            return True, "最远行程 " + "；".join(parts)
+        finally:
+            self._restore_g90()
+
     def _reverse_move_before_home(self, key: str) -> tuple[bool, str]:
         """回零前反向预移（短距或最远行程）；未启用则直接成功。"""
         enabled, sign, dists, feed, mode = self._rev_params()
@@ -1015,21 +1304,10 @@ class HomingTestModule:
             return False, "无 A 轴，跳过 A 向预移"
 
         if mode == "far":
-            # 最远行程只动 XYZ；A 不按角度扫满行程
-            profile = self._fetch_machine_profile()
-            dists = {ax: 0.0 for ax in _XYZA}
-            for ax in _XYZ:
-                if ax in axes:
-                    dists[ax] = self._far_axis_dist(profile, ax)
-            self._append(
-                f"最远行程预移: {profile.summary()} "
-                f"（留边 {_FAR_TRAVEL_MARGIN_MM:g}mm）\n"
-            )
+            return self._reverse_to_hard_limits(axes, sign)
 
         moves: list[tuple[str, float]] = []
         for ax in axes:
-            if mode == "far" and ax not in _XYZ:
-                continue
             d = float(dists.get(ax, 0.0) or 0.0)
             if d > 0:
                 moves.append((ax, d))
@@ -1038,38 +1316,20 @@ class HomingTestModule:
 
         f = f"{feed:g}"
         last_detail = "预移完成"
-        # 最远行程：分轴走，避免三轴斜线触软限位；短距仍可合成一条
-        if mode == "far":
-            for ax, d in moves:
-                if self._stop.is_set():
-                    return False, "已停止"
-                wait_sec = max(60.0, min(600.0, (d / max(feed, 1.0)) * 60.0 + 45.0))
-                ok, detail = self._send_rev_move_cmd(
-                    f"G21 G91 G1 {ax}{sign}{d:g} F{f}",
-                    wait_sec=wait_sec,
-                    moves=[(ax, d)],
-                    sign=sign,
-                )
-                if not ok:
-                    return False, detail
-                if "已跳过" in detail:
-                    return True, detail
-                last_detail = detail
-        else:
-            words = [f"{ax}{sign}{d:g}" for ax, d in moves]
-            max_d = max(d for _, d in moves)
-            wait_sec = max(60.0, min(600.0, (max_d / max(feed, 1.0)) * 60.0 + 45.0))
-            ok, detail = self._send_rev_move_cmd(
-                f"G21 G91 G1 {' '.join(words)} F{f}",
-                wait_sec=wait_sec,
-                moves=moves,
-                sign=sign,
-            )
-            if not ok:
-                return False, detail
-            if "已跳过" in detail:
-                return True, detail
-            last_detail = detail
+        words = [f"{ax}{sign}{d:g}" for ax, d in moves]
+        max_d = max(d for _, d in moves)
+        wait_sec = max(60.0, min(600.0, (max_d / max(feed, 1.0)) * 60.0 + 45.0))
+        ok, detail = self._send_rev_move_cmd(
+            f"G21 G91 G1 {' '.join(words)} F{f}",
+            wait_sec=wait_sec,
+            moves=moves,
+            sign=sign,
+        )
+        if not ok:
+            return False, detail
+        if "已跳过" in detail:
+            return True, detail
+        last_detail = detail
 
         try:
             self.send_command("G90", quick_debug_ui=False, log_level="INFO")
@@ -1088,30 +1348,33 @@ class HomingTestModule:
         ):
             return False, "无 A 轴，已跳过 $HA", None
 
-        # 1) 当前不在零位则先回零
-        ok, detail, pre_sec = self._ensure_at_zero(key, cmd, timeout_sec=timeout_sec)
-        if not ok:
-            return False, f"预回零失败: {detail}", pre_sec
+        try:
+            # 1) 当前不在零位则先回零
+            ok, detail, pre_sec = self._ensure_at_zero(key, cmd, timeout_sec=timeout_sec)
+            if not ok:
+                return False, f"预回零失败: {detail}", pre_sec
 
-        enabled, _, _, _, mode = self._rev_params()
-        # 未启用反向预移：已在零位即可（若刚做了预回零，记入耗时）
-        if not enabled:
-            return True, detail, pre_sec
+            enabled, _, _, _, mode = self._rev_params()
+            # 未启用反向预移：已在零位即可（若刚做了预回零，记入耗时）
+            if not enabled:
+                return True, detail, pre_sec
 
-        # 2) 从零位反向离开（短距或最远行程）
-        ok, detail = self._reverse_move_before_home(key)
-        if not ok:
-            return False, f"反向预移失败: {detail}", None
-        if detail and "未启用" not in detail:
-            self._append(f"  {detail}\n")
-        if "跳过反向预移" in detail or "已跳过" in detail:
-            return True, detail if "MPos" in detail else "已在零位（预移跳过）", None
+            # 2) 从零位反向离开（短距或最远行程）
+            ok, detail = self._reverse_move_before_home(key)
+            if not ok:
+                return False, f"反向预移失败: {detail}", None
+            if detail and "未启用" not in detail:
+                self._append(f"  {detail}\n")
+            if "跳过反向预移" in detail or "已跳过" in detail:
+                return True, detail if "MPos" in detail else "已在零位（预移跳过）", None
 
-        # 3) 正式回零并校验（最远行程后回零可能更久）
-        home_timeout = timeout_sec
-        if mode == "far":
-            home_timeout = max(timeout_sec, 300.0)
-        return self._run_home_command(key, cmd, timeout_sec=home_timeout, label="回零")
+            # 3) 正式回零并校验（最远行程后回零可能更久）
+            home_timeout = timeout_sec
+            if mode == "far":
+                home_timeout = max(timeout_sec, 300.0)
+            return self._run_home_command(key, cmd, timeout_sec=home_timeout, label="回零")
+        finally:
+            self._maybe_restore_far_soft_limit()
 
     def _round_steps(self, *, has_a: bool) -> list[tuple[str, str, str]]:
         """(显示标签, 轴键, 指令)。"""
@@ -2140,8 +2403,8 @@ class HomingTestModule:
         if enabled:
             if mode == "far":
                 self._append(
-                    f"反向预移: 最远行程($130–$132) 方向{sign} "
-                    f"留边{_FAR_TRAVEL_MARGIN_MM:g}mm F{feed:g}\n"
+                    f"反向预移: 最远行程(撞硬限位) 方向{sign} "
+                    f"F{_FAR_SEEK_FEED:g}\n"
                 )
             else:
                 self._append(
