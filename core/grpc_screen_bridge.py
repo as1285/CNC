@@ -101,7 +101,20 @@ def format_grpc_status_zh(detail: str, code: grpc.StatusCode | None = None) -> s
 
 
 def format_grpc_connect_failure(detail: str, code: grpc.StatusCode | None = None) -> str:
-    """连接失败完整提示：前缀 + 中文原因。"""
+    """连接失败完整提示：前缀 + 中文原因。
+
+    小屏 Access Code 不对时，sendMessage 常回 UNIMPLEMENTED，而不是 UNAUTHENTICATED。
+    连接阶段见到这个状态，按密码错误提示。Heartbeat 未实现仍由心跳线程单独放过。
+    """
+    name = ""
+    if code is not None:
+        try:
+            name = code.name
+        except Exception:
+            name = str(code)
+    blob = f"{name}\n{detail or ''}".upper()
+    if "UNIMPLEMENTED" in blob:
+        return "小屏 gRPC 连接失败: 密码错误"
     return f"小屏 gRPC 连接失败: {format_grpc_status_zh(detail, code)}"
 
 

@@ -395,11 +395,18 @@ def test_heartbeat_unimplemented_keeps_connection() -> None:
     assert probe._open is True
     assert seen == []
     assert GrpcScreenBridge._password_error_message("UNIMPLEMENTED") is None
+    import grpc
+
     from core.grpc_screen_bridge import format_grpc_connect_failure, format_grpc_status_zh
 
     assert "未实现" in format_grpc_status_zh("UNIMPLEMENTED")
-    assert "UNIMPLEMENTED" not in format_grpc_connect_failure("UNIMPLEMENTED")
-    assert format_grpc_connect_failure("UNIMPLEMENTED").startswith("小屏 gRPC 连接失败")
+    connect_fail = format_grpc_connect_failure("UNIMPLEMENTED")
+    assert "UNIMPLEMENTED" not in connect_fail
+    assert connect_fail.startswith("小屏 gRPC 连接失败")
+    assert "密码错误" in connect_fail
+    assert "密码错误" in format_grpc_connect_failure(
+        "", grpc.StatusCode.UNIMPLEMENTED
+    )
     _ok("Heartbeat UNIMPLEMENTED keeps connection")
 
 
