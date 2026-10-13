@@ -30,6 +30,8 @@ _CHANNEL_OPTIONS = (
 _HEARTBEAT_INTERVAL_SEC = 5.0
 # 连续约 3 个心跳周期无回包，视为心跳丢失，再探一次密码。
 _HEARTBEAT_STALE_SEC = 15.0
+# 小屏回包是一阵一阵的。空档短于 1 分钟仍保持连接，超过才当对端无响应。
+_RX_IDLE_DISCONNECT_SEC = 60.0
 _PASSWORD_PROBE_TIMEOUT_SEC = 3.0
 # 部分小屏未实现 Heartbeat RPC，会回 UNIMPLEMENTED；不能当断连。
 _HEARTBEAT_OPTIONAL_CODES = frozenset(
@@ -408,22 +410,33 @@ class GrpcScreenBridge:
                 self._on_heartbeat_stale()
 
     def _run_heartbeat_watch(self) -> None:
-        """心跳回包超时后探密码。
-
-        小屏回包是一阵一阵的（欢迎语、CNC_LAB、应答），中间停十几秒仍是活链路。
-        不能因为短暂没新数据就断开再重连。链路死亡以流错误或心跳丢失为准。
-        """
+        """心跳丢失时探密码；连续 1 分钟没有任何回包再断开。"""
         while self._open and not self._heartbeat_stop.is_set():
             if self._heartbeat_stop.wait(1.0):
                 return
-            if self._heartbeat_unsupported:
-                continue
             now = time.monotonic()
-            last = self._last_heartbeat_mono
-            if last > 0 and (now - last) >= _HEARTBEAT_STALE_SEC:
-                self._on_heartbeat_stale()
+            if not self._heartbeat_unsupported:
+                last = self._last_heartbeat_mono
+                if last > 0 and (now - last) >= _HEARTBEAT_STALE_SEC:
+                    self._on_heartbeat_stale()
+                    if not self._open:
+                        return
+            last_rx = self._last_rx_mono
+            if last_rx > 0 and (now - last_rx) >= _RX_IDLE_DISCONNECT_SEC:
+                self._on_data_silence()
                 if not self._open:
                     return
+
+    def _on_data_silence(self) -> None:
+        """超过 1 分钟完全无回包，视为对端无响应。"""
+        with self._hb_lock:
+            if self._closing or not self._open or self._link_lost_notified:
+                return
+            last_rx = self._last_rx_mono
+            if last_rx <= 0 or (time.monotonic() - last_rx) < _RX_IDLE_DISCONNECT_SEC:
+                return
+            self._open = False
+        self._notify_link_lost("小屏 gRPC 长时间无数据（对端无响应）")
 
     def _query_password_changed(self) -> tuple[bool, str]:
         """另开短连接用当前 Access Code 探一次心跳。

@@ -410,24 +410,28 @@ def test_heartbeat_unimplemented_keeps_connection() -> None:
     _ok("Heartbeat UNIMPLEMENTED keeps connection")
 
 
-def test_rx_silence_does_not_drop_live_stream() -> None:
-    """小屏间歇回包（欢迎语、CNC_LAB）不能当成断线。"""
+def test_rx_silence_waits_one_minute() -> None:
+    """间歇回包 30 秒内不断开；满 1 分钟无数据才断开。"""
     import time
 
-    from core.grpc_screen_bridge import GrpcScreenBridge
+    from core.grpc_screen_bridge import GrpcScreenBridge, grpc_link_lost_is_transient
 
     bridge = GrpcScreenBridge()
     bridge._open = True
-    bridge._heartbeat_unsupported = True
     bridge._ingest_bytes(b'[CNC_LAB_INFO]{"dev_name":"Nestworks C5001"}')
     assert time.monotonic() - bridge._last_rx_mono < 1.0
-    bridge._last_rx_mono = time.monotonic() - 30.0
     seen: list[str] = []
     bridge.set_link_lost_callback(seen.append)
-    assert not hasattr(bridge, "_on_data_silence")
+    bridge._last_rx_mono = time.monotonic() - 30.0
+    bridge._on_data_silence()
     assert bridge._open is True
     assert seen == []
-    _ok("RX silence keeps gRPC stream")
+    bridge._last_rx_mono = time.monotonic() - 61.0
+    bridge._on_data_silence()
+    assert bridge._open is False
+    assert seen and "对端无响应" in seen[0]
+    assert grpc_link_lost_is_transient(seen[0])
+    _ok("RX silence waits one minute")
 
 
 def test_grpc_disconnect_oserror_is_io_failure() -> None:
@@ -491,7 +495,7 @@ def main() -> int:
     test_grpc_link_lost_notifies_once()
     test_heartbeat_stale_probes_password_then_disconnects()
     test_heartbeat_unimplemented_keeps_connection()
-    test_rx_silence_does_not_drop_live_stream()
+    test_rx_silence_waits_one_minute()
     test_grpc_disconnect_oserror_is_io_failure()
     test_status_poll_does_not_interrupt()
     test_disconnect_stale_wifi_port()

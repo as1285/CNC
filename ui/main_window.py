@@ -953,7 +953,7 @@ class MainWindow(QMainWindow):
         self._schedule_wifi_auto_reconnect(from_failure=False)
 
     def _schedule_wifi_auto_reconnect(self, *, from_failure: bool) -> None:
-        """2 秒后后台重连小屏；超过 2 次则停止。"""
+        """10 秒后后台重连小屏；超过 2 次则停止。"""
         if getattr(self, "_closing", False):
             return
         if getattr(self, "_wifi_stability_hold", False):
@@ -969,14 +969,14 @@ class MainWindow(QMainWindow):
         n = self._wifi_auto_reconnect_tries
         gen = int(getattr(self, "_wifi_auto_reconnect_gen", 0) or 0) + 1
         self._wifi_auto_reconnect_gen = gen
-        self.log(f"小屏 gRPC 将在 2 秒后自动重连（第 {n}/2 次）")
+        self.log(f"小屏 gRPC 将在 10 秒后自动重连（第 {n}/2 次）")
 
         def _fire() -> None:
             if gen != getattr(self, "_wifi_auto_reconnect_gen", 0):
                 return
             self._run_scheduled_wifi_auto_reconnect()
 
-        self.schedule_ui(2000, _fire)
+        self.schedule_ui(10000, _fire)
 
     def _run_scheduled_wifi_auto_reconnect(self) -> None:
         """定时器到期后发起一次断线重连。"""
