@@ -30,9 +30,6 @@ _CHANNEL_OPTIONS = (
 _HEARTBEAT_INTERVAL_SEC = 5.0
 # 连续约 3 个心跳周期无回包，视为心跳丢失，再探一次密码。
 _HEARTBEAT_STALE_SEC = 15.0
-# 小屏会持续转发周期状态。切 WiFi 后 TCP 常半开且 Heartbeat 未实现，
-# 这段时间完全无回包就主动断开，避免界面一直停在上次的「就绪」。
-_RX_IDLE_DISCONNECT_SEC = 10.0
 _PASSWORD_PROBE_TIMEOUT_SEC = 3.0
 # 部分小屏未实现 Heartbeat RPC，会回 UNIMPLEMENTED；不能当断连。
 _HEARTBEAT_OPTIONAL_CODES = frozenset(
@@ -42,16 +39,6 @@ _HEARTBEAT_OPTIONAL_CODES = frozenset(
     }
 )
 _CONNECT_PROBE_COMMAND = b"?"
-# 升级 / Bootloader 期间主控不再推周期状态，静默不能当成链路死亡。
-_OTA_RX_IDLE_HOLD_MARKERS = (
-    b"ENTER_OTA_MODE",
-    b"BEGIN_UPDATE",
-    b"UPDATE_SUCCESS",
-    b"UPDATE_FAIL",
-    b"UPDATE_TIMEOUT",
-    b"[UPDATE_STOP]",
-)
-_RE_GRBL_STATUS = re.compile(br"<[A-Za-z][^<>\r\n]{0,48}\|")
 _IMAGE_FPS_LIMIT = 12.0
 _GRPC_TRANSIENT_MARKERS = (
     "10060",
@@ -194,8 +181,6 @@ class GrpcScreenBridge:
         self._last_rx_mono = 0.0
         self._heartbeat_stale_handled = False
         self._heartbeat_unsupported = False
-        self._seen_status_report = False
-        self._rx_idle_hold = False
         self._last_error = ""
         self._last_error_code: grpc.StatusCode | None = None
         self.host = ""
@@ -315,8 +300,6 @@ class GrpcScreenBridge:
             self._heartbeat_stop.clear()
             self._heartbeat_stale_handled = False
             self._heartbeat_unsupported = False
-            self._seen_status_report = False
-            self._rx_idle_hold = False
             self._last_heartbeat_mono = 0.0
             self._last_rx_mono = time.monotonic()
             self._stream_thread = threading.Thread(
@@ -424,49 +407,21 @@ class GrpcScreenBridge:
             ):
                 self._on_heartbeat_stale()
 
-    def _note_rx_link_hints(self, data: bytes) -> None:
-        """根据回包决定能否用「无周期状态」判断断线。"""
-        if not data:
-            return
-        ota = any(marker in data for marker in _OTA_RX_IDLE_HOLD_MARKERS)
-        if _RE_GRBL_STATUS.search(data):
-            self._seen_status_report = True
-            if not ota:
-                self._rx_idle_hold = False
-        if ota:
-            self._rx_idle_hold = True
-
-    def _should_disconnect_on_rx_silence(self) -> bool:
-        """只有见过周期状态、且不在升级静默、且没有有效心跳时，才把无回包当断线。"""
-        if self._rx_idle_hold or not self._seen_status_report:
-            return False
-        if self._last_heartbeat_mono > 0 and not self._heartbeat_unsupported:
-            return False
-        return True
-
     def _run_heartbeat_watch(self) -> None:
-        """心跳回包超时后探密码；无 Heartbeat 时才用周期数据静默判断半开链路。
+        """心跳回包超时后探密码。
 
-        部分小屏没有 Heartbeat RPC，切 WiFi 后 TCP 常半开不会报错。
-        升级进入 Bootloader 后主控会停发周期状态，这段静默不能拆连接。
+        小屏回包是一阵一阵的（欢迎语、CNC_LAB、应答），中间停十几秒仍是活链路。
+        不能因为短暂没新数据就断开再重连。链路死亡以流错误或心跳丢失为准。
         """
         while self._open and not self._heartbeat_stop.is_set():
             if self._heartbeat_stop.wait(1.0):
                 return
+            if self._heartbeat_unsupported:
+                continue
             now = time.monotonic()
-            if not self._heartbeat_unsupported:
-                last = self._last_heartbeat_mono
-                if last > 0 and (now - last) >= _HEARTBEAT_STALE_SEC:
-                    self._on_heartbeat_stale()
-                    if not self._open:
-                        return
-            last_rx = self._last_rx_mono
-            if (
-                last_rx > 0
-                and (now - last_rx) >= _RX_IDLE_DISCONNECT_SEC
-                and self._should_disconnect_on_rx_silence()
-            ):
-                self._on_data_silence()
+            last = self._last_heartbeat_mono
+            if last > 0 and (now - last) >= _HEARTBEAT_STALE_SEC:
+                self._on_heartbeat_stale()
                 if not self._open:
                     return
 
@@ -551,19 +506,6 @@ class GrpcScreenBridge:
             return
         self._notify_link_lost(detail or "小屏 gRPC 心跳超时（链路空闲被断开）")
 
-    def _on_data_silence(self) -> None:
-        """周期数据中断：对端已不可达（例如小屏切换了 WiFi）。"""
-        with self._hb_lock:
-            if self._closing or not self._open or self._link_lost_notified:
-                return
-            if not self._should_disconnect_on_rx_silence():
-                return
-            last_rx = self._last_rx_mono
-            if last_rx <= 0 or (time.monotonic() - last_rx) < _RX_IDLE_DISCONNECT_SEC:
-                return
-            self._open = False
-        self._notify_link_lost("小屏 gRPC 长时间无数据（对端无响应）")
-
     def _run_stream(self) -> None:
         """后台线程：建立 sendMessage 双向流，接收并分发主控/联调回包。"""
         assert self._stub is not None
@@ -640,7 +582,6 @@ class GrpcScreenBridge:
         """将字节追加到串口风格 RX 缓冲（供 ``read`` / ``in_waiting``）。"""
         if not data:
             return
-        self._note_rx_link_hints(data)
         self._last_rx_mono = time.monotonic()
         with self._rx_lock:
             self._rx.extend(data)
