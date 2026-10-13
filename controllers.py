@@ -779,6 +779,7 @@ class CenteringController(QObject):
             lift_z = min(sz + float(self.safe_z), MACHINE_Z_CEILING)
         park_z = min(sz + 10.0, MACHINE_Z_CEILING)
         cmds = [
+            "M121",
             f"G53 G90 G0 Z{lift_z:.4f}",
             f"G53 G90 G0 X{sx:.4f} Y{sy:.4f}",
             f"G53 G90 G0 Z{sz:.4f}",
@@ -789,13 +790,9 @@ class CenteringController(QObject):
             f"G53 G90 G0 Z{park_z:.4f}",
         ]
         self.progress.emit(
-            f"设置工件坐标：主轴对准中心 X{sx:.4f} Y{sy:.4f} 落到表面 Z{sz:.4f}，"
-            f"G10 L20 设 XYZ=0，再抬至 Z{park_z:.4f}"
+            f"设置工件坐标：M121 收探针，主轴对准中心 X{sx:.4f} Y{sy:.4f} "
+            f"落到表面 Z{sz:.4f}，G10 L20 P1 X0/Y0/Z0 设工件零点，再抬至 Z{park_z:.4f}"
         )
-        try:
-            self.executor.client.send_text("M115")
-        except Exception:
-            pass
         for cmd in cmds:
             self.executor.enqueue(cmd)
         return (

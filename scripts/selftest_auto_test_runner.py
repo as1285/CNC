@@ -340,7 +340,8 @@ def test_centering_g54_from_probe_center() -> None:
     summary = ctrl._apply_detected_center_as_work_zero(center)
     assert "G10 L20" in summary
     assert "X-61.0000" in summary
-    assert ctrl.executor.client.sent == ["M115"]
+    assert ctrl.executor.client.sent == []
+    assert ctrl.executor.cmds[0] == "M121"
     assert "G10 L20 P1 X0" in ctrl.executor.cmds
     assert "G10 L20 P1 Y0" in ctrl.executor.cmds
     assert "G10 L20 P1 Z0" in ctrl.executor.cmds
