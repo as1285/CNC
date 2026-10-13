@@ -423,6 +423,7 @@ def test_rx_silence_disconnects_without_heartbeat() -> None:
     dead = GrpcScreenBridge()
     dead._open = True
     dead._heartbeat_unsupported = True
+    dead._seen_status_report = True
     dead._last_rx_mono = time.monotonic() - 30.0
     dead.set_link_lost_callback(seen.append)
     dead._on_data_silence()
@@ -440,6 +441,34 @@ def test_rx_silence_disconnects_without_heartbeat() -> None:
     assert fresh._open is True
     fresh._ingest_bytes(b"<Ready|MPos:0>")
     assert time.monotonic() - fresh._last_rx_mono < 1.0
+    assert fresh._seen_status_report is True
+
+    ota = GrpcScreenBridge()
+    ota._open = True
+    ota._heartbeat_unsupported = True
+    ota._ingest_bytes(b"<Ready|MPos:0>[ENTER_OTA_MODE]")
+    ota._last_rx_mono = time.monotonic() - 30.0
+    ota.set_link_lost_callback(seen.append)
+    ota._on_data_silence()
+    assert ota._open is True
+    assert ota._rx_idle_hold is True
+
+    quiet = GrpcScreenBridge()
+    quiet._open = True
+    quiet._heartbeat_unsupported = True
+    quiet._last_rx_mono = time.monotonic() - 30.0
+    quiet.set_link_lost_callback(seen.append)
+    quiet._on_data_silence()
+    assert quiet._open is True
+
+    beating = GrpcScreenBridge()
+    beating._open = True
+    beating._seen_status_report = True
+    beating._last_heartbeat_mono = time.monotonic()
+    beating._last_rx_mono = time.monotonic() - 30.0
+    beating.set_link_lost_callback(seen.append)
+    beating._on_data_silence()
+    assert beating._open is True
     _ok("RX silence disconnects even without Heartbeat")
 
 
