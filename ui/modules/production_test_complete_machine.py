@@ -424,7 +424,7 @@ class CompleteMachinePanel:
         lay.addLayout(
             self._btn_row(
                 page,
-                [("探针下移", "M116"), ("探针上移", "M115")],
+                [("探针下移", "M122"), ("探针上移", "M121")],
             )
         )
         dim = QHBoxLayout()
