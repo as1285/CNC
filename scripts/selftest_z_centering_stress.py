@@ -319,12 +319,12 @@ def test_layer3_controller_probe_row() -> None:
     assert abs(rows[0]["delta_z"] - 0.012) < 1e-9
     assert rows[0]["tool"] == 1
     assert ctrl.state == ctrl.State.WAIT_LIFT
-    assert any("M115" in str(c) for c in ctrl.executor.cmds)
+    assert any("M121" in str(c) for c in ctrl.executor.cmds)
     print("[PASS] layer3 probe ΔZ row")
 
 
 def test_layer3_return_tool_before_probe() -> None:
-    """取刀后先 G53 离刀库；还刀后再 M116；接近 Z2 必须在探针下到位之后。"""
+    """取刀后先 G53 离刀库；还刀后再 M122；接近 Z2 必须在探针下到位之后。"""
     from common.state import machstate
     from controllers import ZWorkZeroReprobeController
 
@@ -363,19 +363,19 @@ def test_layer3_return_tool_before_probe() -> None:
             str(c).startswith("G54 G90 G0 Z") or str(c).startswith("G90 G0 Z")
             for c in ctrl.executor.cmds
         )
-        assert "M116" not in ctrl.executor.cmds
+        assert "M122" not in ctrl.executor.cmds
         ctrl._wait_then_return_tool()
         assert "T0" in ctrl.executor.cmds
-        assert "M116" not in ctrl.executor.cmds
+        assert "M122" not in ctrl.executor.cmds
         machstate.tool_number = 0
         ctrl._tool_wait_started = time.monotonic()
         ctrl._wait_return_tool()
-        assert "M116" in ctrl.executor.cmds
-        assert ctrl.executor.cmds.index("T0") < ctrl.executor.cmds.index("M116")
+        assert "M122" in ctrl.executor.cmds
+        assert ctrl.executor.cmds.index("T0") < ctrl.executor.cmds.index("M122")
         g53_at = next(
             i for i, c in enumerate(ctrl.executor.cmds) if str(c).startswith("G53 G90 G0 Z-10")
         )
-        m116_at = ctrl.executor.cmds.index("M116")
+        m116_at = ctrl.executor.cmds.index("M122")
         z2_at = next(
             i for i, c in enumerate(ctrl.executor.cmds) if "Z2.000" in str(c)
         )
@@ -393,12 +393,12 @@ def test_layer3_return_tool_before_probe() -> None:
         ctrl0._wait_xy_then_return()
         assert ctrl0.state == ctrl0.State.WAIT_DEPLOY
         ctrl0._wait_xy_then_deploy()
-        assert "M116" in ctrl0.executor.cmds
+        assert "M122" in ctrl0.executor.cmds
         assert "T0" not in ctrl0.executor.cmds
     finally:
         machstate.tool_number = saved_tool
         machstate.idle_status = saved_idle
-    print("[PASS] layer3 return tool before M116")
+    print("[PASS] layer3 return tool before M122")
 
 
 def test_ui_tab_and_wiring() -> None:

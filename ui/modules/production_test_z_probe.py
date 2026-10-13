@@ -6,7 +6,7 @@
   ``SpindleProbeCalibrationController``），算探针相对主轴的 XY 偏差
 - Z 轴分中误差：只做上表面双段探测（快探+慢探），多次回到同一机械 Z
   再探，统计逐次偏差/极差/3σ；默认可导出 Excel；极差标准 < 0.005mm
-- Z 轴探针持续触发：默认 20 次来回疲劳往复；可用 M115/M116 手动升降探针
+- Z 轴探针持续触发：默认 20 次来回疲劳往复；可用 M121/M122 手动升降探针
 
 探测结果来自状态流 ``[PROBE:x,y,z,…]``，不是按钮回包。
 """
@@ -106,16 +106,16 @@ class ZProbePanel:
         row.addWidget(
             QPushButton(
                 page,
-                text="探针下移(M116)",
-                command=lambda: self.host._send_simple("M116"),
+                text="探针下移(M122)",
+                command=lambda: self.host._send_simple("M122"),
                 compact=True,
             )
         )
         row.addWidget(
             QPushButton(
                 page,
-                text="探针上移(M115)",
-                command=lambda: self.host._send_simple("M115"),
+                text="探针上移(M121)",
+                command=lambda: self.host._send_simple("M121"),
                 compact=True,
             )
         )
@@ -354,16 +354,16 @@ class ZProbePanel:
         row.addWidget(
             QPushButton(
                 page,
-                text="探针上移(M115)",
-                command=lambda: self.host._send_simple("M115"),
+                text="探针上移(M121)",
+                command=lambda: self.host._send_simple("M121"),
                 compact=True,
             )
         )
         row.addWidget(
             QPushButton(
                 page,
-                text="探针下移(M116)",
-                command=lambda: self.host._send_simple("M116"),
+                text="探针下移(M122)",
+                command=lambda: self.host._send_simple("M122"),
                 compact=True,
             )
         )

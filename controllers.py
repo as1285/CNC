@@ -2986,7 +2986,7 @@ class ZWorkZeroReprobeController(QObject):
     """层3：换刀 → G53 抬离刀库 → G54 X0 Y0 → 还刀 T0 → 再下探针探 Z。
 
     取刀后主轴还在刀库，不能发 G54 Z：工件 Z10/Z2 会在刀库里往下扎。
-    也不能带着刀走到工件 Z2 再 M116：刀长有误差时刀尖会先碰到工件。
+    也不能带着刀走到工件 Z2 再 M122：刀长有误差时刀尖会先碰到工件。
     """
 
     progress = Signal(str)
@@ -3110,7 +3110,7 @@ class ZWorkZeroReprobeController(QObject):
         self.executor.enqueue_list(
             [
                 f"G91 G0 Z{self.safe_z}",
-                "M115",
+                "M121",
             ]
         )
         self.state = self.State.WAIT_LIFT
@@ -3150,9 +3150,9 @@ class ZWorkZeroReprobeController(QObject):
         self._target_tool = self.tools[(self.current - 1) % len(self.tools)]
         self.last_tool_length = None
         self.progress.emit(
-            f"层3 第 {self.current}/{self.total} 轮：M115 后换 T{self._target_tool}"
+            f"层3 第 {self.current}/{self.total} 轮：M121 后换 T{self._target_tool}"
         )
-        self.executor.enqueue("M115")
+        self.executor.enqueue("M121")
         self.executor.enqueue(f"T{self._target_tool}")
         self.state = self.State.WAIT_TOOL
         self._tool_wait_started = time.monotonic()
@@ -3192,10 +3192,10 @@ class ZWorkZeroReprobeController(QObject):
         """还刀后离开刀库，再下探针，最后才降到接近高度。"""
         self.progress.emit(
             f"层3 离开刀库后下探针：G53 Z{self.machine_clear_z:g} → G54 X0 Y0，"
-            f"M116，再 Z{self.approach_work_z:g} 探 Z"
+            f"M122，再 Z{self.approach_work_z:g} 探 Z"
         )
         cmds = self._cmds_leave_magazine() + [
-            "M116",
+            "M122",
             f"G54 G90 G0 Z{self.approach_work_z:.3f}",
         ]
         self.executor.enqueue_list(cmds)
