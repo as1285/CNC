@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -194,6 +194,31 @@ def scroll_text_to_end(edit: QPlainTextEdit) -> None:
     edit.ensureCursorVisible()
 
 
+def scroll_text_to_start(edit: QPlainTextEdit) -> None:
+    """滚到顶部。内容超出可视区时默认看到开头，滚动条停在最上面。"""
+
+    def _apply() -> None:
+        """把竖向滚动条钉在最小值。"""
+        try:
+            sb = edit.verticalScrollBar()
+        except RuntimeError:
+            return
+        if sb is not None:
+            sb.setValue(sb.minimum())
+
+    _apply()
+    # 文档变高后滚动条最大值才稳定，下一拍再钉一次，避免被追加逻辑拉回底部。
+    QTimer.singleShot(0, _apply)
+
+
+def scroll_text_view(edit: QPlainTextEdit) -> None:
+    """钉顶的测试结果滚到开头，其余文本框滚到最新。"""
+    if edit.property("pinScrollTop"):
+        scroll_text_to_start(edit)
+    else:
+        scroll_text_to_end(edit)
+
+
 class _FollowLatestPlainTextEdit(QPlainTextEdit):
     """追加文本后自动滚到最新行，便于盯实时日志。"""
 
@@ -201,6 +226,20 @@ class _FollowLatestPlainTextEdit(QPlainTextEdit):
         """追加文本后滚动到最新。"""
         super().appendPlainText(text)
         scroll_text_to_end(self)
+
+
+class _PinScrollTopPlainTextEdit(QPlainTextEdit):
+    """写入后滚到开头，测试结果过长时先看到最上面的内容。"""
+
+    def appendPlainText(self, text: str) -> None:
+        """追加后滚动条回到顶部。"""
+        super().appendPlainText(text)
+        scroll_text_to_start(self)
+
+    def setPlainText(self, text: str) -> None:
+        """整段替换后滚动条回到顶部。"""
+        super().setPlainText(text)
+        scroll_text_to_start(self)
 
 
 def make_scroll_text(
@@ -216,7 +255,8 @@ def make_scroll_text(
 ) -> tuple[QWidget, QPlainTextEdit]:
     """返回 (容器, QPlainTextEdit)；QPlainTextEdit 自带竖向滚动。
 
-    ``follow_latest=True``（或历史参数 ``pin_scroll_top=True``）：追加后自动滚到最新。
+    ``pin_scroll_top=True``：写入后滚动条停在最上面，先看到开头。
+    ``follow_latest=True``：追加后自动滚到最新。
     ``fixed=True``：高度钉在 ``height_lines``，不随列高拉伸。
     """
     wrap = QWidget(parent)
@@ -224,10 +264,14 @@ def make_scroll_text(
         wrap.setMaximumWidth(int(max_width))
     layout = QVBoxLayout(wrap)
     layout.setContentsMargins(0, 0, 0, 0)
-    if follow_latest is None:
-        follow_latest = bool(pin_scroll_top)
-    txt_cls = _FollowLatestPlainTextEdit if follow_latest else QPlainTextEdit
+    if pin_scroll_top:
+        txt_cls = _PinScrollTopPlainTextEdit
+    elif follow_latest:
+        txt_cls = _FollowLatestPlainTextEdit
+    else:
+        txt_cls = QPlainTextEdit
     txt = txt_cls(wrap)
+    txt.setProperty("pinScrollTop", bool(pin_scroll_top))
     txt.setFont(mono_font(mono_size))
     txt.setReadOnly(read_only)
     txt.setLineWrapMode(QPlainTextEdit.WidgetWidth)

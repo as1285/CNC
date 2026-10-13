@@ -24,7 +24,7 @@ from enum import Enum
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -50,6 +50,7 @@ from ui.qt_style import (
     current_palette,
     apply_compact_layout,
     make_scroll_text,
+    scroll_text_view,
     tune_form_control,
     tune_push_button,
     ui_font,
@@ -918,19 +919,16 @@ class ToolChangeSpecialTestModule:
                 pass
 
     def _scroll_log_to_end(self) -> None:
-        """把记录区光标滚到末尾。"""
+        """测试结果过长时停在最上面。"""
         if self.result_text is None:
             return
         try:
-            cursor = self.result_text.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            self.result_text.setTextCursor(cursor)
-            self.result_text.ensureCursorVisible()
+            scroll_text_view(self.result_text)
         except Exception:
             pass
 
     def _append(self, message: str) -> None:
-        """向右侧记录区追加一行并滚到底。"""
+        """向右侧记录区追加一行，过长时停在最上面。"""
         if self.result_text is None:
             return
         try:

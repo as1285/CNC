@@ -125,6 +125,7 @@ from ui.qt_style import (
     make_scroll_text,
     mono_font,
     scroll_text_to_end,
+    scroll_text_view,
     test_result_timestamp_line,
     tune_form_control,
     tune_push_button,
@@ -4940,7 +4941,7 @@ class MainWindow(QMainWindow):
                             """主线程刷新机器参数查询成功结果。"""
                             self.main_control_result_text.clear()
                             self.main_control_result_text.appendPlainText("".join(parts))
-                            scroll_text_to_end(self.main_control_result_text)
+                            scroll_text_view(self.main_control_result_text)
 
                         self._mc_ui(apply_ok)
                         return
@@ -4952,7 +4953,7 @@ class MainWindow(QMainWindow):
                         """主线程显示机器参数查询重试耗尽。"""
                         self.main_control_result_text.clear()
                         self.main_control_result_text.appendPlainText("".join(parts))
-                        scroll_text_to_end(self.main_control_result_text)
+                        scroll_text_view(self.main_control_result_text)
 
                     self._mc_ui(apply_fail)
                 except Exception as e:
@@ -5213,8 +5214,7 @@ class MainWindow(QMainWindow):
                 if not body:
                     return
             text_widget.appendPlainText(test_result_timestamp_line() + body)
-            # 始终跟到最新；FollowLatest 控件在 append 内已滚一次，再设一次无害
-            scroll_text_to_end(text_widget)
+            scroll_text_view(text_widget)
         except RuntimeError:
             pass
 
@@ -8027,7 +8027,7 @@ class MainWindow(QMainWindow):
             state["stamp"] = test_result_timestamp_line()
         try:
             widget.setPlainText(state["stamp"] + block)
-            scroll_text_to_end(widget)
+            scroll_text_view(widget)
         except RuntimeError:
             return
         mp = getattr(self, "machine_params_module", None)
