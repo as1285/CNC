@@ -355,6 +355,49 @@ def parse_dollar_settings_from_rx(data: bytes) -> dict[int, str]:
     return parse_dollar_settings_from_lines(_iter_candidate_text_lines(data))
 
 
+# 协议表默认：$33=-55，$34=0，$35=-54。还没读到 $$ 时分中用这组。
+DEFAULT_PROBE_SPINDLE_OFFSET = (-55.0, 0.0, -54.0)
+
+
+def remember_probe_spindle_offsets(values: dict | None) -> None:
+    """把 $$ 里的 $33/$34/$35 记到 machstate，供分中设工件零点。"""
+    if not values:
+        return
+    from common.state import machstate
+
+    for num, attr in (
+        (33, "probe_offset_x"),
+        (34, "probe_offset_y"),
+        (35, "probe_offset_z"),
+    ):
+        if num not in values:
+            continue
+        try:
+            setattr(machstate, attr, float(values[num]))
+        except (TypeError, ValueError):
+            continue
+
+
+def probe_spindle_offsets() -> tuple[float, float, float]:
+    """当前探针主轴偏移 ($33, $34, $35)；没读到的轴用协议表默认。"""
+    from common.state import machstate
+
+    out: list[float] = []
+    for attr, default in zip(
+        ("probe_offset_x", "probe_offset_y", "probe_offset_z"),
+        DEFAULT_PROBE_SPINDLE_OFFSET,
+    ):
+        raw = getattr(machstate, attr, None)
+        if raw is None:
+            out.append(float(default))
+            continue
+        try:
+            out.append(float(raw))
+        except (TypeError, ValueError):
+            out.append(float(default))
+    return out[0], out[1], out[2]
+
+
 def _ascii_hex_to_bytes(data: bytes) -> bytes | None:
     """????? ASCII ????????????"""
     try:

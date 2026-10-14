@@ -29,6 +29,14 @@ class MachineState:
     wpos_a: float = 0.0
     # 拉刀主轴：MS 位 29（0-based 28），码表见 core.cnc4_protocol.DRAWBAR_SPINDLE_STATUS
     drawbar_spindle_status: int = 0
+    # $$ 里的探针相对主轴偏移；$33/$34/$35。None 表示还没读到。
+    probe_offset_x: float | None = None
+    probe_offset_y: float | None = None
+    probe_offset_z: float | None = None
+    # $33/$34/$35 探针相对主轴偏移；None 表示还没从固件读到
+    probe_offset_x: float | None = None
+    probe_offset_y: float | None = None
+    probe_offset_z: float | None = None
 
 
 machstate = MachineState()

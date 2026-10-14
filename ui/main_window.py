@@ -4473,6 +4473,9 @@ class MainWindow(QMainWindow):
             from core.machine_param_settings import parse_dollar_settings_from_rx
 
             values = parse_dollar_settings_from_rx(bytes(raw))
+            from core.machine_param_settings import remember_probe_spindle_offsets
+
+            remember_probe_spindle_offsets(values)
             self._sync_safety_mode_from_dollar_settings(values)
             self._sync_soft_limit_from_dollar_settings(values)
 
@@ -7721,6 +7724,9 @@ class MainWindow(QMainWindow):
                         "utf-8", errors="replace"
                     )
                     values = parse_dollar_settings_from_rx(bytes(raw))
+                    from core.machine_param_settings import remember_probe_spindle_offsets
+
+                    remember_probe_spindle_offsets(values)
                     self._sync_safety_mode_from_dollar_settings(values)
                     self._sync_soft_limit_from_dollar_settings(values)
                 except Exception:

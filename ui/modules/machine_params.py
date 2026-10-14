@@ -281,6 +281,9 @@ class MachineParamsModule:
         finally:
             self._applying_params = False
             tree.setUpdatesEnabled(True)
+        from core.machine_param_settings import remember_probe_spindle_offsets
+
+        remember_probe_spindle_offsets(values)
         if self._param_status_label is not None:
             if values:
                 self._param_status_label.setText(

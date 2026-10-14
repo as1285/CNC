@@ -12,15 +12,56 @@ import re
 import time
 
 
-# 主轴相对左侧探针的 X 偏置（分中用探针，设工件零点/停车按主轴）。
+# 主轴探针校准换边时的机械间距；工件零点不使用这个常数，而用 $33/$34/$35。
 PROBE_LEFT_OFFSET_X = 56.0
+# 协议表默认：探针相对主轴的偏移。固件 $$ 读到后以实测值为准。
+DEFAULT_PROBE_SPINDLE_OFFSET = (-55.0, 0.0, -54.0)
+
+
+def remember_probe_spindle_offsets(values: dict | None) -> None:
+    """从 $$ 的 $33/$34/$35 记下探针相对主轴的偏移。"""
+    if not values:
+        return
+    for num, attr in (
+        (33, "probe_offset_x"),
+        (34, "probe_offset_y"),
+        (35, "probe_offset_z"),
+    ):
+        if num not in values:
+            continue
+        try:
+            setattr(machstate, attr, float(values[num]))
+        except (TypeError, ValueError):
+            continue
+
+
+def probe_spindle_offsets() -> tuple[float, float, float]:
+    """当前探针主轴偏移 ($33, $34, $35)；没读到时用协议表默认。"""
+    out: list[float] = []
+    for attr, default in zip(
+        ("probe_offset_x", "probe_offset_y", "probe_offset_z"),
+        DEFAULT_PROBE_SPINDLE_OFFSET,
+    ):
+        raw = getattr(machstate, attr, None)
+        if raw is None:
+            out.append(float(default))
+            continue
+        try:
+            out.append(float(raw))
+        except (TypeError, ValueError):
+            out.append(float(default))
+    return out[0], out[1], out[2]
 
 
 def spindle_mpos_from_probe_center(
-    cx: float, cy: float, cz: float
+    cx: float,
+    cy: float,
+    cz: float,
+    offsets: tuple[float, float, float] | None = None,
 ) -> tuple[float, float, float]:
-    """探针测得的几何中心 → 主轴对准该中心时的机床坐标。"""
-    return (cx - PROBE_LEFT_OFFSET_X, cy, cz)
+    """探针测得的几何中心加上 $33/$34/$35，得到主轴对准该点的机床坐标。"""
+    dx, dy, dz = offsets if offsets is not None else probe_spindle_offsets()
+    return (float(cx) + float(dx), float(cy) + float(dy), float(cz) + float(dz))
 
 
 def format_g54_l20_axis_zero(axis: str) -> str:
@@ -767,13 +808,15 @@ class CenteringController(QObject):
     def _apply_detected_center_as_work_zero(
         self, center: tuple[float, float, float]
     ) -> str:
-        """收探针 → 主轴走到几何中心并落到表面 → G10 L20 设 XYZ 零点 → 抬到表面+10。
+        """收探针 → 主轴按 $33/$34/$35 走到几何中心并落到表面 → G10 L20 设 XYZ 零点 → 抬到表面+10。
 
-        小屏设零与控制台一致，用 L20（当前点=0）。原点必须按主轴（X−56），
-        不能按探针中心写 L2，否则停车后工件 X 会停在 −56，Z 仍停在抬刀高度。
+        小屏设零与控制台一致，用 L20（当前点=0）。主轴坐标 = 探针中心 + 探针主轴偏移。
         """
+        from core.machine_param_settings import probe_spindle_offsets
+
         cx, cy, cz = center
-        sx, sy, sz = spindle_mpos_from_probe_center(cx, cy, cz)
+        dx, dy, dz = probe_spindle_offsets()
+        sx, sy, sz = spindle_mpos_from_probe_center(cx, cy, cz, (dx, dy, dz))
         lift_z = g53_lift_z(self.start_z, sz, extra=self.safe_z)
         if lift_z is None:
             lift_z = min(sz + float(self.safe_z), MACHINE_Z_CEILING)
@@ -790,8 +833,10 @@ class CenteringController(QObject):
             f"G53 G90 G0 Z{park_z:.4f}",
         ]
         self.progress.emit(
-            f"设置工件坐标：M121 收探针，主轴对准中心 X{sx:.4f} Y{sy:.4f} "
-            f"落到表面 Z{sz:.4f}，G10 L20 P1 X0/Y0/Z0 设工件零点，再抬至 Z{park_z:.4f}"
+            f"设置工件坐标：探针中心 X{cx:.4f} Y{cy:.4f} Z{cz:.4f}，"
+            f"$33={dx:.4f} $34={dy:.4f} $35={dz:.4f}，"
+            f"主轴落到 X{sx:.4f} Y{sy:.4f} Z{sz:.4f}，"
+            f"G10 L20 P1 X0/Y0/Z0 设工件零点，再抬至 Z{park_z:.4f}"
         )
         for cmd in cmds:
             self.executor.enqueue(cmd)

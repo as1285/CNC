@@ -303,7 +303,7 @@ def test_runner_execution_hardening() -> None:
 
 
 def test_centering_g54_from_probe_center() -> None:
-    """断言按主轴中心落面后发 G10 L20 设 XYZ 零点（X 含 −56）。"""
+    """断言主轴按 $33/$34/$35 落到中心后发 G10 L20 设 XYZ 零点。"""
     from controllers import (
         CenteringController,
         PROBE_LEFT_OFFSET_X,
@@ -313,7 +313,9 @@ def test_centering_g54_from_probe_center() -> None:
 
     assert PROBE_LEFT_OFFSET_X == 56.0
     assert format_g54_l20_axis_zero("X") == "G10 L20 P1 X0"
-    assert spindle_mpos_from_probe_center(-5.0, 2.0, -49.5) == (-61.0, 2.0, -49.5)
+    assert spindle_mpos_from_probe_center(
+        -5.0, 2.0, -49.5, (-55.0, 0.0, -51.437)
+    ) == (-60.0, 2.0, -100.937)
 
     class _Client:
         def __init__(self) -> None:
@@ -331,6 +333,11 @@ def test_centering_g54_from_probe_center() -> None:
         def enqueue(self, cmd: str) -> None:
             self.cmds.append(cmd)
 
+    from common.state import machstate
+
+    machstate.probe_offset_x = -55.0
+    machstate.probe_offset_y = 0.0
+    machstate.probe_offset_z = -51.437
     ctrl = CenteringController(_Ex())
     ctrl.start_z = -40.0
     ctrl.data = {"xl": -20.0, "xr": 10.0, "yu": 8.0, "yd": -4.0}
@@ -339,17 +346,18 @@ def test_centering_g54_from_probe_center() -> None:
     assert center == (-5.0, 2.0, -49.5)
     summary = ctrl._apply_detected_center_as_work_zero(center)
     assert "G10 L20" in summary
-    assert "X-61.0000" in summary
+    assert "X-60.0000" in summary
+    assert "Z-100.9370" in summary
     assert ctrl.executor.client.sent == []
     assert ctrl.executor.cmds[0] == "M121"
     assert "G10 L20 P1 X0" in ctrl.executor.cmds
     assert "G10 L20 P1 Y0" in ctrl.executor.cmds
     assert "G10 L20 P1 Z0" in ctrl.executor.cmds
-    assert any(c.startswith("G53 G90 G0 X-61.0000 Y2.0000") for c in ctrl.executor.cmds)
-    assert any(c.startswith("G53 G90 G0 Z-49.5000") for c in ctrl.executor.cmds)
+    assert any(c.startswith("G53 G90 G0 X-60.0000 Y2.0000") for c in ctrl.executor.cmds)
+    assert any(c.startswith("G53 G90 G0 Z-100.9370") for c in ctrl.executor.cmds)
     x0_at = ctrl.executor.cmds.index("G10 L20 P1 X0")
     z_surface_at = next(
-        i for i, c in enumerate(ctrl.executor.cmds) if c.startswith("G53 G90 G0 Z-49.5000")
+        i for i, c in enumerate(ctrl.executor.cmds) if c.startswith("G53 G90 G0 Z-100.9370")
     )
     assert z_surface_at < x0_at
     src = (ROOT / "controllers.py").read_text(encoding="utf-8")
