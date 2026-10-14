@@ -8,6 +8,8 @@
 本页只读展示，改参数去「机器参数」页。
 """
 
+import threading
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
@@ -78,6 +80,8 @@ class MachineInfoModule:
         btn_row.setSpacing(6)
         btn_get = QPushButton(tab, text="获取机器信息", command=self._on_get_machine_info, primary=True)
         btn_pl = QPushButton(tab, text="获取丢包率 ($PL)", command=self._on_get_packet_loss, compact=True)
+        self._pl_btn = btn_pl
+        self._pl_busy = False
         btn_clear = QPushButton(tab, text="清空结果", command=self._clear_result, compact=True)
         btn_row.addWidget(btn_get)
         btn_row.addWidget(btn_pl)
@@ -304,24 +308,66 @@ class MachineInfoModule:
                 )
 
     def _on_get_packet_loss(self) -> None:
-        """同步发送 $PL 并刷新丢包率表。"""
+        """后台发送 $PL。收齐丢包行就填表，不等周期状态把界面拖住。"""
+        if getattr(self, "_pl_busy", False):
+            return
         send = getattr(self.parent, "send_command", None)
         if not callable(send):
             self.log("机器信息页: 请先连接设备", level="WARNING")
             return
-        try:
-            resp = send("$PL", quick_debug_ui=False, log_level="INFO")
-        except Exception as e:
-            self.log(f"机器信息页: $PL 失败: {e}", level="ERROR")
+        if getattr(self.parent, "serial_comm", None) is not None and not self.parent.serial_comm.is_connected():
+            self.log("机器信息页: 请先连接设备", level="WARNING")
             return
-        stats = parse_pl_from_response(resp)
-        self._apply_pl_table(stats)
-        if self.result_text is not None:
-            self.result_text.appendPlainText(format_pl_table(stats))
-            cursor = self.result_text.textCursor()
-            cursor.movePosition(cursor.MoveOperation.End)
-            self.result_text.setTextCursor(cursor)
-        self.log(f"机器信息页: $PL 已解析 {len(stats)} 路子模块统计", level="INFO")
+        self._pl_busy = True
+        btn = getattr(self, "_pl_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+        if self._pl_note_label is not None:
+            self._pl_note_label.setText("正在读取 $PL…")
+
+        def _on_chunk(buf: bytes) -> None:
+            """读包线程：已有丢包行就回到主线程填表。"""
+            stats = parse_pl_from_response(buf)
+            if not stats:
+                return
+            self.parent.run_on_ui(self._apply_pl_table, stats)
+
+        def _worker() -> None:
+            """后台读取 $PL，结束后在主线程收尾。"""
+            err = None
+            resp = None
+            try:
+                resp = send(
+                    "$PL",
+                    quick_debug_ui=False,
+                    log_level="INFO",
+                    on_rx_progress=_on_chunk,
+                )
+            except Exception as exc:
+                err = exc
+
+            def _done() -> None:
+                """主线程恢复按钮，并写入最终丢包表。"""
+                self._pl_busy = False
+                if btn is not None:
+                    btn.setEnabled(True)
+                if err is not None:
+                    self.log(f"机器信息页: $PL 失败: {err}", level="ERROR")
+                    if self._pl_note_label is not None:
+                        self._pl_note_label.setText(f"$PL 失败: {err}")
+                    return
+                stats = parse_pl_from_response(resp)
+                self._apply_pl_table(stats)
+                if self.result_text is not None:
+                    self.result_text.appendPlainText(format_pl_table(stats))
+                    cursor = self.result_text.textCursor()
+                    cursor.movePosition(cursor.MoveOperation.End)
+                    self.result_text.setTextCursor(cursor)
+                self.log(f"机器信息页: $PL 已解析 {len(stats)} 路子模块统计", level="INFO")
+
+            self.parent.run_on_ui(_done)
+
+        threading.Thread(target=_worker, name="MachineInfoPL", daemon=True).start()
 
     def _on_get_machine_info(self) -> None:
         """按当前通信模式发送获取机器信息指令。"""

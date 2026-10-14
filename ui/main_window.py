@@ -8057,6 +8057,7 @@ class MainWindow(QMainWindow):
         _seq_retries_remaining=3,
         _ui_context=None,
         _clear_result_widget=True,
+        on_rx_progress=None,
     ):
         """发送外设指令（与主控测试模块协议同步）。
         quick_debug_ui=False 时不更新当前测试结果框、不调用解析（供批量场景）。
@@ -8074,6 +8075,7 @@ class MainWindow(QMainWindow):
                     _seq_retries_remaining=_seq_retries_remaining,
                     _ui_context=_ui_context,
                     _clear_result_widget=_clear_result_widget,
+                    on_rx_progress=on_rx_progress,
                 )
         except PermissionError as e:
             self._last_send_command_failure = (
@@ -8106,6 +8108,7 @@ class MainWindow(QMainWindow):
         _seq_retries_remaining=3,
         _ui_context=None,
         _clear_result_widget=True,
+        on_rx_progress=None,
     ):
         """send_command 的实际逻辑（须在 _send_command_lock 内调用）。"""
         from core.serial_communication import (
@@ -8130,9 +8133,11 @@ class MainWindow(QMainWindow):
             cmd_u = command.strip().upper()
             if cmd_u == "$A" or cmd_u == "$PL" or cmd_u == "$$":
                 # `$A` toolData / `$PL` 多路丢包 / `$$` 全表参数：多帧、间歇较长
+                # `$PL` / `$$` 期间周期状态不停，不能拿最后一次收包计静默，否则会拖满总超时。
                 read_kw = {
                     "total_timeout": max(RESPONSE_LONG_TOTAL_TIMEOUT_SEC, 8.0),
-                    "idle_sec": max(RESPONSE_LONG_RX_IDLE_SEC, 0.8),
+                    "idle_sec": 0.25 if cmd_u == "$PL" else max(RESPONSE_LONG_RX_IDLE_SEC, 0.8),
+                    "idle_ignores_status": cmd_u in {"$PL", "$$"},
                 }
             elif cmd_u == "$H" or cmd_u.startswith("$H"):
                 if self.serial_comm.is_wifi_mode:
@@ -8163,8 +8168,27 @@ class MainWindow(QMainWindow):
                 read_kw = {
                     **read_kw,
                     "on_progress": rx_preview["callback"],
-                    "idle_ignores_status": command.strip() == "$$",
                 }
+        if isinstance(command, str) and read_kw:
+            cmd_u = command.strip().upper()
+            preview_cb = (rx_preview or {}).get("callback") if rx_preview else None
+            user_cb = on_rx_progress
+
+            def _rx_progress(buf: bytes, _preview=preview_cb, _user=user_cb, _cmd=cmd_u) -> None:
+                """预览、调用方刷新，以及 $PL 收齐后立刻结束等待。"""
+                if _preview is not None:
+                    _preview(buf)
+                if _user is not None:
+                    _user(buf)
+                if _cmd != "$PL":
+                    return
+                from core.packet_loss_pl import PL_EXPECTED_MODULES, parse_pl_response
+
+                if len(parse_pl_response(buf)) >= PL_EXPECTED_MODULES:
+                    self.serial_comm.interrupt_pending_response()
+
+            if preview_cb is not None or user_cb is not None or cmd_u == "$PL":
+                read_kw["on_progress"] = _rx_progress
 
         if self.serial_comm.is_wifi_mode:
             wire = command_to_wifi_wire(command)
