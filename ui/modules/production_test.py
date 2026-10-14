@@ -278,6 +278,7 @@ class ProductionTestModule:
             lambda r: self._append_log(f"装取刀RFID完成: {r}")
         )
         self._controllers["centering"].finished.connect(self._on_centering_finished)
+        self._controllers["centering"].z_stats_changed.connect(self._on_centering_z_stats)
         self._controllers["z_centering"].finished.connect(self._on_z_centering_finished)
         self._controllers["z_centering"].progress.connect(self._on_z_centering_progress)
         self._controllers["z_centering"].stats_changed.connect(self._on_z_centering_stats)
@@ -499,6 +500,11 @@ class ProductionTestModule:
             self._z_probe.show_z_centering_result(result)
         if not self._any_test_running():
             self._stop_poll()
+
+    def _on_centering_z_stats(self, stats: dict) -> None:
+        """每完成一次上表面慢探，把该次 Z 误差刷到探针页上方。"""
+        if self._complete_machine is not None:
+            self._complete_machine.show_centering_z_stats(stats)
 
     def _on_centering_finished(self, result: dict) -> None:
         """记录自动分中各面极差、Z 轴误差统计与判定。"""

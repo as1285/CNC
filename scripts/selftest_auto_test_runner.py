@@ -428,7 +428,9 @@ def test_centering_z_error_stats() -> None:
         encoding="utf-8"
     )
     assert "show_centering_result" in cm
+    assert "show_centering_z_stats" in cm
     assert "Z轴误差统计" in cm
+    assert hasattr(CenteringController, "z_stats_changed")
     pt = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
     assert "z_stats" in pt
     assert "format_z_centering_report_lines" in pt

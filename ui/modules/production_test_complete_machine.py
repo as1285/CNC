@@ -579,9 +579,13 @@ class CompleteMachinePanel:
             if status is not None:
                 status.setText("分中状态：已停止")
             if zlab is not None:
-                zlab.setText("Z轴误差统计：—")
+                stopped_stats = result.get("z_stats") or {}
+                if stopped_stats.get("values"):
+                    self.show_centering_z_stats(stopped_stats)
+                else:
+                    zlab.setText("Z轴误差统计：已停止")
             if export_btn is not None:
-                export_btn.setEnabled(False)
+                export_btn.setEnabled(bool((result.get("z_stats") or {}).get("values")))
             return
         mode = result.get("mode") or "fixed"
         mode_label = "随机位置" if mode == "random" else "固定位置"
@@ -603,8 +607,26 @@ class CompleteMachinePanel:
             return
         lines = format_z_centering_report_lines(
             z_stats,
-            include_samples=len(z_stats.get("values") or []) <= 12,
-            sample_limit=12,
+            include_samples=True,
+            sample_limit=max(20, len(z_stats.get("values") or [])),
+        )
+        zlab.setText("\n".join(lines))
+
+    def show_centering_z_stats(self, z_stats: dict) -> None:
+        """分中进行中：每测完一次上表面，把逐次 Z 误差刷到上方统计区。"""
+        from controllers import format_z_centering_report_lines
+
+        zlab = getattr(self, "centering_z_stats_label", None)
+        if zlab is None:
+            return
+        values = z_stats.get("values") or []
+        if not values:
+            zlab.setText("Z轴误差统计：测试中…")
+            return
+        lines = format_z_centering_report_lines(
+            z_stats,
+            include_samples=True,
+            sample_limit=max(20, len(values)),
         )
         zlab.setText("\n".join(lines))
 

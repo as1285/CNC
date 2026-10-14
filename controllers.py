@@ -201,6 +201,7 @@ class CenteringController(QObject):
 
     progress = Signal(str)
     finished = Signal(dict)
+    z_stats_changed = Signal(dict)
 
     class State:
         """分中状态机阶段常量。"""
@@ -521,6 +522,7 @@ class CenteringController(QObject):
             self.slow_probe_history["z"].append(z)
             self._adopt_start_z_from_probe(z)
             self.progress.emit(f"分中测量 上表面Z值：{z}")
+            self._emit_z_stats(final=False)
             self._accepting_probe = False
 
             self.executor.enqueue(
@@ -739,6 +741,21 @@ class CenteringController(QObject):
     # =========================================================
     # 完成
     # =========================================================
+    def _emit_z_stats(self, *, final: bool = False, stopped: bool = False) -> dict:
+        """按当前已完成的上表面慢探刷新 Z 误差，并通知界面。"""
+        values = [float(v) for v in (self.slow_probe_history.get("z") or [])]
+        stats = compute_z_centering_stats(
+            values,
+            float(getattr(self, "range_limit", 0.005) or 0.005),
+            expected_count=int(getattr(self, "repeat_count", 0) or 0) or None,
+            stopped=stopped,
+            final=final,
+            start_z=getattr(self, "start_z", None),
+            include_samples=True,
+        )
+        self.z_stats_changed.emit(stats)
+        return stats
+
     def _surface_z(self) -> float | None:
         """已记下的上表面机械 Z。"""
         if hasattr(self, "zero_z"):
@@ -905,7 +922,10 @@ class CenteringController(QObject):
                 pass
             self.executor.clear()
         self.progress.emit("分中已停止")
-        self.finished.emit({"result": "STOPPED", "center": None, "stopped": True})
+        stats = self._emit_z_stats(final=False, stopped=True)
+        self.finished.emit(
+            {"result": "STOPPED", "center": None, "stopped": True, "z_stats": stats}
+        )
 
     def _wait_and_begin_next_round(self):
         """等执行器空闲后再启动下一轮分中。"""
