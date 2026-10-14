@@ -3684,6 +3684,7 @@ class MainWindow(QMainWindow):
             build_machine_status_table_rows,
             merge_machine_status_snapshots,
             parse_machine_status_text,
+            parse_merged_machine_status_from_rx,
         )
 
         bracket = extract_cnc4_bracket_status_line_from_rx(response)
@@ -3691,7 +3692,9 @@ class MainWindow(QMainWindow):
             return
         self._last_status_rx_line = bracket.encode("utf-8")
         self._last_status_rx_mono = time.monotonic()
-        parsed = parse_machine_status_text(bracket)
+        parsed = parse_merged_machine_status_from_rx(response) or parse_machine_status_text(
+            bracket
+        )
         prev_status = ""
         prev_code = None
         try:

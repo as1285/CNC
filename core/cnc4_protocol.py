@@ -423,17 +423,11 @@ def _bracket_status_line_rank(inner: str) -> tuple[int, int, int, int]:
     )
 
 
-def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
-    """
-    从原始接收缓冲中提取一条尖括号状态行 ``<Ready|MPos:...>``。
-
-    缓冲中可能含多帧二进制；仅在 ``<`` 与 ``>`` 之间为纯 ASCII 且含 ``|`` 的片段中选取。
-    多条并存时优先：含 ``BS/LS/RS`` 螺杆速度字段 > 含 ``MPos/WPos`` > 字段段数多 > 更长。
-    """
+def iter_cnc4_bracket_status_lines_from_rx(rx: bytes) -> list[str]:
+    """按出现顺序收集缓冲里全部尖括号状态行。"""
     if not rx:
-        return None
-    best: str | None = None
-    best_key = (-1, -1, -1, -1)
+        return []
+    found: list[str] = []
     i = 0
     while i < len(rx):
         try:
@@ -454,11 +448,25 @@ def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
         if "|" not in inner or len(inner) < 12:
             i = b + 1
             continue
-        key = _bracket_status_line_rank(inner)
+        found.append(s)
+        i = b + 1
+    return found
+
+
+def extract_cnc4_bracket_status_line_from_rx(rx: bytes) -> str | None:
+    """
+    从原始接收缓冲中提取一条尖括号状态行 ``<Ready|MPos:...>``。
+
+    缓冲中可能含多帧二进制；仅在 ``<`` 与 ``>`` 之间为纯 ASCII 且含 ``|`` 的片段中选取。
+    多条并存时优先：含 ``BS/LS/RS`` 螺杆速度字段 > 含 ``MPos/WPos`` > 字段段数多 > 更长。
+    """
+    best: str | None = None
+    best_key = (-1, -1, -1, -1)
+    for s in iter_cnc4_bracket_status_lines_from_rx(rx):
+        key = _bracket_status_line_rank(s[1:-1])
         if key > best_key:
             best_key = key
             best = s
-        i = b + 1
     return best
 
 

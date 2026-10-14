@@ -31,7 +31,10 @@ from core.cnc4_protocol import (
     extract_ms_digit_run_from_rx,
     format_cnc4_status_full,
 )
-from core.machine_status_parse import format_rate_override_banner, parse_machine_status_text
+from core.machine_status_parse import (
+    format_rate_override_banner,
+    parse_merged_machine_status_from_rx,
+)
 from core.packet_loss_pl import format_pl_table, parse_pl_from_response
 from ui.qt_style import apply_compact_layout, FONT_UI_SMALL, PAD_PAGE, make_scroll_text
 from utils.crc_utils import calculate_crc
@@ -207,11 +210,7 @@ class MachineInfoModule:
         status_block = (
             format_cnc4_status_full(bracket, omit_ms_bit_decode=True) if bracket else ""
         )
-        banner = (
-            format_rate_override_banner(parse_machine_status_text(bracket))
-            if bracket
-            else ""
-        )
+        banner = format_rate_override_banner(parse_merged_machine_status_from_rx(rx))
 
         def apply():
             """在 UI 线程刷新 MS 表和状态字段文本。"""

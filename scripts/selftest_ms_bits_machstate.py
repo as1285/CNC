@@ -210,6 +210,16 @@ def main() -> int:
     live = parse_machine_status_text(
         "<Ready|WPos:0,0,0,0|MPos:0,0,0,0|F:0|SR:100|FR:150|FS:0,0|MS:" + ("0" * 42) + ">"
     )
+    mixed = (
+        b"<Ready|MPos:0,0,0,0|WPos:1,2,3,0|LD:0|FP:0|BS:0|LS:0|RS:0|TM:0|MS:"
+        + b"0" * 42
+        + b">\n"
+        b"<Ready|MPos:0,0,0,0|WPos:1,2,3,0|T:0|F:0|S:0|G:54|SR:100|FR:100|Pc:0|Cc:0>\n"
+    )
+    from core.machine_status_parse import parse_merged_machine_status_from_rx
+
+    mixed_banner = format_rate_override_banner(parse_merged_machine_status_from_rx(mixed))
+    assert mixed_banner == "进给倍率 FR: 100%\n主轴倍率 SR: 100%", mixed_banner
     banner = format_rate_override_banner(live)
     assert banner == "进给倍率 FR: 150%\n主轴倍率 SR: 100%", banner
     toolbar = format_rate_override_toolbar(live)

@@ -278,6 +278,16 @@ def rate_override_pair(data: dict[str, Any] | None) -> tuple[tuple[str, str] | N
     return feed, spindle
 
 
+def parse_merged_machine_status_from_rx(rx: bytes | None) -> dict[str, Any]:
+    """合并同一回包里的多条状态。螺杆速度行常不含 FR/SR，倍率要从另一条带过来。"""
+    from core.cnc4_protocol import iter_cnc4_bracket_status_lines_from_rx
+
+    merged: dict[str, Any] | None = None
+    for line in iter_cnc4_bracket_status_lines_from_rx(bytes(rx or b"")):
+        merged = merge_machine_status_snapshots(merged, parse_machine_status_text(line))
+    return merged or {}
+
+
 def format_rate_override_banner(data: dict[str, Any] | None) -> str:
     """机器信息页顶栏：进给倍率（FR/FB）与主轴倍率（SR/SF）。"""
     feed, spindle = rate_override_pair(data)
