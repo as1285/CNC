@@ -173,17 +173,17 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
 SUITE_BY_NAME: dict[str, SuiteItemSpec] = {s.name: s for s in SUITE_ITEMS}
 
-# 折叠区展示顺序与默认展开
+# 折叠区展示顺序与默认展开。点检用的刀库/外设放前面，原理回归默认收起。
 CATEGORY_ORDER: tuple[str, ...] = (
-    "回归",
     "刀库",
     "外设",
+    "回归",
 )
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
-    "回归": True,
     "刀库": True,
     "外设": True,
+    "回归": False,
 }
 
 # 场景套件「刀库」内排序（与注册表一致时可作校验）
@@ -211,7 +211,14 @@ REGRESSION_ORDER: tuple[str, ...] = (
     "子模块通信丢包率",
 )
 
+# 新版本点检：刀库与外设的功能自动化，不含原理回归。
+VERSION_CHECK_NAME = "新版本点检"
+VERSION_CHECK_ITEMS: tuple[str, ...] = tuple(
+    s.name for s in SUITE_ITEMS if s.category in ("刀库", "外设")
+)
+
 PRESETS: dict[str, tuple[str, ...]] = {
+    VERSION_CHECK_NAME: VERSION_CHECK_ITEMS,
     "固件原理回归": tuple(REGRESSION_ORDER),
     # 对照 5.3 换刀分支：原理语义 + 分支专属路径；耐久循环留给「外设冒烟」
     "5.3换刀分支回归": (

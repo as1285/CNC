@@ -54,6 +54,7 @@ from suite_registry import (
     REGRESSION_ORDER,
     SUITE_BY_NAME,
     SUITE_ITEMS,
+    VERSION_CHECK_NAME,
     default_run_order,
     estimate_total_sec,
     format_duration_cn,
@@ -1233,10 +1234,32 @@ class AutoTestRunner(QObject):
                     item.enabled = on
                     if item.checkbox is not None:
                         item.checkbox.setChecked(on)
+            else:
+                self._apply_version_check_preset()
             self._restore_item_params()
             self._update_count()
         except Exception:
             pass
+
+    def _apply_version_check_preset(self) -> None:
+        """没有历史勾选时，默认勾上新版本点检（刀库 + 外设功能项）。"""
+        from suite_registry import PRESETS
+
+        names = set(PRESETS.get(VERSION_CHECK_NAME, ()))
+        for item in self._test_items:
+            on = item.name in names
+            item.enabled = on
+            if item.checkbox is not None:
+                item.checkbox.setChecked(on)
+        combo = getattr(self, "_preset_combo", None)
+        if combo is None:
+            return
+        idx = combo.findData(VERSION_CHECK_NAME)
+        if idx < 0:
+            return
+        combo.blockSignals(True)
+        combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
 
     def _restore_item_params(self) -> None:
         """恢复逐项参数（越界或未注册的键忽略）。"""

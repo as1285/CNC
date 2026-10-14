@@ -122,12 +122,18 @@ def test_suite_registry() -> None:
     assert "XY软限位撞击" not in SUITE_BY_NAME
     assert "运动安全" not in PRESETS
     assert set(PRESETS) >= {
+        "新版本点检",
         "外设冒烟",
         "刀库全套",
         "5.3换刀分支回归",
         "固件原理回归",
         "整机全项",
     }
+    version_check = PRESETS["新版本点检"]
+    assert version_check == tuple(
+        s.name for s in SUITE_ITEMS if s.category in ("刀库", "外设")
+    )
+    assert "主轴原理回归" not in version_check
     assert "精度相关" not in PRESETS
     assert "整机全项(除精度)" not in PRESETS
     assert "主轴原理回归" in SUITE_BY_NAME
@@ -139,7 +145,9 @@ def test_suite_registry() -> None:
     cats = {s.category for s in SUITE_ITEMS}
     assert cats == {"回归", "刀库", "外设"}, cats
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
-    assert CATEGORY_ORDER[0] == "回归"
+    assert CATEGORY_ORDER[0] == "刀库"
+    assert CATEGORY_ORDER[-1] == "回归"
+    assert CATEGORY_EXPAND_DEFAULT["回归"] is False
     assert "精度" not in CATEGORY_ORDER
     assert set(REGRESSION_ORDER) == {s.name for s in SUITE_ITEMS if s.category == "回归"}
     assert SUITE_BY_NAME["主轴原理回归"].category == "回归"
