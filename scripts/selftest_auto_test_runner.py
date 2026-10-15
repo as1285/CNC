@@ -86,6 +86,7 @@ def test_suite_registry() -> None:
         CATEGORY_ORDER,
         HOME_ITEM_NAME,
         MAGAZINE_SUBGROUPS,
+        OUTSIDE_GROUP_ITEMS,
         PRESETS,
         REGRESSION_ORDER,
         SUITE_BY_NAME,
@@ -147,6 +148,13 @@ def test_suite_registry() -> None:
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
     assert CATEGORY_ORDER[0] == "刀库"
     assert CATEGORY_ORDER[-1] == "回归"
+    assert OUTSIDE_GROUP_ITEMS == (
+        "分中测试-50x50",
+        "虎钳自动测试",
+        "第四轴往返丢步检查",
+    )
+    for _name in OUTSIDE_GROUP_ITEMS:
+        assert SUITE_BY_NAME[_name].category == "外设", _name
     assert CATEGORY_EXPAND_DEFAULT["回归"] is False
     assert "精度" not in CATEGORY_ORDER
     assert set(REGRESSION_ORDER) == {s.name for s in SUITE_ITEMS if s.category == "回归"}

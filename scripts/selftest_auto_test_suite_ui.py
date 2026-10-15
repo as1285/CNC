@@ -25,6 +25,7 @@ from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtWidgets import QApplication, QTabWidget
 
 from suite_registry import (
+    OUTSIDE_GROUP_ITEMS,
     PRESETS,
     SUITE_ITEMS,
     item_param_specs,
@@ -159,6 +160,45 @@ def test_page_build() -> None:
     _ok("页面构建：分类/徽标/参数 SpinBox 与注册表一致")
 
 
+def test_outside_items_leave_peripheral_group() -> None:
+    """分中 / 虎钳 / 第四轴往返铺在刀库与外设折叠框之间，不跟外设全选。"""
+    runner, _p, _nb = _build_page()
+    outside = set(OUTSIDE_GROUP_ITEMS)
+    peri = runner._category_groups["外设"]
+    mag = runner._category_groups["刀库"]
+    host = getattr(runner, "_outside_host", None)
+    _check(host is not None, "组外项应有独立容器")
+
+    widgets = []
+    layout = runner._check_layout
+    for i in range(layout.count()):
+        w = layout.itemAt(i).widget()
+        if w is not None:
+            widgets.append(w)
+    _check(
+        widgets.index(mag) < widgets.index(host) < widgets.index(peri),
+        "组外项应夹在刀库与外设之间",
+    )
+    for item in runner._test_items:
+        parent = item.row_widget.parent()
+        if item.name in outside:
+            _check(parent is host, f"{item.name} 应在折叠框外")
+        elif item.category == "外设":
+            _check(parent is peri._content, f"{item.name} 应留在外设分组内")
+    inside = [
+        i for i in runner._test_items if i.category == "外设" and i.name not in outside
+    ]
+    _check(f"/{len(inside)}" in peri._btn.text(), f"外设标题不应再计入组外项: {peri._btn.text()}")
+
+    runner.deselect_all_btn.click()
+    runner._set_category_checks("外设", True)
+    _check(all(i.enabled for i in inside), "外设全选应勾满组内项")
+    for name in OUTSIDE_GROUP_ITEMS:
+        item = next(i for i in runner._test_items if i.name == name)
+        _check(not item.enabled, f"外设全选不应勾上组外项 {name}")
+    _ok("组外项：分中/虎钳/第四轴往返在外设折叠框外")
+
+
 def test_category_and_global_buttons_click() -> None:
     """点真按钮（而非直接调槽）：clicked 的 checked 参数不得顶掉分类名。"""
     runner, _p, _nb = _build_page()
@@ -166,6 +206,8 @@ def test_category_and_global_buttons_click() -> None:
     reg_items = [i for i in runner._test_items if i.category == "回归"]
     other = [i for i in runner._test_items if i.category != "回归"]
 
+    # 默认会勾上新版本点检，先清空再测分类全选是否串组
+    runner.deselect_all_btn.click()
     runner._set_category_checks("回归", True)
     _check(
         all(i.enabled for i in reg_items),
@@ -191,6 +233,7 @@ def test_category_and_global_buttons_click() -> None:
 def test_select_all_respects_filter() -> None:
     """筛选生效时，全选/清空只作用于可见项。"""
     runner, _p, _nb = _build_page()
+    runner.deselect_all_btn.click()
     runner._apply_item_filter("rfid")
     visible = [i for i in runner._test_items if not i.row_widget.isHidden()]
     hidden = [i for i in runner._test_items if i.row_widget.isHidden()]
@@ -535,6 +578,7 @@ def main() -> int:
     app = QApplication.instance() or QApplication([])
     tests = (
         test_page_build,
+        test_outside_items_leave_peripheral_group,
         test_category_and_global_buttons_click,
         test_select_all_respects_filter,
         test_new_coverage_items_wired,

@@ -984,15 +984,23 @@ class AutoTestRunner(QObject):
         return bool(row is not None and row.isHidden())
 
     def _build_test_list(self, parent):
-        """按分类折叠框铺出全部套件项。"""
+        """按分类折叠框铺出套件项；组外项单独放在刀库与外设之间。"""
+        outside_names = _OUTSIDE_GROUP_NAMES
         categories: dict[str, list[_TestItem]] = {}
         for item in self._test_items:
+            if item.name in outside_names:
+                continue
             categories.setdefault(item.category, []).append(item)
 
         self._category_groups = {}
+        self._outside_host = None
         cat_names = [c for c in CATEGORY_ORDER if c in categories]
         cat_names.extend(c for c in categories if c not in cat_names)
+        outside_placed = False
         for cat in cat_names:
+            if cat == "外设" and not outside_placed:
+                self._place_outside_items(parent)
+                outside_placed = True
             items = categories[cat]
             expanded = CATEGORY_EXPAND_DEFAULT.get(cat, True)
             gb = _CollapsibleGroupBox(
@@ -1009,6 +1017,8 @@ class AutoTestRunner(QObject):
             self._add_items_grid(gb.content_layout(), gb, items, cols=1)
             self._check_layout.addWidget(gb)
             self._category_groups[cat] = gb
+        if not outside_placed:
+            self._place_outside_items(parent)
         self._update_count()
 
     def _clear_result_log(self) -> None:
@@ -1176,6 +1186,7 @@ class AutoTestRunner(QObject):
         key = str(text or "").strip().lower()
         groups = getattr(self, "_category_groups", {}) or {}
         visible_by_cat: dict[str, int] = {}
+        outside_visible = 0
         for item in self._test_items:
             spec = SUITE_BY_NAME.get(item.name)
             hay = f"{item.name} {item.category} {' '.join(spec.tags) if spec else ''}".lower()
@@ -1183,8 +1194,15 @@ class AutoTestRunner(QObject):
             row = getattr(item, "row_widget", None)
             if row is not None:
                 row.setVisible(show)
-            if show:
+            if not show:
+                continue
+            if self._is_outside_item(item):
+                outside_visible += 1
+            else:
                 visible_by_cat[item.category] = visible_by_cat.get(item.category, 0) + 1
+        host = getattr(self, "_outside_host", None)
+        if host is not None:
+            host.setVisible(bool(outside_visible) or not key)
         for cat, gb in groups.items():
             n = visible_by_cat.get(cat, 0)
             gb.setVisible(bool(n) or not key)
@@ -1199,7 +1217,11 @@ class AutoTestRunner(QObject):
         """分类标题显示 已选/总数，并同步分类全选框状态。"""
         groups = getattr(self, "_category_groups", {}) or {}
         for cat, gb in groups.items():
-            items = [i for i in self._test_items if i.category == cat]
+            items = [
+                i
+                for i in self._test_items
+                if i.category == cat and not self._is_outside_item(i)
+            ]
             on = sum(1 for i in items if i.enabled)
             btn = getattr(gb, "_btn", None)
             if btn is not None:

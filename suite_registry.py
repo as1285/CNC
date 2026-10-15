@@ -180,6 +180,13 @@ CATEGORY_ORDER: tuple[str, ...] = (
     "回归",
 )
 
+# 仍属外设功能（计入新版本点检），但列表上不进「外设」折叠框，铺在刀库与外设之间。
+OUTSIDE_GROUP_ITEMS: tuple[str, ...] = (
+    "分中测试-50x50",
+    "虎钳自动测试",
+    "第四轴往返丢步检查",
+)
+
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
     "刀库": True,
     "外设": True,
@@ -433,6 +440,9 @@ def validate_presets() -> None:
     flat = {n for _, names in MAGAZINE_SUBGROUPS for n in names}
     if mag != flat:
         raise KeyError(f"MAGAZINE_SUBGROUPS mismatch: {mag ^ flat}")
+    for name in OUTSIDE_GROUP_ITEMS:
+        if name not in SUITE_BY_NAME:
+            raise KeyError(f"OUTSIDE_GROUP_ITEMS unknown item {name!r}")
     reg = {s.name for s in SUITE_ITEMS if s.category == "回归"}
     if set(REGRESSION_ORDER) != reg:
         raise KeyError(f"REGRESSION_ORDER mismatch: {set(REGRESSION_ORDER) ^ reg}")
