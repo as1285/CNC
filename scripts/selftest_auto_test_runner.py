@@ -319,7 +319,7 @@ def test_runner_execution_hardening() -> None:
 
 
 def test_centering_g54_from_probe_center() -> None:
-    """断言主轴按 $33/$34/$35 落到中心后发 G10 L20 设 XYZ 零点。"""
+    """断言主轴 XY 按 $33/$34 移到中心，Z0 按 $35 写入且不降到探针表面以下。"""
     from controllers import (
         CenteringController,
         PROBE_LEFT_OFFSET_X,
@@ -368,14 +368,19 @@ def test_centering_g54_from_probe_center() -> None:
     assert ctrl.executor.cmds[0] == "M121"
     assert "G10 L20 P1 X0" in ctrl.executor.cmds
     assert "G10 L20 P1 Y0" in ctrl.executor.cmds
-    assert "G10 L20 P1 Z0" in ctrl.executor.cmds
+    # 停在表面 -49.5 上方 10mm（-39.5），当前工件 Z = -39.5 - (-100.937)
+    assert "G10 L20 P1 Z61.4370" in ctrl.executor.cmds
+    assert "G53 G90 G0 Z-39.5000" in ctrl.executor.cmds
+    assert not any("Z-100.9370" in c for c in ctrl.executor.cmds)
+    for cmd in ctrl.executor.cmds:
+        if cmd.startswith("G53 G90 G0 Z"):
+            assert float(cmd.split("Z", 1)[1]) > -49.5
     assert any(c.startswith("G53 G90 G0 X-60.0000 Y2.0000") for c in ctrl.executor.cmds)
-    assert any(c.startswith("G53 G90 G0 Z-100.9370") for c in ctrl.executor.cmds)
     x0_at = ctrl.executor.cmds.index("G10 L20 P1 X0")
-    z_surface_at = next(
-        i for i, c in enumerate(ctrl.executor.cmds) if c.startswith("G53 G90 G0 Z-100.9370")
+    xy_at = next(
+        i for i, c in enumerate(ctrl.executor.cmds) if c.startswith("G53 G90 G0 X-60.0000")
     )
-    assert z_surface_at < x0_at
+    assert xy_at < x0_at
     src = (ROOT / "controllers.py").read_text(encoding="utf-8")
     assert "work_coord_cmd" in src and "G10 L20 P1" in src
     cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(

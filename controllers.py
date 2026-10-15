@@ -70,6 +70,12 @@ def format_g54_l20_axis_zero(axis: str) -> str:
     return f"G10 L20 P1 {ax}0"
 
 
+def format_g54_l20_axis_at(axis: str, value: float) -> str:
+    """把当前机械位置写成该轴的工件坐标（G10 L20）。"""
+    ax = str(axis).strip().upper()[:1]
+    return f"G10 L20 P1 {ax}{float(value):.4f}"
+
+
 def executor_has_pending(executor) -> bool:
     """执行器仍有未发完或未完成的指令。"""
     if executor is None:
@@ -825,40 +831,46 @@ class CenteringController(QObject):
     def _apply_detected_center_as_work_zero(
         self, center: tuple[float, float, float]
     ) -> str:
-        """收探针 → 主轴按 $33/$34/$35 走到几何中心并落到表面 → G10 L20 设 XYZ 零点 → 抬到表面+10。
+        """收探针 → 安全高度移到主轴 XY 中心 → 停在探针表面上方 10mm，用 G10 L20 把 Z0 写在表面+$35。
 
-        小屏设零与控制台一致，用 L20（当前点=0）。主轴坐标 = 探针中心 + 探针主轴偏移。
+        $35 为负时，主轴对准表面的机械 Z 在探针触发点之下。快速降到那个高度会扎进工件，
+        所以只在表面上方设坐标，不发 G53 降到表面以下。
         """
         from core.machine_param_settings import probe_spindle_offsets
 
         cx, cy, cz = center
         dx, dy, dz = probe_spindle_offsets()
         sx, sy, sz = spindle_mpos_from_probe_center(cx, cy, cz, (dx, dy, dz))
-        lift_z = g53_lift_z(self.start_z, sz, extra=self.safe_z)
+        # 抬刀只看起点和探针触发高度。sz 含负的 $35，比表面更低，不能拿来当抬刀基准。
+        lift_z = g53_lift_z(self.start_z, cz, extra=self.safe_z)
         if lift_z is None:
-            lift_z = min(sz + float(self.safe_z), MACHINE_Z_CEILING)
-        park_z = min(sz + 10.0, MACHINE_Z_CEILING)
+            lift_z = min(float(cz) + float(self.safe_z), MACHINE_Z_CEILING)
+        # 停在探针触发点上方 10mm（Z 向上为正，加 10 是离开工件）。
+        park_z = min(float(cz) + 10.0, MACHINE_Z_CEILING)
+        if park_z <= float(cz):
+            park_z = lift_z
+        z_here = park_z - sz
         cmds = [
             "M121",
             f"G53 G90 G0 Z{lift_z:.4f}",
             f"G53 G90 G0 X{sx:.4f} Y{sy:.4f}",
-            f"G53 G90 G0 Z{sz:.4f}",
+            f"G53 G90 G0 Z{park_z:.4f}",
             format_g54_l20_axis_zero("X"),
             format_g54_l20_axis_zero("Y"),
-            format_g54_l20_axis_zero("Z"),
+            format_g54_l20_axis_at("Z", z_here),
             "G54",
-            f"G53 G90 G0 Z{park_z:.4f}",
         ]
         self.progress.emit(
             f"设置工件坐标：探针中心 X{cx:.4f} Y{cy:.4f} Z{cz:.4f}，"
             f"$33={dx:.4f} $34={dy:.4f} $35={dz:.4f}，"
-            f"主轴落到 X{sx:.4f} Y{sy:.4f} Z{sz:.4f}，"
-            f"G10 L20 P1 X0/Y0/Z0 设工件零点，再抬至 Z{park_z:.4f}"
+            f"主轴 XY 移到 X{sx:.4f} Y{sy:.4f}，停在表面上方 Z{park_z:.4f}，"
+            f"工件 Z0 在机械 Z{sz:.4f}（不降到表面以下）"
         )
         for cmd in cmds:
             self.executor.enqueue(cmd)
         return (
-            f"G10 L20 P1 X0/Y0/Z0 @ X{sx:.4f} Y{sy:.4f} Z{sz:.4f}"
+            f"G10 L20 P1 X0/Y0/Z{z_here:.4f} @ X{sx:.4f} Y{sy:.4f} "
+            f"停在 Z{park_z:.4f}，Z0=机械 Z{sz:.4f}"
         )
 
     def _move_to_detected_center(self):
