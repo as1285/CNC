@@ -50,6 +50,7 @@ from suite_registry import (
     CATEGORY_EXPAND_DEFAULT,
     CATEGORY_ORDER,
     MAGAZINE_SUBGROUPS,
+    OUTSIDE_GROUP_ITEMS,
     PRESETS,
     REGRESSION_ORDER,
     SUITE_BY_NAME,
@@ -64,6 +65,8 @@ from suite_registry import (
     item_timeout_sec,
     validate_presets,
 )
+
+_OUTSIDE_GROUP_NAMES = frozenset(OUTSIDE_GROUP_ITEMS)
 from ui.qt_style import (
     CTRL_HEIGHT,
     PAD_PAGE,
@@ -97,7 +100,15 @@ _MS_CYCLE_SPECS: tuple[tuple[str, str, dict], ...] = (
     (
         "主轴刀柄自动测试",
         "主轴刀柄",
-        dict(bit_index=28, cmd_set_1="M234", cmd_set_0="M233", label_1="松刀", label_0="紧刀"),
+        # CM: 0松=M234，1紧=M233。cmd_set_1 必须是把该位置成 1 的指令。
+        dict(
+            bit_index=28,
+            cmd_set_1="M233",
+            cmd_set_0="M234",
+            label_1="紧刀",
+            label_0="松刀",
+            settle_values=(0, 1),
+        ),
     ),
     (
         "探针自动测试",
@@ -927,12 +938,39 @@ class AutoTestRunner(QObject):
         ordered.extend(it for it in items if it.name not in seen)
         return ordered
 
+    def _is_outside_item(self, item: _TestItem) -> bool:
+        """该项是否铺在折叠框外（不计入所属分类的全选与标题）。"""
+        return item.name in _OUTSIDE_GROUP_NAMES
+
+    def _outside_items(self) -> list[_TestItem]:
+        """组外项按注册表声明的顺序。"""
+        by_name = {it.name: it for it in self._test_items}
+        return [by_name[name] for name in OUTSIDE_GROUP_ITEMS if name in by_name]
+
+    def _place_outside_items(self, parent) -> None:
+        """把组外项铺在折叠框之间，不套分类边框。"""
+        items = self._outside_items()
+        if not items:
+            self._outside_host = None
+            return
+        host = QWidget(parent)
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(2)
+        self._add_items_grid(lay, host, items, cols=1)
+        self._check_layout.addWidget(host)
+        self._outside_host = host
+
     def _set_category_checks(self, category: str, checked: bool) -> None:
-        """分组全选 / 清空；筛选生效时只作用于可见项。"""
+        """分组全选 / 清空；筛选生效时只作用于可见项，组外项不跟该分类走。"""
         if self.is_suite_running():
             return
         for item in self._test_items:
-            if item.category != category or self._item_filtered_out(item):
+            if (
+                item.category != category
+                or self._is_outside_item(item)
+                or self._item_filtered_out(item)
+            ):
                 continue
             item.enabled = checked
             if item.checkbox is not None:

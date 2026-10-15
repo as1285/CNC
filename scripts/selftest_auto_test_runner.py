@@ -703,6 +703,45 @@ def test_ms_bit_runner_api() -> None:
     _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall runners API")
 
 
+def test_drawbar_cycle_loosens_when_already_clamped() -> None:
+    """已紧刀(CM=1)时先发 M234 松刀；不能再发 M233 然后空等 CM=0。"""
+    from common.state import machstate
+    from ui.modules.auto_test_runner import _MS_CYCLE_SPECS
+    from ui.modules.suite_runners import _MsBitCycleRunner
+
+    spec = next(item[2] for item in _MS_CYCLE_SPECS if item[0] == "主轴刀柄自动测试")
+    assert spec["cmd_set_1"] == "M233" and spec["label_1"] == "紧刀"
+    assert spec["cmd_set_0"] == "M234" and spec["label_0"] == "松刀"
+
+    bits = ["0"] * 40
+    bits[28] = "1"
+    sent: list[str] = []
+
+    def send(cmd):
+        """测试替身：M234 把 CM 置松，M233 把 CM 置紧。"""
+        command = str(cmd)
+        sent.append(command)
+        if command == "M234":
+            bits[28] = "0"
+        elif command == "M233":
+            bits[28] = "1"
+        machstate.ms_bits = "".join(bits)
+        return "<Ready|MS:" + machstate.ms_bits + ">"
+
+    machstate.ms_bits = "".join(bits)
+    runner = _MsBitCycleRunner(
+        send,
+        cycles=1,
+        timeout_sec=2.0,
+        **spec,
+    )
+    out = runner._run()
+    assert sent[0] == "M234", sent
+    assert "M233" in sent[1:], sent
+    assert out.get("ok_rounds") == 1, out
+    _ok("drawbar cycle loosens first when CM=1")
+
+
 def test_vise_ms_cycle_sends_when_vcs6_or_missing() -> None:
     """VCS=6 初始静止或 MS 无该位时，虎钳循环必须立刻发 M242/M241，不能空等 0/1。"""
     from common.state import machstate
@@ -798,6 +837,7 @@ def main() -> int:
     test_aggregate_selftest_runner_exists()
     test_precision_module_removed_from_runner()
     test_ms_bit_runner_api()
+    test_drawbar_cycle_loosens_when_already_clamped()
     test_vise_ms_cycle_sends_when_vcs6_or_missing()
     test_ms_cycle_specs_construct()
     test_fail_fast_logic()

@@ -181,7 +181,7 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         )
         if elapsed < 0:
             self._log_error(
-                f"等待 {ms_bit_label(self._bit_index, val)} 超时，目标={targets}"
+                f"等待到位超时：当前 {ms_bit_label(self._bit_index, val)}，目标={targets}"
             )
             return -1.0
         ok, detail = verify_ms_bit(self._bit_index, targets)
