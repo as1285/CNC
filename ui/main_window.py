@@ -118,6 +118,7 @@ from core.wifi_wire import (
 from ui.qt_style import (
     FONT_STATUS,
     PAD_PAGE,
+    ElideLabel,
     apply_theme,
     status_badge_qss,
     apply_compact_layout,
@@ -685,10 +686,13 @@ class MainWindow(QMainWindow):
 
         top_frame = QWidget(self._central)
         self._top_toolbar_frame = top_frame
-        top_row = QHBoxLayout(top_frame)
+        top_col = QVBoxLayout(top_frame)
         # 左右边距由中央布局统一提供，避免与连接条双重缩进
-        top_row.setContentsMargins(0, 2, 0, 2)
+        top_col.setContentsMargins(0, 2, 0, 2)
+        top_col.setSpacing(4)
+        top_row = QHBoxLayout()
         top_row.setSpacing(4)
+        top_col.addLayout(top_row)
 
         top_row.addWidget(QLabel(top_frame, text="设置刀号"))
         top_row.addWidget(QLabel(top_frame, text="$200="))
@@ -711,7 +715,7 @@ class MainWindow(QMainWindow):
         self._top_cmd_var = QtStringVar(value="")
         self._top_cmd_edit = QLineEdit(top_frame, textvariable=self._top_cmd_var, width=28)
         self._top_cmd_edit.setPlaceholderText("输入指令")
-        tune_form_control(self._top_cmd_edit, chars=22, max_chars=64)
+        tune_form_control(self._top_cmd_edit, chars=12, max_chars=64)
         self._top_cmd_edit.returnPressed.connect(self._send_top_toolbar_command)
         top_row.addWidget(self._top_cmd_edit)
         top_row.addWidget(
@@ -723,12 +727,31 @@ class MainWindow(QMainWindow):
         self.unlock_status_var = QtStringVar("")
         self.estop_status_var = QtStringVar("")
         _unlock_lbl = QLabel(top_frame, textvariable=self.unlock_status_var, font=FONT_STATUS)
+        _unlock_lbl.setWordWrap(False)
         _unlock_lbl.setObjectName("statusOk")
         top_row.addWidget(_unlock_lbl)
         _estop_lbl = QLabel(top_frame, textvariable=self.estop_status_var, font=FONT_STATUS)
+        _estop_lbl.setWordWrap(False)
         _estop_lbl.setObjectName("statusDanger")
         top_row.addWidget(_estop_lbl)
         top_row.addSpacing(8)
+
+        for label, handler in (
+            ("解锁", self.unlock_machine),
+            ("急停", self.send_main_control_emergency_stop),
+            ("缓停", self.send_main_control_soft_stop),
+            ("回零", lambda: self._send_command_async("$H")),
+        ):
+            btn = QPushButton(top_frame, text=label, command=handler, toolbar=True)
+            if label == "缓停":
+                btn.setToolTip("实时 0x19：缓停，不报警")
+            top_row.addWidget(btn)
+
+        # 开关和实时倍率单独一行，避免和急停挤在同一行里把文字裁掉。
+        status_row = QHBoxLayout()
+        status_row.setSpacing(4)
+        self._toolbar_status_row = status_row
+        top_col.addLayout(status_row)
 
         self._soft_limit_on = False
         self._soft_limit_btn = QPushButton(
@@ -737,7 +760,7 @@ class MainWindow(QMainWindow):
         self._soft_limit_btn.setToolTip(
             "显示固件 $20（启用软限位）真实状态；点击切换并下发 $20=0/1"
         )
-        top_row.addWidget(self._soft_limit_btn)
+        status_row.addWidget(self._soft_limit_btn)
 
         self._safety_mode_on = False
         self._safety_btn = QPushButton(
@@ -746,7 +769,7 @@ class MainWindow(QMainWindow):
         self._safety_btn.setToolTip(
             "显示固件 $49（$$ 安全门防护）真实状态；点击切换并下发 $49=0/1"
         )
-        top_row.addWidget(self._safety_btn)
+        status_row.addWidget(self._safety_btn)
 
         self._pl_monitor = None
         self._pl_monitor_btn = QPushButton(
@@ -755,7 +778,7 @@ class MainWindow(QMainWindow):
         self._pl_monitor_btn.setToolTip(
             "开启后每 30 秒查询 $PL 并写入主日志；关闭时生成汇总文件到 log/"
         )
-        top_row.addWidget(self._pl_monitor_btn)
+        status_row.addWidget(self._pl_monitor_btn)
 
         self._auto_unlock_enabled = bool(self.config_manager.get("ui.auto_unlock", True))
         self._auto_unlock_last_mono = 0.0
@@ -768,18 +791,8 @@ class MainWindow(QMainWindow):
         self._auto_unlock_btn.setToolTip(
             "开启后，小屏软急停锁存（Alarm:0/3，含硬急停松开后的 10→0）时自动发送解锁"
         )
-        top_row.addWidget(self._auto_unlock_btn)
-
-        for label, handler in (
-            ("解锁", self.unlock_machine),
-            ("急停", self.send_main_control_emergency_stop),
-            ("缓停", self.send_main_control_soft_stop),
-            ("回零", lambda: self._send_command_async("$H")),
-        ):
-            btn = QPushButton(top_frame, text=label, command=handler, toolbar=True)
-            if label == "缓停":
-                btn.setToolTip("实时 0x19：缓停，不报警")
-            top_row.addWidget(btn)
+        status_row.addWidget(self._auto_unlock_btn)
+        status_row.addStretch(1)
 
         # 连接配置常驻顶部（原「串口配置」页），置于指令栏之上
         self.create_connection_bar()
@@ -1540,7 +1553,10 @@ class MainWindow(QMainWindow):
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hdr.setMinimumSectionSize(56)
-        tree.setColumnWidth(0, 200)
+        # 指令列太宽时，右侧「功能」在窄栏里会被截成看不懂的半句。
+        tree.setColumnWidth(0, 148)
+        tree.setMinimumWidth(0)
+        tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         right_l.addWidget(tree, 1)
 
         paned.addWidget(left_pane)
@@ -1655,7 +1671,14 @@ class MainWindow(QMainWindow):
         
         # 填充数据
         for item in protocol_data:
-            QTreeWidgetItem(tree, [item[0], item[1]])
+            node = QTreeWidgetItem(tree, [item[0], item[1]])
+            tip = item[0]
+            if item[1]:
+                tip += "\n" + item[1]
+            if len(item) > 2 and item[2]:
+                tip += "\n" + item[2]
+            node.setToolTip(0, tip)
+            node.setToolTip(1, tip)
 
         def copy_selected():
             """复制协议树当前选中指令到剪贴板。"""
@@ -1791,16 +1814,24 @@ class MainWindow(QMainWindow):
         self._rate_override_label = QLabel(
             bar, text="进给倍率 —   主轴倍率 —", font=FONT_STATUS
         )
+        self._rate_override_label.setWordWrap(False)
         self._rate_override_label.setToolTip(
             "周期上报里的进给倍率（FR/FB）与主轴倍率（SR/SF），随状态实时刷新"
         )
-        row.addWidget(self._rate_override_label)
-        self._periodic_status_label = QLabel(bar, text="周期: —", font=FONT_STATUS)
+        self._periodic_status_label = ElideLabel("周期: —", bar)
+        self._periodic_status_label.setFont(ui_font())
         self._periodic_status_label.setToolTip(
             "周期上报设备状态（<Idle|Moving|Alarm:…>），随 gRPC/串口实时刷新"
         )
         self._apply_periodic_status_badge("周期: —", "off")
-        row.addWidget(self._periodic_status_label)
+        # 倍率和周期状态放到开关行右侧，连接行只留连接参数，避免把「连接」挤出窗口。
+        status_row = getattr(self, "_toolbar_status_row", None)
+        if status_row is not None:
+            status_row.addWidget(self._rate_override_label)
+            status_row.addWidget(self._periodic_status_label)
+        else:
+            row.addWidget(self._rate_override_label)
+            row.addWidget(self._periodic_status_label)
         self.connect_button = QPushButton(
             bar, text="连接", command=self.toggle_connection, primary=True, width=8
         )
@@ -1858,8 +1889,14 @@ class MainWindow(QMainWindow):
         apply_compact_layout(tab_layout, spacing=4)
 
         search_frame = QGroupBox(log_tab, text="搜索和过滤")
-        search_row = QHBoxLayout(search_frame)
-        apply_compact_layout(search_row, margins=(8, 14, 8, 8), spacing=4)
+        search_col = QVBoxLayout(search_frame)
+        apply_compact_layout(search_col, margins=(8, 14, 8, 8), spacing=4)
+        search_row = QHBoxLayout()
+        search_row.setSpacing(4)
+        search_row2 = QHBoxLayout()
+        search_row2.setSpacing(4)
+        search_col.addLayout(search_row)
+        search_col.addLayout(search_row2)
 
         self.search_var = QtStringVar()
         search_row.addWidget(QLabel(search_frame, text="搜索:"))
@@ -1899,16 +1936,17 @@ class MainWindow(QMainWindow):
             "并持续记录 gRPC/串口上报（空闲也不丢弃）"
         )
         search_row.addWidget(self.log_realtime_refresh_checkbox)
+        search_row.addStretch(1)
         self.log_periodic_filter_button = QPushButton(
             search_frame, text="周期报文设置", command=self._show_periodic_log_filter_settings, compact=True
         )
         self.log_periodic_filter_button.setToolTip(
             "自定义重复上报的最短保留间隔，以及是否过滤 CNC 状态/心跳报文"
         )
-        search_row.addWidget(self.log_periodic_filter_button)
+        search_row2.addWidget(self.log_periodic_filter_button)
 
         self.log_level_var = QtStringVar(value="全部")
-        search_row.addWidget(QLabel(search_frame, text="日志级别:"))
+        search_row2.addWidget(QLabel(search_frame, text="日志级别:"))
         self.log_level_combo = QComboBox(
             search_frame,
             textvariable=self.log_level_var,
@@ -1916,12 +1954,12 @@ class MainWindow(QMainWindow):
             width=10,
         )
         tune_form_control(self.log_level_combo, chars=8, fixed=True)
-        search_row.addWidget(self.log_level_combo)
-        search_row.addWidget(
+        search_row2.addWidget(self.log_level_combo)
+        search_row2.addWidget(
             QPushButton(search_frame, text="应用级别过滤", command=self.apply_level_filter, compact=True)
         )
-        search_row.addWidget(QPushButton(search_frame, text="重置", command=self.reset_log_filters, compact=True))
-        search_row.addStretch(1)
+        search_row2.addWidget(QPushButton(search_frame, text="重置", command=self.reset_log_filters, compact=True))
+        search_row2.addStretch(1)
 
         # 下拉变更时自动按当前条件刷新（需已勾选实时刷新）
         try:
@@ -3744,6 +3782,7 @@ class MainWindow(QMainWindow):
         if label is None:
             return
         label.setText(text)
+        label.setToolTip(f"{text}\n周期上报设备状态，随 gRPC/串口实时刷新")
         label.setStyleSheet(status_badge_qss(kind))
 
     def _reset_rate_override_toolbar(self) -> None:
@@ -6255,7 +6294,8 @@ class MainWindow(QMainWindow):
             debug_gb_l.addLayout(row)
         debug_row = QHBoxLayout()
         self.debug_input_var = QtStringVar()
-        debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var, width=50)
+        debug_edit = QLineEdit(gcode_tab, textvariable=self.debug_input_var)
+        debug_edit.setMinimumWidth(160)
         debug_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         debug_edit.setPlaceholderText("单行指令…")
         debug_row.addWidget(debug_edit, stretch=1)

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
+    QSizePolicy,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
@@ -36,7 +36,13 @@ from core.machine_status_parse import (
     parse_merged_machine_status_from_rx,
 )
 from core.packet_loss_pl import format_pl_table, parse_pl_from_response
-from ui.qt_style import apply_compact_layout, FONT_UI_SMALL, PAD_PAGE, make_scroll_text
+from ui.qt_style import (
+    FONT_UI_SMALL,
+    PAD_PAGE,
+    WrapLabel,
+    apply_compact_layout,
+    make_scroll_text,
+)
 from utils.crc_utils import calculate_crc
 
 
@@ -99,13 +105,13 @@ class MachineInfoModule:
         self._body_splitter.addWidget(self._top_splitter)
 
         st_lf = QGroupBox("状态行字段分解 (Grbl / 协议)")
+        st_lf.setMinimumWidth(0)
         st_layout = QVBoxLayout(st_lf)
         apply_compact_layout(st_layout, margins=(8, 14, 8, 8), spacing=4)
-        self._rate_label = QLabel("进给倍率 —\n主轴倍率 —")
+        self._rate_label = WrapLabel("进给倍率 —\n主轴倍率 —")
         rate_font = QFont(FONT_UI_SMALL, 10)
         rate_font.setBold(True)
         self._rate_label.setFont(rate_font)
-        self._rate_label.setWordWrap(True)
         self._rate_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._rate_label.setToolTip("来自状态行 FR/FB（进给倍率）与 SR/SF（主轴倍率），不随下方列表滚动")
         st_layout.addWidget(self._rate_label)
@@ -116,14 +122,16 @@ class MachineInfoModule:
         self._top_splitter.addWidget(st_lf)
 
         ms_lf = QGroupBox("机器状态位 (MS)")
+        ms_lf.setMinimumWidth(0)
         ms_layout = QVBoxLayout(ms_lf)
         apply_compact_layout(ms_layout, margins=(8, 14, 8, 8), spacing=4)
-        self._ms_raw_label = QLabel("原始 MS: —")
+        self._ms_raw_label = WrapLabel("原始 MS: —")
         self._ms_raw_label.setFont(QFont(FONT_UI_SMALL, 9))
-        self._ms_raw_label.setWordWrap(True)
         ms_layout.addWidget(self._ms_raw_label)
 
         self._ms_tree = QTreeWidget()
+        self._ms_tree.setMinimumWidth(0)
+        self._ms_tree.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._ms_tree.setColumnCount(4)
         self._ms_tree.setHeaderLabels(["位", "名称", "值", "含义"])
         self._ms_tree.setAlternatingRowColors(False)
@@ -137,17 +145,19 @@ class MachineInfoModule:
         self._ms_tree.setColumnWidth(2, 48)
         ms_layout.addWidget(self._ms_tree, 1)
 
-        self._ms_note_label = QLabel("")
+        self._ms_note_label = WrapLabel("")
         self._ms_note_label.setFont(QFont(FONT_UI_SMALL, 9))
         self._ms_note_label.setObjectName("hintMuted")
-        self._ms_note_label.setWordWrap(True)
         ms_layout.addWidget(self._ms_note_label)
         self._top_splitter.addWidget(ms_lf)
 
         pl_lf = QGroupBox("子模块通信丢包率 ($PL)")
+        pl_lf.setMinimumWidth(0)
         pl_layout = QVBoxLayout(pl_lf)
         apply_compact_layout(pl_layout, margins=(8, 14, 8, 8), spacing=4)
         self._pl_tree = QTreeWidget()
+        self._pl_tree.setMinimumWidth(0)
+        self._pl_tree.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._pl_tree.setColumnCount(6)
         self._pl_tree.setHeaderLabels(
             ["索引", "名称", "统计时长", "发送", "丢失", "丢包率"]
@@ -155,18 +165,17 @@ class MachineInfoModule:
         self._pl_tree.setAlternatingRowColors(False)
         self._pl_tree.setRootIsDecorated(False)
         pl_hdr = self._pl_tree.header()
-        pl_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        pl_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        pl_hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self._pl_tree.setColumnWidth(0, 40)
+        pl_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        for col in range(1, 6):
+            pl_hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
+        pl_hdr.setMinimumSectionSize(36)
         pl_layout.addWidget(self._pl_tree, 1)
-        self._pl_note_label = QLabel(
+        self._pl_note_label = WrapLabel(
             "字段：[loss_time, send_count, loss_count, loss_probability]；"
             "与固件 packet_record_obj 下标 0..6 对应。"
         )
         self._pl_note_label.setFont(QFont(FONT_UI_SMALL, 9))
         self._pl_note_label.setObjectName("hintMuted")
-        self._pl_note_label.setWordWrap(True)
         pl_layout.addWidget(self._pl_note_label)
         self._top_splitter.addWidget(pl_lf)
 

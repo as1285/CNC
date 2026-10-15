@@ -27,7 +27,7 @@ from core.machine_param_settings import (
     machine_param_default,
     parse_dollar_settings_from_rx,
 )
-from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
+from ui.qt_style import PAD_PAGE, WrapLabel, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QLineEdit, QPushButton
 
 
@@ -89,10 +89,12 @@ class MachineParamsModule:
         dbg_row.addWidget(self._dbg_val_edit)
         btn_dbg = QPushButton(tab, text="发送 $DBG", command=self._on_send_dbg, compact=True)
         dbg_row.addWidget(btn_dbg)
-        dbg_hint = QLabel(MACHINE_PARAM_DBG_HELP)
-        dbg_hint.setFont(QFont("", 9))
-        dbg_row.addWidget(dbg_hint, 1)
+        dbg_row.addStretch(1)
         tab_layout.addLayout(dbg_row)
+        dbg_hint = WrapLabel(MACHINE_PARAM_DBG_HELP)
+        dbg_hint.setFont(QFont("", 9))
+        dbg_hint.setObjectName("hintMuted")
+        tab_layout.addWidget(dbg_hint)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         tab_layout.addWidget(split, 1)
@@ -100,22 +102,25 @@ class MachineParamsModule:
         left = QGroupBox("机器参数 ($$ · 协议表)")
         left_layout = QVBoxLayout(left)
         apply_compact_layout(left_layout, margins=(8, 14, 8, 8), spacing=4)
-        self._param_status_label = QLabel(
+        self._param_status_label = WrapLabel(
             "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值"
         )
         self._param_status_label.setFont(QFont("", 9))
-        self._param_status_label.setWordWrap(True)
         left_layout.addWidget(self._param_status_label)
 
         self._param_tree = QTreeWidget()
+        self._param_tree.setMinimumWidth(0)
+        self._param_tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._param_tree.setColumnCount(4)
         self._param_tree.setHeaderLabels(["参数", "数值", "默认", "说明"])
-        self._param_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self._param_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        hdr = self._param_tree.header()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._param_tree.setColumnWidth(0, 56)
         self._param_tree.setColumnWidth(1, 100)
         self._param_tree.setColumnWidth(2, 80)
-        self._param_tree.setColumnWidth(3, 360)
         self._param_tree.itemChanged.connect(self._on_param_item_changed)
         self._param_tree.itemDoubleClicked.connect(self._on_param_item_double_clicked)
         left_layout.addWidget(self._param_tree, 1)
@@ -154,6 +159,7 @@ class MachineParamsModule:
                     | Qt.ItemFlag.ItemIsSelectable
                     | Qt.ItemFlag.ItemIsEnabled
                 )
+                item.setToolTip(3, desc)
                 self._param_tree_items[num] = item
         finally:
             self._applying_params = False

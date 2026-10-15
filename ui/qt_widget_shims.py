@@ -285,6 +285,9 @@ def _make_label(parent=None, text="", textvariable=None, font=None, foreground=N
         else:
             label_text = str(parent)
     lbl = _QLabel(label_text, actual_parent)
+    # 长说明按宽度换行，避免一句中文把整页最小宽度顶出窗口。
+    lbl.setWordWrap(True)
+    lbl.setMinimumWidth(0)
     if textvariable is not None:
         textvariable._bind_widget(lbl)
     if font:

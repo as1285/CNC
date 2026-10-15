@@ -90,6 +90,8 @@ class CompleteMachinePanel:
     def build(self, parent: QWidget) -> QTabWidget:
         """创建整机子 Tab 并延迟构建各页。"""
         tabs = QTabWidget(parent)
+        tabs.setUsesScrollButtons(True)
+        tabs.setElideMode(Qt.TextElideMode.ElideNone)
         self._tabs = tabs
         for title, builder in (
             ("固件版本", self._build_version),

@@ -170,12 +170,13 @@ class SpindleCoolingPanel:
         rough_params_layout.addStretch()
         layout_v.addLayout(rough_params_layout)
 
-        layout_v.addWidget(
-            QLabel(
-                "精加工0.8mm，主轴转速20000转，进给速度600mm/min，"
-                "轴向切深0.2mm，径向切宽0.6mm"
-            )
+        finish_hint = QLabel(
+            "精加工0.8mm，主轴转速20000转，进给速度600mm/min，"
+            "轴向切深0.2mm，径向切宽0.6mm"
         )
+        finish_hint.setWordWrap(True)
+        finish_hint.setMinimumWidth(0)
+        layout_v.addWidget(finish_hint)
 
         layout_v.addWidget(
             QPushButton(

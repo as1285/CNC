@@ -11,12 +11,13 @@ import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QGridLayout,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
@@ -275,6 +276,8 @@ def make_scroll_text(
     txt.setFont(mono_font(mono_size))
     txt.setReadOnly(read_only)
     txt.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+    # 文本框的 sizeHint 往往按几十个字符计宽，会把分隔条和整页最小宽度顶出屏幕。
+    txt.setMinimumWidth(0)
     if height_lines > 0:
         fm = txt.fontMetrics()
         h = fm.lineSpacing() * height_lines + 12
@@ -286,6 +289,92 @@ def make_scroll_text(
             wrap.setFixedHeight(h)
     layout.addWidget(txt)
     return wrap, txt
+
+
+class WrapLabel(QLabel):
+    """换行标签。最小宽度为 0，避免一整句把父布局撑出屏幕。"""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setMinimumWidth(0)
+        policy = self.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        policy.setVerticalPolicy(QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        rect = self.fontMetrics().boundingRect(
+            0,
+            0,
+            max(1, int(width)),
+            10000,
+            int(Qt.TextFlag.TextWordWrap),
+            self.text(),
+        )
+        return rect.height() + 2
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.heightForWidth(160))
+
+    def sizeHint(self) -> QSize:
+        return QSize(160, self.heightForWidth(160))
+
+
+class ElideLabel(QLabel):
+    """单行标签。宽度不够时右侧省略，完整文字放在提示里。"""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__("", parent)
+        self._full_text = ""
+        self._applying = False
+        self.setMinimumWidth(72)
+        self.setMaximumWidth(320)
+        policy = self.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Preferred)
+        policy.setVerticalPolicy(QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(policy)
+        if text:
+            self.setText(text)
+
+    def setText(self, text: str) -> None:
+        self._full_text = str(text)
+        self.setToolTip(self._full_text)
+        self._apply_elide()
+        self.updateGeometry()
+
+    def text(self) -> str:
+        return self._full_text
+
+    def sizeHint(self) -> QSize:
+        width = self.fontMetrics().horizontalAdvance(self._full_text) + 16
+        height = max(super().sizeHint().height(), CTRL_HEIGHT)
+        return QSize(min(320, max(72, width)), height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        if self._applying:
+            return
+        width = self.contentsRect().width()
+        # 还没布局时不要按 0 宽度省略，否则标签会被收成空串。
+        if width < 8:
+            shown = self._full_text
+        else:
+            shown = self.fontMetrics().elidedText(
+                self._full_text, Qt.TextElideMode.ElideRight, width
+            )
+        self._applying = True
+        try:
+            super().setText(shown)
+        finally:
+            self._applying = False
 
 
 def make_scroll_page(parent: QWidget) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
