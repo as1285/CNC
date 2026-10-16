@@ -555,6 +555,11 @@ def test_auto_burn_helpers() -> None:
     assert panel.PARTITION_DIRS["主控"] == "main_control"
     assert panel.PARTITION_DEVICES["主控"] == "STM32F407VE"
     assert panel.PARTITION_CHIP_UI["手轮"] == ("ESP32", "esptool · Type-C 串口")
+    assert panel.PARTITION_AB_ADDR["主控"][:2] == ("0x08010000", "0x08040000")
+    assert panel.PARTITION_AB_ADDR["刀库"][:2] == ("0x08003800", "0x08009400")
+    assert panel.PARTITION_AB_ADDR["虎钳"][:2] == panel.PARTITION_AB_ADDR["第四轴"][:2]
+    assert panel.PARTITION_AB_ADDR["副控"][:2] == ("0x08008000", "0x08020000")
+    assert panel.PARTITION_AB_ADDR["手轮"][:2] == ("0x20000", "0x200000")
     assert panel.PARTITION_DIRS["手轮"] == "handwheel"
 
     with tempfile.TemporaryDirectory() as tmp:

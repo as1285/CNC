@@ -135,6 +135,18 @@ class AutoBurnPanel:
         "主轴末端板": ("STM32F103RC", "J-Link · SWD"),
         "手轮": ("ESP32", "esptool · Type-C 串口"),
     }
+    # 烧录加载地址：STM32 为 Flash 绝对地址，手轮为 esptool 偏移。
+    # 主控 bootloader.h；刀库 / 末端 / 副控 / 虎钳 OTA_INFO.h；手轮 partitions.csv。
+    # 第四轴与虎钳同一仓库，地址相同。
+    PARTITION_AB_ADDR: dict[str, tuple[str, str, str]] = {
+        "主控": ("0x08010000", "0x08040000", "A 192KB，B 128KB；Boot 0x08000000"),
+        "刀库": ("0x08003800", "0x08009400", "各 23KB；Boot 0x08000000"),
+        "第四轴": ("0x08003800", "0x08009800", "各 24KB；Boot 0x08000000"),
+        "虎钳": ("0x08003800", "0x08009800", "各 24KB；Boot 0x08000000"),
+        "副控": ("0x08008000", "0x08020000", "各 96KB；Boot 0x08000000"),
+        "主轴末端板": ("0x08008000", "0x08020000", "各 96KB；Boot 0x08000000"),
+        "手轮": ("0x20000", "0x200000", "ota_0 / ota_1 各 1920KB"),
+    }
 
     def __init__(self, host) -> None:
         """保存宿主并定位仓库根目录下的 hex 固件。"""
@@ -158,8 +170,8 @@ class AutoBurnPanel:
         layout_v = QVBoxLayout(page)
 
         tip = QLabel(
-            "各模组对应的芯片型号与烧录方式如下。"
-            "型号可点选后 Ctrl+C，或点「复制」。"
+            "各模组芯片型号、烧录方式，以及源码里的 A/B 分区加载地址。"
+            "地址可点选后 Ctrl+C，或点「复制」。J-Link 烧 App 时用对应分区起始地址。"
             "实际烧录请到「生产测试 → 自动烧录」。"
         )
         tip.setWordWrap(True)
@@ -194,11 +206,41 @@ class AutoBurnPanel:
                 Qt.TextInteractionFlag.TextSelectableByMouse
             )
             group_layout.addWidget(tool_lbl)
+
+            addr_a, addr_b, addr_note = self.PARTITION_AB_ADDR[partition]
+            group_layout.addLayout(
+                self._addr_row(groupbox, "A区", addr_a)
+            )
+            group_layout.addLayout(
+                self._addr_row(groupbox, "B区", addr_b)
+            )
+            note = QLabel(addr_note)
+            note.setObjectName("hintMuted")
+            note.setWordWrap(True)
+            group_layout.addWidget(note)
             grid.addWidget(groupbox, index // 2, index % 2)
 
         layout_v.addLayout(grid)
         layout_v.addStretch()
         return page
+
+    def _addr_row(self, parent: QWidget, title: str, addr: str) -> QHBoxLayout:
+        """分区起始地址一行：只读文本加复制。"""
+        row = QHBoxLayout()
+        row.addWidget(QLabel(f"{title}："))
+        edit = QLineEdit(addr)
+        edit.setReadOnly(True)
+        edit.setCursorPosition(0)
+        edit.setToolTip("烧录加载地址，选中后 Ctrl+C 复制")
+        row.addWidget(edit, 1)
+        copy_btn = QPushButton(parent, text="复制", compact=True)
+        copy_btn.setMaximumWidth(48)
+        copy_btn.setToolTip(f"复制 {addr}")
+        copy_btn.clicked.connect(
+            lambda _checked=False, text=addr: self._copy_chip_text(text)
+        )
+        row.addWidget(copy_btn)
+        return row
 
     @staticmethod
     def _copy_chip_text(text: str) -> None:
