@@ -51,6 +51,25 @@ _TOOL_SETTING_BATCH_LINE_RE = re.compile(
     r"(?m)^\s*\$([0-9]{1,4})\s*=\s*([^\r\n#]+?)\s*$"
 )
 
+
+def door_duration_stats_line(label: str, samples: list[float]) -> str:
+    """开关门成功耗时：次数、平均、最小、最大、中位数（偶数个取中间两项均值）。"""
+    if not samples:
+        return f"{label}: 无成功样本"
+    ordered = sorted(samples)
+    count = len(ordered)
+    avg = sum(ordered) / count
+    mid = count // 2
+    if count % 2:
+        median = ordered[mid]
+    else:
+        median = (ordered[mid - 1] + ordered[mid]) / 2.0
+    return (
+        f"{label}（{count} 次）: 平均 {avg:.2f}s | 最小 {ordered[0]:.2f}s | "
+        f"最大 {ordered[-1]:.2f}s | 中位数 {median:.2f}s"
+    )
+
+
 def parse_dollar_param_lines_from_controller_rx(rx: bytes) -> dict[int, str]:
     """解析固件回显中的 ``$200=…``、``$210=…`` 等行，返回参号→字符串值（后者覆盖前者）。"""
     out: dict[int, str] = {}
@@ -2740,7 +2759,6 @@ class PeripheralTestModule:
             self.parent.insert_test_result_block(ui_ctx[0], label)
 
         self._door_auto_stop.clear()
-        total_a = total_b = 0.0
         ok_rounds = 0
         fail_rounds = 0
         tw = ui_ctx[0] if ui_ctx else None
@@ -2748,8 +2766,11 @@ class PeripheralTestModule:
 
         def worker() -> None:
             """后台循环执行刀库门开关自动测试。"""
-            nonlocal total_a, total_b, ok_rounds, fail_rounds
+            nonlocal ok_rounds, fail_rounds
             from common.ms_verify import ms_bit_label
+
+            open_times: list[float] = []
+            close_times: list[float] = []
 
             def _fail_round(round_no: int, reason: str) -> None:
                 """记录本轮失败原因并计入失败次数。"""
@@ -2799,6 +2820,10 @@ class PeripheralTestModule:
                     f"{ms_bit_label(27, got)}\n"
                 )
                 flush_lines()
+                if label == "开门":
+                    open_times.append(elapsed)
+                elif label == "关门":
+                    close_times.append(elapsed)
                 return elapsed
 
             try:
@@ -2865,8 +2890,6 @@ class PeripheralTestModule:
                             break
                         counter += 1
                         continue
-                    total_a += t1
-                    total_b += t2
                     ok_rounds += 1
                     line = (
                         f"第 {round_no} 轮通过: {lbl1} {t1:.2f}s, {lbl2} {t2:.2f}s "
@@ -2877,18 +2900,19 @@ class PeripheralTestModule:
                     self.log(f"刀库门自动测试: {line.strip()}", "INFO")
                     counter += 1
                 flush_lines()
-                avg_a = total_a / ok_rounds if ok_rounds else 0
-                avg_b = total_b / ok_rounds if ok_rounds else 0
                 n_str = "∞ 无限" if n == 0 else str(n)
+                open_line = door_duration_stats_line("开门", open_times)
+                close_line = door_duration_stats_line("关门", close_times)
                 self.parent.insert_test_result_block(
                     tw,
                     f"\n=== 刀库门自动测试结束：通过 {ok_rounds}/{counter} 轮"
                     f"（失败 {fail_rounds}，目标 {n_str}）===\n"
-                    f"平均开门: {avg_a:.2f}s | 平均关门: {avg_b:.2f}s\n",
+                    f"{open_line}\n"
+                    f"{close_line}\n",
                 )
                 self.log(
-                    f"刀库门自动测试结束: 通过 {ok_rounds}/{counter}，失败 {fail_rounds}，"
-                    f"均值 {avg_a:.2f}s / {avg_b:.2f}s",
+                    f"刀库门自动测试结束: 通过 {ok_rounds}/{counter}，失败 {fail_rounds}；"
+                    f"{open_line}；{close_line}",
                     "INFO",
                 )
             except Exception as e:
