@@ -231,7 +231,11 @@ def test_excel_and_median_g54() -> None:
     med = _median(ctrl.slow_probe_history["z"])
     assert abs(med + 50.01) < 1e-9
     summary = ctrl._apply_detected_center_as_work_zero((center[0], center[1], med))
-    assert "Z-50.0100" in summary
+    # 停在探针表面上方，不把主轴降到表面以下
+    assert f"停在 Z{med + 10:.4f}" in summary
+    for cmd in ctrl.executor.cmds:
+        if str(cmd).startswith("G53 G90 G0 Z"):
+            assert float(str(cmd).split("Z", 1)[1]) > med
 
     layer1 = compute_z_centering_stats([-10.0, -10.002, -10.001], 0.005, expected_count=3)
     row = {
@@ -466,6 +470,52 @@ def test_ui_tab_and_wiring() -> None:
     app.processEvents()
 
 
+def test_z_probe_strokes_before_each_fast_probe() -> None:
+    """勾选伸缩时，快探前先 M121 等到升，再 M122 等到降。"""
+    from common.state import machstate
+    from controllers import ZCenteringRepeatController
+
+    class _Client:
+        def send_text(self, cmd: str) -> None:
+            return None
+
+    class _Ex:
+        def __init__(self) -> None:
+            self.cmds: list[str] = []
+            self.client = _Client()
+            self.waiting = False
+
+        def enqueue(self, cmd: str) -> None:
+            self.cmds.append(cmd)
+
+        def enqueue_list(self, cmds: list[str]) -> None:
+            self.cmds.extend(cmds)
+
+        def has_pending(self) -> bool:
+            return False
+
+        def clear(self) -> None:
+            return None
+
+    zc = ZCenteringRepeatController(_Ex())
+    zc.running = True
+    zc.total = 2
+    zc.current = 0
+    zc.cycle_probe = True
+    machstate.ms_bits = "0" * 30
+    zc._begin_probe()
+    assert zc.executor.cmds[-1] == "M121"
+    zc._wait_stroke()
+    assert zc.executor.cmds[-1] == "M122"
+    bits = list(machstate.ms_bits)
+    bits[29] = "1"
+    machstate.ms_bits = "".join(bits)
+    zc._wait_stroke()
+    assert any("G38.2" in c for c in zc.executor.cmds)
+    assert zc.stage == zc.Stage.FAST
+    print("[PASS] Z probe stroke M121 then M122 before fast probe")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_delta_and_layers()
@@ -475,6 +525,7 @@ def main() -> int:
     test_layer3_controller_probe_row()
     test_layer3_return_tool_before_probe()
     test_ui_tab_and_wiring()
+    test_z_probe_strokes_before_each_fast_probe()
     print("\nAll z_centering_stress selftests passed.")
     return 0
 

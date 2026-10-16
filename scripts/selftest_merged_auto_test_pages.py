@@ -147,6 +147,7 @@ def test_ui_wiring_merged_tabs() -> None:
         "探针XY方向的校准",
         "Z轴分中误差",
         "开始Z轴分中",
+        "每次探测伸缩",
         "导出Excel",
         "探针校准",
         "设置Z偏差",

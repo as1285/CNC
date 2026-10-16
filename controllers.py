@@ -2872,6 +2872,7 @@ class ZCenteringRepeatController(QObject):
         FAST = "FAST"
         SLOW = "SLOW"
         RETURN = "RETURN"
+        STROKE = "STROKE"
 
     def __init__(self, executor: CommandExecutor):
         """初始化 Z 轴分中重复性控制器。"""
@@ -2890,8 +2891,12 @@ class ZCenteringRepeatController(QObject):
         self.slow_feed = 30
         self.last_result: dict = {}
         self._slow_arm_mono = 0.0
+        # 每次快探前先 M121 收起再 M122 放下
+        self.cycle_probe = False
+        self._stroke = ""
+        self._stroke_t0 = 0.0
 
-    def start(self, times: int = 10, range_limit: float = 0.005) -> None:
+    def start(self, times: int = 10, range_limit: float = 0.005, cycle_probe: bool = False) -> None:
         """从当前位置反复做 Z 快探+慢探，times 为慢探次数。"""
         if self.running:
             return
@@ -2907,6 +2912,9 @@ class ZCenteringRepeatController(QObject):
         self.stage = self.Stage.FAST
         self.last_result = {}
         self._slow_arm_mono = 0.0
+        self.cycle_probe = bool(cycle_probe)
+        self._stroke = ""
+        self._stroke_t0 = 0.0
         self.start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
         if not mpos_z_is_usable(self.start_z):
             self.progress.emit(
@@ -2918,11 +2926,15 @@ class ZCenteringRepeatController(QObject):
                 f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
                 f"起点 Z{self.start_z:.4f}"
             )
+        if self.cycle_probe:
+            self.progress.emit("每次 Z 探测前先收探针(M121)再下探针(M122)")
         self._begin_probe()
 
     def on_probe(self, x, y, z) -> None:
         """收到 [PROBE:] 后按快探/慢探推进；只采用慢探 Z。"""
         if not self.running:
+            return
+        if self.stage == self.Stage.STROKE:
             return
         if self.stage == self.Stage.FAST:
             self._slow_arm_mono = time.monotonic()
@@ -2983,11 +2995,60 @@ class ZCenteringRepeatController(QObject):
         self._finish(stopped=True)
 
     def _begin_probe(self) -> None:
-        """从当前高度发起 Z 快探。"""
-        self.stage = self.Stage.FAST
+        """从当前高度发起 Z 快探；勾选伸缩时先收起再放下探针。"""
         if self.current == 0 or (self.current + 1) % 10 == 0:
             self.progress.emit(f"开始第 {self.current + 1}/{self.total} 次 Z 探测")
+        if self.cycle_probe:
+            self._start_stroke("up")
+            return
+        self._enqueue_fast_probe()
+
+    def _enqueue_fast_probe(self) -> None:
+        """发起 Z 向快探。"""
+        self.stage = self.Stage.FAST
+        self._stroke = ""
         self.executor.enqueue(f"G91 G38.2 Z-100 F{self.fast_feed}")
+
+    def _start_stroke(self, which: str) -> None:
+        """which=up 发 M121，down 发 M122，然后等 MS.PM 到位。"""
+        self.stage = self.Stage.STROKE
+        self._stroke = which
+        cmd = "M121" if which == "up" else "M122"
+        label = "收探针" if which == "up" else "下探针"
+        self.progress.emit(f"第 {self.current + 1}/{self.total} 次探测前{label}({cmd})")
+        self.executor.enqueue(cmd)
+        self._stroke_t0 = time.monotonic()
+        QTimer.singleShot(80, self._wait_stroke)
+
+    def _wait_stroke(self) -> None:
+        """等探针升到 MS.PM=0 或降到 MS.PM=1，再进入下一步。"""
+        if not self.running or self.stage != self.Stage.STROKE:
+            return
+        if executor_has_pending(self.executor):
+            QTimer.singleShot(80, self._wait_stroke)
+            return
+        from common.ms_verify import MS_PM, is_probe_fault, ms_bit_label
+        from common.state import get_ms_bit
+
+        val = get_ms_bit(MS_PM)
+        if is_probe_fault(val):
+            self.progress.emit(f"探针伸缩故障：{ms_bit_label(MS_PM, val)}")
+            self._finish(stopped=True)
+            return
+        want = 0 if self._stroke == "up" else 1
+        if val == want:
+            if self._stroke == "up":
+                self._start_stroke("down")
+            else:
+                self._enqueue_fast_probe()
+            return
+        if time.monotonic() - self._stroke_t0 > 20.0:
+            self.progress.emit(
+                f"探针伸缩超时：当前 {ms_bit_label(MS_PM, val)}，期望 MS.PM={want}"
+            )
+            self._finish(stopped=True)
+            return
+        QTimer.singleShot(80, self._wait_stroke)
 
     def _return_to_start(self) -> None:
         """抬刀后回到点击开始时的机械 Z，保证每轮起点一致。"""
