@@ -471,7 +471,7 @@ def test_ui_tab_and_wiring() -> None:
 
 
 def test_z_probe_strokes_before_each_fast_probe() -> None:
-    """勾选伸缩时，快探前先 M121 等到升，再 M122 等到降。"""
+    """伸缩次数为 2 时，回到起点后做两轮 M121+M122，再快探。"""
     from common.state import machstate
     from controllers import ZCenteringRepeatController
 
@@ -500,20 +500,32 @@ def test_z_probe_strokes_before_each_fast_probe() -> None:
     zc = ZCenteringRepeatController(_Ex())
     zc.running = True
     zc.total = 2
-    zc.current = 0
-    zc.cycle_probe = True
+    zc.current = 1
+    zc.stroke_count = 2
+    zc._after_stroke = "next"
     machstate.ms_bits = "0" * 30
     zc._begin_probe()
+    assert "G38.2" in zc.executor.cmds[-1]
+    zc.executor.cmds.clear()
+    zc._wait_and_begin_next()
     assert zc.executor.cmds[-1] == "M121"
-    zc._wait_stroke()
-    assert zc.executor.cmds[-1] == "M122"
-    bits = list(machstate.ms_bits)
-    bits[29] = "1"
-    machstate.ms_bits = "".join(bits)
-    zc._wait_stroke()
+
+    def _down_then_up_ready() -> None:
+        zc._wait_stroke()
+        bits = list("0" * 30)
+        bits[29] = "1"
+        machstate.ms_bits = "".join(bits)
+        zc._wait_stroke()
+        machstate.ms_bits = "0" * 30
+
+    _down_then_up_ready()
+    assert zc.executor.cmds.count("M121") == 2
+    assert zc.executor.cmds.count("M122") == 1
+    _down_then_up_ready()
+    assert zc.executor.cmds.count("M122") == 2
     assert any("G38.2" in c for c in zc.executor.cmds)
     assert zc.stage == zc.Stage.FAST
-    print("[PASS] Z probe stroke M121 then M122 before fast probe")
+    print("[PASS] Z probe strokes N times after each centering sample")
 
 
 def main() -> int:

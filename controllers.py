@@ -2891,12 +2891,19 @@ class ZCenteringRepeatController(QObject):
         self.slow_feed = 30
         self.last_result: dict = {}
         self._slow_arm_mono = 0.0
-        # 每次快探前先 M121 收起再 M122 放下
-        self.cycle_probe = False
+        # 每次慢探回到起点后，收/放探针的轮数。0 表示不伸缩。
+        self.stroke_count = 0
         self._stroke = ""
         self._stroke_t0 = 0.0
+        self._stroke_i = 0
+        self._after_stroke = "next"
 
-    def start(self, times: int = 10, range_limit: float = 0.005, cycle_probe: bool = False) -> None:
+    def start(
+        self,
+        times: int = 10,
+        range_limit: float = 0.005,
+        stroke_count: int = 0,
+    ) -> None:
         """从当前位置反复做 Z 快探+慢探，times 为慢探次数。"""
         if self.running:
             return
@@ -2912,9 +2919,11 @@ class ZCenteringRepeatController(QObject):
         self.stage = self.Stage.FAST
         self.last_result = {}
         self._slow_arm_mono = 0.0
-        self.cycle_probe = bool(cycle_probe)
+        self.stroke_count = max(0, int(stroke_count))
         self._stroke = ""
         self._stroke_t0 = 0.0
+        self._stroke_i = 0
+        self._after_stroke = "next"
         self.start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
         if not mpos_z_is_usable(self.start_z):
             self.progress.emit(
@@ -2926,8 +2935,10 @@ class ZCenteringRepeatController(QObject):
                 f"开始Z轴分中误差测试：{self.total}次，极差标准<{self.range_limit}mm，"
                 f"起点 Z{self.start_z:.4f}"
             )
-        if self.cycle_probe:
-            self.progress.emit("每次 Z 探测前先收探针(M121)再下探针(M122)")
+        if self.stroke_count > 0:
+            self.progress.emit(
+                f"每次分中回到起点后伸缩探针 {self.stroke_count} 次（M121 收起 + M122 放下）"
+            )
         self._begin_probe()
 
     def on_probe(self, x, y, z) -> None:
@@ -2976,10 +2987,8 @@ class ZCenteringRepeatController(QObject):
                 include_samples=False,
             )
         )
-        if self.current >= self.total:
-            self._finish()
-            return
         self._return_to_start()
+        self._after_stroke = "finish" if self.current >= self.total else "next"
         QTimer.singleShot(50, self._wait_and_begin_next)
 
     def stop(self) -> None:
@@ -2995,12 +3004,9 @@ class ZCenteringRepeatController(QObject):
         self._finish(stopped=True)
 
     def _begin_probe(self) -> None:
-        """从当前高度发起 Z 快探；勾选伸缩时先收起再放下探针。"""
+        """从当前高度发起 Z 快探。伸缩在每次慢探回到起点之后。"""
         if self.current == 0 or (self.current + 1) % 10 == 0:
             self.progress.emit(f"开始第 {self.current + 1}/{self.total} 次 Z 探测")
-        if self.cycle_probe:
-            self._start_stroke("up")
-            return
         self._enqueue_fast_probe()
 
     def _enqueue_fast_probe(self) -> None:
@@ -3015,7 +3021,10 @@ class ZCenteringRepeatController(QObject):
         self._stroke = which
         cmd = "M121" if which == "up" else "M122"
         label = "收探针" if which == "up" else "下探针"
-        self.progress.emit(f"第 {self.current + 1}/{self.total} 次探测前{label}({cmd})")
+        self.progress.emit(
+            f"第 {self.current}/{self.total} 次分中后伸缩 "
+            f"{self._stroke_i + 1}/{self.stroke_count}：{label}({cmd})"
+        )
         self.executor.enqueue(cmd)
         self._stroke_t0 = time.monotonic()
         QTimer.singleShot(80, self._wait_stroke)
@@ -3040,7 +3049,13 @@ class ZCenteringRepeatController(QObject):
             if self._stroke == "up":
                 self._start_stroke("down")
             else:
-                self._enqueue_fast_probe()
+                self._stroke_i += 1
+                if self._stroke_i < self.stroke_count:
+                    self._start_stroke("up")
+                elif self._after_stroke == "finish":
+                    self._finish(stopped=False)
+                else:
+                    self._enqueue_fast_probe()
             return
         if time.monotonic() - self._stroke_t0 > 20.0:
             self.progress.emit(
@@ -3067,6 +3082,13 @@ class ZCenteringRepeatController(QObject):
             return
         if executor_has_pending(self.executor):
             QTimer.singleShot(80, self._wait_and_begin_next)
+            return
+        if self.stroke_count > 0:
+            self._stroke_i = 0
+            self._start_stroke("up")
+            return
+        if self._after_stroke == "finish":
+            self._finish(stopped=False)
             return
         self._begin_probe()
 

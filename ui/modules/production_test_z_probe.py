@@ -62,7 +62,7 @@ class ZProbePanel:
         self._z_centering_result = None
         self._z_centering_table: QTableWidget | None = None
         self._z_centering_export_btn: QPushButton | None = None
-        self._z_centering_cycle_probe = None
+        self._z_centering_stroke_count: QSpinBox | None = None
         self._z_centering_last_result: dict = {}
         self._z_table_last_index = 0
         self._z_table_refresh_pending = False
@@ -83,7 +83,7 @@ class ZProbePanel:
             page,
             text="专门测 Z 轴分中误差/精度：只做上表面双段探测（快探+慢探），不测 XY 四边。"
             "前置：探针下移后移到工件正上方。每轮结束后回到同一机械 Z 再探。"
-            "勾选「每次探测伸缩」后，每次快探前先 M121 收探针，再 M122 放下，然后再探。"
+            "「伸缩次数」大于 0 时，每次慢探回到起点后按该次数收放探针（一次 = M121 收起 + M122 放下），再探下一次。"
             "总判定看慢探极差，默认标准 < 0.005mm；单次看 |Z−均值| 是否落入半带宽（标准/2）。"
             f"页内表格只显示最近 {_Z_TABLE_MAX_ROWS} 次以免卡死，完整逐次数据请导出 Excel。",
         )
@@ -121,11 +121,14 @@ class ZProbePanel:
                 compact=True,
             )
         )
-        cycle_btn = QPushButton(page, text="每次探测伸缩", compact=True)
-        cycle_btn.setCheckable(True)
-        cycle_btn.setToolTip("勾选后，每次 Z 快探前先收探针(M121)再下探针(M122)")
-        self._z_centering_cycle_probe = cycle_btn
-        row.addWidget(cycle_btn)
+        row.addWidget(QLabel(page, text="伸缩次数"))
+        stroke = QSpinBox(page)
+        stroke.setRange(0, 30)
+        stroke.setValue(0)
+        tune_spin_box(stroke, chars=3)
+        stroke.setToolTip("每次慢探回到起点后，收放探针的次数。0 表示不伸缩。一次 = M121 收起 + M122 放下。")
+        self._z_centering_stroke_count = stroke
+        row.addWidget(stroke)
         row.addWidget(
             QPushButton(page, text="开始Z轴分中", command=self._start_z_centering, compact=True)
         )
@@ -180,14 +183,16 @@ class ZProbePanel:
         self.show_z_centering_progress("Z轴分中误差测试进行中…")
         self.show_z_centering_result({})
         self.host._start_poll()
-        cycle = bool(
-            self._z_centering_cycle_probe is not None
-            and self._z_centering_cycle_probe.isChecked()
+        strokes = (
+            0
+            if self._z_centering_stroke_count is None
+            else int(self._z_centering_stroke_count.value())
         )
         self.host._append_log(
-            "开始Z轴分中误差测试" + ("（每次探测前伸缩探针）" if cycle else "")
+            "开始Z轴分中误差测试"
+            + (f"（每次分中后伸缩 {strokes} 次）" if strokes else "")
         )
-        ctrl.start(times, range_limit=limit, cycle_probe=cycle)
+        ctrl.start(times, range_limit=limit, stroke_count=strokes)
 
     def _stop_z_centering(self) -> None:
         """停止 Z 轴分中误差测试。"""
