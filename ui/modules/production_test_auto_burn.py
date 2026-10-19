@@ -25,8 +25,11 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMessageBox,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -165,9 +168,26 @@ class AutoBurnPanel:
         return self._build_burn_page(parent)
 
     def build_chip_type_page(self, parent: QWidget | None = None) -> QWidget:
-        """各模组芯片型号与烧录方式一览；型号可复制。"""
+        """各模组芯片型号与烧录方式一览；型号可复制。
+
+        矮窗口不压缩卡片，放不下就滚动，避免地址行叠到输入框上。
+        """
         page = QWidget(parent)
-        layout_v = QVBoxLayout(page)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea(page)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        scroll.setMinimumHeight(0)
+
+        inner = QWidget()
+        layout_v = QVBoxLayout(inner)
+        layout_v.setContentsMargins(2, 2, 2, 2)
+        layout_v.setSpacing(6)
 
         tip = QLabel(
             "各模组芯片型号、烧录方式，以及源码里的 A/B 分区加载地址。"
@@ -182,7 +202,11 @@ class AutoBurnPanel:
         for index, partition in enumerate(self.PARTITIONS):
             chip, tool = self.PARTITION_CHIP_UI[partition]
             groupbox = QGroupBox(partition)
+            groupbox.setSizePolicy(
+                QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+            )
             group_layout = QVBoxLayout(groupbox)
+            group_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
             chip_row = QHBoxLayout()
             chip_row.addWidget(QLabel("芯片："))
@@ -222,6 +246,9 @@ class AutoBurnPanel:
 
         layout_v.addLayout(grid)
         layout_v.addStretch()
+        layout_v.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
         return page
 
     def _addr_row(self, parent: QWidget, title: str, addr: str) -> QHBoxLayout:
