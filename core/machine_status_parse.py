@@ -171,7 +171,7 @@ def parse_machine_status_text(status_text: str) -> dict[str, Any]:
             data["SF"] = key
             if _is_spindle_override_sf(key):
                 data["SFpct"] = key
-        elif name in ("T", "G", "Ln", "Pc", "Cc", "TM"):
+        elif name in ("T", "G", "Ln", "Pc", "Cc", "Ic", "TM"):
             try:
                 data[name] = int(key)
             except ValueError:
@@ -373,6 +373,7 @@ def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str
         ("探针电机状态码", "PMc", None),
         ("探针电机电流", "Pc", None),
         ("夹紧电机电流", "Cc", None),
+        ("变频器工作电流", "Ic", "mA"),
     )
     seen_labels: set[str] = set()
     for label, key, unit in extras:

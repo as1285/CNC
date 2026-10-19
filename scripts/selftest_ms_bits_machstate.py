@@ -148,16 +148,19 @@ def main() -> int:
     assert is_cnc_status_report_text("<Pause|MPos:0,0,0,0>")
     assert is_cnc_status_report_text("<Moving|MPos:0,0,0,0>")
     parsed_curr = parse_machine_status_text(
-        "<Ready|MPos:0,0,0,0|TM:0|CM:1|PM:2|Pc:12|Cc:34|MS:" + ("0" * 42) + ">"
+        "<Ready|MPos:0,0,0,0|TM:0|CM:1|PM:2|Pc:12|Cc:34|Ic:660|MS:" + ("0" * 42) + ">"
     )
     assert parsed_curr.get("Pc") == 12
     assert parsed_curr.get("Cc") == 34
+    assert parsed_curr.get("Ic") == 660
     assert parsed_curr.get("TM") == 0
     assert parsed_curr.get("CMc") == 1
     assert parsed_curr.get("PMc") == 2
     labels = {row[0] for row in build_machine_status_table_rows(parsed_curr)}
     assert "探针电机电流" in labels
     assert "夹紧电机电流" in labels
+    ic_row = next(r for r in build_machine_status_table_rows(parsed_curr) if r[0] == "变频器工作电流")
+    assert ic_row[1:] == ("660", "mA")
     assert "夹紧电机状态码" in labels
 
     parsed_screw = parse_machine_status_text(
@@ -229,12 +232,14 @@ def main() -> int:
     picked = extract_cnc4_bracket_status_line_from_rx(old_line + new_line)
     assert picked is not None and "BS:" in picked and "LS:" in picked
 
-    raw = b"<Ready|MPos:1,2,3,0|Pc:0|Cc:0|MS:01>\n"
+    raw = b"<Ready|MPos:1,2,3,0|Pc:0|Cc:0|Ic:0|MS:01>\n"
     ascii_block = format_non_fefe_as_ascii(raw, omit_ms_bit_decode=True)
     assert ascii_block is not None
     assert "按 ASCII 解释" in ascii_block
-    assert "ASCII: <Ready|MPos:1,2,3,0|Pc:0|Cc:0|MS:01>" in ascii_block
+    assert "ASCII: <Ready|MPos:1,2,3,0|Pc:0|Cc:0|Ic:0|MS:01>" in ascii_block
     assert "探针电机电流" in ascii_block
+    assert "变频器工作电流 Ic (mA)" in ascii_block
+    assert "[Ic] = 0" in ascii_block
     assert format_non_fefe_as_ascii(b"\xFE\xFE\x01\x00") is None
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "format_non_fefe_as_ascii" in src
