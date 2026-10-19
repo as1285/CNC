@@ -64,7 +64,9 @@ _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
     (58, "$58 硬限位消抖时间(ms，默认10，范围0-1000)"),
     (59, "$59 启用还刀去对刀仪检查(0不启用 1默认启用)"),
     (60, "$60 RS485/外设单帧超时(ms，1-65535)"),
-    (61, "$61 螺杆电机类型(0-255)"),
+    (61, "$61 螺杆电机类型(0-255，默认0；0博力 1科力尔)"),
+    (62, "$62 对刀探测2段速度(mm/min，默认200，最大5000)"),
+    (64, "$64 松刀补偿(默认200，最大5000 mm/min)"),
     (100, "$100 X轴多少脉冲一毫米"),
     (101, "$101 Y轴多少脉冲一毫米"),
     (102, "$102 Z轴多少脉冲一毫米"),
@@ -143,6 +145,12 @@ _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
     (254, "$254 A轴反向间隙补偿(有符号浮点，mm)"),
     (255, "$255 主轴电机厂商(无符号；0未知则报错 1杰斯特 2德磁 3恒兴隆，按实装写入)"),
     (256, "$256 特调编号(有符号整数)"),
+    (
+        257,
+        "$257 写主轴热延伸补偿 $257=xx,yy,zz,ii"
+        "（xx组数整数最多100，0清除；yy索引1-100；zz温度浮点；ii延伸量浮点）。"
+        "读应答 $C=xx,yy,zz,ii",
+    ),
 ]
 
 MACHINE_PARAM_DOLLAR_DESC: dict[int, str] = dict(_MACHINE_PARAM_ROWS)
@@ -200,6 +208,8 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     59: "1",
     60: "500",
     61: "0",
+    62: "200",
+    64: "200",
     100: "640",
     101: "640",
     102: "640",
@@ -278,6 +288,7 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     254: "0.000",
     255: "0",
     256: "0",
+    257: "0,0,0,0",
 }
 
 MACHINE_PARAM_DBG_HELP = (
@@ -292,6 +303,7 @@ _RE_DOLLAR_SETTING = re.compile(r"^\s*\$([0-9]+)\s*=\s*(.*)\s*$")
 _RE_DBG_SETTING = re.compile(
     r"^\s*\$DBG\s*=\s*([A-Za-z]+|\d+)\s*=\s*(.*)\s*$", re.IGNORECASE
 )
+_RE_C_THERMAL = re.compile(r"^\s*\$C\s*=\s*(.*)\s*$")
 
 
 def iter_machine_param_spec_rows() -> list[tuple[int, str]]:
@@ -302,6 +314,19 @@ def iter_machine_param_spec_rows() -> list[tuple[int, str]]:
 def machine_param_default(num: int) -> str:
     """协议表默认值；未列出则空串。"""
     return MACHINE_PARAM_DEFAULTS.get(int(num), "")
+
+
+def explain_spindle_thermal_comp(value: str, *, write: bool) -> str:
+    """解释 ``$257`` / ``$C`` 的 ``xx,yy,zz,ii``（组数、索引、温度、延伸量）。"""
+    verb = "写" if write else "读"
+    parts = [p.strip() for p in (value or "").split(",")]
+    hint = "格式 xx,yy,zz,ii：组数0-100（0清除），索引1-100，温度，延伸量"
+    if len(parts) != 4 or any(p == "" for p in parts):
+        return f"{verb}主轴热延伸补偿：{hint}"
+    xx, yy, zz, ii = parts
+    if xx == "0":
+        return f"{verb}主轴热延伸补偿：组数 0，清除或无已存参数（{xx},{yy},{zz},{ii}）"
+    return f"{verb}主轴热延伸补偿：共 {xx} 组，第 {yy} 组，温度 {zz}，延伸量 {ii}"
 
 
 def parse_dbg_setting(line: str) -> tuple[int | str, str] | None:
@@ -577,6 +602,14 @@ def format_machine_param_lines(lines: Iterable[str]) -> str:
                 out.append(f"      {desc}{extra}\n")
             else:
                 out.append("      （当前协议表未列出该项说明）\n")
+            if num == 257:
+                out.append(f"      {explain_spindle_thermal_comp(val, write=True)}\n")
+            continue
+        c_m = _RE_C_THERMAL.match(line)
+        if c_m:
+            val = (c_m.group(1) or "").strip()
+            out.append(f"  $C = {val}\n")
+            out.append(f"      {explain_spindle_thermal_comp(val, write=False)}\n")
             continue
         out.append(f"  {line}\n")
     return "".join(out)

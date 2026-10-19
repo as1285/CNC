@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from core.machine_param_settings import (
     MACHINE_PARAM_DEFAULTS,
     MACHINE_PARAM_DOLLAR_DESC,
+    explain_spindle_thermal_comp,
     format_dbg_explain,
     format_machine_param_lines,
     iter_machine_param_spec_rows,
@@ -51,9 +52,12 @@ def test_spec_has_50_and_defaults() -> None:
     assert machine_param_default(59) == "1"
     assert machine_param_default(60) == "500"
     assert machine_param_default(61) == "0"
+    assert machine_param_default(62) == "200"
+    assert machine_param_default(64) == "200"
     assert machine_param_default(123) == "100"
     assert machine_param_default(256) == "0"
-    assert len(iter_machine_param_spec_rows()) == 129
+    assert machine_param_default(257) == "0,0,0,0"
+    assert len(iter_machine_param_spec_rows()) == 132
     missing = [n for n, _ in iter_machine_param_spec_rows() if n not in MACHINE_PARAM_DEFAULTS]
     assert not missing, f"缺默认值: {missing}"
     extra = set(MACHINE_PARAM_DEFAULTS) - set(rows)
@@ -97,6 +101,14 @@ def test_dbg_parse_and_format() -> None:
     assert parse_dbg_setting("$DBG=A=24-1-1") == ("A", "24-1-1")
     assert "主轴温度" in format_dbg_explain("ST", "20")
     assert "Alarm:24-1-1" in format_dbg_explain("A", "24-1-1")
+    body_c = format_machine_param_lines(
+        ["$257=0,0,0,0", "$62=200", "$64=200", "$C=0,0,0,0", "$C=3,1,40.5,0.02"]
+    )
+    assert "清除或无已存参数" in body_c
+    assert "对刀探测" in body_c and "默认 200" in body_c
+    assert "松刀补偿" in body_c
+    assert "共 3 组，第 1 组，温度 40.5，延伸量 0.02" in body_c
+    assert "组数 0" in explain_spindle_thermal_comp("0,0,0,0", write=False)
     _ok("$DBG parse/format")
 
 
@@ -119,6 +131,11 @@ def test_desc_covers_user_table() -> None:
     assert "节距补偿" in MACHINE_PARAM_DOLLAR_DESC[150]
     assert "RS485" in MACHINE_PARAM_DOLLAR_DESC[60]
     assert "螺杆" in MACHINE_PARAM_DOLLAR_DESC[61]
+    assert "博力" in MACHINE_PARAM_DOLLAR_DESC[61] and "科力尔" in MACHINE_PARAM_DOLLAR_DESC[61]
+    assert "对刀探测" in MACHINE_PARAM_DOLLAR_DESC[62]
+    assert "松刀补偿" in MACHINE_PARAM_DOLLAR_DESC[64]
+    assert "热延伸" in MACHINE_PARAM_DOLLAR_DESC[257]
+    assert "$C=" in MACHINE_PARAM_DOLLAR_DESC[257]
     assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
     assert "杰斯特" in MACHINE_PARAM_DOLLAR_DESC[255]
     assert "特调" in MACHINE_PARAM_DOLLAR_DESC[256]
