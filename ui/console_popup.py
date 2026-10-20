@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from ui.qt_style import FONT_PT_UI, UI_FAMILY
 
 _STEP_OPTIONS = ("0.1mm", "0.5mm", "1mm", "5mm", "10mm", "50mm")
-_STEP_CUSTOM = "自定义"
+_CUSTOM = "自定义"
 _RATE_OPTIONS = ("100", "500", "1000", "2000", "5000", "10000")
 
 _PANEL_STYLE = """
@@ -344,7 +344,7 @@ class ConsolePopup(QWidget):
         self._step_combo.setEditable(True)
         self._step_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self._step_combo.setToolTip("选预设，或选「自定义」后输入距离，例如 2.5 或 2.5mm")
-        self._step_combo.addItems([*_STEP_OPTIONS, _STEP_CUSTOM])
+        self._step_combo.addItems([*_STEP_OPTIONS, _CUSTOM])
         self._step_combo.setCurrentText("5mm")
         self._step_combo.activated.connect(self._on_step_activated)
         step_edit = self._step_combo.lineEdit()
@@ -355,8 +355,15 @@ class ConsolePopup(QWidget):
         rate_lbl.setObjectName("ConsoleParamLabel")
         self._rate_combo = QComboBox(panel)
         self._rate_combo.setObjectName("ConsoleParamCombo")
-        self._rate_combo.addItems(_RATE_OPTIONS)
+        self._rate_combo.setEditable(True)
+        self._rate_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._rate_combo.setToolTip("选预设，或选「自定义」后输入进给速率，例如 1500")
+        self._rate_combo.addItems([*_RATE_OPTIONS, _CUSTOM])
         self._rate_combo.setCurrentText("1000")
+        self._rate_combo.activated.connect(self._on_rate_activated)
+        rate_edit = self._rate_combo.lineEdit()
+        if rate_edit is not None:
+            rate_edit.setPlaceholderText("输入速率")
 
         home_btn = QPushButton("回零", panel)
         home_btn.setObjectName("ConsoleHomeBtn")
@@ -472,7 +479,7 @@ class ConsolePopup(QWidget):
 
     def _on_step_activated(self, index: int) -> None:
         """选中「自定义」后清空并聚焦，让用户直接输入毫米数。"""
-        if self._step_combo.itemText(index) != _STEP_CUSTOM:
+        if self._step_combo.itemText(index) != _CUSTOM:
             return
         edit = self._step_combo.lineEdit()
         if edit is None:
@@ -481,9 +488,20 @@ class ConsolePopup(QWidget):
         edit.setPlaceholderText("输入 mm")
         QTimer.singleShot(0, edit.setFocus)
 
+    def _on_rate_activated(self, index: int) -> None:
+        """选中「自定义」后清空并聚焦，让用户直接输入进给速率。"""
+        if self._rate_combo.itemText(index) != _CUSTOM:
+            return
+        edit = self._rate_combo.lineEdit()
+        if edit is None:
+            return
+        edit.clear()
+        edit.setPlaceholderText("输入速率")
+        QTimer.singleShot(0, edit.setFocus)
+
     def _step_value(self) -> str:
         """读取并校验控制台点动步距。"""
-        text = self._step_combo.currentText().lower().replace("mm", "").replace(_STEP_CUSTOM, "").strip()
+        text = self._step_combo.currentText().lower().replace("mm", "").replace(_CUSTOM, "").strip()
         try:
             value = float(text)
         except ValueError:
@@ -495,8 +513,17 @@ class ConsolePopup(QWidget):
         return f"{value:g}"
 
     def _rate_value(self) -> str:
-        """读取控制台点动速率。"""
-        return self._rate_combo.currentText().strip() or "1000"
+        """读取并校验控制台点动速率。"""
+        text = self._rate_combo.currentText().replace(_CUSTOM, "").strip()
+        try:
+            value = float(text)
+        except ValueError:
+            self._rate_combo.setCurrentText("1000")
+            return "1000"
+        if value <= 0:
+            self._rate_combo.setCurrentText("1000")
+            return "1000"
+        return f"{value:g}"
 
     def _jog(self, axis: str, sign: int) -> None:
         """按轴向、步距和速率触发一次点动。"""
