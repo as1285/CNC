@@ -3190,9 +3190,7 @@ class MainWindow(QMainWindow):
 
         popup = ConsolePopup(
             self,
-            on_jog=lambda delta, rate: self._send_command_async(
-                f"G21 G91 G1 {delta} F{rate}"
-            ),
+            on_jog=self._console_popup_jog,
             on_home=lambda: self._send_command_async("$H"),
             on_work_home=self._console_work_home,
             on_set_work_zero=self._console_set_work_zero,
@@ -3204,6 +3202,14 @@ class MainWindow(QMainWindow):
         if cached and hasattr(popup, "set_status_rows"):
             popup.set_status_rows(cached)
         popup.show_at_cursor()
+
+    def _console_popup_jog(self, delta: str, rate: str) -> None:
+        """浮动控制台点动。
+
+        用 ``$J`` 而不是 ``G1``：点动由固件在软限位处截断并停下。
+        ``G21 G91 G1`` 会把整段距离规划完，F 较高时减速距离会冲过软限位打到硬开关。
+        """
+        self._send_command_async(f"$J=G21G91{delta}F{rate}")
 
     def _console_work_home(self) -> None:
         """控制台「工件回零」：抬刀后回到 G54 工件零点附近。"""
