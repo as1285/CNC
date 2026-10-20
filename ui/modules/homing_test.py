@@ -1483,7 +1483,6 @@ class HomingTestModule:
 
         client = SerialCommandClient(send_async, on_exchange=on_exchange)
         executor = CommandExecutor(client)
-        executor.auto_unlock_enabled = True
         ctrl = TravelSurveyController(executor)
         # 挂到 parent，避免模块对象非 QObject 导致无事件循环父级
         ctrl.setParent(self.parent)
@@ -1496,6 +1495,9 @@ class HomingTestModule:
             Qt.ConnectionType.QueuedConnection,
         )
         self._travel_ctrl = ctrl
+        sync = getattr(self.parent, "_sync_auto_unlock_executors", None)
+        if callable(sync):
+            sync()
         return ctrl
 
     def _start_travel_poll(self) -> None:

@@ -230,7 +230,9 @@ class ProductionTestModule:
             on_exchange=lambda cmd: self._append_log(f"发送: {cmd}"),
         )
         self._executor = CommandExecutor(self._client)
-        self._executor.auto_unlock_enabled = True
+        sync = getattr(self.parent, "_sync_auto_unlock_executors", None)
+        if callable(sync):
+            sync()
         set_grating_scale_reader(self._grating.read_axis)
 
         self._controllers["travel"] = TravelSurveyController(self._executor)

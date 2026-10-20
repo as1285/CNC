@@ -535,7 +535,9 @@ class AutoTestRunner(QObject):
             on_exchange=self._on_client_exchange,
         )
         self._executor = CommandExecutor(self._client)
-        self._executor.auto_unlock_enabled = True
+        sync = getattr(self.parent, "_sync_auto_unlock_executors", None)
+        if callable(sync):
+            sync()
         self._init_controllers()
 
     def _validate_registry(self) -> None:

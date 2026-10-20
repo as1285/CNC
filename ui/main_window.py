@@ -4580,9 +4580,27 @@ class MainWindow(QMainWindow):
         self._apply_auto_unlock_ui(on)
         self.config_manager.set("ui.auto_unlock", on)
         self.config_manager.save_if_modified()
+        self._sync_auto_unlock_executors()
         self.log(f"自动解锁已{'开启' if on else '关闭'}")
         if on:
             self._maybe_auto_unlock_if_currently_soft_estop()
+
+    def _sync_auto_unlock_executors(self) -> None:
+        """把顶部开关同步到会在报警沿上自动发 ``$X`` 的执行器。"""
+        on = bool(getattr(self, "_auto_unlock_enabled", False))
+        modules = (
+            getattr(self, "production_test_module", None),
+            getattr(self, "auto_test_runner_module", None),
+        )
+        for module in modules:
+            executor = getattr(module, "_executor", None) if module is not None else None
+            if executor is not None:
+                executor.auto_unlock_enabled = on
+        homing = getattr(self, "homing_test_module", None)
+        travel = getattr(homing, "_travel_ctrl", None) if homing is not None else None
+        executor = getattr(travel, "executor", None) if travel is not None else None
+        if executor is not None:
+            executor.auto_unlock_enabled = on
 
     def _maybe_auto_unlock_if_currently_soft_estop(self) -> None:
         """开关刚打开时，若当前已是软急停锁存则补发一次解锁。"""
