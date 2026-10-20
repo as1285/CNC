@@ -189,7 +189,7 @@ def test_ui_wire() -> None:
     assert "_add_principle_bar" in peri
     assert "_start_peripheral_principle" in peri
     assert "vise_cycle_cmds" in peri
-    assert "MS_VCS_SETTLED" in peri
+    assert "vise_closed_loop" in peri
     for mid in (
         '"fourth_axis"',
         '"magazine"',

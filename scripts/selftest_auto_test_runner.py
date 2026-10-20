@@ -791,7 +791,11 @@ def test_vise_ms_cycle_sends_when_vcs6_or_missing() -> None:
     assert sent6[0] == "M242" and "M241" in sent6, sent6
     sent_miss = _run("0" * 37)
     assert sent_miss[0] == "M242" and "M241" in sent_miss, sent_miss
-    _ok("vise cycle sends M242/M241 when VCS=6 or missing")
+    # 运动态 2/3 也不能空等离开稳态，否则 Ready 下 VCS 停在 2/3 时一条指令都不发
+    sent_moving = _run("0" * 37 + "2")
+    assert sent_moving[0] == "M242" and "M241" in sent_moving, sent_moving
+    assert "?" not in sent_moving
+    _ok("vise cycle sends M242/M241 when VCS=6, missing, or moving")
 
 
 def test_ms_cycle_specs_construct() -> None:

@@ -217,9 +217,11 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
             if self._stop.is_set():
                 break
             cur = self._query_ms_bit()
+            # 虎钳 allow_missing_bit：0/1 才确认稳态；2/3 运动态、6、缺位立刻发令。
+            skip_settle = self._allow_missing_bit and cur not in (0, 1)
             if cur is None and self._allow_missing_bit:
                 pass
-            elif self._settle_values is not None:
+            elif self._settle_values is not None and not skip_settle:
                 if self._wait_bit_in(self._settle_values, timeout_sec=15.0) < 0:
                     self._log_error(f"第 {i + 1} 轮: 等待位稳定超时/停止")
                     if self._stop.is_set():
