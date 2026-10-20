@@ -886,7 +886,6 @@ def test_production_test_tab_list(app: QApplication) -> None:
         "电动虎钳",
         "主轴散热",
         "自动烧录",
-        "维护",
     )
     for need in expected:
         assert need in titles, titles

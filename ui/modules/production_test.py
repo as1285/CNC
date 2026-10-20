@@ -9,7 +9,6 @@
 - Z 探针 ``production_test_z_probe``（含仅 Z 轴分中误差）
 - 第四轴 / 虎钳 / 散热 / 烧录 对应 ``production_test_*.py``
 - 「芯片类型」一览挂在主窗口顶层（``AutoBurnPanel.build_chip_type_page``），不在产测子页内
-- 维护：默认主控参数下发等
 
 运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
 ``machstate.idle_status``（Ready/Moving/Homing/ATC）再发下一条；
@@ -26,7 +25,6 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QMessageBox,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -59,7 +57,6 @@ class ProductionTestModule:
         self._poll_timer: QTimer | None = None
         self._grating = None
         self._gcode_running = False
-        self._default_params_worker = None
         self._controllers: dict = {}
         self._xyz = None
         self._tool_library = None
@@ -154,7 +151,6 @@ class ProductionTestModule:
             ("电动虎钳", self._build_electric_vise_tab),
             ("主轴散热", self._build_spindle_cooling_tab),
             ("自动烧录", self._build_auto_burn_tab),
-            ("维护", self._build_maintenance_tab),
         ):
             placeholder = QWidget()
             idx = self._sub_tabs.addTab(placeholder, title)
@@ -440,12 +436,6 @@ class ProductionTestModule:
         self._shutdown = True
         self._halt_all_tests()
         production_test_dispatch.clear()
-        worker = self._default_params_worker
-        if worker is not None and worker.isRunning():
-            worker.requestInterruption()
-            worker.wait(300)
-        if worker is None or not worker.isRunning():
-            self._default_params_worker = None
 
     def _halt_all_tests(self) -> None:
         """停止轮询、子页与全部控制器。"""
@@ -635,31 +625,3 @@ class ProductionTestModule:
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._ensure_auto_burn().build(page), 1)
-
-    def _build_maintenance_tab(self, page: QWidget) -> None:
-        """构建维护页（恢复默认参数）。"""
-        lay = QVBoxLayout(page)
-        lay.addWidget(
-            QPushButton(page, text="恢复主控默认参数", command=self._restore_default_params),
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        lay.addStretch()
-
-    def _restore_default_params(self) -> None:
-        """后台下发主控默认参数。"""
-        if not self.is_connected():
-            QMessageBox.warning(self.parent, "提示", "请先连接设备")
-            return
-        if self._default_params_worker is not None and self._default_params_worker.isRunning():
-            QMessageBox.warning(self.parent, "提示", "正在恢复参数")
-            return
-        from controllers import DefaultMainControllerParamsWorker
-
-        self._default_params_worker = DefaultMainControllerParamsWorker(self._client)
-        self._default_params_worker.progress.connect(
-            lambda msg: self.parent.run_on_ui(self._append_log, msg)
-        )
-        self._default_params_worker.finished.connect(
-            lambda _ok, msg: self.parent.run_on_ui(self._append_log, msg)
-        )
-        self._default_params_worker.start()
