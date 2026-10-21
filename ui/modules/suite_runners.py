@@ -17,7 +17,6 @@
 - ``_StepListRunner``：多步指令序列 × cycles（辅助设备 / 排渣螺杆多场景）
 - ``_SpindleSpeedRunner``：主轴转速 启停/阶梯/倍率（utils.spindle_speed_auto）
 - ``_FnReportRunner``：通用原理回归，调用返回 PrincipleReport 的函数
-- ``_ChipStallRunner``：排渣螺杆堵转保护（utils.chip_auger_stall_test）
 - ``_FourthAxisAgingRunner``：第四轴 A± 往返丢步（utils.fourth_axis_aging）
 """
 from __future__ import annotations
@@ -478,50 +477,6 @@ class _FnReportRunner(_SuiteRunnerBase):
         summary = report.summary() if hasattr(report, "summary") else str(report)
         self._log(summary)
         return {"result": result, "summary": summary}
-
-
-class _ChipStallRunner(_SuiteRunnerBase):
-    """排渣螺杆堵转保护：模拟「停→反转3s→正转」×3 后停机。"""
-
-    def __init__(self, send_sync, *, parent=None, on_log=None, screw_keys=None):
-        """初始化堵转测试要覆盖的螺杆键。"""
-        super().__init__(send_sync, parent=parent, on_log=on_log, thread_name="ChipStall")
-        self._screw_keys = list(screw_keys or ("front", "left", "right"))
-
-    def _query_ms(self) -> dict[str, int] | None:
-        """从当前状态行解析排渣螺杆 MS 字段。"""
-        from utils.chip_auger_stall_test import parse_ms_fields_from_status
-
-        return parse_ms_fields_from_status(self._query_status() or "")
-
-    def _run(self) -> dict:
-        """执行堵转模拟恢复流程并汇总各螺杆结果。"""
-        from utils.chip_auger_stall_test import run_simulate_recover, stall_spec_summary
-
-        self._log(stall_spec_summary())
-        report = run_simulate_recover(
-            self._screw_keys,
-            send=self._send_sync,
-            log=self._log,
-            stop_wait=self._stop.wait,
-            query_ms=self._query_ms,
-        )
-        result = "OK" if report.ok else (
-            "STOPPED" if any(r.verdict == "STOPPED" for r in report.results) else "NG"
-        )
-        return {
-            "result": result,
-            "summary": report.summary(),
-            "details": [
-                {
-                    "name": r.name,
-                    "verdict": r.verdict,
-                    "recover_count": r.recover_count,
-                    "detail": r.detail,
-                }
-                for r in report.results
-            ],
-        }
 
 
 class _FourthAxisAgingRunner(_SuiteRunnerBase):

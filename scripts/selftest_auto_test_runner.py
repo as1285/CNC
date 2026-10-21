@@ -696,7 +696,6 @@ def test_ms_bit_runner_api() -> None:
     """断言 MS 循环 / 步进 / 主轴堵转 Runner 的构造参数。"""
     from ui.modules.auto_test_runner import _suite_result_is_pass
     from ui.modules.suite_runners import (
-        _ChipStallRunner,
         _MsBitCycleRunner,
         _SpindleSpeedRunner,
         _StepListRunner,
@@ -708,8 +707,11 @@ def test_ms_bit_runner_api() -> None:
     assert "_HomeAllRunner" not in (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(
         encoding="utf-8"
     )
-    assert hasattr(_ChipStallRunner, "start")
     assert hasattr(_SpindleSpeedRunner, "start")
+    assert "排渣螺杆堵转保护" not in (
+        ROOT / "ui" / "modules" / "auto_test_runner.py"
+    ).read_text(encoding="utf-8")
+    assert "排渣螺杆堵转保护" not in (ROOT / "suite_registry.py").read_text(encoding="utf-8")
     assert _suite_result_is_pass("OK")
     assert not _suite_result_is_pass("NG")
     assert not _suite_result_is_pass("TIMEOUT")

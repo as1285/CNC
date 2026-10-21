@@ -596,7 +596,6 @@ class AutoTestRunner(QObject):
     def _wire_peripheral_runners(self) -> None:
         """外设循环项：MS 位循环 / 步骤序列 / 专项 Runner（对齐外设测试页）。"""
         from ui.modules.suite_runners import (
-            _ChipStallRunner,
             _FourthAxisAgingRunner,
             _MsBitCycleRunner,
             _SpindleSpeedRunner,
@@ -651,12 +650,6 @@ class AutoTestRunner(QObject):
             "第四轴往返丢步检查",
             _FourthAxisAgingRunner(
                 self._send_sync, parent=parent_w, on_log=self._tag_log("第四轴往返")
-            ),
-        )
-        self._register(
-            "排渣螺杆堵转保护",
-            _ChipStallRunner(
-                self._send_sync, parent=parent_w, on_log=self._tag_log("堵转")
             ),
         )
 

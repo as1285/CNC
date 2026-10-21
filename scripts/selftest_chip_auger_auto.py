@@ -85,8 +85,8 @@ def test_peripheral_and_runner_wire() -> None:
     assert '排渣螺杆自动测试", "外设测试", {"cycles": 1}' in registry or (
         '"cycles": 1' in registry and "排渣螺杆自动测试" in registry
     )
-    assert "排渣螺杆堵转保护" in runner and "排渣螺杆堵转保护" in registry
-    assert "_ChipStallRunner" in runner
+    assert "排渣螺杆堵转保护" not in runner and "排渣螺杆堵转保护" not in registry
+    assert "_ChipStallRunner" not in runner
     _ok("peripheral + runner wiring")
 
 
