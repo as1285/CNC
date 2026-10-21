@@ -531,7 +531,7 @@ class PeripheralTestModule:
             group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
             return group
 
-        # 第一行：喷淋 / 吹渣 / 其它；第二行：状态灯 / 主轴灯 / 机器照明灯，避免挤进右侧结果区
+        # 第一行：喷淋 / 吹渣；其它单独放下一行，避免挤进右侧结果区
         row = QHBoxLayout()
         row.setSpacing(4)
         row.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -560,7 +560,13 @@ class PeripheralTestModule:
                 118,
             )
         )
-        row.addWidget(
+        row.addStretch(1)
+        tab_layout.addLayout(row)
+
+        other_row = QHBoxLayout()
+        other_row.setSpacing(4)
+        other_row.setAlignment(Qt.AlignmentFlag.AlignTop)
+        other_row.addWidget(
             _compact_group(
                 "其他",
                 (
@@ -571,12 +577,12 @@ class PeripheralTestModule:
                     ("照明开 M138", "M138"),
                     ("照明关 M139", "M139"),
                 ),
-                3,
+                6,
                 108,
             )
         )
-        row.addStretch(1)
-        tab_layout.addLayout(row)
+        other_row.addStretch(1)
+        tab_layout.addLayout(other_row)
 
         light_row = QHBoxLayout()
         light_row.setSpacing(4)
