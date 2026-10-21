@@ -1206,7 +1206,8 @@ class PeripheralTestModule:
         tip_ss = QLabel(
             "转速类：发令后校验状态 |M:|/|S:|（指令值，非实测转速）；"
             "启停随机 100～18000；阶梯用转速列表；"
-            "倍率用 M225–232 / 0xD0–D7，每档后 XYZ 往返（观测倍率/进给）；结束后 M05。"
+            "倍率用 M225–232 / 0xD0–D7，每档后 XYZ 往返（观测倍率/进给）；"
+            "M05 后轮询到主轴停稳，再等 3 秒。"
         )
         tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
         tip_ss.setWordWrap(True)

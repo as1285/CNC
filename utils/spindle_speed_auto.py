@@ -6,6 +6,9 @@
 
 判定（有 ``query_status`` 时）：对照固件 ``|S:`` 为**指令转速**、``|M:`` 为模态
 3/4/5；无实际 VFD 反馈，故按指令值容差校验，避免假 tach 失败。
+
+``M05`` 之后轮询到主轴停转（``|M:5|`` / ``|SS:5|``，且 ``|SP:`` 或 ``|FS:`` 转速接近 0），
+再等待 3 秒才发下一步。
 """
 
 from __future__ import annotations
@@ -30,6 +33,12 @@ DEFAULT_XY_FEED = 2000.0
 # 指令 S 相对期望的允许相对误差（固件报告常带小数）
 S_TOL_RATIO = 0.08
 S_TOL_ABS = 80.0
+# M05 后：轮询到停稳，再固定多等这么久，避免主轴还在转就升下一档
+SPINDLE_STOP_SETTLE_SEC = 3.0
+SPINDLE_STOP_POLL_SEC = 0.25
+SPINDLE_STOP_TIMEOUT_SEC = 90.0
+# |SP:| / |FS:| 转速绝对值不超过该值视为已经停转
+SPINDLE_STOP_RPM_EPS = 1.0
 
 SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     (
@@ -151,6 +160,90 @@ def parse_m_modal(text: str) -> int | None:
         return int(m.group(1))
     except ValueError:
         return None
+
+
+def parse_ss_modal(text: str) -> int | None:
+    """解析产线 ``|SS:`` 主轴状态；无字段返回 None。"""
+    if not text:
+        return None
+    m = re.search(r"\|SS:(\d+)", text)
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except ValueError:
+        return None
+
+
+def parse_sp_rpm(text: str) -> float | None:
+    """解析产线 ``|SP:`` 主轴转速。"""
+    if not text:
+        return None
+    m = re.search(r"\|SP:([^|>]+)", text)
+    if not m:
+        return None
+    try:
+        return float(m.group(1).strip())
+    except ValueError:
+        return None
+
+
+def parse_fs_spindle_rpm(text: str) -> float | None:
+    """解析 ``|FS:进给,主轴转速|`` 的主轴转速。"""
+    if not text:
+        return None
+    m = re.search(r"\|FS:([^|>]+)", text)
+    if not m:
+        return None
+    parts = [p.strip() for p in m.group(1).split(",")]
+    if len(parts) < 2:
+        return None
+    try:
+        return float(parts[1])
+    except ValueError:
+        return None
+
+
+def spindle_reported_stopped(text: str) -> bool:
+    """状态行是否表示主轴已经停转。
+
+    同时有模态和转速时，模态须为 5 且转速接近 0。
+    只有转速时看转速；只有 ``|M:`` / ``|SS:`` 时看是否为 5。
+    """
+    if not text:
+        return False
+    modal = parse_m_modal(text)
+    if modal is None:
+        modal = parse_ss_modal(text)
+    speed = parse_sp_rpm(text)
+    if speed is None:
+        speed = parse_fs_spindle_rpm(text)
+    speed_stop = speed is not None and abs(speed) <= SPINDLE_STOP_RPM_EPS
+    if modal is not None and speed is not None:
+        return modal == 5 and speed_stop
+    if speed is not None:
+        return speed_stop
+    if modal is not None:
+        return modal == 5
+    return False
+
+
+def _stop_snapshot(text: str) -> str:
+    """把停稳判定用到的字段收成一行日志。"""
+    bits: list[str] = []
+    modal = parse_m_modal(text)
+    if modal is not None:
+        bits.append(f"|M:{modal}|")
+    ss = parse_ss_modal(text)
+    if ss is not None:
+        bits.append(f"|SS:{ss}|")
+    sp = parse_sp_rpm(text)
+    if sp is not None:
+        bits.append(f"|SP:{sp:g}|")
+    fs = parse_fs_spindle_rpm(text)
+    if fs is not None:
+        bits.append(f"|FS转速:{fs:g}|")
+    return (" " + " ".join(bits)) if bits else ""
 
 
 def s_within_tol(got: float, expect: float) -> bool:
@@ -333,6 +426,37 @@ def run_spindle_speed_auto(
             expect_m=expect_m,
         )
 
+    def stop_and_settle() -> bool:
+        """发 M05，轮询到主轴停稳后再等 3 秒。用户停止或超时返回 False。"""
+        _send_log(send, log, "停止", "M05")
+        if query_status is not None:
+            log("  等待主轴停稳")
+            waited = 0.0
+            snapshot = ""
+            while True:
+                if stop_wait(0):
+                    return False
+                try:
+                    text = query_status() or ""
+                except Exception as e:
+                    text = ""
+                    log(f"  停稳查询失败: {e}")
+                if spindle_reported_stopped(text):
+                    snapshot = _stop_snapshot(text)
+                    break
+                if waited >= SPINDLE_STOP_TIMEOUT_SEC:
+                    report.checks_fail += 1
+                    report.detail = f"FAIL: 主轴停稳超时 {SPINDLE_STOP_TIMEOUT_SEC:g}s"
+                    log(report.detail)
+                    return False
+                if _wait(stop_wait, SPINDLE_STOP_POLL_SEC):
+                    return False
+                waited += SPINDLE_STOP_POLL_SEC
+            log(f"  主轴已停稳{snapshot}，再等待 {SPINDLE_STOP_SETTLE_SEC:g}s")
+        else:
+            log(f"  无状态查询，M05 后等待 {SPINDLE_STOP_SETTLE_SEC:g}s")
+        return not _wait(stop_wait, SPINDLE_STOP_SETTLE_SEC)
+
     def one_start_stop() -> bool:
         """随机转速正转保持后 M05 停止。"""
         rpm = random.randint(START_STOP_RPM_MIN, rpm_hi)
@@ -342,10 +466,10 @@ def run_spindle_speed_auto(
         if not check(f"S{rpm}", expect_s=float(rpm), expect_m=3):
             return False
         report.steps_ok += 1
-        _send_log(send, log, "停止", "M05")
-        if _wait(stop_wait, gap_sec):
+        if not stop_and_settle():
             return False
-        check("M05", expect_m=5)
+        if not check("M05", expect_m=5):
+            return False
         report.steps_ok += 1
         return True
 
@@ -358,8 +482,7 @@ def run_spindle_speed_auto(
             if not check(f"S{rpm}", expect_s=float(rpm), expect_m=3):
                 return False
             report.steps_ok += 1
-            _send_log(send, log, "停止", "M05")
-            if _wait(stop_wait, gap_sec):
+            if not stop_and_settle():
                 return False
             report.steps_ok += 1
         return True
@@ -383,8 +506,7 @@ def run_spindle_speed_auto(
             if not check(f"倍率{pct}%", expect_s=expect, expect_m=3):
                 return False
             report.steps_ok += 1
-        _send_log(send, log, "停止", "M05")
-        if _wait(stop_wait, gap_sec):
+        if not stop_and_settle():
             return False
         report.steps_ok += 1
         return True
@@ -408,8 +530,7 @@ def run_spindle_speed_auto(
             if not check(f"实时{pct}%", expect_s=expect, expect_m=3):
                 return False
             report.steps_ok += 1
-        _send_log(send, log, "停止", "M05")
-        if _wait(stop_wait, gap_sec):
+        if not stop_and_settle():
             return False
         report.steps_ok += 1
         return True
@@ -442,7 +563,8 @@ def run_spindle_speed_auto(
             log(f"第 {i + 1}/{rounds} 轮")
             if not run_one():
                 if report.checks_fail > 0 and not report.detail.startswith("STOPPED"):
-                    report.detail = f"FAIL: 状态校验失败 {report.checks_fail} 项"
+                    if not report.detail.startswith("FAIL"):
+                        report.detail = f"FAIL: 状态校验失败 {report.checks_fail} 项"
                 else:
                     report.detail = "STOPPED"
                 try:

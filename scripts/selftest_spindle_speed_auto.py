@@ -114,6 +114,75 @@ def test_parse_and_run_simulate() -> None:
     _ok("parse + start_stop + override + XYZ sync")
 
 
+def test_m05_waits_until_stopped_then_3s() -> None:
+    """M05 后须见到停稳，再等待 3 秒，才发下一档。"""
+    from utils.spindle_speed_auto import (
+        SPINDLE_STOP_SETTLE_SEC,
+        run_spindle_speed_auto,
+        spindle_reported_stopped,
+    )
+
+    assert not spindle_reported_stopped("<Run|S:1000|M:3|FS:0,800>")
+    assert not spindle_reported_stopped("<Run|S:1000|M:5|FS:0,120>")
+    assert spindle_reported_stopped("<Idle|S:1000|M:5|FS:0,0>")
+    assert spindle_reported_stopped("<Idle|SS:5|SP:0>")
+    assert not spindle_reported_stopped("<Idle|SS:5|SP:40>")
+
+    statuses = [
+        "<Idle|S:1000|M:3|FS:0,1000>",
+        "<Idle|S:1000|M:5|FS:0,400>",
+        "<Idle|S:0|M:5|FS:0,0>",
+        "<Idle|S:3000|M:3|FS:0,3000>",
+        "<Idle|S:0|M:5|FS:0,0>",
+    ]
+    idx = {"n": 0}
+    waits: list[float] = []
+    logs: list[str] = []
+
+    def query() -> str:
+        """按脚本回放状态，耗尽后保持停稳。"""
+        i = idx["n"]
+        idx["n"] += 1
+        if i < len(statuses):
+            return statuses[i]
+        return "<Idle|S:0|M:5|FS:0,0>"
+
+    def stop_wait(sec: float) -> bool:
+        """记录等待时长，不真正睡眠。"""
+        waits.append(sec)
+        return False
+
+    sent: list[str] = []
+
+    def send(cmd) -> None:
+        """记录发出的文本指令。"""
+        sent.append(str(cmd))
+
+    report = run_spindle_speed_auto(
+        "speed_steps",
+        base_rpm=1000,
+        speed_steps=[1000, 3000],
+        send=send,
+        log=logs.append,
+        stop_wait=stop_wait,
+        query_status=query,
+        rounds=1,
+        hold_sec=0.2,
+        gap_sec=0.4,
+        verify_status=True,
+    )
+    assert report.ok, report.detail
+    assert sent == ["M03 S1000", "M05", "M03 S3000", "M05"]
+    assert waits.count(SPINDLE_STOP_SETTLE_SEC) == 2
+    text = "\n".join(logs)
+    assert "主轴已停稳" in text and "再等待 3s" in text
+    stop_at = text.index("停止: M05")
+    settled_at = text.index("主轴已停稳", stop_at)
+    next_start = text.index("正转 S3000", settled_at)
+    assert stop_at < settled_at < next_start
+    _ok("M05 waits for stop then 3s")
+
+
 def test_ui_wire() -> None:
     """断言外设页与 runner 已接主轴转速自动测试。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
@@ -140,6 +209,7 @@ def test_ui_wire() -> None:
 def main() -> int:
     """运行本文件离线自测。"""
     test_parse_and_run_simulate()
+    test_m05_waits_until_stopped_then_3s()
     test_ui_wire()
     print("all ok")
     return 0
