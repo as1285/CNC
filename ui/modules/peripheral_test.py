@@ -279,14 +279,6 @@ class PeripheralTestModule:
         self._chip_stall_auto_stop = threading.Event()
         self._chip_stall_auto_stop.set()
         self._chip_stall_auto_thread = None
-        self._chip_stall_mode = QComboBox()
-        self._chip_stall_checks: dict[str, QCheckBox] = {
-            "front": QCheckBox("前"),
-            "left": QCheckBox("左"),
-            "right": QCheckBox("右"),
-        }
-        for cb in self._chip_stall_checks.values():
-            cb.setChecked(True)
         self._aux_auto_stop = threading.Event()
         self._aux_auto_stop.set()
         self._aux_auto_thread = None
@@ -490,9 +482,8 @@ class PeripheralTestModule:
             self._spindle_page_auto_kind.setCurrentIndex(idx)
 
     def _fill_chip_auger_combos(self) -> None:
-        """副控页首次构建时再填排渣场景与堵转模式。"""
+        """副控页首次构建时再填排渣场景。"""
         from utils.chip_auger_auto_scenarios import SCENARIO_META
-        from utils.chip_auger_stall_test import STALL_MODE_META
 
         if self._chip_screw_auto_scenario.count() == 0:
             for sid, title, _hint in SCENARIO_META:
@@ -500,9 +491,6 @@ class PeripheralTestModule:
             idx = self._chip_screw_auto_scenario.findData("full_suite")
             if idx >= 0:
                 self._chip_screw_auto_scenario.setCurrentIndex(idx)
-        if self._chip_stall_mode.count() == 0:
-            for mid, title, _hint in STALL_MODE_META:
-                self._chip_stall_mode.addItem(title, mid)
 
     def _btn_grid(
         self,
@@ -1709,7 +1697,7 @@ class PeripheralTestModule:
     def create_subcontroller_tab(self, page=None):
         """副控制器：排渣螺杆启停与方向（队列 + 实时）。"""
         from utils.chip_auger_auto_scenarios import SCENARIO_HINT
-        from utils.chip_auger_stall_test import STALL_MODE_META, stall_spec_summary
+        from utils.chip_auger_stall_test import stall_spec_summary
 
         self._fill_chip_auger_combos()
         _inner, lay = self._scroll_tab("副控制器", page)
@@ -1859,29 +1847,13 @@ class PeripheralTestModule:
         stall_spec.setFont(QFont(FONT_UI_SMALL, 9))
         stall_spec.setWordWrap(True)
         stall_l.addWidget(stall_spec)
-        self._chip_stall_hint = QLabel(STALL_MODE_META[0][2])
-        self._chip_stall_hint.setFont(QFont(FONT_UI_SMALL, 9))
-        self._chip_stall_hint.setWordWrap(True)
-        stall_l.addWidget(self._chip_stall_hint)
-        self._chip_stall_mode.currentIndexChanged.connect(self._on_chip_stall_mode_changed)
 
-        stall_row1 = QHBoxLayout()
-        stall_row1.setSpacing(6)
-        stall_row1.addWidget(QLabel("模式:"))
-        self._chip_stall_mode.setMinimumWidth(140)
-        stall_row1.addWidget(self._chip_stall_mode)
-        stall_row1.addWidget(QLabel("螺杆:"))
-        for cb in self._chip_stall_checks.values():
-            stall_row1.addWidget(cb)
-        stall_row1.addStretch(1)
-        stall_l.addLayout(stall_row1)
-
-        stall_row2 = QHBoxLayout()
-        stall_row2.setSpacing(6)
-        stall_row2.addWidget(self._pbtn("开始", self._start_chip_stall_auto_test, max_width=52))
-        stall_row2.addWidget(self._pbtn("停止", self._stop_chip_stall_auto_test, max_width=52))
-        stall_row2.addStretch(1)
-        stall_l.addLayout(stall_row2)
+        stall_row = QHBoxLayout()
+        stall_row.setSpacing(6)
+        stall_row.addWidget(self._pbtn("开始", self._start_chip_stall_auto_test, max_width=52))
+        stall_row.addWidget(self._pbtn("停止", self._stop_chip_stall_auto_test, max_width=52))
+        stall_row.addStretch(1)
+        stall_l.addLayout(stall_row)
         stall_tip = QLabel(
             "速度%取上方各螺杆设定（对应小屏控制速度）。"
             "实机观察模式需人工制造堵转；工具通过开关状态识别「反转3s→再正转」。"
@@ -3613,22 +3585,6 @@ class PeripheralTestModule:
             "INFO",
         )
 
-    def _on_chip_stall_mode_changed(self, *_args) -> None:
-        """切换堵转测试模式时更新说明。"""
-        from utils.chip_auger_stall_test import STALL_MODE_META
-
-        mid = str(self._chip_stall_mode.currentData() or "")
-        for mode_id, _title, hint in STALL_MODE_META:
-            if mode_id == mid:
-                if hasattr(self, "_chip_stall_hint"):
-                    self._chip_stall_hint.setText(hint)
-                return
-
-    def _chip_stall_selected_keys(self) -> list[str]:
-        """返回堵转测试勾选的螺杆；全未勾选则默认三路。"""
-        keys = [k for k, cb in self._chip_stall_checks.items() if cb.isChecked()]
-        return keys or ["front", "left", "right"]
-
     def _stop_chip_stall_auto_test(self) -> None:
         """停止堵转保护自动测试。"""
         self._chip_stall_auto_stop.set()
@@ -3651,12 +3607,8 @@ class PeripheralTestModule:
         return parse_ms_fields_from_status(text)
 
     def _start_chip_stall_auto_test(self) -> None:
-        """启动堵转保护自动测试（模拟恢复序列 / 实机观察）。"""
-        from utils.chip_auger_stall_test import (
-            run_observe_protect,
-            run_simulate_recover,
-            stall_spec_summary,
-        )
+        """启动堵转保护实机观察（前/左/右三路）。"""
+        from utils.chip_auger_stall_test import run_observe_protect, stall_spec_summary
 
         if self._chip_stall_auto_thread is not None and self._chip_stall_auto_thread.is_alive():
             self.log("堵转保护自动测试已在运行中", "WARNING")
@@ -3665,9 +3617,8 @@ class PeripheralTestModule:
             self.log("请先停止「螺杆自动测试」再跑堵转保护", "WARNING")
             return
 
-        mode = str(self._chip_stall_mode.currentData() or "simulate_recover")
-        keys = self._chip_stall_selected_keys()
-        mode_title = self._chip_stall_mode.currentText()
+        keys = ["front", "left", "right"]
+        mode_title = "实机观察保护"
         ui_ctx = self._peripheral_result_ui_context()
         if ui_ctx and ui_ctx[0] is not None:
             self.parent._clear_text_widget_safe(ui_ctx[0])
@@ -3693,26 +3644,16 @@ class PeripheralTestModule:
             self.log(f"堵转保护: {msg}", "INFO")
 
         def worker() -> None:
-            """后台执行堵转观察或模拟恢复流程。"""
+            """后台执行堵转实机观察。"""
             try:
-                if mode == "observe_protect":
-                    report = run_observe_protect(
-                        keys,
-                        send=send,
-                        log=log_line,
-                        stop_wait=stop_wait,
-                        query_ms=self._query_ms_fields,
-                        speed_fn=self._chip_screw_open_cmd,
-                    )
-                else:
-                    report = run_simulate_recover(
-                        keys,
-                        send=send,
-                        log=log_line,
-                        stop_wait=stop_wait,
-                        query_ms=self._query_ms_fields,
-                        speed_fn=self._chip_screw_open_cmd,
-                    )
+                report = run_observe_protect(
+                    keys,
+                    send=send,
+                    log=log_line,
+                    stop_wait=stop_wait,
+                    query_ms=self._query_ms_fields,
+                    speed_fn=self._chip_screw_open_cmd,
+                )
                 summary = report.summary()
                 level = "INFO" if report.ok else "WARNING"
                 self.log(f"堵转保护自动测试结束: {summary}", level)
