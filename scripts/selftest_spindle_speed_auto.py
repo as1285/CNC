@@ -123,17 +123,20 @@ def test_m05_waits_until_stopped_then_3s() -> None:
     )
 
     assert not spindle_reported_stopped("<Run|S:1000|M:3|FS:0,800>")
-    assert not spindle_reported_stopped("<Run|S:1000|M:5|FS:0,120>")
+    assert spindle_reported_stopped("<Run|S:1000|M:5|FS:0,120>")
+    assert spindle_reported_stopped("<Ready|M:5|S:9599|FS:0,16384>")
+    assert not spindle_reported_stopped("<Ready|M:3|S:9599|FS:0,16384>")
     assert spindle_reported_stopped("<Idle|S:1000|M:5|FS:0,0>")
     assert spindle_reported_stopped("<Idle|SS:5|SP:0>")
     assert not spindle_reported_stopped("<Idle|SS:5|SP:40>")
+    stale = "<Run|M:3|FS:0,9599>\n<Ready|M:5|FS:0,16384>"
+    assert spindle_reported_stopped(stale)
 
     statuses = [
         "<Idle|S:1000|M:3|FS:0,1000>",
-        "<Idle|S:1000|M:5|FS:0,400>",
-        "<Idle|S:0|M:5|FS:0,0>",
+        "<Idle|S:1000|M:5|FS:0,16384>",
         "<Idle|S:3000|M:3|FS:0,3000>",
-        "<Idle|S:0|M:5|FS:0,0>",
+        "<Idle|S:0|M:5|FS:0,16384>",
     ]
     idx = {"n": 0}
     waits: list[float] = []

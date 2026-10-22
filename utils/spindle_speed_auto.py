@@ -7,8 +7,8 @@
 判定（有 ``query_status`` 时）：对照固件 ``|S:`` 为**指令转速**、``|M:`` 为模态
 3/4/5；无实际 VFD 反馈，故按指令值容差校验，避免假 tach 失败。
 
-``M05`` 之后轮询到主轴停转（``|M:5|`` / ``|SS:5|``，且 ``|SP:`` 或 ``|FS:`` 转速接近 0），
-再等待 3 秒才发下一步。
+``M05`` 之后轮询到主轴停转（``|M:5|`` 或 ``|SS:5|``；若有实测 ``|SP:|`` 还须接近 0），
+再等待 3 秒才发下一步。``|FS:|`` 的主轴数在停稳后仍可能保持非 0（如 16384），不拿它当停转条件。
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ S_TOL_ABS = 80.0
 SPINDLE_STOP_SETTLE_SEC = 3.0
 SPINDLE_STOP_POLL_SEC = 0.25
 SPINDLE_STOP_TIMEOUT_SEC = 90.0
-# |SP:| / |FS:| 转速绝对值不超过该值视为已经停转
+# |SP:| 实测转速绝对值不超过该值视为已经停转。|FS:| 不参与判定。
 SPINDLE_STOP_RPM_EPS = 1.0
 
 SCENARIO_META: tuple[tuple[str, str, str], ...] = (
@@ -204,32 +204,41 @@ def parse_fs_spindle_rpm(text: str) -> float | None:
         return None
 
 
+def _status_line_for_stop(text: str) -> str:
+    """多条状态行时取最后一条带主轴字段的，避免命中缓冲里更早的运行行。"""
+    lines = re.findall(r"<[^>]*>", text or "")
+    if not lines:
+        return text or ""
+    for line in reversed(lines):
+        if any(key in line for key in ("|M:", "|SS:", "|SP:", "|FS:")):
+            return line
+    return lines[-1]
+
+
 def spindle_reported_stopped(text: str) -> bool:
     """状态行是否表示主轴已经停转。
 
-    同时有模态和转速时，模态须为 5 且转速接近 0。
-    只有转速时看转速；只有 ``|M:`` / ``|SS:`` 时看是否为 5。
+    ``|M:5|`` 或 ``|SS:5|`` 即停稳。有实测 ``|SP:|`` 时还须接近 0。
+    ``|FS:|`` 的主轴数停稳后仍可能非 0，不参与判定。
     """
-    if not text:
+    line = _status_line_for_stop(text)
+    if not line:
         return False
-    modal = parse_m_modal(text)
-    if modal is None:
-        modal = parse_ss_modal(text)
-    speed = parse_sp_rpm(text)
-    if speed is None:
-        speed = parse_fs_spindle_rpm(text)
-    speed_stop = speed is not None and abs(speed) <= SPINDLE_STOP_RPM_EPS
-    if modal is not None and speed is not None:
-        return modal == 5 and speed_stop
-    if speed is not None:
-        return speed_stop
-    if modal is not None:
-        return modal == 5
+    sp = parse_sp_rpm(line)
+    if sp is not None and abs(sp) > SPINDLE_STOP_RPM_EPS:
+        return False
+    ss = parse_ss_modal(line)
+    modal = parse_m_modal(line)
+    if ss == 5 or modal == 5:
+        return True
+    if sp is not None:
+        return abs(sp) <= SPINDLE_STOP_RPM_EPS
     return False
 
 
 def _stop_snapshot(text: str) -> str:
     """把停稳判定用到的字段收成一行日志。"""
+    text = _status_line_for_stop(text)
     bits: list[str] = []
     modal = parse_m_modal(text)
     if modal is not None:
@@ -433,6 +442,7 @@ def run_spindle_speed_auto(
             log("  等待主轴停稳")
             waited = 0.0
             snapshot = ""
+            next_progress_log = 2.0
             while True:
                 if stop_wait(0):
                     return False
@@ -444,6 +454,9 @@ def run_spindle_speed_auto(
                 if spindle_reported_stopped(text):
                     snapshot = _stop_snapshot(text)
                     break
+                if waited >= next_progress_log:
+                    log(f"  仍在等停稳{_stop_snapshot(text) or '（无主轴状态）'}")
+                    next_progress_log += 2.0
                 if waited >= SPINDLE_STOP_TIMEOUT_SEC:
                     report.checks_fail += 1
                     report.detail = f"FAIL: 主轴停稳超时 {SPINDLE_STOP_TIMEOUT_SEC:g}s"
