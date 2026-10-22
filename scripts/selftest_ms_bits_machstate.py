@@ -222,11 +222,22 @@ def main() -> int:
     from core.machine_status_parse import parse_merged_machine_status_from_rx
 
     mixed_banner = format_rate_override_banner(parse_merged_machine_status_from_rx(mixed))
-    assert mixed_banner == "进给倍率 FR: 100%\n主轴倍率 SR: 100%", mixed_banner
+    assert mixed_banner == (
+        "进给倍率 FR: 100%\n主轴倍率 SR: 100%\n实际进给 —\n主轴速度 —"
+    ), mixed_banner
     banner = format_rate_override_banner(live)
-    assert banner == "进给倍率 FR: 150%\n主轴倍率 SR: 100%", banner
+    assert banner == (
+        "进给倍率 FR: 150%\n主轴倍率 SR: 100%\n实际进给 0\n主轴速度 0"
+    ), banner
     toolbar = format_rate_override_toolbar(live)
-    assert toolbar == "进给倍率 FR: 150%   主轴倍率 SR: 100%", toolbar
+    assert toolbar == (
+        "进给倍率 FR: 150%   主轴倍率 SR: 100%   实际进给 0   主轴速度 0"
+    ), toolbar
+    both = parse_machine_status_text(
+        "<Ready|FR:100|SR:100|FS:0,16384|MS:" + ("0" * 42) + ">"
+    )
+    both_bar = format_rate_override_toolbar(both)
+    assert "实际进给 0" in both_bar and "主轴速度 16384" in both_bar, both_bar
     assert "加工速率倍率" in {r[0] for r in build_machine_status_table_rows(live)}
 
     picked = extract_cnc4_bracket_status_line_from_rx(old_line + new_line)

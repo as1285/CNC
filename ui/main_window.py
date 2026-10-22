@@ -1812,11 +1812,12 @@ class MainWindow(QMainWindow):
         row.addWidget(self._serial_advanced_btn)
         row.addStretch(1)
         self._rate_override_label = QLabel(
-            bar, text="进给倍率 —   主轴倍率 —", font=FONT_STATUS
+            bar, text="进给倍率 —   主轴倍率 —   实际进给 —   主轴速度 —", font=FONT_STATUS
         )
         self._rate_override_label.setWordWrap(False)
         self._rate_override_label.setToolTip(
-            "周期上报里的进给倍率（FR/FB）与主轴倍率（SR/SF），随状态实时刷新"
+            "周期上报里的进给倍率（FR/FB）、主轴倍率（SR/SF），"
+            "以及 FS 的实际进给与主轴速度，随状态实时刷新"
         )
         self._periodic_status_label = ElideLabel("周期: —", bar)
         self._periodic_status_label.setFont(ui_font())
@@ -3795,7 +3796,7 @@ class MainWindow(QMainWindow):
         """断开后清掉右上角进给/主轴倍率。"""
         self._last_rate_override_toolbar = None
         self._pending_rate_override_toolbar = None
-        self._apply_rate_override_toolbar("进给倍率 —   主轴倍率 —")
+        self._apply_rate_override_toolbar("进给倍率 —   主轴倍率 —   实际进给 —   主轴速度 —")
 
     def _queue_rate_override_toolbar(self, parsed: dict | None) -> None:
         """周期上报里的进给/主轴倍率有变化时，排队刷新右上角。"""
@@ -3810,7 +3811,7 @@ class MainWindow(QMainWindow):
         self._schedule_machine_status_popup_ui_refresh()
 
     def _apply_rate_override_toolbar(self, text: str) -> None:
-        """更新连接栏右上角进给倍率与主轴倍率。"""
+        """更新连接栏右上角进给倍率、主轴倍率，以及 FS 的两个实际速度。"""
         label = getattr(self, "_rate_override_label", None)
         if label is None:
             return

@@ -259,6 +259,17 @@ def _split_coords(prefix: str, raw: Any, axes: tuple[str, ...]) -> list[tuple[st
     return rows
 
 
+def fs_actual_pair(data: dict[str, Any] | None) -> tuple[str, str]:
+    """``FS`` 的两个值：实际进给、实际主轴速度。缺任一则用 ``—``。"""
+    raw = str((data or {}).get("FS") or "").strip()
+    if not raw:
+        return "—", "—"
+    parts = [part.strip() for part in raw.split(",")]
+    feed = parts[0] if parts and parts[0] else "—"
+    spindle = parts[1] if len(parts) > 1 and parts[1] else "—"
+    return feed, spindle
+
+
 def rate_override_pair(data: dict[str, Any] | None) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
     """从状态字典取出进给倍率与主轴倍率，返回 ``((键, 值), (键, 值))``。"""
     src = data or {}
@@ -289,19 +300,29 @@ def parse_merged_machine_status_from_rx(rx: bytes | None) -> dict[str, Any]:
 
 
 def format_rate_override_banner(data: dict[str, Any] | None) -> str:
-    """机器信息页顶栏：进给倍率（FR/FB）与主轴倍率（SR/SF）。"""
+    """机器信息页顶栏：进给/主轴倍率，以及 FS 的实际进给与主轴速度。"""
     feed, spindle = rate_override_pair(data)
+    fs_feed, fs_spin = fs_actual_pair(data)
     feed_txt = f"{feed[0]}: {feed[1]}%" if feed else "—"
     spin_txt = f"{spindle[0]}: {spindle[1]}%" if spindle else "—"
-    return f"进给倍率 {feed_txt}\n主轴倍率 {spin_txt}"
+    return (
+        f"进给倍率 {feed_txt}\n"
+        f"主轴倍率 {spin_txt}\n"
+        f"实际进给 {fs_feed}\n"
+        f"主轴速度 {fs_spin}"
+    )
 
 
 def format_rate_override_toolbar(data: dict[str, Any] | None) -> str:
-    """连接栏右上角单行：进给倍率与主轴倍率。"""
+    """连接栏右上角单行：倍率，以及 FS 的实际进给与主轴速度。"""
     feed, spindle = rate_override_pair(data)
+    fs_feed, fs_spin = fs_actual_pair(data)
     feed_txt = f"{feed[0]}: {feed[1]}%" if feed else "—"
     spin_txt = f"{spindle[0]}: {spindle[1]}%" if spindle else "—"
-    return f"进给倍率 {feed_txt}   主轴倍率 {spin_txt}"
+    return (
+        f"进给倍率 {feed_txt}   主轴倍率 {spin_txt}"
+        f"   实际进给 {fs_feed}   主轴速度 {fs_spin}"
+    )
 
 
 def build_machine_status_table_rows(data: dict[str, Any]) -> list[tuple[str, str, str]]:

@@ -108,12 +108,14 @@ class MachineInfoModule:
         st_lf.setMinimumWidth(0)
         st_layout = QVBoxLayout(st_lf)
         apply_compact_layout(st_layout, margins=(8, 14, 8, 8), spacing=4)
-        self._rate_label = WrapLabel("进给倍率 —\n主轴倍率 —")
+        self._rate_label = WrapLabel("进给倍率 —\n主轴倍率 —\n实际进给 —\n主轴速度 —")
         rate_font = QFont(FONT_UI_SMALL, 10)
         rate_font.setBold(True)
         self._rate_label.setFont(rate_font)
         self._rate_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._rate_label.setToolTip("来自状态行 FR/FB（进给倍率）与 SR/SF（主轴倍率），不随下方列表滚动")
+        self._rate_label.setToolTip(
+            "来自状态行 FR/FB（进给倍率）、SR/SF（主轴倍率），以及 FS 的实际进给与主轴速度；不随下方列表滚动"
+        )
         st_layout.addWidget(self._rate_label)
         st_outer, self._status_fields_text = make_scroll_text(
             st_lf, height_lines=10, read_only=True, mono_size=9
@@ -231,7 +233,7 @@ class MachineInfoModule:
     def _apply_status_fields_block(self, block: str, banner: str = "") -> None:
         """将解析出的状态行字段文本写入左侧结果框，倍率固定在列表上方。"""
         if self._rate_label is not None:
-            self._rate_label.setText(banner or "进给倍率 —\n主轴倍率 —")
+            self._rate_label.setText(banner or "进给倍率 —\n主轴倍率 —\n实际进给 —\n主轴速度 —")
         tw = self._status_fields_text
         if tw is None:
             return
@@ -270,7 +272,7 @@ class MachineInfoModule:
             self._status_fields_text.clear()
             self._status_fields_text.setReadOnly(True)
         if self._rate_label is not None:
-            self._rate_label.setText("进给倍率 —\n主轴倍率 —")
+            self._rate_label.setText("进给倍率 —\n主轴倍率 —\n实际进给 —\n主轴速度 —")
         if self._ms_tree is not None:
             self._ms_tree.clear()
         if self._ms_raw_label is not None:
