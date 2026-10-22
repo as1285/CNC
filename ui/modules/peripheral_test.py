@@ -232,11 +232,11 @@ class PeripheralTestModule:
         self._rfid_verify_stop = threading.Event()
         self._rfid_verify_stop.set()
         self._rfid_verify_thread = None
-        self._probe_auto_repeat_count = QLineEdit("0")
+        self._probe_auto_repeat_count = QLineEdit("10")
         self._spindle_auto_stop = threading.Event()
         self._spindle_auto_stop.set()
         self._spindle_auto_thread = None
-        self._spindle_auto_repeat_count = QLineEdit("0")
+        self._spindle_auto_repeat_count = QLineEdit("10")
         self._spindle_speed_auto_stop = threading.Event()
         self._spindle_speed_auto_stop.set()
         self._spindle_speed_auto_thread = None
