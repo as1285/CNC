@@ -488,6 +488,14 @@ def format_dbg_explain(target: int | str, value: str) -> str:
     return f"MS模式 DEBUG：将 {key} 改为 {value}"
 
 
+def _setting_value_only(value: str) -> str:
+    """去掉行尾协议说明，只留 ``$N=`` 后的数值。"""
+    text = (value or "").strip()
+    if "—" in text:
+        text = text.split("—", 1)[0].strip()
+    return text
+
+
 def parse_dollar_settings_from_lines(lines: Iterable[str]) -> dict[int, str]:
     """从 ``$N=值`` 文本行解析参号→值。"""
     out: dict[int, str] = {}
@@ -497,7 +505,7 @@ def parse_dollar_settings_from_lines(lines: Iterable[str]) -> dict[int, str]:
             continue
         m = _RE_DOLLAR_SETTING.match(line)
         if m:
-            out[int(m.group(1), 10)] = (m.group(2) or "").strip()
+            out[int(m.group(1), 10)] = _setting_value_only(m.group(2) or "")
     return out
 
 

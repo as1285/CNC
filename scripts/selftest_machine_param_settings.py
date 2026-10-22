@@ -76,6 +76,11 @@ def test_parse_dollar_including_50() -> None:
     text = "$0=20\n$13=0\n$20=0\n$50=1\n$100=640\nok\n"
     d = parse_dollar_settings_from_lines(text.splitlines())
     assert d[0] == "20"
+    annotated = parse_dollar_settings_from_lines(
+        ["$0=20.000    — $0 步进脉冲时间（默认 10）", "$27=5    — 复位返回行程"]
+    )
+    assert annotated[0] == "20.000"
+    assert annotated[27] == "5"
     assert d[20] == "0"
     assert d[50] == "1"
     assert d[100] == "640"
