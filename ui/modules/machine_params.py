@@ -1,7 +1,7 @@
 """机器 → 机器参数：读 ``$$`` 全表、写 ``$N=value``，对照协议表展示。
 
 挂载：主窗口「机器」子标签。规格来自 ``core.machine_param_settings``
-（编号、默认值、说明）。``$$`` 回包按 ``$N=`` 行解析后填树；选中项可改值下发。
+（编号、协议默认、产测初始化、说明）。``$$`` 回包按 ``$N=`` 行解析后填树；选中项可改值下发。
 
 DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零方向等），
 产线改参请先备份。``$$`` 多帧、间隔长，走慢车道加长超时。
@@ -23,8 +23,10 @@ from PySide6.QtWidgets import (
 
 from core.machine_param_settings import (
     MACHINE_PARAM_DBG_HELP,
+    MACHINE_PARAM_DOLLAR_DESC,
     iter_machine_param_spec_rows,
     machine_param_default,
+    machine_param_prod_init,
     parse_dollar_settings_from_rx,
 )
 from ui.qt_style import PAD_PAGE, WrapLabel, apply_compact_layout, make_scroll_text
@@ -111,16 +113,18 @@ class MachineParamsModule:
         self._param_tree = QTreeWidget()
         self._param_tree.setMinimumWidth(0)
         self._param_tree.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self._param_tree.setColumnCount(4)
-        self._param_tree.setHeaderLabels(["参数", "数值", "默认", "说明"])
+        self._param_tree.setColumnCount(5)
+        self._param_tree.setHeaderLabels(["参数", "数值", "默认", "产测初始化", "说明"])
         hdr = self._param_tree.header()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self._param_tree.setColumnWidth(0, 56)
         self._param_tree.setColumnWidth(1, 100)
-        self._param_tree.setColumnWidth(2, 80)
+        self._param_tree.setColumnWidth(2, 72)
+        self._param_tree.setColumnWidth(3, 88)
         self._param_tree.itemChanged.connect(self._on_param_item_changed)
         self._param_tree.itemDoubleClicked.connect(self._on_param_item_double_clicked)
         left_layout.addWidget(self._param_tree, 1)
@@ -151,7 +155,13 @@ class MachineParamsModule:
             for num, desc in iter_machine_param_spec_rows():
                 item = QTreeWidgetItem(
                     self._param_tree,
-                    [f"${num}", "—", machine_param_default(num), desc],
+                    [
+                        f"${num}",
+                        "—",
+                        machine_param_default(num),
+                        machine_param_prod_init(num),
+                        desc,
+                    ],
                 )
                 item.setFlags(
                     item.flags()
@@ -159,7 +169,7 @@ class MachineParamsModule:
                     | Qt.ItemFlag.ItemIsSelectable
                     | Qt.ItemFlag.ItemIsEnabled
                 )
-                item.setToolTip(3, desc)
+                item.setToolTip(4, desc)
                 self._param_tree_items[num] = item
         finally:
             self._applying_params = False
@@ -188,12 +198,12 @@ class MachineParamsModule:
         if num is None:
             return
         if column != 1:
-            desc = item.text(3)
             self._applying_params = True
             try:
                 item.setText(0, f"${num}")
                 item.setText(2, machine_param_default(num))
-                item.setText(3, desc)
+                item.setText(3, machine_param_prod_init(num))
+                item.setText(4, MACHINE_PARAM_DOLLAR_DESC.get(num, item.text(4)))
             finally:
                 self._applying_params = False
             return
@@ -242,10 +252,10 @@ class MachineParamsModule:
             for num, item in self._param_tree_items.items():
                 if item is None:
                     continue
-                desc = item.text(3)
                 item.setText(1, "—")
                 item.setText(2, machine_param_default(num))
-                item.setText(3, desc)
+                item.setText(3, machine_param_prod_init(num))
+                item.setText(4, MACHINE_PARAM_DOLLAR_DESC.get(num, item.text(4)))
         finally:
             self._applying_params = False
         if self._param_status_label is not None:
@@ -275,9 +285,9 @@ class MachineParamsModule:
             for num, item in self._param_tree_items.items():
                 if item is None:
                     continue
-                desc = item.text(3)
                 item.setText(2, machine_param_default(num))
-                item.setText(3, desc)
+                item.setText(3, machine_param_prod_init(num))
+                item.setText(4, MACHINE_PARAM_DOLLAR_DESC.get(num, item.text(4)))
                 if num not in values:
                     continue
                 matched += 1

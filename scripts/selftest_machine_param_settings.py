@@ -12,11 +12,14 @@ if str(ROOT) not in sys.path:
 from core.machine_param_settings import (
     MACHINE_PARAM_DEFAULTS,
     MACHINE_PARAM_DOLLAR_DESC,
+    annotate_machine_param_text,
     explain_spindle_thermal_comp,
     format_dbg_explain,
     format_machine_param_lines,
+    format_machine_param_value_note,
     iter_machine_param_spec_rows,
     machine_param_default,
+    machine_param_prod_init,
     parse_dbg_setting,
     parse_dollar_settings_from_lines,
 )
@@ -33,7 +36,7 @@ def test_spec_has_50_and_defaults() -> None:
     assert 50 in rows, "协议表缺少 $50"
     assert "A轴" in rows[50] and "360" in rows[50]
     assert machine_param_default(50) == "1"
-    assert machine_param_default(0) == "20"
+    assert machine_param_default(0) == "10"
     assert machine_param_default(30) == "18000"
     assert machine_param_default(36) == "60"
     assert machine_param_default(49) == "1"
@@ -53,11 +56,14 @@ def test_spec_has_50_and_defaults() -> None:
     assert machine_param_default(60) == "500"
     assert machine_param_default(61) == "0"
     assert machine_param_default(62) == "200"
+    assert machine_param_default(63) == "20"
     assert machine_param_default(64) == "200"
+    assert machine_param_default(65) == "0"
+    assert machine_param_default(48) == "200"
     assert machine_param_default(123) == "100"
     assert machine_param_default(256) == "0"
     assert machine_param_default(257) == "0,0,0,0"
-    assert len(iter_machine_param_spec_rows()) == 132
+    assert len(iter_machine_param_spec_rows()) == 134
     missing = [n for n, _ in iter_machine_param_spec_rows() if n not in MACHINE_PARAM_DEFAULTS]
     assert not missing, f"缺默认值: {missing}"
     extra = set(MACHINE_PARAM_DEFAULTS) - set(rows)
@@ -139,6 +145,31 @@ def test_desc_covers_user_table() -> None:
     assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
     assert "杰斯特" in MACHINE_PARAM_DOLLAR_DESC[255]
     assert "特调" in MACHINE_PARAM_DOLLAR_DESC[256]
+    assert "废弃" in MACHINE_PARAM_DOLLAR_DESC[0]
+    assert "祥龙" in MACHINE_PARAM_DOLLAR_DESC[63]
+    assert "Alarm:42" in MACHINE_PARAM_DOLLAR_DESC[65]
+    assert machine_param_prod_init(0) == ""
+    assert machine_param_prod_init(27) == "3"
+    assert machine_param_prod_init(36) == "30"
+    assert machine_param_prod_init(51) == "0"
+    assert machine_param_prod_init(53) == "0"
+    assert machine_param_prod_init(54) == "0"
+    assert machine_param_prod_init(56) == "4000"
+    assert machine_param_prod_init(61) == "1"
+    assert machine_param_prod_init(64) == "6000"
+    assert machine_param_prod_init(123) == "400"
+    assert machine_param_prod_init(255) == "2"
+    note = format_machine_param_value_note(27)
+    assert "默认 5" in note and "产测初始化 3" in note
+    annotated = annotate_machine_param_text("$0=25.000\n$27=5\n$65=0\n$C=0,0,0,0\n")
+    assert "废弃" in annotated and "默认 10" in annotated
+    assert "产测初始化 3" in annotated
+    assert "Alarm:42" in annotated
+    assert "组数 0" in annotated
+    ui = (ROOT / "ui" / "modules" / "machine_params.py").read_text(encoding="utf-8")
+    mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "产测初始化" in ui
+    assert "_annotate_machine_param_response" in mw
     _ok("desc coverage")
 
 

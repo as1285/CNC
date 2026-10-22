@@ -7693,6 +7693,18 @@ class MainWindow(QMainWindow):
         return self._strip_cnc_status_report_lines(text)
 
     @staticmethod
+    def _annotate_machine_param_response(command, text: str) -> str:
+        """``$$`` / ``$C`` / ``$DBG`` / ``$257`` 回包行后补上协议说明。"""
+        if not text or not isinstance(command, str):
+            return text or ""
+        cmd = command.strip().upper()
+        if cmd != "$$" and not cmd.startswith(("$C", "$DBG", "$257")):
+            return text
+        from core.machine_param_settings import annotate_machine_param_text
+
+        return annotate_machine_param_text(text)
+
+    @staticmethod
     def _format_clicked_command_result_block(sent: str, raw_text: str, filtered_text: str) -> str:
         """按钮发令后写入测试结果：始终带上发送内容和回包。"""
         shown = (filtered_text or "").strip() or (raw_text or "").strip() or "（无回包）"
@@ -7862,11 +7874,10 @@ class MainWindow(QMainWindow):
                 r"(?mi)^\s*\$DBG\s*=\s*([A-Za-z]+|\d+)\s*=\s*([^\r\n]+?)\s*$",
                 text,
             )
-            if dollar_params:
-                from core.machine_param_settings import (
-                    MACHINE_PARAM_DOLLAR_DESC,
-                    machine_param_default,
-                )
+            if dollar_params and not (
+                isinstance(command, str) and command.strip() == "$$"
+            ):
+                from core.machine_param_settings import format_machine_param_value_note
 
                 title = "参数回显解析"
                 if isinstance(command, str) and command.strip() == "$T":
@@ -7878,11 +7889,9 @@ class MainWindow(QMainWindow):
                 lines.append(title + ":")
                 for key, value in dollar_params:
                     num = int(key, 10)
-                    desc = MACHINE_PARAM_DOLLAR_DESC.get(num, "")
-                    default = machine_param_default(num)
-                    extra = f"（默认 {default}）" if default else ""
-                    if desc:
-                        lines.append(f"  ${key} = {value.strip()}  {desc}{extra}")
+                    note = format_machine_param_value_note(num)
+                    if note:
+                        lines.append(f"  ${key} = {value.strip()}  {note}")
                     else:
                         lines.append(f"  ${key} = {value.strip()}")
             if dbg_params:
@@ -8095,6 +8104,7 @@ class MainWindow(QMainWindow):
             return
         command = state["command"]
         sent = command.strip() if isinstance(command, str) else ""
+        shown = self._annotate_machine_param_response(command, shown)
         block = self._format_clicked_command_result_block(sent, shown, shown)
         if state["stamp"] is None:
             state["stamp"] = test_result_timestamp_line()
@@ -8304,6 +8314,7 @@ class MainWindow(QMainWindow):
             ):
                 raw_response_text = response_text
                 response_text = self._filter_test_result_response_text(response_text, rt)
+                response_text = self._annotate_machine_param_response(command, response_text)
                 sent = command.strip() if isinstance(command, str) else wire_log
                 block = self._format_clicked_command_result_block(
                     sent, raw_response_text, response_text

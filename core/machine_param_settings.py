@@ -11,7 +11,7 @@ from utils.crc_utils import calculate_crc
 
 # $编号 → 说明（与 CNC4.0 工具侧协议表一致；固件未返回的编号不展示释义）
 _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
-    (0, "$0 步进脉冲时间(us，不得低于3微秒，推荐10微秒)"),
+    (0, "$0 步进脉冲时间(us，不得低于3微秒，推荐10微秒)。此参数已废弃，改为高低脉宽相同"),
     (
         1,
         "$1 步进空闲延时(毫秒)：运动停止后延时该时间使步进脉冲无效；255 始终有效",
@@ -66,7 +66,9 @@ _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
     (60, "$60 RS485/外设单帧超时(ms，1-65535)"),
     (61, "$61 螺杆电机类型(0-255，默认0；0博力 1科力尔)"),
     (62, "$62 对刀探测2段速度(mm/min，默认200，最大5000)"),
-    (64, "$64 松刀补偿(默认200，最大5000 mm/min)"),
+    (63, "$63 还刀/换刀二段距离(仅祥龙客户，其他版本占位无实际意义；mm，默认20)"),
+    (64, "$64 松刀补偿"),
+    (65, "$65 松刀补偿到一半后报警 Alarm:42（1开启 0不开启，默认不开启）"),
     (100, "$100 X轴多少脉冲一毫米"),
     (101, "$101 Y轴多少脉冲一毫米"),
     (102, "$102 Z轴多少脉冲一毫米"),
@@ -157,7 +159,7 @@ MACHINE_PARAM_DOLLAR_DESC: dict[int, str] = dict(_MACHINE_PARAM_ROWS)
 
 # 协议表默认值（出厂/文档约定；界面「默认」列展示，不以之覆盖固件回读）
 MACHINE_PARAM_DEFAULTS: dict[int, str] = {
-    0: "20",
+    0: "10",
     1: "25",
     2: "0",
     3: "0",
@@ -194,7 +196,7 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     45: "1.5",
     46: "20",
     47: "0",
-    48: "255",
+    48: "200",
     49: "1",
     50: "1",
     51: "1",
@@ -209,7 +211,9 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     60: "500",
     61: "0",
     62: "200",
+    63: "20",
     64: "200",
+    65: "0",
     100: "640",
     101: "640",
     102: "640",
@@ -291,6 +295,67 @@ MACHINE_PARAM_DEFAULTS: dict[int, str] = {
     257: "0,0,0,0",
 }
 
+# 产测工具初始化时写入的值。未列出的编号产测不改，界面该列留空。
+MACHINE_PARAM_PROD_INIT: dict[int, str] = {
+    1: "25",
+    2: "0",
+    3: "0",
+    4: "0",
+    5: "0",
+    6: "0",
+    10: "2",
+    11: "0.010",
+    12: "0.002",
+    13: "0",
+    20: "0",
+    21: "1",
+    22: "1",
+    23: "0",
+    24: "50",
+    25: "500",
+    26: "250",
+    27: "3",
+    30: "18000",
+    31: "0",
+    32: "0",
+    36: "30",
+    46: "20",
+    47: "0",
+    48: "200",
+    49: "1",
+    50: "1",
+    51: "0",
+    52: "3000",
+    53: "0",
+    54: "0",
+    55: "3000",
+    56: "4000",
+    57: "0",
+    58: "10",
+    59: "1",
+    60: "500",
+    61: "1",
+    62: "200",
+    64: "6000",
+    100: "640",
+    101: "640",
+    102: "640",
+    103: "720",
+    110: "5000",
+    111: "5000",
+    112: "3500",
+    113: "5000",
+    120: "400",
+    121: "400",
+    122: "280",
+    123: "400",
+    130: "200.000",
+    131: "200.000",
+    132: "200.000",
+    133: "200.000",
+    255: "2",
+}
+
 MACHINE_PARAM_DBG_HELP = (
     "DEBUG：$DBG=目标=值（正式版未加此功能，特调联系固件）。"
     "例：$DBG=ST=20 主轴温度，"
@@ -314,6 +379,67 @@ def iter_machine_param_spec_rows() -> list[tuple[int, str]]:
 def machine_param_default(num: int) -> str:
     """协议表默认值；未列出则空串。"""
     return MACHINE_PARAM_DEFAULTS.get(int(num), "")
+
+
+def machine_param_prod_init(num: int) -> str:
+    """产测工具初始化默认值；该编号不初始化则空串。"""
+    return MACHINE_PARAM_PROD_INIT.get(int(num), "")
+
+
+def format_machine_param_value_note(num: int) -> str:
+    """说明，并附协议默认；产测初始值与默认不同时一并写出。"""
+    desc = MACHINE_PARAM_DOLLAR_DESC.get(int(num), "")
+    bits: list[str] = []
+    default = machine_param_default(num)
+    prod = machine_param_prod_init(num)
+    if default:
+        bits.append(f"默认 {default}")
+    if prod and prod != default:
+        bits.append(f"产测初始化 {prod}")
+    suffix = f"（{'；'.join(bits)}）" if bits else ""
+    if desc:
+        return f"{desc}{suffix}"
+    return suffix
+
+
+def annotate_machine_param_text(text: str) -> str:
+    """给 ``$$`` 回包里的 ``$N=值`` / ``$C=`` / ``$DBG=`` 行补上协议说明。"""
+    if not text:
+        return text
+    had_trailing_nl = text.endswith("\n")
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        note = _note_for_param_line(line.strip())
+        if note and "—" not in line and note not in line:
+            out_lines.append(f"{line.rstrip()}    — {note}")
+        else:
+            out_lines.append(line)
+    result = "\n".join(out_lines)
+    if had_trailing_nl:
+        result += "\n"
+    return result
+
+
+def _note_for_param_line(line: str) -> str:
+    """单行参数回包的协议说明；不是参数行则空串。"""
+    if not line:
+        return ""
+    dbg = parse_dbg_setting(line)
+    if dbg is not None:
+        return format_dbg_explain(dbg[0], dbg[1])
+    matched = _RE_DOLLAR_SETTING.match(line)
+    if matched:
+        num = int(matched.group(1), 10)
+        val = (matched.group(2) or "").strip()
+        note = format_machine_param_value_note(num)
+        if num == 257:
+            thermal = explain_spindle_thermal_comp(val, write=True)
+            return f"{note}；{thermal}" if note else thermal
+        return note
+    thermal_read = _RE_C_THERMAL.match(line)
+    if thermal_read:
+        return explain_spindle_thermal_comp((thermal_read.group(1) or "").strip(), write=False)
+    return ""
 
 
 def explain_spindle_thermal_comp(value: str, *, write: bool) -> str:
@@ -594,12 +720,10 @@ def format_machine_param_lines(lines: Iterable[str]) -> str:
         if m:
             num = int(m.group(1), 10)
             val = (m.group(2) or "").strip()
-            desc = MACHINE_PARAM_DOLLAR_DESC.get(num)
-            default = machine_param_default(num)
+            note = format_machine_param_value_note(num)
             out.append(f"  ${num} = {val}\n")
-            if desc:
-                extra = f"（默认 {default}）" if default else ""
-                out.append(f"      {desc}{extra}\n")
+            if note:
+                out.append(f"      {note}\n")
             else:
                 out.append("      （当前协议表未列出该项说明）\n")
             if num == 257:
