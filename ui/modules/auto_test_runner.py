@@ -4,7 +4,7 @@
 
 - ``suite_registry.py``：测试项 / 预设 / 超时与预估（纯数据注册表）
 - ``ui/modules/suite_runners.py``：单项后台 Runner（MS 位循环、步骤序列、
-  主轴转速、原理回归、堵转、四轴往返），线程骨架统一在 ``_SuiteRunnerBase``
+  主轴转速、原理回归、四轴往返），线程骨架统一在 ``_SuiteRunnerBase``
 - 本文件：套件页 UI、勾选与逐项参数、队列调度、统计与导出
 
 执行路径：

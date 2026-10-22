@@ -90,60 +90,11 @@ def test_peripheral_and_runner_wire() -> None:
     _ok("peripheral + runner wiring")
 
 
-def test_stall_specs_and_simulate() -> None:
-    """断言堵转规格并模拟三次反转恢复序列。"""
-    from utils.chip_auger_stall_test import (
-        MAX_RECOVER_TRIES,
-        REVERSE_HOLD_SEC,
-        STALL_SPECS,
-        parse_ms_fields_from_status,
-        run_simulate_recover,
-        stall_spec_summary,
-    )
-
-    assert STALL_SPECS["front"]["normal_hz"] == 1300
-    assert STALL_SPECS["front"]["stall_hz"] == 1000
-    assert STALL_SPECS["front"]["window_sec"] == 35.0
-    assert STALL_SPECS["left"]["normal_hz"] == 600
-    assert STALL_SPECS["left"]["stall_hz"] == 500
-    assert STALL_SPECS["right"]["window_sec"] == 20.0
-    assert REVERSE_HOLD_SEC == 3.0
-    assert MAX_RECOVER_TRIES == 3
-    assert "500Hz" in stall_spec_summary()
-
-    sent: list[str] = []
-
-    def send(cmd):
-        """测试替身：记录发出的指令。"""
-        sent.append(cmd if isinstance(cmd, str) else repr(cmd))
-
-    report = run_simulate_recover(
-        ["front"],
-        send=send,
-        log=lambda _m: None,
-        stop_wait=lambda _s: False,
-        query_ms=lambda: {"FSW": 0, "FSS": 0},
-    )
-    assert report.ok
-    assert report.results[0].verdict == "PASS_SIM"
-    assert report.results[0].recover_count == 3
-    assert "M236" in sent and "M235" in sent and "M129" in sent
-    # 反转保持不应被跳过：至少有开(反转)指令
-    assert any("M128." in c for c in sent)
-
-    ms = parse_ms_fields_from_status("<Ready|MS:000000000000000000001200>")
-    assert ms is not None
-    assert ms.get("FSW") == 1
-    assert ms.get("LSW") == 2
-    _ok("stall specs + simulate sequence")
-
-
 def main() -> int:
     """运行本文件离线自测。"""
     test_scenario_catalog()
     test_build_steps_cover_commands()
     test_peripheral_and_runner_wire()
-    test_stall_specs_and_simulate()
     print("all ok")
     return 0
 

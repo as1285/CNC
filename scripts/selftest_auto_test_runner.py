@@ -499,6 +499,10 @@ def test_z_centering_repeat_stats() -> None:
     assert len(tail) == 200
     assert tail[0]["index"] == 151
 
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+
     class _Ex:
         """测试替身：空执行器，供 Z 分中控制器构造。"""
 
@@ -535,6 +539,13 @@ def test_z_centering_repeat_stats() -> None:
     c.on_probe(0.0, 0.0, -9.1)
     c._slow_arm_mono = time.monotonic() - 1.0
     c.on_probe(0.0, 0.0, -10.002)
+    app = QApplication.instance()
+    assert app is not None
+    for _ in range(40):
+        app.processEvents()
+        if got:
+            break
+        time.sleep(0.02)
     assert got and got[0]["result"] == "OK"
     assert got[0]["count"] == 2
     assert hasattr(ZCenteringRepeatController, "stats_changed")
