@@ -17,7 +17,7 @@ def _ok(name: str) -> None:
 
 
 def test_alarm_table_complete() -> None:
-    """断言 Alarm 0–39 释义表完整且关键码文案正确。"""
+    """断言 Alarm 0–46 释义表完整且关键码文案正确。"""
     from core.cnc4_alarm_status import (
         ALARM_CODE_DESCRIPTION,
         ALARM_CODE_TRIGGER,
@@ -25,7 +25,7 @@ def test_alarm_table_complete() -> None:
         iter_alarm_code_table,
     )
 
-    assert len(ALARM_CODE_DESCRIPTION) == 41
+    assert len(ALARM_CODE_DESCRIPTION) == 46
     assert 40 not in ALARM_CODE_DESCRIPTION
     assert ALARM_CODE_DESCRIPTION[11].startswith("电机报警")
     assert "11-x" in ALARM_CODE_DESCRIPTION[11]
@@ -37,14 +37,21 @@ def test_alarm_table_complete() -> None:
     assert "变频器参数" in ALARM_CODE_DESCRIPTION[35]
     assert "$53" in ALARM_CODE_DESCRIPTION[39]
     assert "没读到刀" in ALARM_CODE_DESCRIPTION[41]
+    assert "$65" in ALARM_CODE_DESCRIPTION[42]
+    assert "占位" in ALARM_CODE_DESCRIPTION[43]
+    assert "上下限位" in ALARM_CODE_DESCRIPTION[44]
+    assert "紧刀未到限位" in ALARM_CODE_DESCRIPTION[45]
+    assert "松刀未到限位" in ALARM_CODE_DESCRIPTION[46]
+    assert "$65" in ALARM_CODE_TRIGGER[42]
     assert "Alarm:24-xx-yy" in ALARM_CODE_TRIGGER[24] or "24-xx-yy" in ALARM_CODE_TRIGGER[24]
     assert "11-x" in ALARM_CODE_TRIGGER[11]
     rows = iter_alarm_code_table()
-    assert rows[0][0] == 0 and rows[-1][0] == 41
+    assert rows[0][0] == 0 and rows[-1][0] == 46
     text = format_alarm_code_table_text()
     assert "11-x" in text and "24-xx-yy" in text and "没读到刀" in text
+    assert "松刀补偿" in text and "松刀未到限位" in text
     assert "Ready" in text and "换刀中" in text
-    _ok("alarm table 0-41")
+    _ok("alarm table 0-46")
 
 
 def test_enrich_and_explain() -> None:
@@ -72,6 +79,9 @@ def test_enrich_and_explain() -> None:
     motor_expl = explain_cnc4_alarm_status_payload("Alarm:11-4")
     assert motor_expl and "电机报警-4" in motor_expl and "触发:" in motor_expl
     assert "没读到刀" in (explain_cnc4_alarm_status_payload("Alarm:41") or "")
+    assert "堵转" in (explain_cnc4_alarm_status_payload("Alarm:42") or "")
+    assert "上下限位" in (explain_cnc4_alarm_status_payload("Alarm:44") or "")
+    assert "松刀未到限位" in (explain_cnc4_alarm_status_payload("Alarm:46") or "")
     assert explain_cnc4_alarm_status_payload("ATC") == "换刀中"
     _ok("enrich + explain + Alarm:24-xx-yy")
 
@@ -161,6 +171,7 @@ def test_grbl_error_product_table() -> None:
         iter_grbl_error_table,
     )
 
+    assert "Not Ready" in (get_grbl_error_explanation(8) or "")
     assert "负数" in (get_grbl_error_explanation(4) or "")
     assert "模态组" in (get_grbl_error_explanation(21) or "")
     assert "最大允许值" in (get_grbl_error_explanation(38) or "")
