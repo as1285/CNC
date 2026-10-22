@@ -779,7 +779,7 @@ class PeripheralTestModule:
         auto_l.setSpacing(4)
         door = QHBoxLayout()
         door.setSpacing(6)
-        self._door_auto_repeat_count = QLineEdit("0")
+        self._door_auto_repeat_count = QLineEdit("10")
         self._door_auto_repeat_count.setMaximumWidth(56)
         door.addWidget(QLabel("开门关门 次数(0=无限):"))
         door.addWidget(self._door_auto_repeat_count)
