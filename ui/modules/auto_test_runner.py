@@ -1,6 +1,6 @@
-﻿"""专项测试 → 自动化测试：勾选套件项后串行执行，并汇总导出报告。
+﻿"""点检测试：勾选套件项后串行执行，并汇总导出报告。
 
-挂载：主窗口「专项测试」子标签。模块分三层：
+挂载：主窗口顶层「点检测试」。模块分三层：
 
 - ``suite_registry.py``：测试项 / 预设 / 超时与预估（纯数据注册表）
 - ``ui/modules/suite_runners.py``：单项后台 Runner（MS 位循环、步骤序列、
@@ -287,7 +287,7 @@ class _CollapsibleGroupBox(QWidget):
 
 
 class AutoTestRunner(QObject):
-    """自动化测试页：勾选套件项后串行调度并汇总导出。"""
+    """点检测试页：勾选套件项后串行调度并汇总导出。"""
 
     _POLL_MS = 100
     # 兜底超时；实际按 suite_registry.item_timeout_sec(项名) 逐项设定

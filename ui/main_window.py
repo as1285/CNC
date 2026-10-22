@@ -5,8 +5,8 @@
 - 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，软限位、安全模式、丢包监控、自动解锁
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
-  OTA、控制台、效率、生产测试、芯片类型、专项测试）；步骤之间让出约一帧
-- 「换刀专项测试」「自动化测试」「WiFi连断稳定性」「分中Z压测」子页首次切换时再构建（启动时不预加载）
+  OTA、控制台、效率、生产测试、芯片类型、专项测试、点检测试）；步骤之间让出约一帧
+- 「换刀专项测试」「WiFi连断稳定性」「分中Z压测」以及顶层「点检测试」首次切换时再构建（启动时不预加载）
 - 发令：``_send_command_async`` → 快/慢双队列 → ``send_command`` →
   ``SerialCommunication``；急停/``?`` 走快车道
 - 收包：实时读线程抽 ``<Ready|…>`` 写入 ``machstate``，再转给产测 / 自动化
@@ -2009,6 +2009,8 @@ class MainWindow(QMainWindow):
             self._active_main_tab_name = self.notebook.tabText(index)
         except RuntimeError:
             self._active_main_tab_name = ""
+        if self._active_main_tab_name == "点检测试":
+            self._ensure_auto_test_runner_module()
 
     def acquire_rx_interest(self) -> None:
         """标记需要处理自发上报（发令/读应答期间）。"""
@@ -3032,22 +3034,28 @@ class MainWindow(QMainWindow):
 
     def _switch_main_tab(self, tab_name: str) -> bool:
         """按标签名切换主功能页（含「机器」「专项测试」子页）并返回是否成功。"""
+        # 旧入口别名 → 顶层「点检测试」（原专项测试里的自动化测试）
+        if tab_name in (
+            "稳定性测试",
+            "一键自动化",
+            "指令浸泡",
+            "场景套件",
+            "自动化测试",
+        ):
+            tab_name = "点检测试"
         for i in range(self.notebook.count()):
             if self.notebook.tabText(i) == tab_name:
+                if tab_name == "点检测试":
+                    self._ensure_auto_test_runner_module()
                 self.notebook.setCurrentIndex(i)
                 return True
-        # 旧入口别名 → 「专项测试 / 自动化测试」
-        if tab_name in ("稳定性测试", "一键自动化", "指令浸泡", "场景套件"):
-            tab_name = "自动化测试"
-        # 「专项测试」内子页：回零 / 换刀专项 / 自动化测试 / WiFi 连断 / 分中Z压测
+        # 「专项测试」内子页：回零 / 换刀专项 / WiFi 连断 / 分中Z压测
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is not None:
             for i in range(sub.count()):
                 if sub.tabText(i) == tab_name:
                     if tab_name == "换刀专项测试":
                         self._ensure_tool_change_special_module()
-                    elif tab_name == "自动化测试":
-                        self._ensure_auto_test_runner_module()
                     elif tab_name == "WiFi连断稳定性":
                         self._ensure_wifi_stability_module()
                     elif tab_name == "分中Z压测":
@@ -5923,7 +5931,7 @@ class MainWindow(QMainWindow):
             self.schedule_ui(16, self._run_next_deferred_module_step)
 
     def _init_special_test_shell(self) -> None:
-        """专项测试外壳 + 回零页（换刀/自动化/WiFi/分中Z压测分后续帧）。"""
+        """专项测试外壳 + 回零页，以及顶层点检测试占位（换刀/WiFi/分中Z/点检首次进入再构建）。"""
         from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
         from ui.modules.homing_test import HomingTestModule
@@ -5948,16 +5956,17 @@ class MainWindow(QMainWindow):
 
         self._tool_change_special_placeholder = QWidget()
         sub.addTab(self._tool_change_special_placeholder, "换刀专项测试")
-        self._auto_test_runner_placeholder = QWidget()
-        sub.addTab(self._auto_test_runner_placeholder, "自动化测试")
         self._wifi_stability_placeholder = QWidget()
         sub.addTab(self._wifi_stability_placeholder, "WiFi连断稳定性")
         self._z_centering_stress_placeholder = QWidget()
         sub.addTab(self._z_centering_stress_placeholder, "分中Z压测")
         sub.currentChanged.connect(self._on_special_test_sub_tab_changed)
 
+        self._auto_test_runner_placeholder = QWidget()
+        self.notebook.addTab(self._auto_test_runner_placeholder, "点检测试")
+
     def _on_special_test_sub_tab_changed(self, index: int) -> None:
-        """专项测试子页切换时按需构建换刀/自动化/WiFi/分中Z压测页。"""
+        """专项测试子页切换时按需构建换刀/WiFi/分中Z压测页。"""
         sub = getattr(self, "_special_test_sub_notebook", None)
         if sub is None or index < 0:
             return
@@ -5967,8 +5976,6 @@ class MainWindow(QMainWindow):
             return
         if name == "换刀专项测试":
             self._ensure_tool_change_special_module()
-        elif name == "自动化测试":
-            self._ensure_auto_test_runner_module()
         elif name == "WiFi连断稳定性":
             self._ensure_wifi_stability_module()
         elif name == "分中Z压测":
@@ -5995,14 +6002,13 @@ class MainWindow(QMainWindow):
         self.tool_change_special_module.create_tab(sub, page=placeholder)
 
     def _ensure_auto_test_runner_module(self) -> None:
-        """首次进入自动化测试页时再导入并构建 UI。"""
+        """首次进入点检测试页时再导入并构建原自动化测试 UI。"""
         placeholder = getattr(self, "_auto_test_runner_placeholder", None)
         if placeholder is not None and placeholder.layout() is not None:
             return
         from ui.modules.auto_test_runner import AutoTestRunner
 
-        sub = getattr(self, "_special_test_sub_notebook", None)
-        if sub is None:
+        if placeholder is None:
             return
         if getattr(self, "auto_test_runner_module", None) is None:
             self.auto_test_runner_module = AutoTestRunner(
@@ -6012,9 +6018,7 @@ class MainWindow(QMainWindow):
                 self.serial_comm.is_connected,
                 self.log,
             )
-        self.auto_test_runner_module.create_tab(
-            sub, tab_title="自动化测试", page=placeholder
-        )
+        self.auto_test_runner_module.create_tab(page=placeholder)
 
     def _ensure_wifi_stability_module(self) -> None:
         """首次进入 WiFi 连断稳定性页时再导入并构建 UI。"""

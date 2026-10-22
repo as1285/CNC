@@ -341,20 +341,20 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
         f"pending={getattr(window, '_deferred_module_steps', None)}"
     )
     titles = [window.notebook.tabText(i) for i in range(window.notebook.count())]
-    for need in ("生产测试", "专项测试", "控制台", "OTA升级", "机器"):
+    for need in ("生产测试", "专项测试", "点检测试", "控制台", "OTA升级", "机器"):
         assert need in titles, titles
 
     special = getattr(window, "_special_test_sub_notebook", None)
     assert special is not None
     special_titles = [special.tabText(i) for i in range(special.count())]
-    assert "自动化测试" in special_titles, special_titles
+    assert "自动化测试" not in special_titles, special_titles
     assert "WiFi连断稳定性" in special_titles, special_titles
     assert "分中Z压测" in special_titles, special_titles
     assert "稳定性测试" not in special_titles, special_titles
     assert "一键自动化" not in special_titles, special_titles
     assert "指令浸泡" not in special_titles, special_titles
     assert window._switch_main_tab("一键自动化") is True
-    assert special.tabText(special.currentIndex()) == "自动化测试"
+    assert window.notebook.tabText(window.notebook.currentIndex()) == "点检测试"
     app.processEvents()
     runner = window.auto_test_runner_module
     assert runner is not None
