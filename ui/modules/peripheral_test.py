@@ -9,7 +9,7 @@
 - 对刀参数：``$T`` 解析、刀库坐标粘贴/快照还原（``utils.tool_setting_snapshot``）
 - 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
-- 副控：排渣螺杆多场景（启停/换向/阶梯/并发/堵转）与原理回归
+- 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
 - 辅助：喷淋、吹渣、照明、风扇等，对照 MS 位
 
 「单板测试」由 ``single_board_test.py`` 挂在本页 notebook 下，走另一套 CRC/帧格式。
@@ -276,9 +276,6 @@ class PeripheralTestModule:
         }
         for cb in self._chip_screw_auto_checks.values():
             cb.setChecked(True)
-        self._chip_stall_auto_stop = threading.Event()
-        self._chip_stall_auto_stop.set()
-        self._chip_stall_auto_thread = None
         self._aux_auto_stop = threading.Event()
         self._aux_auto_stop.set()
         self._aux_auto_thread = None
@@ -1704,7 +1701,6 @@ class PeripheralTestModule:
     def create_subcontroller_tab(self, page=None):
         """副控制器：排渣螺杆启停与方向（队列 + 实时）。"""
         from utils.chip_auger_auto_scenarios import SCENARIO_HINT
-        from utils.chip_auger_stall_test import stall_spec_summary
 
         self._fill_chip_auger_combos()
         _inner, lay = self._scroll_tab("副控制器", page)
@@ -1845,30 +1841,6 @@ class PeripheralTestModule:
         auto_l.addWidget(self._chip_screw_auto_param_tip)
         self._on_chip_screw_auto_scenario_changed()
         lay.addWidget(auto_gb)
-
-        stall_gb = QGroupBox("堵转保护自动测试")
-        stall_l = QVBoxLayout(stall_gb)
-        stall_l.setContentsMargins(8, 14, 8, 8)
-        stall_l.setSpacing(4)
-        stall_spec = QLabel(stall_spec_summary())
-        stall_spec.setFont(QFont(FONT_UI_SMALL, 9))
-        stall_spec.setWordWrap(True)
-        stall_l.addWidget(stall_spec)
-
-        stall_row = QHBoxLayout()
-        stall_row.setSpacing(6)
-        stall_row.addWidget(self._pbtn("开始", self._start_chip_stall_auto_test, max_width=52))
-        stall_row.addWidget(self._pbtn("停止", self._stop_chip_stall_auto_test, max_width=52))
-        stall_row.addStretch(1)
-        stall_l.addLayout(stall_row)
-        stall_tip = QLabel(
-            "速度%取上方各螺杆设定（对应小屏控制速度）。"
-            "实机观察模式需人工制造堵转；工具通过开关状态识别「反转3s→再正转」。"
-        )
-        stall_tip.setFont(QFont(FONT_UI_SMALL, 9))
-        stall_tip.setWordWrap(True)
-        stall_l.addWidget(stall_tip)
-        lay.addWidget(stall_gb)
         self._add_principle_bar(lay, "chip_auger")
         lay.addStretch()
 
@@ -3589,99 +3561,6 @@ class PeripheralTestModule:
         self.log(
             f"排渣螺杆自动测试: 已启动 [{scenario_title}] "
             f"（间隔 {interval_ms} ms，共 {n} 轮，每轮 {total_steps} 步）",
-            "INFO",
-        )
-
-    def _stop_chip_stall_auto_test(self) -> None:
-        """停止堵转保护自动测试。"""
-        self._chip_stall_auto_stop.set()
-        self.log("堵转保护自动测试: 已请求停止", "INFO")
-
-    def _query_ms_fields(self) -> dict[str, int] | None:
-        """同步发送 ? 并解析 MS 各字段（支持 0/1/2 等多值位）。"""
-        from utils.chip_auger_stall_test import parse_ms_fields_from_status
-
-        try:
-            # 必须用 parent.send_command（同步）；self.send_command 是 async 队列，无回包
-            resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
-        except Exception:
-            return None
-        text = (
-            resp.decode("utf-8", errors="replace")
-            if isinstance(resp, (bytes, bytearray))
-            else (str(resp) if resp is not None else "")
-        )
-        return parse_ms_fields_from_status(text)
-
-    def _start_chip_stall_auto_test(self) -> None:
-        """启动堵转保护实机观察（前/左/右三路）。"""
-        from utils.chip_auger_stall_test import run_observe_protect, stall_spec_summary
-
-        if self._chip_stall_auto_thread is not None and self._chip_stall_auto_thread.is_alive():
-            self.log("堵转保护自动测试已在运行中", "WARNING")
-            return
-        if self._chip_screw_auto_thread is not None and self._chip_screw_auto_thread.is_alive():
-            self.log("请先停止「螺杆自动测试」再跑堵转保护", "WARNING")
-            return
-
-        keys = ["front", "left", "right"]
-        mode_title = "实机观察保护"
-        ui_ctx = self._peripheral_result_ui_context()
-        if ui_ctx and ui_ctx[0] is not None:
-            self.parent._clear_text_widget_safe(ui_ctx[0])
-            self.parent.insert_test_result_block(
-                ui_ctx[0],
-                f"=== 堵转保护自动测试 · {mode_title}（螺杆={','.join(keys)}）===\n"
-                f"{stall_spec_summary()}\n\n",
-            )
-
-        self._chip_stall_auto_stop.clear()
-
-        def stop_wait(sec: float) -> bool:
-            """等待停止事件或超时，供堵转测试中断。"""
-            return self._chip_stall_auto_stop.wait(sec)
-
-        def send(cmd: str | bytes) -> object:
-            """同步静默下发堵转测试指令。"""
-            # 工作线程同步静默发令，避免每步刷结果框导致 UI 心跳中断
-            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
-
-        def log_line(msg: str) -> None:
-            """把堵转保护日志写入主日志。"""
-            self.log(f"堵转保护: {msg}", "INFO")
-
-        def worker() -> None:
-            """后台执行堵转实机观察。"""
-            try:
-                report = run_observe_protect(
-                    keys,
-                    send=send,
-                    log=log_line,
-                    stop_wait=stop_wait,
-                    query_ms=self._query_ms_fields,
-                    speed_fn=self._chip_screw_open_cmd,
-                )
-                summary = report.summary()
-                level = "INFO" if report.ok else "WARNING"
-                self.log(f"堵转保护自动测试结束: {summary}", level)
-                if ui_ctx and ui_ctx[0] is not None:
-                    lines = [f"\n=== 堵转保护结束: {summary} ===\n"]
-                    for r in report.results:
-                        lines.append(
-                            f"  {r.name}: {r.verdict} 恢复次数={r.recover_count} {r.detail}\n"
-                        )
-                    self.parent.insert_test_result_block(ui_ctx[0], "".join(lines))
-            except Exception as e:
-                self.log(f"堵转保护自动测试异常: {e}", "ERROR")
-            finally:
-                self._chip_stall_auto_stop.set()
-
-        self._chip_stall_auto_thread = threading.Thread(
-            target=worker, daemon=True, name="ChipStallAutoTest"
-        )
-        self._chip_stall_auto_thread.start()
-        self.log(
-            f"堵转保护自动测试: 已启动 [{mode_title}] 螺杆={','.join(keys)}",
             "INFO",
         )
 

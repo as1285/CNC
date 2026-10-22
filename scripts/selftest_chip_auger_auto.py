@@ -67,14 +67,14 @@ def test_build_steps_cover_commands() -> None:
 
 
 def test_peripheral_and_runner_wire() -> None:
-    """断言外设页与 runner/注册表已接线堵转与多场景。"""
+    """断言外设页与 runner/注册表已接线螺杆多场景，堵转面板已去掉。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "build_chip_auger_steps" in peri
     assert "螺杆自动测试（多场景）" in peri
     assert "_chip_screw_auto_scenario" in peri
     assert "_chip_screw_auto_param_tip" in peri
-    assert "堵转保护自动测试" in peri
-    assert "_start_chip_stall_auto_test" in peri
+    assert "堵转保护自动测试" not in peri
+    assert "_start_chip_stall_auto_test" not in peri
     aux_fn = peri.split("def _start_aux_auto_test", 1)[1].split("def _stop_chip_screw_auto_test", 1)[0]
     assert "result_log" in aux_fn
     assert "quick_debug_ui=False" in aux_fn
