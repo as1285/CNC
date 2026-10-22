@@ -1020,9 +1020,10 @@ class MainWindow(QMainWindow):
 
     def _halt_auto_test_runner_for_serial_disconnect(self) -> None:
         """串口断开时停止一键自动化测试并恢复状态。"""
-        module = getattr(self, "auto_test_runner_module", None)
-        if module is not None:
-            module.halt_for_serial_disconnect()
+        for attr in ("auto_test_runner_module", "regression_test_module"):
+            module = getattr(self, attr, None)
+            if module is not None:
+                module.halt_for_serial_disconnect()
 
     def _halt_z_centering_stress_for_serial_disconnect(self) -> None:
         """串口断开时停止分中Z压测。"""
@@ -3056,6 +3057,8 @@ class MainWindow(QMainWindow):
                 if sub.tabText(i) == tab_name:
                     if tab_name == "换刀专项测试":
                         self._ensure_tool_change_special_module()
+                    elif tab_name == "回归":
+                        self._ensure_regression_module()
                     elif tab_name == "WiFi连断稳定性":
                         self._ensure_wifi_stability_module()
                     elif tab_name == "分中Z压测":
@@ -3681,6 +3684,7 @@ class MainWindow(QMainWindow):
         for attr in (
             "production_test_module",
             "auto_test_runner_module",
+            "regression_test_module",
             "z_centering_stress_module",
         ):
             module = getattr(self, attr, None)
@@ -3711,12 +3715,13 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
             # 一键自动化：PROBE / toolData / $$（软限位）需独立转发
-            runner = getattr(self, "auto_test_runner_module", None)
-            if runner is not None and runner.needs_serial_rx(response):
-                try:
-                    runner.handle_serial_rx(response)
-                except Exception:
-                    pass
+            for attr in ("auto_test_runner_module", "regression_test_module"):
+                runner = getattr(self, attr, None)
+                if runner is not None and runner.needs_serial_rx(response):
+                    try:
+                        runner.handle_serial_rx(response)
+                    except Exception:
+                        pass
             # 分中Z压测：PROBE / $201 需独立转发（不走产测全局 dispatch）
             stress = getattr(self, "z_centering_stress_module", None)
             if stress is not None and stress.needs_serial_rx(response):
@@ -4606,6 +4611,7 @@ class MainWindow(QMainWindow):
         modules = (
             getattr(self, "production_test_module", None),
             getattr(self, "auto_test_runner_module", None),
+            getattr(self, "regression_test_module", None),
         )
         for module in modules:
             executor = getattr(module, "_executor", None) if module is not None else None
@@ -5894,6 +5900,7 @@ class MainWindow(QMainWindow):
             time.sleep(0.01)
         self._ensure_tool_change_special_module()
         self._ensure_auto_test_runner_module()
+        self._ensure_regression_module()
         self._ensure_wifi_stability_module()
         self._ensure_z_centering_stress_module()
         peri = getattr(self, "peripheral_test_module", None)
@@ -5960,6 +5967,8 @@ class MainWindow(QMainWindow):
         sub.addTab(self._wifi_stability_placeholder, "WiFi连断稳定性")
         self._z_centering_stress_placeholder = QWidget()
         sub.addTab(self._z_centering_stress_placeholder, "分中Z压测")
+        self._regression_placeholder = QWidget()
+        sub.addTab(self._regression_placeholder, "回归")
         sub.currentChanged.connect(self._on_special_test_sub_tab_changed)
 
         self._auto_test_runner_placeholder = QWidget()
@@ -5976,6 +5985,8 @@ class MainWindow(QMainWindow):
             return
         if name == "换刀专项测试":
             self._ensure_tool_change_special_module()
+        elif name == "回归":
+            self._ensure_regression_module()
         elif name == "WiFi连断稳定性":
             self._ensure_wifi_stability_module()
         elif name == "分中Z压测":
@@ -6017,8 +6028,31 @@ class MainWindow(QMainWindow):
                 self._send_command_async,
                 self.serial_comm.is_connected,
                 self.log,
+                categories=("刀库", "外设"),
             )
         self.auto_test_runner_module.create_tab(page=placeholder)
+
+    def _ensure_regression_module(self) -> None:
+        """首次进入专项测试「回归」页时再构建原理回归套件。"""
+        placeholder = getattr(self, "_regression_placeholder", None)
+        if placeholder is not None and placeholder.layout() is not None:
+            return
+        from ui.modules.auto_test_runner import AutoTestRunner
+
+        sub = getattr(self, "_special_test_sub_notebook", None)
+        if placeholder is None or sub is None:
+            return
+        if getattr(self, "regression_test_module", None) is None:
+            self.regression_test_module = AutoTestRunner(
+                self,
+                self.notebook,
+                self._send_command_async,
+                self.serial_comm.is_connected,
+                self.log,
+                categories=("回归",),
+                settings_group="regression",
+            )
+        self.regression_test_module.create_tab(page=placeholder)
 
     def _ensure_wifi_stability_module(self) -> None:
         """首次进入 WiFi 连断稳定性页时再导入并构建 UI。"""

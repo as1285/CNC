@@ -348,6 +348,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     assert special is not None
     special_titles = [special.tabText(i) for i in range(special.count())]
     assert "自动化测试" not in special_titles, special_titles
+    assert "回归" in special_titles, special_titles
     assert "WiFi连断稳定性" in special_titles, special_titles
     assert "分中Z压测" in special_titles, special_titles
     assert "稳定性测试" not in special_titles, special_titles
@@ -364,6 +365,15 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
 
     prod = window.production_test_module
     window.ensure_all_test_modules_ready()
+    for _ in range(30):
+        app.processEvents()
+    spot = window.auto_test_runner_module
+    reg = window.regression_test_module
+    assert spot is not None and reg is not None
+    assert spot._test_items and all(i.category != "回归" for i in spot._test_items)
+    assert reg._test_items and all(i.category == "回归" for i in reg._test_items)
+    assert "回归" not in spot._category_groups
+    assert set(reg._category_groups) == {"回归"}
     for i in range(prod._sub_tabs.count()):
         prod._ensure_sub_tab_built(i)
         app.processEvents()

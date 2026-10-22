@@ -352,9 +352,13 @@ class WifiStabilityTestModule:
 
     def _busy_elsewhere(self) -> str:
         """若产测/自动化正在跑，返回提示；否则空串。"""
-        runner = getattr(self.parent, "auto_test_runner_module", None)
-        if runner is not None and getattr(runner, "_suite_active", False):
-            return "请先停止「自动化测试」再跑 WiFi 连断"
+        for attr, label in (
+            ("auto_test_runner_module", "点检测试"),
+            ("regression_test_module", "回归"),
+        ):
+            runner = getattr(self.parent, attr, None)
+            if runner is not None and getattr(runner, "_suite_active", False):
+                return f"请先停止「{label}」再跑 WiFi 连断"
         prod = getattr(self.parent, "production_test_module", None)
         if prod is not None and hasattr(prod, "_any_test_running"):
             try:

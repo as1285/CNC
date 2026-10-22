@@ -1,6 +1,6 @@
-﻿"""点检测试：勾选套件项后串行执行，并汇总导出报告。
+﻿"""点检测试 / 专项测试回归：勾选套件项后串行执行，并汇总导出报告。
 
-挂载：主窗口顶层「点检测试」。模块分三层：
+挂载：顶层「点检测试」放刀库与外设；「专项测试 → 回归」放原理回归。模块分三层：
 
 - ``suite_registry.py``：测试项 / 预设 / 超时与预估（纯数据注册表）
 - ``ui/modules/suite_runners.py``：单项后台 Runner（MS 位循环、步骤序列、
@@ -297,9 +297,23 @@ class AutoTestRunner(QObject):
     # 后台线程请求刷新结果区日志（QueuedConnection → 主线程）
     _request_log_flush = Signal()
 
-    def __init__(self, parent, notebook, send_command_async, is_connected, log):
-        """保存主窗口回调并初始化套件队列与统计状态。"""
+    def __init__(
+        self,
+        parent,
+        notebook,
+        send_command_async,
+        is_connected,
+        log,
+        *,
+        categories: tuple[str, ...] | None = None,
+        settings_group: str = "",
+    ):
+        """保存主窗口回调并初始化套件队列与统计状态。
+
+        ``categories`` 限定展示的分类；空则展示全部。``settings_group`` 分开保存勾选。
+        """
         super().__init__()
+        self._categories = tuple(categories) if categories else None
         self._request_log_flush.connect(
             self._flush_pending_log_ui, Qt.ConnectionType.QueuedConnection
         )
@@ -326,6 +340,8 @@ class AutoTestRunner(QObject):
         self._suite_elapsed_sec = 0.0
         self._last_summary_lines: list[str] = []
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+        if settings_group:
+            self._settings.beginGroup(settings_group)
         # 运行代号：每次开始 +1；迟到的 finished / 定时器按代号丢弃，避免串轮污染统计
         self._run_gen = 0
         self._suite_active = False
@@ -392,12 +408,20 @@ class AutoTestRunner(QObject):
         self._count_label.setObjectName("hintMuted")
         self._preset_combo = QComboBox(tab)
         self._preset_combo.addItem("（场景预设）", "")
+        visible_names = None
+        if self._categories:
+            visible_names = {
+                spec.name for spec in SUITE_ITEMS if spec.category in self._categories
+            }
         for name, names in PRESETS.items():
-            est = format_duration_cn(estimate_total_sec(names))
-            self._preset_combo.addItem(f"{name}（{len(names)}项/约{est}）", name)
+            shown = [n for n in names if visible_names is None or n in visible_names]
+            if not shown:
+                continue
+            est = format_duration_cn(estimate_total_sec(shown))
+            self._preset_combo.addItem(f"{name}（{len(shown)}项/约{est}）", name)
             self._preset_combo.setItemData(
                 self._preset_combo.count() - 1,
-                "、".join(names),
+                "、".join(shown),
                 Qt.ItemDataRole.ToolTipRole,
             )
         self._preset_combo.setMinimumWidth(180)
@@ -550,9 +574,12 @@ class AutoTestRunner(QObject):
     def _init_controllers(self):
         """按注册表建测试项，并逐项接线控制器 / Runner。"""
         self._controllers = {}
+        specs = SUITE_ITEMS
+        if self._categories:
+            specs = [spec for spec in SUITE_ITEMS if spec.category in self._categories]
         self._test_items = [
             _TestItem(spec.name, spec.category, dict(spec.start_kw))
-            for spec in SUITE_ITEMS
+            for spec in specs
         ]
         self._wire_dispatch_controllers()
         self._wire_dispatch_handlers()
@@ -998,6 +1025,8 @@ class AutoTestRunner(QObject):
                 outside_placed = True
             items = categories[cat]
             expanded = CATEGORY_EXPAND_DEFAULT.get(cat, True)
+            if len(cat_names) == 1:
+                expanded = True
             gb = _CollapsibleGroupBox(
                 cat,
                 expanded=expanded,
@@ -1131,7 +1160,8 @@ class AutoTestRunner(QObject):
         if not key or key not in PRESETS:
             QMessageBox.information(self.parent, "提示", "请先选择场景预设")
             return
-        wanted = set(PRESETS[key])
+        present = {item.name for item in self._test_items}
+        wanted = set(PRESETS[key]) & present
         self._set_selection(wanted)
         self._append_log(
             f"已应用预设「{key}」：勾选 {len(wanted)} 项，"
