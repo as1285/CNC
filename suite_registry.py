@@ -53,13 +53,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         tooltip="$200=N → 写入标准刀参 → $A 读回比对字段（写后读校验，与生产/外设页同款）",
     ),
     SuiteItemSpec(
-        "RFID擦除测试",
-        "刀库",
-        {"tool_numbers": [1, 2, 3, 4, 5]},
-        ("magazine", "rfid"),
-        tooltip="先 $A 读 3 次探测有卡刀位，再对探测到的刀位全字段写 0 并读回校验",
-    ),
-    SuiteItemSpec(
         "装取刀RFID测试",
         "刀库",
         {"tool_no": 1, "total_count": 5},
@@ -198,7 +191,6 @@ MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "RFID",
         (
             "RFID读写测试",
-            "RFID擦除测试",
             "装取刀RFID测试",
         ),
     ),
@@ -248,7 +240,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
     ),
     "刀库全套": (
         "RFID读写测试",
-        "RFID擦除测试",
         "装取刀RFID测试",
     ),
     # 整机一键：全部套件项
@@ -263,7 +254,6 @@ DEFAULT_ITEM_EST_SEC = 60.0
 
 ITEM_TIMEOUT_SEC: dict[str, float] = {
     "RFID读写测试": 600.0,
-    "RFID擦除测试": 300.0,
     "装取刀RFID测试": 1800.0,
     "分中测试-50x50": 900.0,
     "主轴刀柄自动测试": 300.0,
@@ -287,7 +277,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
 
 ITEM_EST_SEC: dict[str, float] = {
     "RFID读写测试": 40.0,
-    "RFID擦除测试": 55.0,
     "装取刀RFID测试": 300.0,
     "分中测试-50x50": 180.0,
     "主轴刀柄自动测试": 40.0,

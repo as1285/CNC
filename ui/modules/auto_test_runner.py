@@ -604,7 +604,6 @@ class AutoTestRunner(QObject):
         """RFID / 分中：controllers.py 状态机，依赖串口 RX 分发（PROBE / toolData）。"""
         from controllers import (
             CenteringController,
-            RFIDEraseController,
             RFIDWriteReadTestController,
             ToolChangeRFIDTestController,
         )
@@ -612,7 +611,6 @@ class AutoTestRunner(QObject):
         parent_w = self._root_tab or self.parent
         for name, cls in (
             ("RFID读写测试", RFIDWriteReadTestController),
-            ("RFID擦除测试", RFIDEraseController),
             ("装取刀RFID测试", ToolChangeRFIDTestController),
             ("分中测试-50x50", CenteringController),
         ):
@@ -724,7 +722,7 @@ class AutoTestRunner(QObject):
         centering = self._controllers.get("分中测试-50x50")
         if centering is not None and hasattr(centering, "on_probe"):
             self._dispatch.register_probe_xyz(centering.on_probe)
-        for name in ("RFID读写测试", "RFID擦除测试"):
+        for name in ("RFID读写测试",):
             ctrl = self._controllers.get(name)
             if ctrl is not None and hasattr(ctrl, "on_rfid_result"):
                 self._dispatch.register_rfid(ctrl.on_rfid_result)
@@ -1855,7 +1853,6 @@ class AutoTestRunner(QObject):
             self._append_log("   （已暂停状态轮询，避免与 $PL/$T 抢应答）")
         if item.name in (
             "RFID读写测试",
-            "RFID擦除测试",
             "装取刀RFID测试",
         ):
             self._dispatch.clear_tool_data_buffer()
@@ -2080,7 +2077,6 @@ class AutoTestRunner(QObject):
         """是否有依赖 RX 分发的 RFID/分中项正在跑。"""
         names = (
             "RFID读写测试",
-            "RFID擦除测试",
             "装取刀RFID测试",
             "分中测试-50x50",
         )

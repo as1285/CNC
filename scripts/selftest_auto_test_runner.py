@@ -164,7 +164,6 @@ def test_suite_registry() -> None:
     assert set(flat) == set(mag_names)
     assert mag_names == [
         "RFID读写测试",
-        "RFID擦除测试",
         "装取刀RFID测试",
     ]
     ordered = default_run_order(
