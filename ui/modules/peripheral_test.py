@@ -5,7 +5,7 @@
 
 子页（左栏顺序）：
 - 主轴：紧松刀、启停、转速阶梯/倍率自动、主轴原理回归
-- 刀库：内层「刀库控制 / 对刀设置 / RFID」；控制页含刀库原理回归
+- 刀库：内层「刀库控制 / 对刀设置 / RFID」
 - 对刀参数：``$T`` 解析、刀库坐标粘贴/快照还原（``utils.tool_setting_snapshot``）
 - 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
@@ -723,7 +723,6 @@ class PeripheralTestModule:
         inner_nb.addTab(ctrl_page, "刀库控制")
         _inner, lay = self._scroll_into(ctrl_page)
         self._fill_magazine_control_page(lay)
-        self._add_principle_bar(lay, "magazine")
         lay.addStretch()
 
         ts_page = QWidget()
