@@ -4393,6 +4393,9 @@ class PeripheralTestModule:
                         )
                         if self._probe_auto_stop.is_set():
                             break
+                        # 故障态会立刻返回；歇 10 秒再查，异常日志约每 10 秒一条
+                        if w_stable == -2.0 and self._probe_auto_stop.wait(10.0):
+                            break
                         continue
                     cur = self._query_ms_bit(pm_bit)
                     if cur is None:
