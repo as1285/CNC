@@ -3,9 +3,10 @@
 指令：``G91 G1 A{±step} F{deg/min}``；每轮 ``A+``→``A-`` 后应回到起点。
 可选同步 XY 正方形。
 
-丢步核对必须在运动真正结束且位置稳定后进行：发令后先等进入运动
-（或 A 发生变化），再等 Idle/Ready，并做连续稳定读数，避免把运动中
-的 MPos 误判为丢步。
+丢步核对必须在运动真正结束且位置稳定后进行。链路快时仍先看到 Run
+再连续读 Idle，避免把运动中的 MPos 当成到位。链路慢（网络 / RPC 往返
+明显长于步长时间）时不再对每段连续点名 ``?``：优先用发令之后的周期状态，
+一次 Idle 且位置接近目标即算到位；XY 四段连续下发，只确认一次。
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ LogFn = Callable[[str], None]
 StopWaitFn = Callable[[float], bool]
 QueryStatusFn = Callable[[], str | None]
 GetAFn = Callable[[], float | None]
+# (状态文本, monotonic 时间戳)。时间戳早于本次发令的缓存不用。
+PeekStatusFn = Callable[[], tuple[str | None, float]]
 
 # A 轴一圈 360°；默认整圈。丢步检查常用小步长快速往返。
 DEFAULT_ANGLES_DEG = (360.0,)
@@ -27,10 +30,11 @@ DEFAULT_FEED_DEG_MIN = 3600.0
 DEFAULT_XY_STEP_MM = 5.0
 DEFAULT_XY_FEED = 2000.0
 DEFAULT_LOST_TOL_DEG = 0.05
-# 连续 Idle + 位置不变才认为到位
-_SETTLE_IDLE_POLLS = 3
+# 链路快时连续 Idle + 位置不变才认为到位
+_SETTLE_IDLE_POLLS = 2
 _SETTLE_A_EPS_DEG = 0.01
-_BUSY_WAIT_SEC = 1.2
+# 单次状态查询超过该值，视为高延时链路，不再连打 ?
+_SLOW_RTT_SEC = 0.12
 
 
 @dataclass
@@ -133,19 +137,56 @@ def _wait(stop_wait: StopWaitFn, sec: float) -> bool:
     return bool(stop_wait(max(0.0, sec)))
 
 
-def _a_move_wait_sec(angle_deg: float, feed_deg_min: float) -> float:
-    """估算单段 A 运动最长等待（含加减速余量）。
+class _LinkTiming:
+    """状态查询耗时的滑动平均，用来区分本地快链路和有延时的 RPC。"""
 
-    高 F 小角度时理论时间极短，但加减速往往占主导；过短会读到运动中位置。
+    def __init__(self) -> None:
+        self.rtt = 0.05
+        self.samples = 0
+        self.announced = False
+
+    def note(self, dt: float) -> None:
+        """记入一次查询耗时。"""
+        if dt < 0:
+            return
+        if self.samples <= 0:
+            self.rtt = dt
+        else:
+            self.rtt = self.rtt * 0.65 + dt * 0.35
+        self.samples += 1
+
+    @property
+    def slow(self) -> bool:
+        """已经测到明显往返延时。"""
+        return self.samples > 0 and self.rtt >= _SLOW_RTT_SEC
+
+
+def _motion_sec(distance: float, feed_per_min: float) -> float:
+    """匀速段理论时间（秒），不含加减速。"""
+    return abs(float(distance)) / max(float(feed_per_min), 1.0) * 60.0
+
+
+def _settle_timeout(motion_remain: float, rtt: float) -> float:
+    """到位等待上限：剩余运动时间 + 链路余量。
+
+    不再用固定 4s 下限。那段时间在慢链路上会变成连续点名，
+    每次 ``?`` 都要一轮 RPC。
     """
-    base = abs(angle_deg) / max(feed_deg_min, 1.0) * 60.0
-    accel_margin = 2.5
-    return max(4.0, min(base + accel_margin, 180.0))
+    margin = max(0.35, 1.35 * max(0.0, rtt) + 0.2)
+    return min(180.0, max(margin, float(motion_remain) + margin))
 
 
-def _xy_move_wait_sec(step_mm: float, feed: float) -> float:
-    """估算一段 XY 运动的最长等待秒数。"""
-    return max(0.5, abs(step_mm) / max(feed, 1.0) * 60.0 + 0.5)
+def _near_target(
+    a_before: float | None, expected_delta: float | None, pos: float | None
+) -> bool:
+    """当前位置是否已经靠近本段目标。期望位移很小时不拦。"""
+    if a_before is None or expected_delta is None or pos is None:
+        return False
+    if abs(expected_delta) < 0.5:
+        return True
+    expect = a_before + expected_delta
+    near_tol = max(0.25, min(0.8, abs(expected_delta) * 0.08))
+    return abs(pos - expect) <= near_tol
 
 
 def _read_a(
@@ -177,103 +218,146 @@ def _wait_a_move_settled(
     get_a: GetAFn | None,
     stop_wait: StopWaitFn,
     timeout_sec: float,
+    sent_mono: float,
+    motion_sec: float,
+    link: _LinkTiming,
+    log: LogFn | None = None,
+    peek_status: PeekStatusFn | None = None,
+    watch_position: bool = True,
 ) -> tuple[bool, float | None, bool]:
-    """等待一段 A 运动结束并位置稳定。
+    """等待一段运动结束并位置稳定。
 
     返回 ``(stopped, a_pos, settled)``。
-    ``settled=True`` 表示已见到运动迹象后再次 Idle，且连续读数稳定。
+    快链路要看到 Run（或 A 变化）后再连续 Idle，避免把发令前的 Idle 当完成。
+    慢链路一次查询往往已经晚于整段运动：发令之后的 Idle 且靠近目标即可，
+    运动过程中只看周期状态，不再连打 ``?``。
     """
-    if query_status is None:
-        # 无状态查询：按估算时间等待后读一次
-        if _wait(stop_wait, max(0.2, timeout_sec * 0.5)):
+    if query_status is None and peek_status is None:
+        if _wait(stop_wait, max(0.05, min(motion_sec, timeout_sec))):
             return True, None, False
         return False, _read_a(None, get_a), True
 
-    deadline = time.time() + max(1.0, timeout_sec)
-    busy_deadline = time.time() + _BUSY_WAIT_SEC
+    deadline = time.monotonic() + max(0.3, timeout_sec)
     motion_seen = False
     last_a = a_before
     idle_streak = 0
     stable_a: float | None = None
+    allow_rpc = True
+    last_cache_ts = -1.0
+    reject_cache = False
 
-    # 阶段1：等进入运动（Run）或 A 相对发令前变化，避免把发令前的 Idle 当完成
-    while time.time() < busy_deadline:
+    def _announce_slow() -> None:
+        if link.announced or not link.slow or log is None:
+            return
+        link.announced = True
+        log(
+            f"  链路往返约 {link.rtt * 1000:.0f} ms，"
+            "后续用周期状态确认到位，不再对每段连续点名 ?"
+        )
+
+    while time.monotonic() < deadline:
         if stop_wait(0):
             return True, last_a, False
-        try:
-            text = query_status()
-        except Exception:
-            text = None
-        if text:
-            a = parse_a_from_status(text)
-            if a is not None:
-                last_a = a
-            if parse_busy_from_status(text):
-                motion_seen = True
-                break
+        text: str | None = None
+        from_cache = False
+        if peek_status is not None:
+            try:
+                peeked, ts = peek_status()
+            except Exception:
+                peeked, ts = None, 0.0
             if (
-                a_before is not None
-                and a is not None
-                and abs(a - a_before) >= max(0.05, abs(expected_delta or 0) * 0.02)
+                not reject_cache
+                and peeked
+                and ts >= sent_mono
+                and ts > last_cache_ts
             ):
-                motion_seen = True
-                break
-        if stop_wait(0.04):
-            return True, last_a, False
+                text = peeked
+                from_cache = True
+                last_cache_ts = ts
+        if text is None and allow_rpc and query_status is not None:
+            t0 = time.perf_counter()
+            try:
+                text = query_status()
+            except Exception:
+                text = None
+            link.note(time.perf_counter() - t0)
+            _announce_slow()
+            allow_rpc = False
 
-    # 阶段2：等 Idle 且位置连续稳定
-    while time.time() < deadline:
-        if stop_wait(0):
-            return True, last_a, False
-        try:
-            text = query_status()
-        except Exception:
-            text = None
+        ready = False
         if text:
             a = parse_a_from_status(text)
             if a is not None:
                 last_a = a
+            elif parse_ready_from_status(text):
+                a = _read_a(None, get_a)
+                if a is not None:
+                    last_a = a
             if parse_busy_from_status(text):
                 motion_seen = True
                 idle_streak = 0
                 stable_a = None
             elif parse_ready_from_status(text):
-                if a is None:
-                    a = _read_a(None, get_a)
-                    if a is not None:
-                        last_a = a
+                ready = True
+                if (
+                    a_before is not None
+                    and a is not None
+                    and abs(a - a_before) >= max(0.05, abs(expected_delta or 0) * 0.02)
+                ):
+                    motion_seen = True
                 if a is not None:
-                    if (
-                        stable_a is not None
-                        and abs(a - stable_a) <= _SETTLE_A_EPS_DEG
-                    ):
+                    if stable_a is not None and abs(a - stable_a) <= _SETTLE_A_EPS_DEG:
                         idle_streak += 1
                     else:
                         idle_streak = 1
                         stable_a = a
                 else:
                     idle_streak += 1
-                # 未见运动迹象时多等几拍，降低「发令前 Idle」误判
-                need = _SETTLE_IDLE_POLLS if motion_seen else _SETTLE_IDLE_POLLS + 2
-                if idle_streak >= need and last_a is not None:
-                    # 若已知期望位移，离目标仍远则继续等（避免把中间角当到位）
-                    if (
-                        motion_seen
-                        and a_before is not None
-                        and expected_delta is not None
-                        and abs(expected_delta) >= 0.5
-                    ):
-                        expect = a_before + expected_delta
-                        # 5° 步长时约 0.4°；原先 1.75° 过宽，48.5° 会被误判到位
-                        near_tol = max(0.25, min(0.8, abs(expected_delta) * 0.08))
-                        if abs(last_a - expect) > near_tol:
-                            idle_streak = 0
-                            if stop_wait(0.05):
-                                return True, last_a, False
-                            continue
+
+        elapsed = time.monotonic() - sent_mono
+        near = _near_target(a_before, expected_delta, last_a) if watch_position else True
+        watching = (
+            watch_position
+            and a_before is not None
+            and expected_delta is not None
+            and abs(expected_delta) >= 0.5
+        )
+        if ready and last_a is not None:
+            if link.slow:
+                # 一次晚到的 Idle 只有靠近目标才算到位。
+                # 位置还停在发令前时继续等，超时则不算到位，避免把滞后状态判成丢步。
+                if (not watching or near) and (
+                    motion_seen or elapsed >= max(0.0, motion_sec)
+                ):
                     return False, last_a, True
-        if stop_wait(0.05):
+                if from_cache and watching and not near and elapsed >= max(0.0, motion_sec):
+                    # 周期状态还停在发令前的位置：下一拍改点名 ?，拿一帧新的。
+                    reject_cache = True
+                    allow_rpc = True
+            else:
+                need = _SETTLE_IDLE_POLLS if motion_seen else _SETTLE_IDLE_POLLS + 2
+                if idle_streak >= need and (motion_seen or elapsed >= max(0.0, motion_sec)):
+                    if watching and motion_seen and not near:
+                        idle_streak = 0
+                    else:
+                        return False, last_a, True
+
+        if link.slow and elapsed < motion_sec and not (
+            ready and (not watching or near) and (motion_seen or elapsed >= motion_sec)
+        ):
+            # 运动还没到点：让出端口，等周期上报，不发起下一次 ?
+            chunk = min(0.2, max(0.05, motion_sec - elapsed))
+            if _wait(stop_wait, chunk):
+                return True, last_a, False
+            allow_rpc = False
+            continue
+
+        gap = 0.04 if not link.slow else min(0.25, max(0.08, link.rtt * 0.5))
+        if from_cache and not ready:
+            gap = 0.1
+        if _wait(stop_wait, gap):
             return True, last_a, False
+        allow_rpc = True
 
     if last_a is None:
         last_a = _read_a(query_status, get_a)
@@ -297,6 +381,7 @@ def run_fourth_axis_aging(
     fail_on_lost: bool = False,
     query_status: QueryStatusFn | None = None,
     get_a: GetAFn | None = None,
+    peek_status: PeekStatusFn | None = None,
 ) -> FourthAxisAgingReport:
     """快速 A± 往返；核对每轮回到起点的误差以检测丢步。
 
@@ -316,6 +401,8 @@ def run_fourth_axis_aging(
     rounds = 10_000_000 if infinite else max(1, min(int(rounds), 1_000_000))
 
     report = FourthAxisAgingReport()
+    link = _LinkTiming()
+    known_a: list[float | None] = [None]
     log(
         f"开始第四轴快速往返/丢步检查：步长={','.join(f'{a:g}' for a in angles)}° "
         f"F={feed:g}°/min 轮次={'∞' if infinite else rounds} "
@@ -324,57 +411,85 @@ def run_fourth_axis_aging(
         f"XY同步={'开' if xy_sync else '关'}"
     )
 
+    def _remember(pos: float | None) -> float | None:
+        """记下最近一次可靠的 A，避免每段运动前再点名一次。"""
+        if pos is not None:
+            known_a[0] = pos
+        return known_a[0]
+
+    def _wait_move(
+        *,
+        sent_mono: float,
+        kin_sec: float,
+        expected_delta: float | None,
+        watch_position: bool,
+    ) -> tuple[bool, float | None, bool]:
+        """发令之后等待到位。``sent_mono`` 取发令前的时钟。"""
+        remain = max(0.0, kin_sec - (time.monotonic() - sent_mono))
+        return _wait_a_move_settled(
+            a_before=known_a[0],
+            expected_delta=expected_delta,
+            query_status=query_status,
+            get_a=get_a,
+            stop_wait=stop_wait,
+            timeout_sec=_settle_timeout(remain, link.rtt) + max(0.0, dwell_sec),
+            sent_mono=sent_mono,
+            motion_sec=kin_sec,
+            link=link,
+            log=log,
+            peek_status=peek_status,
+            watch_position=watch_position,
+        )
+
     def one_xy_square() -> bool:
-        """可选同步走一圈 XY 正方形。"""
+        """可选同步走一圈 XY 正方形。四段连续下发，只等一次 Idle。"""
         if not xy_sync:
             return True
         d = xy_step_mm
         f = xy_feed
-        wait_sec = _xy_move_wait_sec(d, f)
-        log(f"  XY往返：正方形 Δ={d:g}mm F={f:g}")
-        for label, cmd, delta_hint in (
-            ("XY+X", f"G91 G1 X{d:g} F{f:g}", None),
-            ("XY+Y", f"G91 G1 Y{d:g} F{f:g}", None),
-            ("XY-X", f"G91 G1 X{-d:g} F{f:g}", None),
-            ("XY-Y", f"G91 G1 Y{-d:g} F{f:g}", None),
+        kin = _motion_sec(d, f) * 4.0 + 0.12
+        log(f"  XY往返：正方形 Δ={d:g}mm F={f:g}（四段连续下发）")
+        sent_mono = time.monotonic()
+        for label, cmd in (
+            ("XY+X", f"G91 G1 X{d:g} F{f:g}"),
+            ("XY+Y", f"G91 G1 Y{d:g} F{f:g}"),
+            ("XY-X", f"G91 G1 X{-d:g} F{f:g}"),
+            ("XY-Y", f"G91 G1 Y{-d:g} F{f:g}"),
         ):
-            a_before = _read_a(query_status, get_a)
-            _send_log(send, log, label, cmd)
-            stopped, _a, settled = _wait_a_move_settled(
-                a_before=a_before,
-                expected_delta=delta_hint,
-                query_status=query_status,
-                get_a=get_a,
-                stop_wait=stop_wait,
-                timeout_sec=wait_sec + 3.0,
-            )
-            if stopped:
+            if stop_wait(0):
                 return False
-            if not settled and query_status is not None:
-                log("  警告: XY 段未等到稳定 Idle")
-            report.steps_ok += 1
+            _send_log(send, log, label, cmd)
+        stopped, _a, settled = _wait_move(
+            sent_mono=sent_mono,
+            kin_sec=kin,
+            expected_delta=None,
+            watch_position=False,
+        )
+        if stopped:
+            return False
+        if not settled and (query_status is not None or peek_status is not None):
+            log("  警告: XY 段未等到稳定 Idle")
+        report.steps_ok += 4
         return True
 
     def one_a_move(angle: float, tag: str) -> tuple[bool, float | None, bool]:
         """执行一段 A 运动。返回 ``(ok_continue, a_pos, settled)``。"""
-        a_before = _read_a(query_status, get_a)
+        if known_a[0] is None:
+            _remember(_read_a(query_status, get_a))
         cmd = f"G91 G1 A{angle:g} F{feed:g}"
+        sent_mono = time.monotonic()
         _send_log(send, log, tag, cmd)
-        timeout = _a_move_wait_sec(angle, feed) + max(0.0, dwell_sec)
-        stopped, a_pos, settled = _wait_a_move_settled(
-            a_before=a_before,
+        stopped, a_pos, settled = _wait_move(
+            sent_mono=sent_mono,
+            kin_sec=_motion_sec(angle, feed) + 0.12,
             expected_delta=angle,
-            query_status=query_status,
-            get_a=get_a,
-            stop_wait=stop_wait,
-            timeout_sec=timeout,
+            watch_position=True,
         )
         if stopped:
             return False, a_pos, False
+        _remember(a_pos)
         if dwell_sec > 0 and _wait(stop_wait, dwell_sec):
             return False, a_pos, False
-        # 保持后再读一次，避免刚进 Idle 时 MPos 仍滞后
-        a_pos = _read_a(query_status, get_a)
         if not settled:
             log(
                 f"  警告: {tag} 未确认到位（可能仍在运动或状态滞后），"
@@ -390,9 +505,11 @@ def run_fourth_axis_aging(
                 report.detail = "STOPPED"
                 break
             log(f"第 {i + 1}{'/∞' if infinite else f'/{rounds}'} 轮")
-            a0 = _read_a(query_status, get_a)
-            if check_lost_steps and a0 is None:
-                a0 = _read_a(query_status, get_a)
+            if known_a[0] is None:
+                _remember(_read_a(query_status, get_a))
+                if check_lost_steps and known_a[0] is None:
+                    _remember(_read_a(query_status, get_a))
+            a0 = known_a[0]
             stopped = False
             for ang in angles:
                 step = abs(ang)

@@ -497,6 +497,26 @@ class _FourthAxisAgingRunner(_SuiteRunnerBase):
         if check_lost_steps is not None:
             self._check_lost = bool(check_lost_steps)
 
+    def _peek_cached_status(self) -> tuple[str | None, float]:
+        """主窗口周期状态缓存。没有缓存时返回空，老化逻辑会退回点名 ?。"""
+        host = self.parent()
+        fresh = getattr(host, "_fresh_status_rx", None)
+        if not callable(fresh):
+            return None, 0.0
+        try:
+            line = fresh(1.5)
+        except Exception:
+            return None, 0.0
+        ts = float(getattr(host, "_last_status_rx_mono", 0.0) or 0.0)
+        if not line:
+            return None, 0.0
+        if isinstance(line, (bytes, bytearray)):
+            from core.wifi_wire import format_wifi_response_text
+
+            text = format_wifi_response_text(bytes(line))
+            return text or bytes(line).decode("utf-8", errors="replace"), ts
+        return str(line), ts
+
     def _run(self) -> dict:
         """执行第四轴往返老化并按丢步/超时回报。"""
         from utils.fourth_axis_aging import DEFAULT_ANGLES_DEG, run_fourth_axis_aging
@@ -510,6 +530,7 @@ class _FourthAxisAgingRunner(_SuiteRunnerBase):
             rounds=self._rounds,
             check_lost_steps=self._check_lost,
             query_status=self._query_status,
+            peek_status=self._peek_cached_status,
         )
         detail = str(report.detail or "")
         if report.ok:

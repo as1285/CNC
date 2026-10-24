@@ -8234,10 +8234,12 @@ class MainWindow(QMainWindow):
 
         read_kw: dict = {}
         if self._is_status_poll_command(command):
-            # 小屏常把 <Ready|...> 当周期上报；点名 ? / 0x3F 的回包可能晚于 1.5s
+            # 点名 ? 的首包可能晚于 1.5s，总超时仍留 3s；
+            # 一旦收齐 <Ready|...> 就返回，避免后面的周期上报把每次点名拖满 3s。
             read_kw = {
                 "total_timeout": 3.0,
-                "idle_sec": 0.25,
+                "idle_sec": 0.05,
+                "stop_on_status_line": True,
             }
         elif self._is_sn_entry_exchange_command(command):
             # HWTD / REQUEST_SN：第二条写硬件版本往往不再主动推 REPORT_SN，回包也比 80ms 静默窗口晚
@@ -8269,6 +8271,14 @@ class MainWindow(QMainWindow):
                         "total_timeout": 180.0,
                         "idle_sec": 1.5,
                     }
+            elif cmd_u[:1] in ("G", "M"):
+                # 运动行的有效应答是 ok。周期 <Ready|...> 若刷新静默计时，
+                # 每次 G1 都会被拖到总超时，第四轴小步往返会被网络延时放大。
+                read_kw = {
+                    "total_timeout": 2.5,
+                    "idle_sec": 0.05,
+                    "idle_ignores_status": True,
+                }
 
         rx_preview = None
         if read_kw and self._command_streams_long_settings(command):

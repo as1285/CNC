@@ -184,18 +184,65 @@ def test_no_false_lost_on_mid_motion() -> None:
     _ok("no false lost while settling")
 
 
+def test_slow_rpc_does_not_poll_every_segment() -> None:
+    """慢 RPC 时短行程不能靠连续点名 ? 才往下走，XY 四段只确认一次。"""
+    from utils.fourth_axis_aging import run_fourth_axis_aging
+
+    axis = _FakeAxis()
+    calls = {"n": 0}
+
+    def slow_send(cmd) -> None:
+        """测试替身：发令本身也要一轮往返。"""
+        time.sleep(0.05)
+        axis.send(cmd)
+
+    def slow_query() -> str:
+        """测试替身：状态查询固定 200ms，模拟网络 / RPC 延时。"""
+        calls["n"] += 1
+        time.sleep(0.2)
+        return axis.query_status()
+
+    logs: list[str] = []
+    report = run_fourth_axis_aging(
+        angles_deg=[5],
+        feed_deg_min=20000,
+        send=slow_send,
+        log=logs.append,
+        stop_wait=axis.stop_wait,
+        rounds=1,
+        dwell_sec=0.0,
+        xy_sync=True,
+        xy_step_mm=5,
+        xy_feed=2000,
+        check_lost_steps=True,
+        lost_tol_deg=0.05,
+        query_status=slow_query,
+        get_a=lambda: axis.a,
+    )
+    assert report.ok and report.lost_steps == 0, report.summary()
+    assert calls["n"] <= 10, calls["n"]
+    assert not any("未等到稳定 Idle" in line for line in logs)
+    assert any("四段连续下发" in line for line in logs)
+    _ok(f"slow rpc queries={calls['n']} <= 10")
+
+
 def test_ui_wire() -> None:
     """断言外设页接线且生产测试已去掉第四轴老化。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "create_fourth_axis_tab" in peri
     assert "检查丢步" in peri
-    assert "位置稳定" in peri
+    assert "周期状态" in peri
     prod = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
     assert "第四轴快速往返" not in prod
     assert "run_fourth_axis_aging" not in prod
     util = (ROOT / "utils" / "fourth_axis_aging.py").read_text(encoding="utf-8")
     assert "_wait_a_move_settled" in util
     assert "parse_busy_from_status" in util
+    assert "peek_status" in util
+    serial = (ROOT / "core" / "serial_communication.py").read_text(encoding="utf-8")
+    assert "stop_on_status_line" in serial
+    main = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert 'cmd_u[:1] in ("G", "M")' in main
     _ok("peripheral + util settle wire; production aging removed")
 
 
@@ -205,6 +252,7 @@ def main() -> int:
     test_detect_lost_steps()
     test_continue_after_lost()
     test_no_false_lost_on_mid_motion()
+    test_slow_rpc_does_not_poll_every_segment()
     test_ui_wire()
     print("all ok")
     return 0

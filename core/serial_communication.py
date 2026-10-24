@@ -10,6 +10,7 @@ from core.wifi_wire import command_to_wifi_wire, format_wifi_wire_log, wifi_resp
 from utils.crc_utils import calculate_crc
 from core.cnc4_protocol import (
     MAIN_CTRL_ERROR_CODE,
+    extract_cnc4_bracket_status_line_from_rx,
     serial_parse_payload_error,
     strip_cnc_status_reports_from_rx,
 )
@@ -163,12 +164,14 @@ class SerialCommunication:
         idle_sec: float | None = None,
         on_progress=None,
         idle_ignores_status: bool = False,
+        stop_on_status_line: bool = False,
     ) -> bytes:
         """发送载荷并读取响应（与 send_command 共用 _port_lock）。
 
         串口模式发送完整 FE FE … FA 帧；小屏 gRPC 模式仅发送裸载荷（如 ``M138``、``0x18``）。
         ``total_timeout`` / ``idle_sec`` 可覆盖默认读包时序（如 ``$A`` 长响应）。
         ``on_progress`` 在业务字节增加时回调当前缓冲（持有端口锁，回调内不可再抢锁）。
+        ``stop_on_status_line`` 时，收齐一条 ``<Ready|...>`` 后短静默即返回，避免周期上报把 ``?`` 拖满总超时。
         """
         self._begin_rx_interest()
         try:
@@ -190,6 +193,7 @@ class SerialCommunication:
                     idle_sec=idle_sec,
                     on_progress=on_progress,
                     idle_ignores_status=idle_ignores_status,
+                    stop_on_status_line=stop_on_status_line,
                 )
         finally:
             self._end_rx_interest()
@@ -498,12 +502,14 @@ class SerialCommunication:
         idle_sec: float | None = None,
         on_progress=None,
         idle_ignores_status: bool = False,
+        stop_on_status_line: bool = False,
     ):
         """发送后读取响应：总超时内读满缓冲区，静默 idle_sec 则结束。
 
         ``port_lock_held=True`` 时调用方已持有 ``port_lock``，避免实时监控线程抢读应答。
         ``idle_ignores_status=True`` 时，周期状态（``<Ready|...>`` / ``MS:...``）不刷新静默计时，
         避免 ``$$`` 被心跳拖到总超时。``$A`` 等多帧长间隔不要开，以免半包返回。
+        ``stop_on_status_line=True`` 时，缓冲里已有完整状态行则再等约 40ms 就返回。
         若缓冲区末尾仍有未收齐的 FE FE 帧，即使短暂静默也会继续等。
         ``on_progress`` 仅在业务字节变长时调用，且至少间隔 120ms。
         """
@@ -517,6 +523,7 @@ class SerialCommunication:
         last_business_rx = start
         business_len = 0
         last_progress = 0.0
+        status_ready_at = 0.0
         total = float(total_timeout) if total_timeout is not None else RESPONSE_TOTAL_TIMEOUT_SEC
         idle = float(idle_sec) if idle_sec is not None else RESPONSE_RX_IDLE_SEC
 
@@ -562,9 +569,16 @@ class SerialCommunication:
                     and business_len > 0
                     and (now - last_business_rx) >= idle
                 )
-                if (silent or business_idle) and not _response_buffer_has_incomplete_fe_fe(
-                    response
-                ):
+                status_ready = False
+                if stop_on_status_line and response:
+                    if extract_cnc4_bracket_status_line_from_rx(response):
+                        if status_ready_at <= 0.0:
+                            status_ready_at = now
+                        elif (now - status_ready_at) >= 0.04:
+                            status_ready = True
+                if (
+                    silent or business_idle or status_ready
+                ) and not _response_buffer_has_incomplete_fe_fe(response):
                     break
             except Exception as e:
                 self._notify_io_failure(e, "read_response")

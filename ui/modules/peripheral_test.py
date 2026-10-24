@@ -1279,8 +1279,10 @@ class PeripheralTestModule:
         _inner, lay = self._scroll_tab("第四轴", page)
 
         tip = QLabel(
-            "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时等 Idle 且位置稳定后"
-            "再读 MPos.A，超差记入统计并默认继续（可勾选「丢步即停」）。轮次 0=无限。"
+            "A 轴一圈 = 360°。快速 A±步长往返；开启「检查丢步」时到位后再读 MPos.A，"
+            "超差记入统计并默认继续（可勾选「丢步即停」）。"
+            "网络或 RPC 较慢时用周期状态确认到位，XY 四段连续下发，避免每段多次点名 ?。"
+            "轮次 0=无限。"
         )
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         tip.setWordWrap(True)
@@ -1623,15 +1625,33 @@ class PeripheralTestModule:
             """同步下发第四轴老化指令。"""
             return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
 
+        def _status_text(resp: object) -> str | None:
+            """把 ? 回包或周期状态行解成可解析文本。"""
+            if resp is None:
+                return None
+            if isinstance(resp, (bytes, bytearray)):
+                from core.wifi_wire import format_wifi_response_text
+
+                text = format_wifi_response_text(bytes(resp))
+                return text or bytes(resp).decode("utf-8", errors="replace")
+            return str(resp)
+
         def query_status() -> str | None:
             """查询实时状态并解码为文本。"""
             try:
                 resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
             except Exception:
                 return None
-            if isinstance(resp, (bytes, bytearray)):
-                return resp.decode("utf-8", errors="replace")
-            return str(resp) if resp is not None else None
+            return _status_text(resp)
+
+        def peek_status() -> tuple[str | None, float]:
+            """发令之后的周期上报。够新就不另发 ?。"""
+            host = self.parent
+            line = host._fresh_status_rx(1.5)
+            ts = float(getattr(host, "_last_status_rx_mono", 0.0) or 0.0)
+            if not line:
+                return None, 0.0
+            return _status_text(line), ts
 
         def get_a() -> float | None:
             """读取当前 A 轴机械坐标。"""
@@ -1671,6 +1691,7 @@ class PeripheralTestModule:
                     fail_on_lost=fail_on_lost,
                     query_status=query_status,
                     get_a=get_a,
+                    peek_status=peek_status,
                 )
                 flush_lines()
                 level = "INFO" if report.ok else "WARNING"
