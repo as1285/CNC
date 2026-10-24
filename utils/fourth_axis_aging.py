@@ -172,8 +172,21 @@ def _settle_timeout(motion_remain: float, rtt: float) -> float:
     不再用固定 4s 下限。那段时间在慢链路上会变成连续点名，
     每次 ``?`` 都要一轮 RPC。
     """
-    margin = max(0.35, 1.35 * max(0.0, rtt) + 0.2)
+    # 至少盖住一轮慢查询。位置先到、Idle 字后到时，不能 0.3s 就放弃。
+    margin = max(0.8, 2.0 * max(0.0, rtt) + 0.25)
     return min(180.0, max(margin, float(motion_remain) + margin))
+
+
+def _at_target(
+    a_before: float | None,
+    expected_delta: float | None,
+    pos: float | None,
+    tol: float,
+) -> bool:
+    """坐标是否已经落在本段目标上（容差与丢步判定同一量级）。"""
+    if a_before is None or expected_delta is None or pos is None:
+        return False
+    return abs(pos - (a_before + expected_delta)) <= max(0.0, tol)
 
 
 def _near_target(
@@ -224,6 +237,7 @@ def _wait_a_move_settled(
     log: LogFn | None = None,
     peek_status: PeekStatusFn | None = None,
     watch_position: bool = True,
+    arrive_tol: float = 0.05,
 ) -> tuple[bool, float | None, bool]:
     """等待一段运动结束并位置稳定。
 
@@ -315,6 +329,13 @@ def _wait_a_move_settled(
                     idle_streak += 1
 
         elapsed = time.monotonic() - sent_mono
+        # 慢链路上 MPos 经常先到 15°，状态字还停在 Run。坐标已在目标上就算出到位。
+        if (
+            watch_position
+            and _at_target(a_before, expected_delta, last_a, arrive_tol)
+            and (motion_seen or ready or elapsed >= max(0.0, motion_sec))
+        ):
+            return False, last_a, True
         near = _near_target(a_before, expected_delta, last_a) if watch_position else True
         watching = (
             watch_position
@@ -361,6 +382,8 @@ def _wait_a_move_settled(
 
     if last_a is None:
         last_a = _read_a(query_status, get_a)
+    if watch_position and _at_target(a_before, expected_delta, last_a, arrive_tol):
+        return False, last_a, True
     return False, last_a, False
 
 
@@ -411,6 +434,29 @@ def run_fourth_axis_aging(
         f"XY同步={'开' if xy_sync else '关'}"
     )
 
+    def _prime_a() -> None:
+        """轮初坐标优先用周期缓存，避免开跑前再空等一轮 ?。"""
+        if known_a[0] is not None:
+            return
+        if peek_status is not None:
+            try:
+                peeked, ts = peek_status()
+            except Exception:
+                peeked, ts = None, 0.0
+            cached = parse_a_from_status(peeked or "")
+            if cached is not None and ts > 0:
+                known_a[0] = cached
+                return
+        t0 = time.perf_counter()
+        pos = _read_a(query_status, None)
+        link.note(time.perf_counter() - t0)
+        if pos is None and get_a is not None:
+            try:
+                pos = get_a()
+            except Exception:
+                pos = None
+        known_a[0] = pos
+
     def _remember(pos: float | None) -> float | None:
         """记下最近一次可靠的 A，避免每段运动前再点名一次。"""
         if pos is not None:
@@ -439,6 +485,7 @@ def run_fourth_axis_aging(
             log=log,
             peek_status=peek_status,
             watch_position=watch_position,
+            arrive_tol=lost_tol_deg,
         )
 
     def one_xy_square() -> bool:
@@ -474,8 +521,7 @@ def run_fourth_axis_aging(
 
     def one_a_move(angle: float, tag: str) -> tuple[bool, float | None, bool]:
         """执行一段 A 运动。返回 ``(ok_continue, a_pos, settled)``。"""
-        if known_a[0] is None:
-            _remember(_read_a(query_status, get_a))
+        _prime_a()
         cmd = f"G91 G1 A{angle:g} F{feed:g}"
         sent_mono = time.monotonic()
         _send_log(send, log, tag, cmd)
@@ -505,10 +551,9 @@ def run_fourth_axis_aging(
                 report.detail = "STOPPED"
                 break
             log(f"第 {i + 1}{'/∞' if infinite else f'/{rounds}'} 轮")
-            if known_a[0] is None:
-                _remember(_read_a(query_status, get_a))
-                if check_lost_steps and known_a[0] is None:
-                    _remember(_read_a(query_status, get_a))
+            _prime_a()
+            if check_lost_steps and known_a[0] is None:
+                _prime_a()
             a0 = known_a[0]
             stopped = False
             for ang in angles:

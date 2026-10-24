@@ -226,6 +226,44 @@ def test_slow_rpc_does_not_poll_every_segment() -> None:
     _ok(f"slow rpc queries={calls['n']} <= 10")
 
 
+def test_position_at_target_settles_while_run() -> None:
+    """坐标已经在目标上时，状态字仍是 Run 也算出到位，不能跳过丢步判定。"""
+    from utils.fourth_axis_aging import run_fourth_axis_aging
+
+    axis = _FakeAxis()
+
+    def send_arrive(cmd) -> None:
+        """发令后坐标立刻到终点，但状态一直报 Run。"""
+        axis.send(cmd)
+        if axis._state == "Run":
+            axis.a += axis._pending_delta
+            axis._pending_delta = 0.0
+            axis._state = "Run"
+
+    def query_run() -> str:
+        """测试替身：只回 Run，模拟 Idle 字晚于坐标。"""
+        return f"<Run|MPos:0.000,0.000,0.000,{axis.a:.4f}|FS:0,0>"
+
+    logs: list[str] = []
+    report = run_fourth_axis_aging(
+        angles_deg=[15],
+        feed_deg_min=20000,
+        send=send_arrive,
+        log=logs.append,
+        stop_wait=axis.stop_wait,
+        rounds=1,
+        dwell_sec=0.0,
+        check_lost_steps=True,
+        lost_tol_deg=0.05,
+        query_status=query_run,
+        get_a=lambda: axis.a,
+    )
+    assert report.ok and report.lost_steps == 0, (report.summary(), logs)
+    assert not any("未确认到位" in line for line in logs), logs
+    assert any("核对OK" in line for line in logs), logs
+    _ok("arrive on MPos while status still Run")
+
+
 def test_ui_wire() -> None:
     """断言外设页接线且生产测试已去掉第四轴老化。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
@@ -253,6 +291,7 @@ def main() -> int:
     test_continue_after_lost()
     test_no_false_lost_on_mid_motion()
     test_slow_rpc_does_not_poll_every_segment()
+    test_position_at_target_settles_while_run()
     test_ui_wire()
     print("all ok")
     return 0
