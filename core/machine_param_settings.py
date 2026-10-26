@@ -17,7 +17,7 @@ _MACHINE_PARAM_ROWS: list[tuple[int, str]] = [
         "$1 步进空闲延时(毫秒)：运动停止后延时该时间使步进脉冲无效；255 始终有效",
     ),
     (2, "$2 步进脉冲颠倒(颠倒脉冲)"),
-    (3, "$3 方向颠倒接口"),
+    (3, ""),
     (4, "$4 步进使能翻转"),
     (5, "$5 限位引脚翻转"),
     (6, "$6 探测引脚翻转"),
@@ -388,6 +388,9 @@ def machine_param_prod_init(num: int) -> str:
 
 def format_machine_param_value_note(num: int) -> str:
     """说明，并附协议默认；产测初始值与默认不同时一并写出。"""
+    # $3 不附协议说明，回包保持 $3=值 本身。
+    if int(num) == 3:
+        return ""
     desc = MACHINE_PARAM_DOLLAR_DESC.get(int(num), "")
     bits: list[str] = []
     default = machine_param_default(num)

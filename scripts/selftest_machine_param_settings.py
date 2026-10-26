@@ -150,6 +150,9 @@ def test_desc_covers_user_table() -> None:
     assert "软限位" in MACHINE_PARAM_DOLLAR_DESC[20]
     assert "杰斯特" in MACHINE_PARAM_DOLLAR_DESC[255]
     assert "特调" in MACHINE_PARAM_DOLLAR_DESC[256]
+    assert MACHINE_PARAM_DOLLAR_DESC[3] == ""
+    assert format_machine_param_value_note(3) == ""
+    assert "方向颠倒" not in annotate_machine_param_text("$3=0\n")
     assert "废弃" in MACHINE_PARAM_DOLLAR_DESC[0]
     assert "祥龙" in MACHINE_PARAM_DOLLAR_DESC[63]
     assert "Alarm:42" in MACHINE_PARAM_DOLLAR_DESC[65]
