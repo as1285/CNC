@@ -636,19 +636,31 @@ def test_zprobe_controller_reports_result() -> None:
     assert hasattr(ZProbeStressTestController, "stop")
 
     class _Ex:
-        """测试替身：空执行器，供探针控制器构造。"""
+        """测试替身：记录入队指令。"""
         client = object()
         waiting = False
+        sent: list[str] = []
 
-        def enqueue(self, *_a, **_k):
-            """测试替身：忽略入队。"""
-            pass
+        def enqueue(self, cmd, *_a, **_k):
+            """测试替身：记下指令。"""
+            self.sent.append(str(cmd))
 
         def clear(self):
             """测试替身：忽略清空。"""
             pass
 
-    c = ZProbeStressTestController(_Ex())
+    ex = _Ex()
+    c = ZProbeStressTestController(ex)
+    c.running = True
+    c.total = 2
+    c.current = 0
+    c.state = c.State.SLOW
+    c._cycle_start_z = -8.0
+    c._slow_arm_mono = 0.0
+    c.on_probe(0, 0, -33.645)
+    assert c.samples == [-33.645]
+    assert c.state == c.State.RETURN_Z
+    assert any(cmd.startswith("G91 G0 Z") for cmd in ex.sent)
     got: list[dict] = []
     c.finished.connect(got.append)
     c.running = True
@@ -663,6 +675,27 @@ def test_zprobe_controller_reports_result() -> None:
     c.current = 2
     c._finish()
     assert got and got[0]["result"].startswith("NG")
+    got.clear()
+    c.running = True
+    c.last_result = ""
+    c.total = 2
+    c.current = 2
+    c.samples = [-33.640, -33.645]
+    c._finish()
+    assert got and got[0]["result"] == "OK"
+    assert got[0]["range_mm"] < 0.01
+    got.clear()
+    c.running = True
+    c.last_result = ""
+    c.samples = [-33.600, -33.620]
+    c._finish()
+    assert got and str(got[0]["result"]).startswith("NG")
+    page = (ROOT / "ui" / "modules" / "production_test_z_probe.py").read_text(
+        encoding="utf-8"
+    )
+    assert "Z轴行程持续触发探针" in page
+    assert "探针重复伸缩" in page
+    assert "慢探触发值误差小于0.01mm" in page
     _ok("ZProbeStressTestController finished/stop result")
 
 

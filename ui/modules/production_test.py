@@ -310,6 +310,9 @@ class ProductionTestModule:
         production_test_dispatch.register_probe_xyz(
             self._controllers["z_centering"].on_probe
         )
+        production_test_dispatch.register_probe_xyz(
+            self._controllers["z_probe"].on_probe
+        )
         production_test_dispatch.register_rfid(
             self._controllers["rfid_rd"].on_rfid_result
         )

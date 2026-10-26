@@ -2466,135 +2466,228 @@ class ToolChangeRFIDTestController(QObject):
 
         self.finished.emit(result)
 
-#Z轴行程持续触发探针，来回测试30次
+# Z 轴行程持续触发探针：降下 → 快探 → 慢探记录 → 升起，默认 20 次。
+Z_PROBE_STRESS_RANGE_MM = 0.01
+Z_PROBE_FAST_FEED = 300
+Z_PROBE_SLOW_FEED = 30
+
+
 class ZProbeStressTestController(QObject):
-    """Z 轴反复下探触探针（G38.2）与回退，做疲劳/重复性类测试。"""
+    """Z 轴探针持续触发：每轮降下探针，快探后再慢探记录触发值，然后升起。
+
+    另支持只做探针重复伸缩（M121/M122），不走 Z 向探测。
+    慢探触发值极差小于 0.01mm 为通过。
+    """
 
     progress = Signal(str)
     finished = Signal(dict)
 
     class State:
-        """Z 轴探针往复测试状态常量。"""
+        """往复触发状态。"""
         IDLE = "IDLE"
-        PREPARE = "PREPARE"
-        LOOP_DOWN = "LOOP_DOWN"
-        LOOP_UP = "LOOP_UP"
-        WAIT_IDLE = "WAIT_IDLE"
+        LOWER = "LOWER"
+        FAST = "FAST"
+        BACKOFF = "BACKOFF"
+        SLOW = "SLOW"
+        RETURN_Z = "RETURN_Z"
+        RAISE = "RAISE"
+        STROKE_UP = "STROKE_UP"
+        STROKE_DOWN = "STROKE_DOWN"
 
     def __init__(self, executor: CommandExecutor):
-        """初始化 Z 轴探针往复疲劳测试控制器。"""
+        """初始化 Z 轴探针往复控制器。"""
         super().__init__()
         self.executor = executor
-
         self.state = self.State.IDLE
         self.running = False
-
-        self.total = 30
+        self.mode = "travel"
+        self.total = 20
         self.current = 0
         self.last_result = ""
+        self.samples: list[float] = []
+        self._cycle_start_z = 0.0
+        self._slow_arm_mono = 0.0
+        self._step_started = 0.0
+        self._probe_grace_start = 0.0
+        self._wait_gen = 0
 
-    # =============================
-    # 启动测试
-    # =============================
-    def start(self, times=30):
-        """启动指定次数的 Z 轴下探-回退循环。"""
+    def start(self, times=20):
+        """启动 Z 向快探+慢探往复，每轮记录慢探触发值。"""
+        self._begin(times, mode="travel")
+
+    def start_stroke(self, times=20):
+        """只重复升起/降下探针，不沿 Z 探测。"""
+        self._begin(times, mode="stroke")
+
+    def _begin(self, times, *, mode: str) -> None:
+        """清空上一轮并进入第一种动作。"""
         if self.running:
             return
         if not executor_is_connected(self.executor):
             self.progress.emit("请先连接设备")
             return
-
         self.running = True
+        self.mode = mode
         self.total = max(1, int(times))
         self.current = 0
         self.last_result = ""
-
-        self.progress.emit("开始Z轴探针往复测试")
-
-        self.state = self.State.PREPARE
-        self.executor.enqueue("M122")
-
-        QTimer.singleShot(50, self._wait_idle)
-
-    # =============================
-    # 等待执行器空闲
-    # =============================
-    def _wait_idle(self):
-        """等执行器空闲后推进下一步。"""
-        if self.executor.waiting:
-            QTimer.singleShot(50, self._wait_idle)
+        self.samples = []
+        self._slow_arm_mono = 0.0
+        if mode == "stroke":
+            self.progress.emit(f"开始探针重复伸缩，共 {self.total} 次")
+            self._enqueue_step(self.State.STROKE_UP, "M121")
             return
+        self.progress.emit(
+            f"开始Z轴行程持续触发探针，共 {self.total} 次；"
+            f"慢探极差标准 < {Z_PROBE_STRESS_RANGE_MM:g}mm"
+        )
+        self._lower_probe()
 
-        self._next_step()
-
-    # =============================
-    # 状态推进
-    # =============================
-    def _next_step(self):
-        """按状态在下探、回退与结束之间切换。"""
+    def on_probe(self, x, y, z) -> None:
+        """快探触发后改慢探；慢探触发值记入样本。"""
         if not self.running:
             return
-
-        if self.state == self.State.PREPARE:
-            self.progress.emit("探针准备完成")
-            self.state = self.State.LOOP_DOWN
-            self._do_down()
+        if self.state == self.State.FAST:
+            self._slow_arm_mono = time.monotonic()
+            self.progress.emit(f"第 {self.current + 1}/{self.total} 次快探 Z={float(z):.4f}")
+            self._enqueue_step(self.State.BACKOFF, "G91 G0 Z1")
             return
-
-        if self.state == self.State.LOOP_DOWN:
-            self.state = self.State.LOOP_UP
-            self._do_up()
+        if self.state != self.State.SLOW:
             return
+        if probe_event_is_echo(self._slow_arm_mono):
+            return
+        value = float(z)
+        self.samples.append(value)
+        self.progress.emit(
+            f"第 {self.current + 1}/{self.total} 次慢探触发 Z={value:.4f}"
+        )
+        lift = self._return_lift(value)
+        self._enqueue_step(self.State.RETURN_Z, f"G91 G0 Z{lift:.3f}")
 
-        if self.state == self.State.LOOP_UP:
-            self.current += 1
+    def _lower_probe(self) -> None:
+        """本轮开始：记下机械 Z，再降下探针。"""
+        self._cycle_start_z = float(getattr(machstate, "mpos_z", 0.0) or 0.0)
+        self.progress.emit(f"第 {self.current + 1}/{self.total} 次：降下探针")
+        self._enqueue_step(self.State.LOWER, "M122")
 
-            self.progress.emit(f"第 {self.current}/{self.total} 次完成")
+    def _return_lift(self, probe_z: float) -> float:
+        """慢探之后抬回本轮起点；没有可靠机械 Z 时固定上抬。"""
+        start = self._cycle_start_z
+        if mpos_z_is_usable(start):
+            lift = float(start) - float(probe_z)
+            if lift > 0.5:
+                return min(lift, 120.0)
+        return 20.0
 
-            if self.current >= self.total:
-                self._finish()
+    def _enqueue_step(self, state: str, cmd: str) -> None:
+        """发一条指令并等执行器空闲后推进。"""
+        if not self.running:
+            return
+        self.state = state
+        self._step_started = time.monotonic()
+        self._probe_grace_start = 0.0
+        self._wait_gen += 1
+        gen = self._wait_gen
+        self.executor.enqueue(cmd)
+        QTimer.singleShot(50, lambda g=gen: self._wait_idle(g))
+
+    def _wait_idle(self, gen: int | None = None) -> None:
+        """运动未完成则继续等；快/慢探还要等 [PROBE:]。过期的等待直接丢掉。"""
+        if not self.running:
+            return
+        if gen is not None and gen != self._wait_gen:
+            return
+        if time.monotonic() - self._step_started > 90.0:
+            self._finish("NG:等待探针或运动超时")
+            return
+        if executor_has_pending(self.executor):
+            QTimer.singleShot(50, lambda g=gen: self._wait_idle(g))
+            return
+        if self.state in (self.State.FAST, self.State.SLOW):
+            if self._probe_grace_start <= 0.0:
+                self._probe_grace_start = time.monotonic()
+            if time.monotonic() - self._probe_grace_start > 1.5:
+                self._finish("NG:未收到探针触发")
                 return
-
-            self.state = self.State.LOOP_DOWN
-            self._do_down()
+            QTimer.singleShot(50, lambda g=gen: self._wait_idle(g))
             return
+        self._after_motion()
 
-    # =============================
-    # 下探
-    # =============================
-    def _do_down(self):
-        """下发 G38.2 下探指令。"""
-        self.executor.enqueue("G38.2 G91 Z-50 F120")
-        QTimer.singleShot(50, self._wait_idle)
+    def _after_motion(self) -> None:
+        """一条非探测指令完成后，进入该轮的下一步。"""
+        if not self.running:
+            return
+        if self.state == self.State.LOWER:
+            self._enqueue_step(
+                self.State.FAST,
+                f"G91 G38.2 Z-100 F{Z_PROBE_FAST_FEED}",
+            )
+            return
+        if self.state == self.State.BACKOFF:
+            self._enqueue_step(
+                self.State.SLOW,
+                f"G91 G38.2 Z-20 F{Z_PROBE_SLOW_FEED}",
+            )
+            return
+        if self.state == self.State.RETURN_Z:
+            self._enqueue_step(self.State.RAISE, "M121")
+            return
+        if self.state == self.State.RAISE:
+            self._count_cycle()
+            return
+        if self.state == self.State.STROKE_UP:
+            self._enqueue_step(self.State.STROKE_DOWN, "M122")
+            return
+        if self.state == self.State.STROKE_DOWN:
+            self._count_cycle()
 
-    # =============================
-    # 回退
-    # =============================
-    def _do_up(self):
-        """下发回退抬刀指令。"""
-        self.executor.enqueue("G91 G1 Z5 F600")
-        QTimer.singleShot(50, self._wait_idle)
+    def _count_cycle(self) -> None:
+        """完成一轮后继续，或在次数到达时结束。"""
+        self.current += 1
+        self.progress.emit(f"第 {self.current}/{self.total} 次完成")
+        if self.current >= self.total:
+            self._finish()
+            return
+        if self.mode == "stroke":
+            self._enqueue_step(self.State.STROKE_UP, "M121")
+            return
+        self._lower_probe()
 
-    # =============================
-    # 结束
-    # =============================
     def _finish(self, result: str | None = None):
-        """结束往复测试并发出结果。"""
+        """结束测试。有慢探样本时按极差 0.01mm 判定。"""
         if not self.running and self.last_result:
             return
         self.running = False
         self.state = self.State.IDLE
         done = self.current
-        if result is None:
+        samples = list(self.samples)
+        spread = None
+        if result is None and samples:
+            spread = max(samples) - min(samples)
+            if done < self.total:
+                result = f"NG:仅完成 {done}/{self.total}"
+            elif spread < Z_PROBE_STRESS_RANGE_MM:
+                result = "OK"
+            else:
+                result = f"NG:慢探极差 {spread:.4f}mm >= {Z_PROBE_STRESS_RANGE_MM:g}mm"
+        elif result is None:
             result = "OK" if done >= self.total else f"NG:仅完成 {done}/{self.total}"
+        detail = f"完成 {done}/{self.total} 次"
+        if spread is not None:
+            detail += f"，慢探极差 {spread:.4f}mm"
+        elif samples:
+            detail += f"，慢探 {len(samples)} 点"
         self.last_result = result
-        self.progress.emit(f"Z轴探针测试结束: {result}（{done}/{self.total} 次）")
+        self.progress.emit(f"Z轴探针测试结束: {result}（{detail}）")
         self.finished.emit(
             {
                 "result": result,
                 "total": self.total,
                 "done": done,
-                "detail": f"完成 {done}/{self.total} 次往复",
+                "samples": samples,
+                "range_mm": spread,
+                "range_limit": Z_PROBE_STRESS_RANGE_MM,
+                "detail": detail,
             }
         )
 

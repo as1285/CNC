@@ -6,7 +6,7 @@
   ``SpindleProbeCalibrationController``），算探针相对主轴的 XY 偏差
 - Z 轴分中误差：只做上表面双段探测（快探+慢探），多次回到同一机械 Z
   再探，统计逐次偏差/极差/3σ；默认可导出 Excel；极差标准 < 0.005mm
-- Z 轴探针持续触发：默认 20 次来回疲劳往复；可用 M121/M122 手动升降探针
+- Z 轴探针持续触发：每轮降下探针、快探、慢探记录、升起；极差 < 0.01mm。也可只做探针重复伸缩
 
 探测结果来自状态流 ``[PROBE:x,y,z,…]``，不是按钮回包。
 """
@@ -378,40 +378,36 @@ class ZProbePanel:
         """创建 Z 轴探针往复触发测试页。"""
         page = QWidget(parent)
         lay = QVBoxLayout(page)
-        lay.addWidget(
-            QLabel(
-                page,
-                text="上电做固定 Z 轴行程持续触发探针；来回测试默认 20 次，每次记录 Z 触发值。"
-                "运行应无异响卡顿，丝杆无变形；20 次触发值误差小于 0.01mm。",
-            )
+        tip = QLabel(
+            page,
+            text="1. 每次先降下探针，沿 Z 向下快探后再慢探并记录触发值，然后升起探针。"
+            "默认来回 20 次；Z轴运行无异响卡顿，丝杆无变形，慢探触发值误差小于0.01mm。",
         )
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
         row = QHBoxLayout()
-        row.addWidget(QLabel(page, text="来回次数"))
+        row.addWidget(QLabel(page, text="设置来回次数（默认20次）"))
         row.addWidget(QLineEdit(page, textvariable=self.times_var, width=6))
         row.addWidget(
-            QPushButton(
-                page,
-                text="探针上移(M121)",
-                command=lambda: self.host._send_simple("M121"),
-                compact=True,
-            )
+            QPushButton(page, text="探针重复伸缩", command=self.start_stroke, compact=True)
         )
         row.addWidget(
             QPushButton(
-                page,
-                text="探针下移(M122)",
-                command=lambda: self.host._send_simple("M122"),
-                compact=True,
+                page, text="Z轴行程持续触发探针", command=self.start, compact=True
             )
-        )
-        row.addWidget(
-            QPushButton(page, text="开始往复测试", command=self.start, compact=True)
         )
         row.addWidget(
             QPushButton(page, text="停止", command=self.stop, compact=True)
         )
         row.addStretch()
         lay.addLayout(row)
+        self._stress_status = QLabel(page, text="尚未开始")
+        self._stress_status.setWordWrap(True)
+        lay.addWidget(self._stress_status)
+        ctrl = self.host._controllers.get("z_probe")
+        if ctrl is not None:
+            ctrl.progress.connect(self._on_stress_progress)
+            ctrl.finished.connect(self._on_stress_finished)
         lay.addStretch()
         return page
 
@@ -475,21 +471,62 @@ class ZProbePanel:
         lay.addStretch()
         return page
 
-    def start(self) -> None:
-        """启动 Z 轴探针往复触发测试。"""
-        if not self.host.is_connected():
-            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
-            return
+    def _stress_times(self) -> int | None:
+        """读取来回次数；非法时提示并返回 None。"""
         try:
             times = int(self.times_var.get())
         except ValueError:
             times = 20
         if times <= 0:
             QMessageBox.warning(self.host.parent, "提示", "来回次数必须是正整数")
+            return None
+        return times
+
+    def _on_stress_progress(self, text: str) -> None:
+        """往复过程写到页内状态和生产测试日志。"""
+        label = getattr(self, "_stress_status", None)
+        if label is not None:
+            label.setText(str(text))
+        self.host._append_log(str(text))
+
+    def _on_stress_finished(self, result: dict) -> None:
+        """把极差判定写到页内状态。"""
+        label = getattr(self, "_stress_status", None)
+        if label is None:
+            return
+        label.setText(
+            f"{result.get('result', '—')}  {result.get('detail', '')}"
+        )
+
+    def start_stroke(self) -> None:
+        """按来回次数只做探针升起/降下。"""
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        times = self._stress_times()
+        if times is None:
             return
         self.host._start_poll()
-        self.host._append_log("开始Z轴探针往复测试")
-        self.host._controllers["z_probe"].start(times)
+        ctrl = self.host._controllers.get("z_probe")
+        if ctrl is None:
+            QMessageBox.warning(self.host.parent, "提示", "探针控制器未就绪")
+            return
+        ctrl.start_stroke(times)
+
+    def start(self) -> None:
+        """启动 Z 轴行程持续触发：降下、快探、慢探记录、升起。"""
+        if not self.host.is_connected():
+            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
+            return
+        times = self._stress_times()
+        if times is None:
+            return
+        self.host._start_poll()
+        ctrl = self.host._controllers.get("z_probe")
+        if ctrl is None:
+            QMessageBox.warning(self.host.parent, "提示", "探针控制器未就绪")
+            return
+        ctrl.start(times)
 
     def stop(self) -> None:
         """停止 Z 轴探针往复测试。"""
