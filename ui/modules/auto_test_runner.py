@@ -59,10 +59,12 @@ from suite_registry import (
     default_run_order,
     estimate_total_sec,
     format_duration_cn,
+    item_check_specs,
     item_choice_specs,
     item_est_sec,
     item_param_specs,
     item_timeout_sec,
+    normalize_check_values,
     validate_presets,
 )
 
@@ -175,9 +177,19 @@ class _TestItem:
         self.badge: QLabel | None = None
         self.param_spins: dict = {}
         self.param_choices: dict = {}
+        self.param_checks: dict[str, dict[int, QCheckBox]] = {}
         self.result: str | None = None
         self.results: list[str] = []
         self.row_widget: QWidget | None = None
+        self.start_kw = self._clone_start_kw(self.start_kw)
+
+    @staticmethod
+    def _clone_start_kw(start_kw: dict) -> dict:
+        """拷贝启动参数，列表另存一份，避免改勾选时写回注册表。"""
+        cloned: dict = {}
+        for key, value in start_kw.items():
+            cloned[key] = list(value) if isinstance(value, (list, tuple)) else value
+        return cloned
 
 
 class _CollapsibleGroupBox(QWidget):
@@ -782,6 +794,26 @@ class AutoTestRunner(QObject):
         item.badge = badge
         h.addWidget(badge, 0)
 
+        for cg in item_check_specs(item.name):
+            boxes: dict[int, QCheckBox] = {}
+            selected = {
+                int(v) for v in item.start_kw.get(cg.key, cg.default)
+            }
+            if not selected:
+                selected = set(cg.default)
+            for value, title in cg.options:
+                box = QCheckBox(wrap, text=title)
+                box.setChecked(value in selected)
+                if cg.tooltip:
+                    box.setToolTip(cg.tooltip)
+                box.toggled.connect(
+                    lambda _on, it=item, spec=cg: self._on_item_checks_changed(it, spec)
+                )
+                boxes[value] = box
+                h.addWidget(box, 0)
+            item.param_checks[cg.key] = boxes
+            item.start_kw[cg.key] = [value for value, _title in cg.options if value in selected]
+
         for cs in item_choice_specs(item.name):
             h.addWidget(QLabel(wrap, text=cs.label), 0)
             combo = QComboBox(wrap)
@@ -845,6 +877,10 @@ class AutoTestRunner(QObject):
     def _sync_item_params_from_edits(self) -> None:
         """开始前从输入框同步参数（避免未失焦时仍用旧值）。"""
         for item in self._test_items:
+            for cg in item_check_specs(item.name):
+                selected = self._selected_check_values(item, cg)
+                if selected:
+                    item.start_kw[cg.key] = selected
             for ps in item_param_specs(item.name):
                 edit = (getattr(item, "param_spins", {}) or {}).get(ps.key)
                 if edit is None:
@@ -852,6 +888,40 @@ class AutoTestRunner(QObject):
                 num = self._clamped_param_value(item, ps, edit)
                 edit.setText(str(num))
                 item.start_kw[ps.key] = num
+
+    def _selected_check_values(self, item: _TestItem, spec) -> list[int]:
+        """按选项顺序读取当前勾中的多选值。"""
+        boxes = (getattr(item, "param_checks", {}) or {}).get(spec.key) or {}
+        return [
+            value
+            for value, _title in spec.options
+            if boxes.get(value) is not None and boxes[value].isChecked()
+        ]
+
+    def _apply_check_group(self, item: _TestItem, spec, values: list[int]) -> None:
+        """写回多选参数，并同步复选框；空选择回退默认。"""
+        allowed = {value for value, _title in spec.options}
+        selected = [int(v) for v in values if int(v) in allowed]
+        if not selected:
+            selected = list(spec.default)
+        order = [value for value, _title in spec.options]
+        selected = [value for value in order if value in set(selected)]
+        item.start_kw[spec.key] = selected
+        boxes = (getattr(item, "param_checks", {}) or {}).get(spec.key) or {}
+        chosen = set(selected)
+        for value, box in boxes.items():
+            box.blockSignals(True)
+            box.setChecked(value in chosen)
+            box.blockSignals(False)
+
+    def _on_item_checks_changed(self, item: _TestItem, spec) -> None:
+        """刀号等复选框改动写回 start_kw；不允许一把都不选。"""
+        selected = self._selected_check_values(item, spec)
+        if not selected:
+            self._apply_check_group(item, spec, list(item.start_kw.get(spec.key) or spec.default))
+            return
+        item.start_kw[spec.key] = selected
+        self._persist_settings()
 
     def _on_item_choice_changed(self, item: _TestItem, key: str, value) -> None:
         """场景下拉改动写回 start_kw 并持久化。"""
@@ -1258,6 +1328,10 @@ class AutoTestRunner(QObject):
             # 逐项参数：仅存注册表声明过的键，形如 "项名/键=值"
             flat: list[str] = []
             for item in self._test_items:
+                for cg in item_check_specs(item.name):
+                    vals = item.start_kw.get(cg.key, list(cg.default))
+                    text = ",".join(str(int(v)) for v in vals)
+                    flat.append(f"{item.name}/{cg.key}={text}")
                 for ps in item_param_specs(item.name):
                     val = item.start_kw.get(ps.key, ps.default)
                     flat.append(f"{item.name}/{ps.key}={int(val)}")
@@ -1339,8 +1413,17 @@ class AutoTestRunner(QObject):
             name = _SUITE_ITEM_ALIASES.get(name, name)
             if name == "RFID读写测试" and key == "rounds":
                 key = "round_count"
+            if name == "RFID读写测试" and key == "tool_no":
+                key = "tool_numbers"
             item = by_name.get(name)
             if item is None:
+                continue
+            group = next((g for g in item_check_specs(name) if g.key == key), None)
+            if group is not None:
+                selected = normalize_check_values(group, val)
+                if selected is None:
+                    continue
+                self._apply_check_group(item, group, selected)
                 continue
             choice = next((c for c in item_choice_specs(name) if c.key == key), None)
             if choice is not None:

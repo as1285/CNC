@@ -354,6 +354,42 @@ def test_param_spin_writes_start_kw() -> None:
     _ok("逐项参数写回 start_kw 并传入控制器")
 
 
+def test_rfid_tool_checks() -> None:
+    """RFID 读写测试用刀号复选框多选，并随启动参数下传。"""
+    runner, _p, _nb = _build_page()
+    item = next(i for i in runner._test_items if i.name == "RFID读写测试")
+    boxes = item.param_checks["tool_numbers"]
+    _check(set(boxes) == {1, 2, 3, 4, 5}, f"应有 T1–T5 复选框，实际 {set(boxes)}")
+    _check(boxes[1].isChecked() and not any(boxes[n].isChecked() for n in (2, 3, 4, 5)), "默认只勾 T1")
+    _check("tool_no" not in item.param_spins, "不应再保留单刀号输入框")
+
+    boxes[2].setChecked(True)
+    boxes[4].setChecked(True)
+    _check(item.start_kw.get("tool_numbers") == [1, 2, 4], f"勾选应写回刀号，实际 {item.start_kw}")
+
+    boxes[1].setChecked(False)
+    boxes[2].setChecked(False)
+    boxes[4].setChecked(False)
+    _check(boxes[4].isChecked(), "至少保留最后一把刀")
+    _check(item.start_kw.get("tool_numbers") == [4], f"清空时应留住最后一把，实际 {item.start_kw}")
+
+    runner._settings.setValue("item_params", ["RFID读写测试/tool_no=2"])
+    runner._restore_item_params()
+    _check(item.start_kw.get("tool_numbers") == [2], "旧的单刀号应恢复成勾选")
+    _check(boxes[2].isChecked() and not boxes[1].isChecked(), "恢复后界面应只勾 T2")
+
+    boxes[1].setChecked(True)
+    boxes[3].setChecked(True)
+    fakes = _replace_controllers(runner)
+    _select(runner, ["RFID读写测试"])
+    runner._start_all()
+    got = fakes["RFID读写测试"].started_kw
+    _check(got.get("tool_numbers") == [1, 2, 3], f"启动应下传勾选刀号，实际 {got}")
+    _check("tool_no" not in got, f"不应再传单刀号，实际 {got}")
+    runner._stop_all()
+    _ok("RFID 读写测试可勾选多把刀号")
+
+
 def test_preset_and_filter_and_headers() -> None:
     """断言预设即选、筛选与分类标题计数。"""
     runner, _p, _nb = _build_page()
@@ -371,7 +407,7 @@ def test_preset_and_filter_and_headers() -> None:
     _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
     # 分类标题显示 已选/总数
     gb = runner._category_groups["刀库"]
-    _check("（3/3）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    _check("（2/2）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
     # 预估标签
     _check("预估: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）
@@ -583,6 +619,7 @@ def main() -> int:
         test_choice_param_scenario,
         test_real_runners_accept_registry_kw,
         test_param_spin_writes_start_kw,
+        test_rfid_tool_checks,
         test_preset_and_filter_and_headers,
         test_queue_run_and_badges,
         test_fail_fast_and_rerun_failed,

@@ -43,14 +43,24 @@ class ChoiceSpec:
     tooltip: str = ""
 
 
+@dataclass(frozen=True)
+class CheckGroupSpec:
+    """一组可多选参数（供套件页生成复选框），options 为 (值, 显示名)。"""
+
+    key: str
+    options: tuple[tuple[int, str], ...]
+    default: tuple[int, ...]
+    tooltip: str = ""
+
+
 SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
     # 刀库：RFID（写后读回校验）
     SuiteItemSpec(
         "RFID读写测试",
         "刀库",
-        {"tool_no": 1, "round_count": 1, "reads_per_round": 3},
+        {"tool_numbers": [1], "round_count": 1, "reads_per_round": 3},
         ("magazine", "rfid"),
-        tooltip="$200=N → 写入标准刀参 → $A 读回比对字段（写后读校验，与生产/外设页同款）",
+        tooltip="勾选刀号后按刀写入标准刀参，再 $A 读回比对（可多选，与生产/外设页同款）",
     ),
     SuiteItemSpec(
         "装取刀RFID测试",
@@ -325,6 +335,44 @@ def item_choice_specs(name: str) -> tuple[ChoiceSpec, ...]:
     return ITEM_CHOICE_SPECS.get(name, ())
 
 
+# —— 逐项多选参数（套件页据此生成复选框）——
+ITEM_CHECK_SPECS: dict[str, tuple[CheckGroupSpec, ...]] = {
+    "RFID读写测试": (
+        CheckGroupSpec(
+            "tool_numbers",
+            tuple((n, f"T{n}") for n in range(1, 6)),
+            (1,),
+            "参与写入读回的刀号，可多选；至少保留一把",
+        ),
+    ),
+}
+
+
+def item_check_specs(name: str) -> tuple[CheckGroupSpec, ...]:
+    """该项多选参数列表；无则空元组。"""
+    return ITEM_CHECK_SPECS.get(name, ())
+
+
+def normalize_check_values(spec: CheckGroupSpec, raw: str) -> list[int] | None:
+    """把逗号分隔的勾选值收成选项顺序；没有合法值时返回 None。"""
+    allowed = {value for value, _title in spec.options}
+    found: list[int] = []
+    for part in str(raw).replace(";", ",").split(","):
+        text = part.strip()
+        if not text:
+            continue
+        try:
+            num = int(text)
+        except ValueError:
+            continue
+        if num in allowed and num not in found:
+            found.append(num)
+    if not found:
+        return None
+    order = [value for value, _title in spec.options]
+    return [num for num in order if num in set(found)]
+
+
 # —— 逐项可调参数（套件页据此生成 SpinBox）——
 ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
     "装取刀RFID测试": (
@@ -332,7 +380,6 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
         ParamSpec("total_count", "次", 1, 100, 5, "装取刀往复次数"),
     ),
     "RFID读写测试": (
-        ParamSpec("tool_no", "T", 1, 5, 1, "目标刀号"),
         ParamSpec("round_count", "轮", 1, 100, 1, "写入-读回轮数"),
         ParamSpec("reads_per_round", "读", 1, 20, 3, "每轮 $A 读取次数"),
     ),
@@ -437,6 +484,19 @@ def validate_presets() -> None:
                 raise ValueError(f"{name} 枚举 {cs.key} 无候选值")
             if cs.default not in values:
                 raise ValueError(f"{name} 枚举 {cs.key} 默认值不在候选内")
+    for name, groups in ITEM_CHECK_SPECS.items():
+        if name not in SUITE_BY_NAME:
+            raise KeyError(f"ITEM_CHECK_SPECS unknown item {name!r}")
+        spec = SUITE_BY_NAME[name]
+        for cg in groups:
+            values = [v for v, _t in cg.options]
+            if len(values) != len(set(values)) or not values:
+                raise ValueError(f"{name} 多选 {cg.key} 候选无效")
+            if not cg.default or any(v not in values for v in cg.default):
+                raise ValueError(f"{name} 多选 {cg.key} 默认值不在候选内")
+            got = spec.start_kw.get(cg.key)
+            if list(got or []) != [v for v in cg.default]:
+                raise ValueError(f"{name} 多选 {cg.key} 与 start_kw 不一致")
     # 超时须宽于预估，否则正常执行会被误判卡死
     for name in SUITE_ITEM_NAMES:
         if item_timeout_sec(name) <= item_est_sec(name):

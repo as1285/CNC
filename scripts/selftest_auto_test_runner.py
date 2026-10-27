@@ -274,7 +274,14 @@ def test_registry_timeout_est_params() -> None:
         for ps in specs:
             assert ps.minimum <= ps.default <= ps.maximum
     keys = [p.key for p in item_param_specs("RFID读写测试")]
-    assert keys == ["tool_no", "round_count", "reads_per_round"]
+    assert keys == ["round_count", "reads_per_round"]
+    from suite_registry import SUITE_BY_NAME, item_check_specs
+
+    checks = item_check_specs("RFID读写测试")
+    assert [c.key for c in checks] == ["tool_numbers"]
+    assert [v for v, _t in checks[0].options] == [1, 2, 3, 4, 5]
+    assert checks[0].default == (1,)
+    assert SUITE_BY_NAME["RFID读写测试"].start_kw["tool_numbers"] == [1]
     assert [p.key for p in item_param_specs("装取刀RFID测试")] == ["tool_no", "total_count"]
     assert item_param_specs("刀库原理回归") == ()
     # 参数键必须是该项 start_kw 认识的（或本就用于该 runner）

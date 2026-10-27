@@ -144,7 +144,9 @@ def test_wires() -> None:
 
     spec = SUITE_BY_NAME["RFID读写测试"]
     assert spec.category == "刀库"
-    assert "tool_no" in spec.start_kw and "reads_per_round" in spec.start_kw
+    assert spec.start_kw.get("tool_numbers") == [1]
+    assert "tool_no" not in spec.start_kw
+    assert "reads_per_round" in spec.start_kw
     src = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "写入读回校验" in src
     assert "_start_rfid_write_verify" in src
