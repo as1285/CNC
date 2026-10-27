@@ -161,7 +161,7 @@ def test_page_build() -> None:
 
 
 def test_outside_items_leave_peripheral_group() -> None:
-    """分中 / 虎钳 / 第四轴往返铺在刀库与外设折叠框之间，不跟外设全选。"""
+    """分中铺在刀库与外设折叠框之间，不跟外设全选。"""
     runner, _p, _nb = _build_page()
     outside = set(OUTSIDE_GROUP_ITEMS)
     peri = runner._category_groups["外设"]
@@ -196,7 +196,7 @@ def test_outside_items_leave_peripheral_group() -> None:
     for name in OUTSIDE_GROUP_ITEMS:
         item = next(i for i in runner._test_items if i.name == name)
         _check(not item.enabled, f"外设全选不应勾上组外项 {name}")
-    _ok("组外项：分中/虎钳/第四轴往返在外设折叠框外")
+    _ok("组外项：分中在外设折叠框外")
 
 
 def test_category_and_global_buttons_click() -> None:
@@ -248,13 +248,11 @@ def test_select_all_respects_filter() -> None:
 
 
 def test_new_coverage_items_wired() -> None:
-    """新补齐外设项有控制器，且场景参数会传下去。"""
+    """已下线项不再接线；仍在册的外设项会把注册表参数传下去。"""
     runner, _p, _nb = _build_page()
-    _check(
-        "第四轴往返丢步检查" in runner._controllers,
-        "第四轴往返丢步检查 应已接线",
-    )
     for name in (
+        "第四轴往返丢步检查",
+        "虎钳自动测试",
         "G53重复精度-Y",
         "G53重复精度-Z",
         "回程间隙-Y",
@@ -262,17 +260,17 @@ def test_new_coverage_items_wired() -> None:
     ):
         _check(name not in runner._controllers, f"{name} 应从套件移除")
     fakes = _replace_controllers(runner)
-    _select(runner, ["第四轴往返丢步检查"])
+    _select(runner, ["刀库门自动测试"])
     runner._fail_fast_cb.setChecked(False)
     runner._fail_fast = False
     runner._start_all()
-    got = fakes["第四轴往返丢步检查"].started_kw
+    got = fakes["刀库门自动测试"].started_kw
     _check(
-        got.get("rounds") == 5 and got.get("check_lost_steps") is True,
-        f"第四轴往返应传注册表默认参数，实际 {got}",
+        got.get("cycles") == 3,
+        f"刀库门应传注册表默认参数，实际 {got}",
     )
     runner._stop_all()
-    _ok("新补齐项接线：第四轴往返（精度模块已从套件移除）")
+    _ok("已下线项不再接线；刀库门仍传注册表默认参数")
 
 
 def test_choice_param_scenario() -> None:

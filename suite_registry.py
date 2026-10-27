@@ -80,7 +80,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("peripheral", "door"),
         tooltip="外设页同款：按 MS.TD 位反向开关门并计时",
     ),
-    SuiteItemSpec("虎钳自动测试", "外设", {"cycles": 3}, ("peripheral",)),
     SuiteItemSpec("辅助设备自动测试", "外设", {"cycles": 2}, ("peripheral",)),
     SuiteItemSpec(
         "排渣螺杆自动测试",
@@ -88,13 +87,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         {"cycles": 1, "scenario": "full_suite"},
         ("peripheral", "chip"),
         tooltip="外设副控页同款：可选基础启停/规范换向/速度阶梯/并发/实时/压力/综合",
-    ),
-    SuiteItemSpec(
-        "第四轴往返丢步检查",
-        "外设",
-        {"rounds": 5, "check_lost_steps": True},
-        ("peripheral", "aaxis", "aging"),
-        tooltip="外设第四轴页同款：A± 快速往返，核对回位误差检测丢步",
     ),
     # —— 回归：原理回归 + 5.3 换刀分支相关路径（独立折叠区，便于一键勾选）——
     SuiteItemSpec(
@@ -175,8 +167,6 @@ CATEGORY_ORDER: tuple[str, ...] = (
 # 仍属外设功能（计入新版本点检），但列表上不进「外设」折叠框，铺在刀库与外设之间。
 OUTSIDE_GROUP_ITEMS: tuple[str, ...] = (
     "分中测试-50x50",
-    "虎钳自动测试",
-    "第四轴往返丢步检查",
 )
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
@@ -235,7 +225,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "主轴刀柄自动测试",
         "探针自动测试",
         "刀库门自动测试",
-        "虎钳自动测试",
         "辅助设备自动测试",
     ),
     "刀库全套": (
@@ -260,10 +249,8 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     "主轴转速自动测试": 900.0,
     "探针自动测试": 300.0,
     "刀库门自动测试": 300.0,
-    "虎钳自动测试": 300.0,
     "辅助设备自动测试": 300.0,
     "排渣螺杆自动测试": 900.0,
-    "第四轴往返丢步检查": 1200.0,
     "主轴原理回归": 600.0,
     "刀库原理回归": 300.0,
     "5.3换刀过程互锁": 600.0,
@@ -283,10 +270,8 @@ ITEM_EST_SEC: dict[str, float] = {
     "主轴转速自动测试": 180.0,
     "探针自动测试": 40.0,
     "刀库门自动测试": 40.0,
-    "虎钳自动测试": 60.0,
     "辅助设备自动测试": 60.0,
     "排渣螺杆自动测试": 150.0,
-    "第四轴往返丢步检查": 180.0,
     "主轴原理回归": 90.0,
     "刀库原理回归": 25.0,
     "5.3换刀过程互锁": 120.0,
@@ -357,7 +342,6 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
     "主轴刀柄自动测试": (ParamSpec("cycles", "轮", 1, 200, 3, "紧松刀循环轮数"),),
     "探针自动测试": (ParamSpec("cycles", "轮", 1, 200, 3, "探针升降轮数"),),
     "刀库门自动测试": (ParamSpec("cycles", "轮", 1, 200, 3, "开关门轮数"),),
-    "虎钳自动测试": (ParamSpec("cycles", "轮", 1, 200, 3, "夹松循环轮数"),),
     "辅助设备自动测试": (ParamSpec("cycles", "轮", 1, 100, 2, "辅助序列轮数"),),
     "排渣螺杆自动测试": (ParamSpec("cycles", "轮", 1, 50, 1, "排渣套件轮数"),),
     "排渣螺杆原理回归": (
@@ -369,9 +353,6 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
     ),
     "5.3换刀过程互锁": (ParamSpec("tool_no", "T", 1, 5, 2, "换刀目标刀号"),),
     "主轴转速自动测试": (ParamSpec("rounds", "轮", 1, 100, 1, "场景重复轮数"),),
-    "第四轴往返丢步检查": (
-        ParamSpec("rounds", "轮", 1, 10000, 5, "A± 往返轮数"),
-    ),
 }
 
 

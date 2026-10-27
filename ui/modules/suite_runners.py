@@ -13,11 +13,10 @@
 基类 ``_SuiteRunnerBase`` 统一线程、停止事件、异常兜底与日志；子类只实现
 ``_run() -> dict``，并按需覆写 ``_configure(**kw)`` 解析启动参数：
 
-- ``_MsBitCycleRunner``：按 MS 位反向发令并等待到位（主轴刀柄/探针/刀库门/虎钳）
+- ``_MsBitCycleRunner``：按 MS 位反向发令并等待到位（主轴刀柄/探针/刀库门）
 - ``_StepListRunner``：多步指令序列 × cycles（辅助设备 / 排渣螺杆多场景）
 - ``_SpindleSpeedRunner``：主轴转速 启停/阶梯/倍率（utils.spindle_speed_auto）
 - ``_FnReportRunner``：通用原理回归，调用返回 PrincipleReport 的函数
-- ``_FourthAxisAgingRunner``：第四轴 A± 往返丢步（utils.fourth_axis_aging）
 """
 from __future__ import annotations
 
@@ -477,68 +476,3 @@ class _FnReportRunner(_SuiteRunnerBase):
         summary = report.summary() if hasattr(report, "summary") else str(report)
         self._log(summary)
         return {"result": result, "summary": summary}
-
-
-class _FourthAxisAgingRunner(_SuiteRunnerBase):
-    """第四轴 A± 快速往返 + 回位误差丢步检查（对齐外设第四轴页）。"""
-
-    def __init__(self, send_sync, *, parent=None, on_log=None):
-        """初始化第四轴往返轮次与丢步检查开关。"""
-        super().__init__(
-            send_sync, parent=parent, on_log=on_log, thread_name="FourthAxisAging"
-        )
-        self._rounds = 5
-        self._check_lost = True
-
-    def _configure(self, rounds=None, check_lost_steps=None, **_kw) -> None:
-        """更新往返轮次与是否检查丢步。"""
-        if rounds is not None:
-            self._rounds = self._coerce_int(rounds, self._rounds)
-        if check_lost_steps is not None:
-            self._check_lost = bool(check_lost_steps)
-
-    def _peek_cached_status(self) -> tuple[str | None, float]:
-        """主窗口周期状态缓存。没有缓存时返回空，老化逻辑会退回点名 ?。"""
-        host = self.parent()
-        fresh = getattr(host, "_fresh_status_rx", None)
-        if not callable(fresh):
-            return None, 0.0
-        try:
-            line = fresh(1.5)
-        except Exception:
-            return None, 0.0
-        ts = float(getattr(host, "_last_status_rx_mono", 0.0) or 0.0)
-        if not line:
-            return None, 0.0
-        if isinstance(line, (bytes, bytearray)):
-            from core.wifi_wire import format_wifi_response_text
-
-            text = format_wifi_response_text(bytes(line))
-            return text or bytes(line).decode("utf-8", errors="replace"), ts
-        return str(line), ts
-
-    def _run(self) -> dict:
-        """执行第四轴往返老化并按丢步/超时回报。"""
-        from utils.fourth_axis_aging import DEFAULT_ANGLES_DEG, run_fourth_axis_aging
-
-        report = run_fourth_axis_aging(
-            angles_deg=DEFAULT_ANGLES_DEG,
-            feed_deg_min=3000.0,
-            send=self._send_sync,
-            log=self._log,
-            stop_wait=self._stop.wait,
-            rounds=self._rounds,
-            check_lost_steps=self._check_lost,
-            query_status=self._query_status,
-            peek_status=self._peek_cached_status,
-        )
-        detail = str(report.detail or "")
-        if report.ok:
-            result = "OK"
-        elif "STOPPED" in detail:
-            result = "STOPPED"
-        elif detail.startswith("TIMEOUT"):
-            result = "TIMEOUT"
-        else:
-            result = f"NG:丢步 {report.lost_steps} 次"
-        return {"result": result, "summary": report.summary(), "detail": detail}

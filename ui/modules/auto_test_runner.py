@@ -4,7 +4,7 @@
 
 - ``suite_registry.py``：测试项 / 预设 / 超时与预估（纯数据注册表）
 - ``ui/modules/suite_runners.py``：单项后台 Runner（MS 位循环、步骤序列、
-  主轴转速、原理回归、四轴往返），线程骨架统一在 ``_SuiteRunnerBase``
+  主轴转速、原理回归），线程骨架统一在 ``_SuiteRunnerBase``
 - 本文件：套件页 UI、勾选与逐项参数、队列调度、统计与导出
 
 执行路径：
@@ -125,21 +125,6 @@ _MS_CYCLE_SPECS: tuple[tuple[str, str, dict], ...] = (
             label_1="开门",
             label_0="关门",
             timeout_sec=45.0,
-        ),
-    ),
-    (
-        "虎钳自动测试",
-        "虎钳",
-        dict(
-            bit_index=37,
-            cmd_set_1="M242",
-            cmd_set_0="M241",
-            label_1="夹紧",
-            label_0="松开",
-            interval_ms=3000,
-            # 仅 0/1 闭环等到位；2/3 运动态、6 初始静止、缺位都立刻发令
-            settle_values=(0, 1, 6),
-            allow_missing_bit=True,
         ),
     ),
 )
@@ -621,7 +606,6 @@ class AutoTestRunner(QObject):
     def _wire_peripheral_runners(self) -> None:
         """外设循环项：MS 位循环 / 步骤序列 / 专项 Runner（对齐外设测试页）。"""
         from ui.modules.suite_runners import (
-            _FourthAxisAgingRunner,
             _MsBitCycleRunner,
             _SpindleSpeedRunner,
             _StepListRunner,
@@ -669,12 +653,6 @@ class AutoTestRunner(QObject):
                 parent=parent_w,
                 on_log=self._tag_log("排渣"),
                 steps_factory=build_chip_auger_steps,
-            ),
-        )
-        self._register(
-            "第四轴往返丢步检查",
-            _FourthAxisAgingRunner(
-                self._send_sync, parent=parent_w, on_log=self._tag_log("第四轴往返")
             ),
         )
 

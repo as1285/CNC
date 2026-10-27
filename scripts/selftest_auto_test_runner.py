@@ -97,8 +97,8 @@ def test_suite_registry() -> None:
     )
 
     validate_presets()
-    # 去重后约 25 项；不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 20, len(SUITE_ITEMS)
+    # 不写死总数，只保证下限与关键项存在
+    assert len(SUITE_ITEMS) >= 18, len(SUITE_ITEMS)
     assert "RFID读写测试" in SUITE_BY_NAME
     assert "RFID读取测试" not in SUITE_BY_NAME
     assert "RFID写入读回校验" not in SUITE_BY_NAME
@@ -115,7 +115,8 @@ def test_suite_registry() -> None:
         "回程间隙-Z",
     ):
         assert _n not in SUITE_BY_NAME, _n
-    assert "第四轴往返丢步检查" in SUITE_BY_NAME
+    assert "第四轴往返丢步检查" not in SUITE_BY_NAME
+    assert "虎钳自动测试" not in SUITE_BY_NAME
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
     assert HOME_ITEM_NAME not in SUITE_BY_NAME
@@ -148,11 +149,7 @@ def test_suite_registry() -> None:
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
     assert CATEGORY_ORDER[0] == "刀库"
     assert CATEGORY_ORDER[-1] == "回归"
-    assert OUTSIDE_GROUP_ITEMS == (
-        "分中测试-50x50",
-        "虎钳自动测试",
-        "第四轴往返丢步检查",
-    )
+    assert OUTSIDE_GROUP_ITEMS == ("分中测试-50x50",)
     for _name in OUTSIDE_GROUP_ITEMS:
         assert SUITE_BY_NAME[_name].category == "外设", _name
     assert CATEGORY_EXPAND_DEFAULT["回归"] is False
@@ -167,9 +164,9 @@ def test_suite_registry() -> None:
         "装取刀RFID测试",
     ]
     ordered = default_run_order(
-        ["虎钳自动测试", "RFID读写测试"]
+        ["探针自动测试", "RFID读写测试"]
     )
-    assert ordered == ["RFID读写测试", "虎钳自动测试"]
+    assert ordered == ["RFID读写测试", "探针自动测试"]
     assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
     branch = PRESETS["5.3换刀分支回归"]
     assert branch[0] == "主轴原理回归"
@@ -856,11 +853,8 @@ def test_ms_cycle_specs_construct() -> None:
         kw = dict(cycles=1, settle_values=(0, 1), timeout_sec=0.1)
         kw.update(spec)
         runner = _MsBitCycleRunner(send, **kw)
-        if name == "虎钳自动测试":
-            assert runner._settle_values == (0, 1, 6), runner._settle_values
-            assert runner._allow_missing_bit is True
-        else:
-            assert runner._settle_values == (0, 1), (name, runner._settle_values)
+        assert runner._settle_values == (0, 1), (name, runner._settle_values)
+        assert runner._allow_missing_bit is False
     _ok("_MS_CYCLE_SPECS construct with overridden settle_values")
 
 
