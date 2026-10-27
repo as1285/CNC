@@ -100,7 +100,7 @@ def test_suite_registry() -> None:
 
     validate_presets()
     # 不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 18, len(SUITE_ITEMS)
+    assert len(SUITE_ITEMS) >= 17, len(SUITE_ITEMS)
     assert "RFID读写测试" in SUITE_BY_NAME
     assert "RFID读取测试" not in SUITE_BY_NAME
     assert "RFID写入读回校验" not in SUITE_BY_NAME
@@ -164,7 +164,6 @@ def test_suite_registry() -> None:
     assert set(flat) == set(mag_names)
     assert mag_names == [
         "RFID读写测试",
-        "装取刀RFID测试",
     ]
     ordered = default_run_order(
         ["探针自动测试", "RFID读写测试"]
@@ -240,7 +239,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "run_on_ui" in src and "_flush_pending_log_ui" in src
     assert "_persist_settings" in src
     assert "default_run_order" in src
-    assert '"tool_no": 1' in (ROOT / "suite_registry.py").read_text(
+    assert '"tool_no": 2' in (ROOT / "suite_registry.py").read_text(
         encoding="utf-8"
     )
     # 逐项参数改为注册表驱动（item_param_specs），不再逐项硬编码
@@ -285,7 +284,7 @@ def test_registry_timeout_est_params() -> None:
     assert [v for v, _t in checks[0].options] == [1, 2, 3, 4, 5]
     assert checks[0].default == (1,)
     assert SUITE_BY_NAME["RFID读写测试"].start_kw["tool_numbers"] == [1]
-    assert [p.key for p in item_param_specs("装取刀RFID测试")] == ["tool_no", "total_count"]
+    assert "装取刀RFID测试" not in SUITE_BY_NAME
     assert item_param_specs("刀库原理回归") == ()
     # 参数键必须是该项 start_kw 认识的（或本就用于该 runner）
     est_one = estimate_total_sec(["刀库原理回归"])

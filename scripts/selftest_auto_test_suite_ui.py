@@ -165,8 +165,7 @@ def test_page_build() -> None:
         _check(btn is not None and btn.text() == "详情", f"{item.name} 右侧应有详情按钮")
         detail = item_detail(item.name)
         _check(bool(detail.strip()), f"{item.name} 应有实现说明")
-    load = item_detail("装取刀RFID测试")
-    _check("N2 $A" in load and "T0" in load, "装取刀详情应写明行号与还刀")
+    _check("装取刀RFID测试" not in {i.name for i in runner._test_items}, "装取刀RFID不应再出现在点检")
     _check(runner._screen_sn_btn is not None and runner._screen_sn_btn.text() == SCREEN_SN_ITEM_NAME, "应有获取 SN 按钮")
     _check("未读取" in runner._screen_hw_label.text() and "未读取" in runner._screen_sn_label.text(), "顶部应显示未读取")
     sn_item = next(i for i in runner._test_items if i.name == SCREEN_SN_ITEM_NAME)
@@ -509,7 +508,7 @@ def test_preset_and_filter_and_headers() -> None:
     _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
     # 分类标题显示 已选/总数
     gb = runner._category_groups["刀库"]
-    _check("（2/2）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    _check("（1/1）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
     # 预估标签
     _check("预估: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）
@@ -613,7 +612,7 @@ def test_start_grace_marks_skip() -> None:
     """控制器未进入运行态（前置条件不满足）应判 SKIP，而非干等超时。"""
     runner, _p, _nb = _build_page()
     fakes = _replace_controllers(runner)
-    target = "装取刀RFID测试"
+    target = "RFID读写测试"
     fakes[target].autostart = False
     _select(runner, [target])
     runner._fail_fast_cb.setChecked(False)
@@ -630,14 +629,14 @@ def test_per_item_timeout_from_registry() -> None:
     """断言逐项超时应取自注册表而非默认值。"""
     runner, _p, _nb = _build_page()
     _replace_controllers(runner)
-    _select(runner, ["装取刀RFID测试"])
+    _select(runner, ["排渣螺杆自动测试"])
     runner._start_all()
-    want = int(item_timeout_sec("装取刀RFID测试") * 1000)
+    want = int(item_timeout_sec("排渣螺杆自动测试") * 1000)
     _check(
         runner._current_timeout_ms == want,
         f"超时应取注册表值 {want}，实际 {runner._current_timeout_ms}",
     )
-    _check(want != runner._TEST_TIMEOUT_MS, "装取刀RFID超时应不同于默认值（证明逐项生效）")
+    _check(want != runner._TEST_TIMEOUT_MS, "排渣螺杆超时应不同于默认值（证明逐项生效）")
     runner._stop_all()
     _ok("逐项超时取自注册表")
 

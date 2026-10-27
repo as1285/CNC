@@ -74,12 +74,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("magazine", "rfid"),
         tooltip="勾选刀号后按刀写入标准刀参，再 $A 读回比对（可多选，与生产/外设页同款）",
     ),
-    SuiteItemSpec(
-        "装取刀RFID测试",
-        "刀库",
-        {"tool_no": 1, "total_count": 5},
-        ("magazine", "rfid"),
-    ),
     SuiteItemSpec("主轴刀柄自动测试", "外设", {"cycles": 1}, ("peripheral",)),
     SuiteItemSpec(
         "主轴转速自动测试",
@@ -195,7 +189,6 @@ MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "RFID",
         (
             "RFID读写测试",
-            "装取刀RFID测试",
         ),
     ),
 )
@@ -228,7 +221,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
         "刀库原理回归",
         "5.3换刀过程互锁",
         "RFID读写测试",
-        "装取刀RFID测试",
         "探针自动测试",
         "排渣螺杆原理回归",
         "辅助设备原理回归",
@@ -243,7 +235,6 @@ PRESETS: dict[str, tuple[str, ...]] = {
     ),
     "刀库全套": (
         "RFID读写测试",
-        "装取刀RFID测试",
     ),
     # 整机一键：全部套件项
     "整机全项": tuple(SUITE_ITEM_NAMES),
@@ -258,7 +249,6 @@ DEFAULT_ITEM_EST_SEC = 60.0
 ITEM_TIMEOUT_SEC: dict[str, float] = {
     SCREEN_SN_ITEM_NAME: 30.0,
     "RFID读写测试": 600.0,
-    "装取刀RFID测试": 1800.0,
     "主轴刀柄自动测试": 300.0,
     "主轴转速自动测试": 900.0,
     "探针自动测试": 300.0,
@@ -279,7 +269,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
 ITEM_EST_SEC: dict[str, float] = {
     SCREEN_SN_ITEM_NAME: 8.0,
     "RFID读写测试": 40.0,
-    "装取刀RFID测试": 300.0,
     "主轴刀柄自动测试": 15.0,
     "主轴转速自动测试": 180.0,
     "探针自动测试": 15.0,
@@ -379,10 +368,6 @@ def normalize_check_values(spec: CheckGroupSpec, raw: str) -> list[int] | None:
 
 # —— 逐项可调参数（套件页据此生成 SpinBox）——
 ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
-    "装取刀RFID测试": (
-        ParamSpec("tool_no", "T", 1, 5, 1, "起始刀号"),
-        ParamSpec("total_count", "次", 1, 100, 5, "装取刀往复次数"),
-    ),
     "RFID读写测试": (
         ParamSpec("round_count", "轮", 1, 100, 1, "写入-读回轮数"),
         ParamSpec("reads_per_round", "读", 1, 20, 3, "每轮 $A 读取次数"),
@@ -455,26 +440,6 @@ ITEM_DETAILS: dict[str, str] = {
 
 通过
 每一轮、每一次读回，勾选刀位都与写入一致。
-""",
-    "装取刀RFID测试": """\
-做什么
-对同一把刀反复装上、还回。取刀后同时看当前刀号和刀槽 RFID，确认刀已经装到主轴。页面默认 T1、来回 5 次。
-
-怎么实现
-ToolChangeRFIDTestController 每次只排两条指令。发送前会给这一批加上从 1 开始的行号，所以日志是「N1 T1」「N2 $A」。N 只是行号，动作是后面的 T 或 $A。
-执行器要等机床回到 Ready，才发下一条。因此能看到 N2 $A 时，T1 的换刀已经做完。
-$A 读取全部刀位 RFID，轴不再动。下一拍还刀写在读回回调里：串口解析出 toolData 之后，on_rfid_result 才把 T0 入队。发完 N2 $A 后，机床会停在刚换完刀的位置，直到读回结果。
-
-步骤
-1. 主轴当前刀号不是 0 时，先发 T0 还刀，再 $A，然后才开始装刀。当前已是空刀则直接装刀。
-2. 装刀：发 T{刀号}，等换刀结束。
-3. 发 $A。取刀成功要同时满足：状态里的当前刀号等于这把刀，且该刀槽 RFID 为空。
-4. 还刀：发 T0，再 $A。同一刀位重新读到数据，算还刀成功。
-5. 轮次加 1。未到页面上的次数，就再从装刀开始。
-
-通过
-每一次取刀都要当前刀号正确且刀槽 RFID 为空；每一次还刀的 RFID 判定也要成功。有一次失败，整项为 FAIL。
-日志若停在「发送: N2 $A」之后没有「装刀判断成功/失败」，就是还在等 toolData，还刀指令尚未发出。
 """,
     "主轴刀柄自动测试": """\
 做什么

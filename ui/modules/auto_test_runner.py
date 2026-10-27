@@ -619,15 +619,11 @@ class AutoTestRunner(QObject):
 
     def _wire_dispatch_controllers(self) -> None:
         """RFID：controllers.py 状态机，依赖串口 RX 分发 toolData。"""
-        from controllers import (
-            RFIDWriteReadTestController,
-            ToolChangeRFIDTestController,
-        )
+        from controllers import RFIDWriteReadTestController
 
         parent_w = self._root_tab or self.parent
         for name, cls in (
             ("RFID读写测试", RFIDWriteReadTestController),
-            ("装取刀RFID测试", ToolChangeRFIDTestController),
         ):
             c = cls(self._executor)
             c.setParent(parent_w)
@@ -748,9 +744,6 @@ class AutoTestRunner(QObject):
             ctrl = self._controllers.get(name)
             if ctrl is not None and hasattr(ctrl, "on_rfid_result"):
                 self._dispatch.register_rfid(ctrl.on_rfid_result)
-        tool_chg = self._controllers.get("装取刀RFID测试")
-        if tool_chg is not None and hasattr(tool_chg, "on_rfid_result"):
-            self._dispatch.register_tool_change(tool_chg.on_rfid_result)
 
     def _ctrl_result_str(self, result) -> str:
         """把控制器 finished 载荷压成结果串。"""
@@ -2098,10 +2091,7 @@ class AutoTestRunner(QObject):
         if item.name in _PAUSE_STATUS_POLL_ITEMS:
             self._stop_poll()
             self._append_log("   （已暂停状态轮询，避免与 $PL/$T 抢应答）")
-        if item.name in (
-            "RFID读写测试",
-            "装取刀RFID测试",
-        ):
+        if item.name == "RFID读写测试":
             self._dispatch.clear_tool_data_buffer()
 
         try:
@@ -2324,7 +2314,6 @@ class AutoTestRunner(QObject):
         """是否有依赖 RX 分发的 RFID 项正在跑。"""
         names = (
             "RFID读写测试",
-            "装取刀RFID测试",
         )
         for name in names:
             ctrl = self._controllers.get(name)
