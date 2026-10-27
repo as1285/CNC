@@ -129,7 +129,7 @@ def test_safe_retract_not_half_travel() -> None:
 
 
 def test_no_half_travel_motion_left() -> None:
-    """两处调用点都不得再按 mid 发运动指令，且不得用 F1500 退让。"""
+    """回抽退让不得再按 mid 发运动指令，且不得用 F1500。"""
     b53 = (ROOT / "utils" / "branch53_regression_auto.py").read_text(encoding="utf-8")
     assert 'geom["retract"]' in b53
     assert 'geom["mid"]' not in b53, "回抽验证不应再回行程中点"
@@ -137,22 +137,21 @@ def test_no_half_travel_motion_left() -> None:
     assert "退让脱离限位" in b53
 
     homing = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
-    seg = homing.split("def _unlock_and_retract", 1)[1].split("def _verify_axis_pulloff", 1)[0]
-    assert '"retract"' in seg
-    assert '["mid"]' not in seg, "回零页退让不应再用行程中点"
-    assert "F1500" not in seg, "回零页退让不应使用快速进给"
-    assert "g['mid']" not in homing, "回零页日志不应再引用 mid"
+    assert "def _unlock_and_retract" not in homing
+    assert "def _verify_axis_pulloff" not in homing
+    assert "g['mid']" not in homing
     _ok("no half-travel retract motion remains")
 
 
 def test_homing_ui_wire() -> None:
-    """断言回零页已接 machine_profile。"""
+    """回零页不再挂回抽验证与原理回归。"""
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
-    assert "回零回抽验证" in src
-    assert "_fetch_machine_profile" in src
-    assert "_pulloff_mode" in src
-    assert "machine_profile" in src
-    _ok("homing_test wired to machine_profile")
+    assert "回零回抽验证" not in src
+    assert "回零原理回归" not in src
+    assert "_fetch_machine_profile" not in src
+    assert "_pulloff_mode" not in src
+    assert "_start_principle_regression" not in src
+    _ok("homing page no longer hosts pulloff or principle regression")
 
 
 def main() -> int:

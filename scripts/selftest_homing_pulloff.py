@@ -1,4 +1,4 @@
-"""离线自测：回零回抽专项 UI / 判定辅助。"""
+"""离线自测：回零页行程摸底、最远行程，以及已移除的回抽区块。"""
 
 from __future__ import annotations
 
@@ -16,17 +16,14 @@ def _ok(msg: str) -> None:
 
 
 def test_homing_pulloff_wire() -> None:
-    """断言回零页含回抽、原理回归与行程摸底接线。"""
+    """断言回零页已去掉回抽验证与原理回归，并保留行程摸底。"""
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
-    assert "回零回抽验证" in src
-    assert "_start_pulloff_verify" in src
-    assert "_creep_to_home_limit" in src
-    assert "_fetch_machine_profile" in src
-    assert "_pulloff_mode" in src
-    assert "plus2" in src
-    assert "machine_profile" in src
-    assert "回零回归" in src
-    assert "_start_principle_regression" in src
+    assert "回零回抽验证" not in src
+    assert "_start_pulloff_verify" not in src
+    assert "_creep_to_home_limit" not in src
+    assert "_fetch_machine_profile" not in src
+    assert "回零原理回归" not in src
+    assert "_start_principle_regression" not in src
     assert "_parse_is_homed" in src
     assert "|H:" in src
     assert "行程摸底" in src
@@ -39,7 +36,7 @@ def test_homing_pulloff_wire() -> None:
     assert "_far_axis_dist" not in src
     assert "软限位功能测" in src
     assert "_start_soft_limit_motion" in src
-    _ok("homing_test pulloff + principle regression + travel survey + far prep")
+    _ok("homing_test travel survey + far prep; pulloff and principle regression removed")
 
 
 def test_parse_is_homed() -> None:
@@ -55,18 +52,6 @@ def test_parse_is_homed() -> None:
     assert mod._parse_is_homed("<Ready|MPos:0,0,0|H:0|SF:0>") is False
     assert mod._parse_is_homed("<Ready|MPos:0,0,0|HW:1>") is None
     _ok("parse |H: isHomed")
-
-
-def test_pulloff_span_logic() -> None:
-    """$27=5±1：|MPos| 在 [4,6] 为 OK；+2mm 时 [1,3] 为 OK。"""
-    for expect, tol in ((5.0, 1.0), (2.0, 1.0)):
-        lo, hi = expect - tol, expect + tol
-        assert lo <= expect <= hi
-        assert lo <= expect - tol <= hi
-        assert lo <= expect + tol <= hi
-        assert not (lo <= expect - tol - 0.5 <= hi)
-        assert not (lo <= expect + tol + 0.5 <= hi)
-    _ok("pulloff tolerance window")
 
 
 def test_far_hard_limit_travel() -> None:
@@ -145,7 +130,6 @@ def main() -> int:
     """运行本文件离线自测。"""
     test_homing_pulloff_wire()
     test_parse_is_homed()
-    test_pulloff_span_logic()
     test_far_hard_limit_travel()
     test_short_rev_dist_and_targets()
     print("all ok")
