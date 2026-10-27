@@ -84,11 +84,13 @@ def test_suite_registry() -> None:
     from suite_registry import (
         CATEGORY_EXPAND_DEFAULT,
         CATEGORY_ORDER,
+        HEADER_ITEMS,
         HOME_ITEM_NAME,
         MAGAZINE_SUBGROUPS,
         OUTSIDE_GROUP_ITEMS,
         PRESETS,
         REGRESSION_ORDER,
+        SCREEN_SN_ITEM_NAME,
         SUITE_BY_NAME,
         SUITE_ITEM_NAMES,
         SUITE_ITEMS,
@@ -135,6 +137,8 @@ def test_suite_registry() -> None:
     assert version_check == tuple(
         s.name for s in SUITE_ITEMS if s.category in ("刀库", "外设")
     )
+    assert SCREEN_SN_ITEM_NAME in version_check
+    assert HEADER_ITEMS == (SCREEN_SN_ITEM_NAME,)
     assert "主轴原理回归" not in version_check
     assert "精度相关" not in PRESETS
     assert "整机全项(除精度)" not in PRESETS
@@ -883,6 +887,28 @@ def test_fail_fast_logic() -> None:
     _ok("fail-fast queue truncation logic")
 
 
+def test_screen_sn_hw_parse_and_runner() -> None:
+    """REQUEST_SN 回包能解析出小屏硬件版本和 SN。"""
+    from ui.modules.suite_runners import _ScreenSnHwRunner
+    from utils.sn_entry import parse_screen_sn_hw_result
+
+    raw = b'REPORT_SN_HWVERSION{"boardHwVersion":"0.5.9","sn":"PA2610000010029"}'
+    assert parse_screen_sn_hw_result(raw.hex().upper()) == ("0.5.9", "PA2610000010029")
+    seen: list[str] = []
+
+    def send(cmd):
+        """测试替身：记录指令并回固定 REPORT。"""
+        seen.append(str(cmd))
+        return raw
+
+    out = _ScreenSnHwRunner(send)._run()
+    assert seen == ["REQUEST_SN_HWVERSION"], seen
+    assert out["board_hw"] == "0.5.9"
+    assert out["sn"] == "PA2610000010029"
+    assert str(out["result"]).startswith("OK")
+    _ok("screen sn / hw version parse")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_soft_limit_max_cycles_api()
@@ -904,6 +930,7 @@ def main() -> int:
     test_vise_ms_cycle_sends_when_vcs6_or_missing()
     test_ms_cycle_specs_construct()
     test_fail_fast_logic()
+    test_screen_sn_hw_parse_and_runner()
     print("\nAll auto_test_runner selftests passed.")
     return 0
 

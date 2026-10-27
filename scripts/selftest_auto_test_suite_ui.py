@@ -25,9 +25,12 @@ from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtWidgets import QApplication, QTabWidget
 
 from suite_registry import (
+    HEADER_ITEMS,
     OUTSIDE_GROUP_ITEMS,
     PRESETS,
+    SCREEN_SN_ITEM_NAME,
     SUITE_ITEMS,
+    VERSION_CHECK_ITEMS,
     item_param_specs,
     item_timeout_sec,
 )
@@ -165,7 +168,58 @@ def test_page_build() -> None:
         _check(bool(detail.strip()), f"{item.name} 应有实现说明")
     load = item_detail("装取刀RFID测试")
     _check("N2 $A" in load and "T0" in load, "装取刀详情应写明行号与还刀")
+    _check(runner._screen_sn_btn is not None and runner._screen_sn_btn.text() == SCREEN_SN_ITEM_NAME, "应有获取 SN 按钮")
+    _check("未读取" in runner._screen_hw_label.text() and "未读取" in runner._screen_sn_label.text(), "顶部应显示未读取")
+    sn_item = next(i for i in runner._test_items if i.name == SCREEN_SN_ITEM_NAME)
+    _check(sn_item.row_widget.parent() is runner._header_host, "SN 项应在列表顶部")
+    _check(not any(i.enabled for i in runner._test_items), "无历史时默认应一项都不勾选")
+    _check(runner._preset_combo.currentIndex() == 0, "场景预设应停在占位项")
+    _check("已选 0/" in runner._count_label.text(), runner._count_label.text())
+    for gb in runner._category_groups.values():
+        _check(not gb._cat_check.isChecked(), f"{gb._btn.text()} 的分类全选默认不应勾上")
     _ok("页面构建：分类/徽标/参数 SpinBox/详情 与注册表一致")
+
+
+def _build_spot_page(selected: list[str] | None = None):
+    """构建点检测试页（刀库 + 外设），可预置已保存的勾选。"""
+    from ui.modules.auto_test_runner import AutoTestRunner
+
+    QSettings("CNC4TestTool", "AutoTestRunnerSelftest").clear()
+    settings = QSettings("CNC4TestTool", "AutoTestRunnerSelftest")
+    if selected is not None:
+        settings.setValue("selected_items", selected)
+    parent = FakeParent()
+    nb = QTabWidget()
+    runner = AutoTestRunner(
+        parent,
+        nb,
+        lambda cmd, **kw: parent.sent.append(str(cmd)),
+        lambda: True,
+        parent.log,
+        categories=("刀库", "外设"),
+    )
+    runner._settings = settings
+    runner.create_tab(nb, tab_title="点检测试")
+    return runner, settings
+
+
+def test_spot_check_defaults_to_none_selected() -> None:
+    """点检测试默认一项都不勾；旧版自动写回的整页点检只清一次。"""
+    runner, _settings = _build_spot_page()
+    _check(not any(i.enabled for i in runner._test_items), "点检页无历史时应全不选")
+    _check(runner._preset_combo.currentData() in ("", None), "不应自动选中新版本点检")
+
+    runner, settings = _build_spot_page(["RFID读写测试"])
+    on = {i.name for i in runner._test_items if i.enabled}
+    _check(on == {"RFID读写测试"}, f"用户自己的部分勾选应保留，实际 {on}")
+
+    runner, settings = _build_spot_page(list(VERSION_CHECK_ITEMS))
+    _check(not any(i.enabled for i in runner._test_items), "旧的整页点检勾选应清掉")
+    settings.setValue("selected_items", list(VERSION_CHECK_ITEMS))
+    runner._restore_settings()
+    on = {i.name for i in runner._test_items if i.enabled}
+    _check(on == set(VERSION_CHECK_ITEMS), f"迁移之后用户再全选应保留，实际 {on}")
+    _ok("点检默认全不选，旧整页勾选只清一次")
 
 
 def test_outside_items_leave_peripheral_group() -> None:
@@ -187,14 +241,20 @@ def test_outside_items_leave_peripheral_group() -> None:
         widgets.index(mag) < widgets.index(host) < widgets.index(peri),
         "组外项应夹在刀库与外设之间",
     )
+    header = getattr(runner, "_header_host", None)
+    _check(header is not None and widgets.index(header) < widgets.index(mag), "小屏 SN 应在刀库之前")
     for item in runner._test_items:
         parent = item.row_widget.parent()
         if item.name in outside:
             _check(parent is host, f"{item.name} 应在折叠框外")
+        elif item.name in HEADER_ITEMS:
+            _check(parent is header, f"{item.name} 应在顶部")
         elif item.category == "外设":
             _check(parent is peri._content, f"{item.name} 应留在外设分组内")
     inside = [
-        i for i in runner._test_items if i.category == "外设" and i.name not in outside
+        i
+        for i in runner._test_items
+        if i.category == "外设" and i.name not in outside and i.name not in HEADER_ITEMS
     ]
     _check(f"/{len(inside)}" in peri._btn.text(), f"外设标题不应再计入组外项: {peri._btn.text()}")
 
@@ -204,6 +264,8 @@ def test_outside_items_leave_peripheral_group() -> None:
     for name in OUTSIDE_GROUP_ITEMS:
         item = next(i for i in runner._test_items if i.name == name)
         _check(not item.enabled, f"外设全选不应勾上组外项 {name}")
+    sn_item = next(i for i in runner._test_items if i.name == SCREEN_SN_ITEM_NAME)
+    _check(not sn_item.enabled, "外设全选不应勾上顶部的小屏 SN 项")
     _ok("组外项：分中在外设折叠框外")
 
 
@@ -214,7 +276,6 @@ def test_category_and_global_buttons_click() -> None:
     reg_items = [i for i in runner._test_items if i.category == "回归"]
     other = [i for i in runner._test_items if i.category != "回归"]
 
-    # 默认会勾上新版本点检，先清空再测分类全选是否串组
     runner.deselect_all_btn.click()
     runner._set_category_checks("回归", True)
     _check(
@@ -663,6 +724,7 @@ def main() -> int:
     app = QApplication.instance() or QApplication([])
     tests = (
         test_page_build,
+        test_spot_check_defaults_to_none_selected,
         test_outside_items_leave_peripheral_group,
         test_category_and_global_buttons_click,
         test_select_all_respects_filter,

@@ -67,6 +67,7 @@ from suite_registry import (
     item_est_sec,
     item_param_specs,
     item_timeout_sec,
+    HEADER_ITEMS,
     normalize_check_values,
     validate_presets,
 )
@@ -86,6 +87,8 @@ from ui.qt_widget_shims import QCheckBox, QLabel, QPushButton, QProgressBar
 
 _SETTINGS_ORG = "CNC4TestTool"
 _SETTINGS_APP = "AutoTestRunner"
+# 无历史勾选时不再自动套「新版本点检」。升级后若保存的正好是那一套整页勾选，只清一次。
+_BLANK_SELECTION_REV = "1"
 # 外设轮数从 3/2 改为 1 后，只迁移仍停在旧默认值的保存项，用户改过的轮数保留。
 _PERIPHERAL_ROUND_REV = "1"
 _OLD_PERIPHERAL_ROUNDS: dict[str, tuple[str, int]] = {
@@ -105,6 +108,7 @@ _PAUSE_STATUS_POLL_ITEMS = frozenset(
     {
         "子模块通信丢包率",
         "对刀原理回归",
+        "获取sn和小屏固件版本",
     }
 )
 
@@ -443,7 +447,10 @@ class AutoTestRunner(QObject):
         self.rerun_failed_btn.setEnabled(False)
         self.rerun_failed_btn.setToolTip("仅勾选上次未通过的项目，便于复测")
         self._fail_fast_cb = QCheckBox(tab, text="失败即停", command=self._on_fail_fast_toggle)
+        # 列表还没建，勾选信号会把已保存的项目写成空
+        self._fail_fast_cb.blockSignals(True)
         self._fail_fast_cb.setChecked(True)
+        self._fail_fast_cb.blockSignals(False)
         self._fail_fast_cb.setToolTip("任一项 FAIL/NG/TIMEOUT 后停止后续项")
         self._rounds_label = QLabel(tab, text="次数:")
         self._rounds_spin = QSpinBox(tab)
@@ -593,6 +600,7 @@ class AutoTestRunner(QObject):
         self._wire_dispatch_controllers()
         self._wire_dispatch_handlers()
         self._wire_peripheral_runners()
+        self._wire_screen_sn_runner()
         self._wire_principle_runners()
 
     def _register(self, name: str, ctrl) -> None:
@@ -626,6 +634,23 @@ class AutoTestRunner(QObject):
             c = cls(self._executor)
             c.setParent(parent_w)
             self._register(name, c)
+
+    def _wire_screen_sn_runner(self) -> None:
+        """小屏 SN / 硬件版本：同步 REQUEST_SN_HWVERSION。"""
+        from ui.modules.suite_runners import _ScreenSnHwRunner
+
+        name = "获取sn和小屏固件版本"
+        if not any(it.name == name for it in self._test_items):
+            return
+        parent_w = self._root_tab or self.parent
+        self._register(
+            name,
+            _ScreenSnHwRunner(
+                self._send_sync,
+                parent=parent_w,
+                on_log=self._tag_log("小屏SN"),
+            ),
+        )
 
     def _wire_peripheral_runners(self) -> None:
         """外设循环项：MS 位循环 / 步骤序列 / 专项 Runner（对齐外设测试页）。"""
@@ -752,6 +777,11 @@ class AutoTestRunner(QObject):
         self._cancel_timeout()
         elapsed = time.monotonic() - self._test_start_time
         name = self._current_test_name
+        if name == "获取sn和小屏固件版本" and isinstance(result, dict):
+            self._show_screen_sn(
+                str(result.get("board_hw") or ""),
+                str(result.get("sn") or ""),
+            )
         item = next((i for i in self._test_items if i.name == name), None)
         res = self._ctrl_result_str(result)
         round_no = getattr(self, "_current_round_no", 1)
@@ -1068,6 +1098,102 @@ class AutoTestRunner(QObject):
         self._check_layout.addWidget(host)
         self._outside_host = host
 
+    def _place_header_items(self, parent) -> None:
+        """点检测试顶部：小屏硬件版本、SN，以及可单独读取的按钮。"""
+        by_name = {it.name: it for it in self._test_items}
+        items = [by_name[name] for name in HEADER_ITEMS if name in by_name]
+        if not items:
+            self._header_host = None
+            self._screen_hw_label = None
+            self._screen_sn_label = None
+            self._screen_sn_btn = None
+            return
+        host = QWidget(parent)
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(0, 2, 0, 6)
+        lay.setSpacing(2)
+        self._screen_hw_label = QLabel(host, text="小屏硬件版本：未读取")
+        self._screen_sn_label = QLabel(host, text="SN：未读取")
+        lay.addWidget(self._screen_hw_label)
+        lay.addWidget(self._screen_sn_label)
+        self._screen_sn_btn = QPushButton(
+            host,
+            text="获取sn和小屏固件版本",
+            command=self._query_screen_sn_now,
+            compact=True,
+        )
+        self._screen_sn_btn.setToolTip("立即向小屏读取硬件版本和 SN，不启动整套点检")
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(self._screen_sn_btn, 0)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+        self._add_items_grid(lay, host, items, cols=1)
+        self._check_layout.addWidget(host)
+        self._header_host = host
+
+    def _show_screen_sn(self, hw: str, sn: str) -> None:
+        """刷新顶部的小屏硬件版本和 SN。"""
+        hw_lab = getattr(self, "_screen_hw_label", None)
+        sn_lab = getattr(self, "_screen_sn_label", None)
+        if hw_lab is not None:
+            hw_lab.setText(f"小屏硬件版本：{hw or '未读取'}")
+        if sn_lab is not None:
+            sn_lab.setText(f"SN：{sn or '未读取'}")
+
+    def _post_ui(self, fn) -> None:
+        """把界面更新送回主线程。"""
+        schedule = getattr(self.parent, "schedule_ui", None)
+        if callable(schedule):
+            schedule(0, fn)
+            return
+        run_on_ui = getattr(self.parent, "run_on_ui", None)
+        if callable(run_on_ui):
+            run_on_ui(fn)
+            return
+        fn()
+
+    def _query_screen_sn_now(self) -> None:
+        """立即读取小屏硬件版本和 SN。"""
+        host = self._root_tab if isinstance(getattr(self, "_root_tab", None), QWidget) else None
+        if self.is_suite_running():
+            QMessageBox.information(host, "提示", "点检正在运行，请结束后再单独读取")
+            return
+        if not self.is_connected():
+            QMessageBox.warning(host, "提示", "请先连接设备")
+            return
+        self._append_log("开始读取 SN 和小屏硬件版本")
+        self._show_screen_sn("读取中", "读取中")
+
+        def work() -> None:
+            """后台发令并解析回包。"""
+            from utils.sn_entry import parse_screen_sn_hw_result
+
+            err = ""
+            parsed = None
+            try:
+                parsed = parse_screen_sn_hw_result(self._send_sync("REQUEST_SN_HWVERSION"))
+            except Exception as e:
+                err = str(e)
+
+            def apply() -> None:
+                """主线程刷新标签和日志。"""
+                if self._shutdown:
+                    return
+                if parsed:
+                    hw, sn = parsed
+                    self._show_screen_sn(hw, sn)
+                    self._append_log(
+                        f"小屏版本读取完成：硬件版本 {hw or '—'}，SN {sn or '—'}"
+                    )
+                    return
+                self._show_screen_sn("", "")
+                tail = f"：{err}" if err else ""
+                self._append_log(f"未读到小屏硬件版本和 SN{tail}")
+
+            self._post_ui(apply)
+
+        threading.Thread(target=work, daemon=True, name="ScreenSnHw").start()
+
     def _set_category_checks(self, category: str, checked: bool) -> None:
         """分组全选 / 清空；筛选生效时只作用于可见项，组外项不跟该分类走。"""
         if self.is_suite_running():
@@ -1076,6 +1202,7 @@ class AutoTestRunner(QObject):
             if (
                 item.category != category
                 or self._is_outside_item(item)
+                or item.name in HEADER_ITEMS
                 or self._item_filtered_out(item)
             ):
                 continue
@@ -1091,16 +1218,18 @@ class AutoTestRunner(QObject):
         return bool(row is not None and row.isHidden())
 
     def _build_test_list(self, parent):
-        """按分类折叠框铺出套件项；组外项单独放在刀库与外设之间。"""
+        """按分类折叠框铺出套件项；顶部放小屏 SN，组外项放在刀库与外设之间。"""
         outside_names = _OUTSIDE_GROUP_NAMES
+        header_names = set(HEADER_ITEMS)
         categories: dict[str, list[_TestItem]] = {}
         for item in self._test_items:
-            if item.name in outside_names:
+            if item.name in outside_names or item.name in header_names:
                 continue
             categories.setdefault(item.category, []).append(item)
 
         self._category_groups = {}
         self._outside_host = None
+        self._place_header_items(parent)
         cat_names = [c for c in CATEGORY_ORDER if c in categories]
         cat_names.extend(c for c in categories if c not in cat_names)
         outside_placed = False
@@ -1148,6 +1277,7 @@ class AutoTestRunner(QObject):
             getattr(self, "_fail_fast_cb", None),
             getattr(self, "_rounds_spin", None),
             getattr(self, "rerun_failed_btn", None),
+            getattr(self, "_screen_sn_btn", None),
         ):
             if w is not None:
                 w.setEnabled(enabled)
@@ -1330,7 +1460,9 @@ class AutoTestRunner(QObject):
             items = [
                 i
                 for i in self._test_items
-                if i.category == cat and not self._is_outside_item(i)
+                if i.category == cat
+                and not self._is_outside_item(i)
+                and i.name not in HEADER_ITEMS
             ]
             on = sum(1 for i in items if i.enabled)
             btn = getattr(gb, "_btn", None)
@@ -1382,18 +1514,23 @@ class AutoTestRunner(QObject):
             pass
 
     def _restore_settings(self) -> None:
-        """从 QSettings 恢复勾选、轮次与失败即停。"""
+        """从 QSettings 恢复勾选、轮次与失败即停。没有历史时一项都不勾。"""
         try:
             fail_fast = self._settings.value("fail_fast", True)
             if isinstance(fail_fast, str):
                 fail_fast = fail_fast.lower() in ("1", "true", "yes")
             self._fail_fast = bool(fail_fast)
+            self._fail_fast_cb.blockSignals(True)
             self._fail_fast_cb.setChecked(self._fail_fast)
+            self._fail_fast_cb.blockSignals(False)
             rounds = self._settings.value("rounds", 1)
             try:
+                self._rounds_spin.blockSignals(True)
                 self._rounds_spin.setValue(max(1, min(9999, int(rounds))))
             except (TypeError, ValueError):
                 pass
+            finally:
+                self._rounds_spin.blockSignals(False)
             selected = self._settings.value("selected_items", [])
             if isinstance(selected, str):
                 selected = [selected] if selected else []
@@ -1402,39 +1539,30 @@ class AutoTestRunner(QObject):
             wanted = set(str(x) for x in selected)
             if wanted & set(_SUITE_ITEM_ALIASES):
                 wanted = {_SUITE_ITEM_ALIASES.get(n, n) for n in wanted}
+            wanted = self._without_legacy_full_select(wanted)
             if wanted:
                 for item in self._test_items:
                     on = item.name in wanted
                     item.enabled = on
                     if item.checkbox is not None:
                         item.checkbox.setChecked(on)
-            else:
-                self._apply_version_check_preset()
             self._restore_item_params()
             self._migrate_peripheral_round_defaults()
             self._update_count()
         except Exception:
             pass
 
-    def _apply_version_check_preset(self) -> None:
-        """没有历史勾选时，默认勾上新版本点检（刀库 + 外设功能项）。"""
-        from suite_registry import PRESETS
-
-        names = set(PRESETS.get(VERSION_CHECK_NAME, ()))
-        for item in self._test_items:
-            on = item.name in names
-            item.enabled = on
-            if item.checkbox is not None:
-                item.checkbox.setChecked(on)
-        combo = getattr(self, "_preset_combo", None)
-        if combo is None:
-            return
-        idx = combo.findData(VERSION_CHECK_NAME)
-        if idx < 0:
-            return
-        combo.blockSignals(True)
-        combo.setCurrentIndex(idx)
-        combo.blockSignals(False)
+    def _without_legacy_full_select(self, wanted: set[str]) -> set[str]:
+        """旧版无记录时会整页勾上「新版本点检」并写回。升级后默认全不选，这种整页勾选清一次。"""
+        if str(self._settings.value("blank_selection_rev", "") or "") == _BLANK_SELECTION_REV:
+            return wanted
+        self._settings.setValue("blank_selection_rev", _BLANK_SELECTION_REV)
+        page_names = {item.name for item in self._test_items}
+        legacy = set(PRESETS.get(VERSION_CHECK_NAME, ())) & page_names
+        if wanted and legacy and wanted == legacy:
+            self._settings.setValue("selected_items", [])
+            return set()
+        return wanted
 
     def _restore_item_params(self) -> None:
         """恢复逐项参数（越界或未注册的键忽略）。"""

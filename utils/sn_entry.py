@@ -128,6 +128,17 @@ def parse_report_sn_from_response(response: bytes | None) -> tuple[str, str] | N
     return None
 
 
+def parse_screen_sn_hw_result(response) -> tuple[str, str] | None:
+    """从 ``send_command`` 的返回值解析 ``(boardHwVersion, sn)``。"""
+    raw = coerce_send_command_response(response)
+    parsed = parse_report_sn_from_response(raw)
+    if parsed is not None:
+        return parsed
+    if isinstance(response, str) and "REPORT_SN_HWVERSION" in response:
+        return parse_report_sn_hwversion(response)
+    return None
+
+
 def judge_hwtd_write_response(
     response: bytes | None, expected_sn: str = ""
 ) -> tuple[bool, str]:

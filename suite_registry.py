@@ -53,7 +53,19 @@ class CheckGroupSpec:
     tooltip: str = ""
 
 
+# 点检测试列表顶部单独展示，仍算外设，计入「新版本点检」。
+SCREEN_SN_ITEM_NAME = "获取sn和小屏固件版本"
+HEADER_ITEMS: tuple[str, ...] = (SCREEN_SN_ITEM_NAME,)
+
+
 SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
+    SuiteItemSpec(
+        SCREEN_SN_ITEM_NAME,
+        "外设",
+        {},
+        ("peripheral", "sn", "screen"),
+        tooltip="发 REQUEST_SN_HWVERSION，读回小屏硬件版本和 SN",
+    ),
     # 刀库：RFID（写后读回校验）
     SuiteItemSpec(
         "RFID读写测试",
@@ -252,6 +264,7 @@ DEFAULT_ITEM_TIMEOUT_SEC = 600.0
 DEFAULT_ITEM_EST_SEC = 60.0
 
 ITEM_TIMEOUT_SEC: dict[str, float] = {
+    SCREEN_SN_ITEM_NAME: 30.0,
     "RFID读写测试": 600.0,
     "装取刀RFID测试": 1800.0,
     "分中测试-50x50": 900.0,
@@ -273,6 +286,7 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
 }
 
 ITEM_EST_SEC: dict[str, float] = {
+    SCREEN_SN_ITEM_NAME: 8.0,
     "RFID读写测试": 40.0,
     "装取刀RFID测试": 300.0,
     "分中测试-50x50": 180.0,
@@ -420,6 +434,22 @@ def item_param_specs(name: str) -> tuple[ParamSpec, ...]:
 
 # 套件页「详情」：实现方式和步骤。与控制器/Runner 保持一致。
 ITEM_DETAILS: dict[str, str] = {
+    "获取sn和小屏固件版本": """\
+做什么
+向小屏读取硬件版本和机器 SN，并显示在点检测试页顶部。
+
+怎么实现
+发送 REQUEST_SN_HWVERSION。小屏回 REPORT_SN_HWVERSION，里面有 boardHwVersion 和 sn。
+这一项会暂停状态轮询，避免 ? 把回包抢走。点检测试顶部的「获取sn和小屏固件版本」按钮走同一条读取，不经过整套队列。
+
+步骤
+1. 发 REQUEST_SN_HWVERSION。
+2. 等待 REPORT_SN_HWVERSION。
+3. 取出小屏硬件版本和 SN，写到页面顶部和日志。
+
+通过
+硬件版本和 SN 都读到非空内容。缺任一字段，或没有这包回执，记为失败。
+""",
     "RFID读写测试": """\
 做什么
 按页面勾选的刀号写入一套标准刀参，再用 $A 读回，逐项核对字段是否一致。刀号可多选。
@@ -799,6 +829,11 @@ def validate_presets() -> None:
     for name in OUTSIDE_GROUP_ITEMS:
         if name not in SUITE_BY_NAME:
             raise KeyError(f"OUTSIDE_GROUP_ITEMS unknown item {name!r}")
+    for name in HEADER_ITEMS:
+        if name not in SUITE_BY_NAME:
+            raise KeyError(f"HEADER_ITEMS unknown item {name!r}")
+        if SUITE_BY_NAME[name].category not in ("刀库", "外设"):
+            raise KeyError(f"HEADER_ITEMS {name!r} 应计入点检分类")
     reg = {s.name for s in SUITE_ITEMS if s.category == "回归"}
     if set(REGRESSION_ORDER) != reg:
         raise KeyError(f"REGRESSION_ORDER mismatch: {set(REGRESSION_ORDER) ^ reg}")

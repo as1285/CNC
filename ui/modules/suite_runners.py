@@ -476,3 +476,43 @@ class _FnReportRunner(_SuiteRunnerBase):
         summary = report.summary() if hasattr(report, "summary") else str(report)
         self._log(summary)
         return {"result": result, "summary": summary}
+
+
+class _ScreenSnHwRunner(_SuiteRunnerBase):
+    """读取小屏硬件版本和 SN：``REQUEST_SN_HWVERSION`` → ``REPORT_SN_HWVERSION``。"""
+
+    def __init__(self, send_sync, *, parent=None, on_log=None):
+        """保存同步发送回调。"""
+        super().__init__(send_sync, parent=parent, on_log=on_log, thread_name="ScreenSnHw")
+
+    def _run(self) -> dict:
+        """发读取指令并解析硬件版本与 SN。"""
+        from utils.sn_entry import parse_screen_sn_hw_result
+
+        self._log("开始读取 SN 和小屏硬件版本")
+        self._log("发送: REQUEST_SN_HWVERSION")
+        try:
+            resp = self._send_sync("REQUEST_SN_HWVERSION")
+        except Exception as e:
+            return {"result": f"FAIL: {e}", "detail": str(e)}
+        if self._stop.is_set():
+            return {"result": "STOPPED"}
+        parsed = parse_screen_sn_hw_result(resp)
+        if not parsed:
+            self._log("未读到 REPORT_SN_HWVERSION")
+            return {"result": "NG", "detail": "未读到小屏硬件版本和 SN"}
+        hw, sn = parsed
+        self._log(f"小屏硬件版本：{hw or '—'}")
+        self._log(f"SN：{sn or '—'}")
+        if not hw or not sn:
+            return {
+                "result": "NG",
+                "detail": f"硬件版本 {hw or '—'}，SN {sn or '—'}",
+                "board_hw": hw,
+                "sn": sn,
+            }
+        return {
+            "result": f"OK 硬件版本 {hw} SN {sn}",
+            "board_hw": hw,
+            "sn": sn,
+        }
