@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QInputDialog,
     QLayout,
     QLineEdit as QtLineEdit,
@@ -46,8 +45,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSizePolicy,
     QTabWidget,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -1364,7 +1361,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="WifiConnect").start()
 
     def create_main_control_test_tab(self):
-        """创建主控测试标签页：左操作列 / 中测试结果 / 右协议定义 三栏可拖分。"""
+        """创建主控测试标签页：左操作列 / 右测试结果，两栏可拖分。"""
         main_control_tab = QWidget(self.notebook)
         self.notebook.add(main_control_tab, text="主控测试")
 
@@ -1529,7 +1526,7 @@ class MainWindow(QMainWindow):
         left_l.addWidget(actions_frame)
         left_l.addStretch(1)
 
-        # 中栏：测试结果占满整列高度（发令解析块的主要输出区）
+        # 结果栏：测试结果占满剩余宽度与整列高度（发令解析块的主要输出区）
         result_frame = QGroupBox(paned, text="测试结果")
         result_frame.setMinimumWidth(260)
         result_l = QVBoxLayout(result_frame)
@@ -1539,173 +1536,23 @@ class MainWindow(QMainWindow):
         )
         result_l.addWidget(_mr, 1)
 
-        right_pane = QGroupBox(paned, text="协议定义")
-        right_pane.setMinimumWidth(280)
-        right_l = QVBoxLayout(right_pane)
-        apply_compact_layout(right_l, margins=(4, 8, 4, 4), spacing=2)
-
-        tree = QTreeWidget()
-        tree.setHeaderLabels(["发送指令", "功能"])
-        tree.setAlternatingRowColors(False)
-        tree.setRootIsDecorated(False)
-        tree.setUniformRowHeights(True)
-        hdr = tree.header()
-        hdr.setStretchLastSection(True)
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setMinimumSectionSize(56)
-        # 指令列太宽时，右侧「功能」在窄栏里会被截成看不懂的半句。
-        tree.setColumnWidth(0, 148)
-        tree.setMinimumWidth(0)
-        tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        right_l.addWidget(tree, 1)
-
         paned.addWidget(left_pane)
         paned.addWidget(result_frame)
-        paned.addWidget(right_pane)
         paned.setStretchFactor(0, 0)
         paned.setStretchFactor(1, 1)
-        paned.setStretchFactor(2, 0)
 
         def _init_main_control_sash(retry: int = 0) -> None:
-            """延迟初始化三栏宽度（操作/结果/协议），等待布局尺寸稳定。"""
+            """延迟初始化两栏宽度（操作/结果），等待布局尺寸稳定。"""
             if paned.width() < 300:
                 if retry < 8:
                     self.schedule_ui(100, lambda: _init_main_control_sash(retry + 1))
                 return
             total = paned.width()
             left_w = min(440, max(340, int(total * 0.32)))
-            right_w = min(420, max(280, int(total * 0.27)))
-            paned.setSizes([left_w, max(260, total - left_w - right_w), right_w])
+            paned.setSizes([left_w, max(260, total - left_w)])
 
         self.schedule_ui(200, _init_main_control_sash)
-        
-        # 协议定义数据
-        protocol_data = [
-            ("G1 X10", "移动", ""),
-            ("T+刀号", "换刀", ""),
-            ("M124", "对刀", "beforeTool:换刀前刀号    nowTool：换刀后刀号"),
-            ("(0x18)", "急停", "[MSG:Please unlock]"),
-            ("(0x19)", "缓停，不报警", ""),
-            ("$X", "解锁", "[MSG:Caution: Unlocked]"),
-            ("$H", "全轴回零", ""),
-            ("$HX", "X轴回零", ""),
-            ("$HY", "Y轴回零", ""),
-            ("$HZ", "Z轴回零", ""),
-            ("$HA", "A轴回零", ""),
-            ("M03 S+转速", "主轴旋转+转速", ""),
-            ("M05", "主轴停止转动", ""),
-            ("$J=G21G91X{移动位置}Y{移动位置}Z{移动位置}F{移动速度}", "点动(增量，单位mm)", ""),
-            ("G21 G91 G1 X{增量} F{进给}", "增量直线切削 G1(受进给倍率影响)", ""),
-            ("(0x85)", "点动停止", ""),
-            ("G10 L20 P1 X0", "设置工件坐标x零点", "0"),
-            ("G10 L20 P1 Y0", "设置工件坐标y零点", ""),
-            ("G10 L20 P1 Z0", "设置工件坐标z零点", ""),
-            ("G10 L2 P1 X0", "手轮x分中", ""),
-            ("G10 L2 P1 Y0", "手轮y分中", ""),
-            ("G10 L2 P1 Z0", "手轮z分中", ""),
-            ("!(0x21)", "加工中暂停", ""),
-            ("~(0x7E)", "加工暂停后开始", ""),
-            ("?(0x3F)", "获取机器信息", "<Ready|MPos:-162.000,-109.500,-95.000,0.000|WPos:0.000,0.000,0.000,0.000|LD:12.22|T:1|F:30|ST:0|LFT:0|RFT:0|LW:0|RW:0|R:0|TD:0|D:0|DR:0|C:0|L:0|AF:0|H:1|SF:0|FB:0|S:3000|M:5|G:54|Bf:35,255|FS:0,0| Ln: 111>"),
-            ("G53 G90 G0 Z-10\nG54 G90 G0 X0 Y0\nG54 G90 G0 Z10", "工件回零", ""),
-            ("$T", "获取刀库信息", "[14:12:21.073]收←◆$210=2.000\n$211=0.000\n$212=0.000\n$213=-1.000\n$214=10.000\n$215=10.000\n$216=-1.000\n$217=20.000\n$218=20.000\n$219=-1.000\n$220=30.000\n$221=30.000\n$222=-1.000\n$223=40.000\n$224=40.000\n$225=-1.000\n$226=50.000\n$227=50.000\n$228=-1.000\n$229=60.000\n$230=60.000\n$231=-1.000\n$232=70.000\n$233=70.000\n$234=-1.000\n$235=80.000\n$236=80.000\nok"),
-            ("（案例，210对应获取刀库信息的数值）$210=新坐标", "更新刀具坐标", ""),
-            ("G38.2 G91 Z-50 F100", "探针使用", "[探针:x值,y值,z值,A值:是否探测成功,对刀高度]"),
-            ("$200=1", "更改刀号", ""),
-            ("M102(0xA2)", "空气净化风扇开启", ""),
-            ("M103(0xA3)", "空气净化风扇关闭", ""),
-            ("M138(0xA4)", "照明灯开启", ""),
-            ("M139(0xA5)", "照明灯关闭", ""),
-            ("M244(0xE7)", "修改状态灯为红色", ""),
-            ("M245(0xE8)", "修改状态灯为蓝色", ""),
-            ("M246(0xE9)", "修改状态灯为绿色", ""),
-            ("M247(0xEA)", "主轴灯光开", ""),
-            ("M248(0xEB)", "主轴灯光关", ""),
-            ("M117", "刀库门开启", ""),
-            ("M118", "刀库门开启关", ""),
-            ("M7(0xB8)", "左喷洒1开", ""),
-            ("M8(0xB9)", "右喷洒2开", ""),
-            ("M9(0xBA)", "喷洒关", ""),
-            ("$BS", "gcode开始", ""),
-            ("$BE", "gcode结束", ""),
-            ("$LE", "激光扫描结束", ""),
-            (
-                "$A",
-                "读取全部刀信息",
-                "格式：{toolData:[[刀类型,涂层,角度,刀刃直径,刀柄直径,刀肩直径,螺距,刃长,刀肩长度,刀具总长,刀刃数,刀具使用时间(min)]，…]}",
-            ),
-            ("$V", "获取版本号", "[version:1.0.1]"),
-            (
-                "$REV=id=A",
-                "OTA回退到A/B分区",
-                "id=0主控 1刀库 3主轴末端 4第四轴 5虎钳 6副控；例 $REV=0=A / $REV=5=B",
-            ),
-            (
-                "$PL",
-                "子模块通信丢包率",
-                "[[loss_time,send,loss,prob],…] 共7路",
-            ),
-            ("M108(0xA8)", "主轴左风扇开启", ""),
-            ("M109(0xAA)", "主轴右风扇开启", ""),
-            ("M110(0xA9)", "主轴风扇关闭", ""),
-            ("M200–M215", "进给倍率0%–150%步进10%", "协议载荷字节约0xC0–0xCF"),
-            ("M225–M232", "主轴转速倍率50%–120%步进10%", "协议载荷字节约0xD0–0xD7"),
-            ("M104(0xB0)", "前吹渣开", ""),
-            ("M105(0xB1)", "中吹渣开", ""),
-            ("M106(0xB2)", "后吹渣开", ""),
-            ("M107(0xB3)", "吹渣关", ""),
-            ("M125(0xAB)", "真空吸盘开启", ""),
-            ("M126(0xAC)", "真空吸盘关闭", ""),
-            ("M241(0xE4)", "虎钳松开", ""),
-            ("M242(0xE5)", "虎钳加紧", ""),
-            ("0xB6", "开始手轮", ""),
-            ("0xB7", "关闭手轮", ""),
-            ("M121", "探针上移", ""),
-            ("M122", "探针下移", ""),
-            ("$#", "获取工件坐标系和刀具偏移参数、探针参数", ""),
-            ("$W", "重置对刀零点", ""),
-            ("$RST=*", "系统参数重置", ""),
-            ("M123", "重置刀库舵机零位", ""),
-            ("$$", "机器参数", ""),
-            ("$DBG=(ST|A|MS位)=(值)", "DEBUG：主轴温度/报警/MS位", ""),
-        ]
-        
-        # 填充数据
-        for item in protocol_data:
-            node = QTreeWidgetItem(tree, [item[0], item[1]])
-            tip = item[0]
-            if item[1]:
-                tip += "\n" + item[1]
-            if len(item) > 2 and item[2]:
-                tip += "\n" + item[2]
-            node.setToolTip(0, tip)
-            node.setToolTip(1, tip)
 
-        def copy_selected():
-            """复制协议树当前选中指令到剪贴板。"""
-            try:
-                items = tree.selectedItems()
-                if not items:
-                    return
-                text = items[0].text(0) or ""
-                QApplication.clipboard().setText(text)
-                self.log("已复制选中的指令到剪贴板")
-            except Exception as e:
-                self.log(f"复制失败: {str(e)}", "ERROR")
-
-        tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-
-        def show_menu(pos):
-            """在协议树选中项上弹出右键菜单。"""
-            item = tree.itemAt(pos)
-            if item:
-                tree.setCurrentItem(item)
-                menu = QMenu(tree)
-                menu.addAction("复制指令", copy_selected)
-                menu.exec(tree.mapToGlobal(pos))
-
-        tree.customContextMenuRequested.connect(show_menu)
-    
     def create_connection_bar(self):
         """顶部常驻连接条：串口 / 小屏 gRPC + 连接按钮（替代原「串口配置」页）。"""
         bar = QWidget(self._central)
