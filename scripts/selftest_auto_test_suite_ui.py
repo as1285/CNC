@@ -221,12 +221,12 @@ def test_spot_check_defaults_to_none_selected() -> None:
 
 
 def test_outside_items_leave_peripheral_group() -> None:
-    """分中已从点检移除；刀库与外设之间不再插组外项。"""
+    """分中已从点检移除；RFID 读写并进外设组，排在第一行。"""
     runner, _p, _nb = _build_page()
     _check("分中测试-50x50" not in {i.name for i in runner._test_items}, "分中测试不应再出现在点检")
     _check(getattr(runner, "_outside_host", None) is None, "不应再有组外容器")
+    _check("刀库" not in runner._category_groups, "刀库折叠组应已并进外设")
     peri = runner._category_groups["外设"]
-    mag = runner._category_groups["刀库"]
 
     widgets = []
     layout = runner._check_layout
@@ -234,9 +234,8 @@ def test_outside_items_leave_peripheral_group() -> None:
         w = layout.itemAt(i).widget()
         if w is not None:
             widgets.append(w)
-    _check(widgets.index(mag) + 1 == widgets.index(peri), "刀库应直接接到外设")
     header = getattr(runner, "_header_host", None)
-    _check(header is not None and widgets.index(header) < widgets.index(mag), "小屏 SN 应在刀库之前")
+    _check(header is not None and widgets.index(header) + 1 == widgets.index(peri), "小屏 SN 应直接接到外设")
     for item in runner._test_items:
         parent = item.row_widget.parent()
         if item.name in HEADER_ITEMS:
@@ -248,14 +247,19 @@ def test_outside_items_leave_peripheral_group() -> None:
         for i in runner._test_items
         if i.category == "外设" and i.name not in HEADER_ITEMS
     ]
+    grid = peri.content_layout().itemAt(0).layout()
+    first = grid.itemAtPosition(0, 0).widget()
+    rfid = next(i for i in inside if i.name == "RFID读写测试")
+    _check(first is rfid.row_widget, "RFID读写测试应排在外设组第一行")
     _check(f"/{len(inside)}" in peri._btn.text(), f"外设标题计数不符: {peri._btn.text()}")
 
     runner.deselect_all_btn.click()
     runner._set_category_checks("外设", True)
     _check(all(i.enabled for i in inside), "外设全选应勾满组内项")
+    _check(rfid.enabled, "外设全选应包含 RFID读写测试")
     sn_item = next(i for i in runner._test_items if i.name == SCREEN_SN_ITEM_NAME)
     _check(not sn_item.enabled, "外设全选不应勾上顶部的小屏 SN 项")
-    _ok("分中已从点检移除，刀库直接接到外设")
+    _ok("RFID读写测试已并进外设组")
 
 
 def test_category_and_global_buttons_click() -> None:
@@ -506,9 +510,17 @@ def test_preset_and_filter_and_headers() -> None:
     runner._preset_combo.setCurrentIndex(idx)
     on = {i.name for i in runner._test_items if i.enabled}
     _check(on == set(PRESETS["刀库全套"]), f"选中预设应立即勾选，实际 {len(on)} 项")
-    # 分类标题显示 已选/总数
-    gb = runner._category_groups["刀库"]
-    _check("（1/1）" in gb._btn.text(), f"分类标题应显示已选/总数，实际 {gb._btn.text()}")
+    # 分类标题显示 已选/总数；RFID 已并进外设，只勾这一项
+    gb = runner._category_groups["外设"]
+    peri_n = sum(
+        1
+        for i in runner._test_items
+        if i.category == "外设" and i.name not in HEADER_ITEMS
+    )
+    _check(
+        f"（1/{peri_n}）" in gb._btn.text(),
+        f"分类标题应显示已选/总数，实际 {gb._btn.text()}",
+    )
     # 预估标签
     _check("预估: 约" in runner._est_label.text(), "应显示预估耗时")
     # 筛选（用 isHidden 判断本体显隐，避免受折叠中的父容器影响）

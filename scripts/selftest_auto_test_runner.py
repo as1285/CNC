@@ -149,9 +149,9 @@ def test_suite_registry() -> None:
     assert "对刀原理回归" in SUITE_BY_NAME
     assert "虎钳原理回归" in SUITE_BY_NAME
     cats = {s.category for s in SUITE_ITEMS}
-    assert cats == {"回归", "刀库", "外设"}, cats
+    assert cats == {"回归", "外设"}, cats
     assert set(CATEGORY_EXPAND_DEFAULT) == cats
-    assert CATEGORY_ORDER[0] == "刀库"
+    assert CATEGORY_ORDER[0] == "外设"
     assert CATEGORY_ORDER[-1] == "回归"
     assert OUTSIDE_GROUP_ITEMS == ()
     assert "分中测试-50x50" not in SUITE_BY_NAME
@@ -162,9 +162,14 @@ def test_suite_registry() -> None:
     mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
     flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
     assert set(flat) == set(mag_names)
-    assert mag_names == [
-        "RFID读写测试",
+    assert mag_names == []
+    assert SUITE_BY_NAME["RFID读写测试"].category == "外设"
+    peri_names = [
+        s.name
+        for s in SUITE_ITEMS
+        if s.category == "外设" and s.name not in HEADER_ITEMS
     ]
+    assert peri_names[0] == "RFID读写测试"
     ordered = default_run_order(
         ["探针自动测试", "RFID读写测试"]
     )

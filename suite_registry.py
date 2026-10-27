@@ -66,10 +66,10 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         ("peripheral", "sn", "screen"),
         tooltip="发 REQUEST_SN_HWVERSION，读回小屏硬件版本和 SN",
     ),
-    # 刀库：RFID（写后读回校验）
+    # RFID 写后读回：并进外设组，排在主轴刀柄前面。
     SuiteItemSpec(
         "RFID读写测试",
-        "刀库",
+        "外设",
         {"tool_numbers": [1], "round_count": 1, "reads_per_round": 3},
         ("magazine", "rfid"),
         tooltip="勾选刀号后按刀写入标准刀参，再 $A 读回比对（可多选，与生产/外设页同款）",
@@ -167,31 +167,22 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
 SUITE_ITEM_NAMES: tuple[str, ...] = tuple(s.name for s in SUITE_ITEMS)
 SUITE_BY_NAME: dict[str, SuiteItemSpec] = {s.name: s for s in SUITE_ITEMS}
 
-# 折叠区展示顺序与默认展开。点检用的刀库/外设放前面，原理回归默认收起。
+# 折叠区展示顺序与默认展开。点检用的外设放前面，原理回归默认收起。
 CATEGORY_ORDER: tuple[str, ...] = (
-    "刀库",
     "外设",
     "回归",
 )
 
-# 不进分类折叠框、铺在刀库与外设之间的项。目前为空。
+# 不进分类折叠框、铺在各分类之间的项。目前为空。
 OUTSIDE_GROUP_ITEMS: tuple[str, ...] = ()
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
-    "刀库": True,
     "外设": True,
     "回归": False,
 }
 
-# 场景套件「刀库」内排序（与注册表一致时可作校验）
-MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (
-        "RFID",
-        (
-            "RFID读写测试",
-        ),
-    ),
-)
+# 若再有「刀库」分类，按这里的顺序排。RFID 读写已并进外设，目前为空。
+MAGAZINE_SUBGROUPS: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 # 「回归」区内展示顺序
 REGRESSION_ORDER: tuple[str, ...] = (

@@ -143,7 +143,7 @@ def test_wires() -> None:
     from suite_registry import SUITE_BY_NAME
 
     spec = SUITE_BY_NAME["RFID读写测试"]
-    assert spec.category == "刀库"
+    assert spec.category == "外设"
     assert spec.start_kw.get("tool_numbers") == [1]
     assert "tool_no" not in spec.start_kw
     assert "reads_per_round" in spec.start_kw
