@@ -460,6 +460,43 @@ def test_status_poll_does_not_interrupt() -> None:
     _ok("status poll does not interrupt pending response")
 
 
+def test_camera_frame_payload_parse() -> None:
+    """图像包：相机名和 JPEG 分字段，或 [TOPVIEW]+base64 拼在一起，都要能解。"""
+    import base64
+
+    from core import grpcdata_pb2
+    from core.grpc_screen_bridge import GrpcScreenBridge
+
+    jpeg = b"\xff\xd8\xff\xd9"
+    b64 = base64.b64encode(jpeg)
+    assert GrpcScreenBridge._parse_camera_payload("TOPVIEW", jpeg) == ("TOPVIEW", jpeg)
+    assert GrpcScreenBridge._parse_camera_payload("TOPVIEW", b64) == ("TOPVIEW", jpeg)
+    assert GrpcScreenBridge._parse_camera_payload("", b"[TOPVIEW]" + b64) == ("TOPVIEW", jpeg)
+    assert GrpcScreenBridge._parse_camera_payload("[OVERALL]" + b64.decode(), b"") == (
+        "OVERALL",
+        jpeg,
+    )
+    assert GrpcScreenBridge._parse_camera_payload("", b"[START_TOPVIEW]") == ("", b"")
+
+    notes: list[str] = []
+    frames: list[tuple[str, bytes]] = []
+    bridge = GrpcScreenBridge()
+    bridge.host = "screen"
+    bridge._image_subscribe_kind = "TOPVIEW"
+    bridge.set_camera_stream_note_callback(notes.append)
+    bridge.set_camera_frame_callback(lambda kind, data: frames.append((kind, data)))
+    bridge._dispatch_camera_payload("", b"[START_TOPVIEW]")
+    assert notes == []
+    bridge._dispatch_camera_payload("NOPE", b"x" * 80)
+    assert notes and "解不出" in notes[0]
+    bridge._dispatch_camera_payload("", jpeg)
+    assert frames == [("TOPVIEW", jpeg)]
+    req = bridge._image_open_request()
+    assert req.cameraType == "TOPVIEW"
+    assert req.type == grpcdata_pb2.Image
+    _ok("camera frame payload parse")
+
+
 def test_disconnect_stale_wifi_port() -> None:
     """断言 gRPC 流已死后 disconnect 仍返回成功并清掉残留 port。"""
 
@@ -498,6 +535,7 @@ def main() -> int:
     test_rx_silence_waits_one_minute()
     test_grpc_disconnect_oserror_is_io_failure()
     test_status_poll_does_not_interrupt()
+    test_camera_frame_payload_parse()
     test_disconnect_stale_wifi_port()
     print("all ok")
     return 0

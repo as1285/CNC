@@ -355,6 +355,12 @@ class SerialCommunication:
         if port is not None and hasattr(port, "set_camera_frame_callback"):
             port.set_camera_frame_callback(callback)
 
+    def set_camera_stream_note_callback(self, callback) -> None:
+        """WiFi 模式下注册图像流说明回调；串口模式忽略。"""
+        port = self.serial_port
+        if port is not None and hasattr(port, "set_camera_stream_note_callback"):
+            port.set_camera_stream_note_callback(callback)
+
     def open_camera(self, camera_type: str = "TOPVIEW") -> tuple[bool, str]:
         """打开小屏摄像头图像流（需 WiFi/gRPC）。"""
         if not self.is_wifi_mode:

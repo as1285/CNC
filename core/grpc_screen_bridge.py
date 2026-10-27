@@ -192,13 +192,24 @@ class GrpcScreenBridge:
         self._image_running = False
         self._image_lock = threading.Lock()
         self._on_camera_frame: Callable[[str, bytes], None] | None = None
+        self._on_camera_note: Callable[[str], None] | None = None
         self._on_gcode_message: Callable[[bytes], None] | None = None
+        self._image_subscribe_kind = ""
+        self._image_rx_count = 0
+        self._image_frames_ok = 0
+        self._image_parse_logged = False
 
     def set_camera_frame_callback(
         self, callback: Callable[[str, bytes], None] | None
     ) -> None:
         """设置回调 ``(camera_kind, jpeg_bytes)``，camera_kind 为 TOPVIEW / OVERALL。"""
         self._on_camera_frame = callback
+
+    def set_camera_stream_note_callback(
+        self, callback: Callable[[str], None] | None
+    ) -> None:
+        """图像流中断、结束或解不出 JPEG 时回调一句说明。"""
+        self._on_camera_note = callback
 
     def set_gcode_message_callback(
         self, callback: Callable[[bytes], None] | None
@@ -605,6 +616,10 @@ class GrpcScreenBridge:
         if not raw:
             return
 
+        if resp.type == grpcdata_pb2.Image:
+            self._dispatch_camera_payload("", raw)
+            return
+
         if b"\xfe\xfe" in raw:
             frame = self._frame_bytes_from_raw(raw)
             if frame:
@@ -691,6 +706,10 @@ class GrpcScreenBridge:
         with self._image_lock:
             if self._image_running and self._image_thread and self._image_thread.is_alive():
                 return True, f"已发送 [START_{kind}]（图像流已在运行）"
+            self._image_subscribe_kind = kind
+            self._image_rx_count = 0
+            self._image_frames_ok = 0
+            self._image_parse_logged = False
             self._image_running = True
             self._image_thread = threading.Thread(
                 target=self._run_image_stream,
@@ -732,18 +751,65 @@ class GrpcScreenBridge:
             thread.join(timeout=1.0)
         self._image_thread = None
 
+    def _image_open_request(self) -> grpcdata_pb2.SendImageRequest:
+        """发一帧订阅，双向流才会真正建起来。"""
+        kind = self._image_subscribe_kind or ""
+        return grpcdata_pb2.SendImageRequest(
+            timestamp=int(time.time() * 1000),
+            cameraType=kind,
+            content=b"",
+            type=grpcdata_pb2.Image,
+            **{"from": f"{self.host}_PC"},
+            to=f"{self.host}_CNC",
+        )
+
     def _empty_image_generator(self):
-        """sendImage 客户端空请求流：保持双向流开启，由服务端推帧。"""
+        """先交出一帧订阅，再挂起，等服务端从 sendImage 推帧。"""
+        yield self._image_open_request()
         while self._image_running and self._open:
-            time.sleep(3600)
-            if False:  # pragma: no cover
-                yield grpcdata_pb2.SendImageRequest()
+            time.sleep(0.5)
+
+    def _report_image_note(self, text: str) -> None:
+        """把图像流说明抛给 UI；没有回调时忽略。"""
+        cb = self._on_camera_note
+        if cb is None:
+            return
+        try:
+            cb(text)
+        except Exception:
+            pass
+
+    def _dispatch_camera_payload(self, camera_type: str, content: bytes) -> None:
+        """解析一包图像并回调；解不出时只提示一次。"""
+        self._image_rx_count += 1
+        kind, jpeg = self._parse_camera_payload(camera_type, content)
+        if jpeg and not kind:
+            kind = self._image_subscribe_kind or ""
+        if not kind or not jpeg:
+            raw = bytes(content or b"")
+            # 开流回执很短，不当成坏帧；只对像样的图像包提示一次
+            if not self._image_parse_logged and len(raw) > 64:
+                self._image_parse_logged = True
+                self._report_image_note(
+                    "收到图像包但解不出 JPEG"
+                    f"（cameraType={camera_type!r}，{len(raw)} 字节，头 {raw[:16]!r}）"
+                )
+            return
+        self._image_frames_ok += 1
+        cb = self._on_camera_frame
+        if cb is None:
+            return
+        try:
+            cb(kind, jpeg)
+        except Exception:
+            pass
 
     def _run_image_stream(self) -> None:
         """后台线程：订阅 sendImage，限帧率解析 JPEG 并回调。"""
         assert self._stub is not None
         interval = 1.0 / _IMAGE_FPS_LIMIT
         last_time = 0.0
+        reported = False
         try:
             self._image_stream = self._stub.sendImage(
                 self._empty_image_generator(),
@@ -756,56 +822,101 @@ class GrpcScreenBridge:
                 if now - last_time < interval:
                     continue
                 last_time = now
-                kind, jpeg = self._parse_camera_frame(resp)
-                if not kind or not jpeg:
-                    continue
-                cb = self._on_camera_frame
-                if cb is not None:
-                    try:
-                        cb(kind, jpeg)
-                    except Exception:
-                        pass
-        except grpc.RpcError:
-            pass
-        except Exception:
-            pass
+                camera = str(getattr(resp, "cameraType", "") or "")
+                raw = bytes(getattr(resp, "content", b"") or b"")
+                self._dispatch_camera_payload(camera, raw)
+        except grpc.RpcError as exc:
+            if self._image_running and self._open and not self._closing:
+                reported = True
+                code = ""
+                detail = ""
+                try:
+                    code = exc.code().name
+                except Exception:
+                    code = str(exc)
+                try:
+                    detail = str(exc.details() or "")
+                except Exception:
+                    detail = ""
+                self._report_image_note(f"图像流中断: {code} {detail}".strip())
+        except Exception as exc:
+            if self._image_running and self._open and not self._closing:
+                reported = True
+                self._report_image_note(f"图像流异常: {exc}")
         finally:
+            frames = self._image_frames_ok
+            was_running = self._image_running
             self._image_stream = None
             self._image_running = False
+            if (
+                was_running
+                and frames == 0
+                and not reported
+                and self._open
+                and not self._closing
+            ):
+                if self._image_rx_count == 0:
+                    self._report_image_note("图像流已结束，没有收到画面")
+
+    @staticmethod
+    def _normalize_camera_kind(label: str) -> str:
+        """从 ``TOPVIEW`` / ``[TOPVIEW]...`` 取出相机名。"""
+        text = (label or "").strip()
+        if not text:
+            return ""
+        upper = text.upper()
+        for name in ("TOPVIEW", "OVERALL"):
+            tag = f"[{name}]"
+            if upper == name or upper == tag or upper.startswith(tag):
+                return name
+        return ""
+
+    @staticmethod
+    def _decode_jpeg_payload(raw: bytes) -> bytes:
+        """content 可能是 JPEG 原图，或 ``[TOPVIEW]`` 后接 base64。"""
+        if not raw:
+            return b""
+        if raw[:2] == b"\xff\xd8":
+            return raw
+        text = raw.decode("utf-8", errors="ignore").strip()
+        if not text:
+            return b""
+        upper = text.upper()
+        for name in ("TOPVIEW", "OVERALL"):
+            tag = f"[{name}]"
+            if upper.startswith(tag):
+                text = text[len(tag) :].strip()
+                break
+        if not text:
+            return b""
+        try:
+            decoded = base64.b64decode(text, validate=False)
+        except Exception:
+            return b""
+        return decoded if decoded[:2] == b"\xff\xd8" else b""
+
+    @classmethod
+    def _parse_camera_payload(cls, camera_type: str, content: bytes) -> tuple[str, bytes]:
+        """从相机名和 content 解出 (TOPVIEW|OVERALL, JPEG)。"""
+        raw = bytes(content or b"")
+        kind = cls._normalize_camera_kind(camera_type)
+        if not kind and raw[:2] != b"\xff\xd8":
+            kind = cls._normalize_camera_kind(raw.decode("utf-8", errors="ignore"))
+        jpeg = cls._decode_jpeg_payload(raw)
+        if not jpeg and camera_type:
+            jpeg = cls._decode_jpeg_payload(camera_type.encode("utf-8"))
+            if not kind:
+                kind = cls._normalize_camera_kind(camera_type)
+        if not jpeg:
+            return "", b""
+        return kind, jpeg
 
     @staticmethod
     def _parse_camera_frame(resp) -> tuple[str, bytes]:
-        """从 SendImageResponse 解析相机类型与 JPEG bytes。
-
-        期望 ``content`` 为 ``[TOPVIEW]|[OVERALL]`` + base64；
-        纯 JPEG 魔数时作为兜底返回。
-        """
-        image_str = ""
-        if hasattr(resp, "cameraType") and resp.cameraType:
-            image_str = str(resp.cameraType)
-        elif resp.content:
-            raw = bytes(resp.content)
-            try:
-                image_str = raw.decode("utf-8", errors="ignore")
-            except Exception:
-                return "", raw if raw[:2] == b"\xff\xd8" else b""
-
-        if not image_str:
-            return "", b""
-
-        kind = ""
-        payload = image_str
-        for tag in ("[TOPVIEW]", "[OVERALL]"):
-            if image_str.startswith(tag):
-                kind = tag[1:-1]
-                payload = image_str[len(tag) :].strip()
-                break
-        if not kind:
-            return "", b""
-        try:
-            return kind, base64.b64decode(payload)
-        except Exception:
-            return "", b""
+        """从 SendImageResponse 解析相机类型与 JPEG bytes。"""
+        camera = str(getattr(resp, "cameraType", "") or "")
+        raw = bytes(getattr(resp, "content", b"") or b"")
+        return GrpcScreenBridge._parse_camera_payload(camera, raw)
 
     @property
     def is_open(self) -> bool:

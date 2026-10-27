@@ -58,6 +58,7 @@ class _CameraFrameHub(QObject):
     """把后台 gRPC 图像帧抛回 UI 线程。"""
 
     frame = Signal(str, bytes)  # kind, jpeg
+    note = Signal(str)
 
 
 class CompleteMachinePanel:
@@ -74,6 +75,11 @@ class CompleteMachinePanel:
             self._on_camera_frame,
             Qt.ConnectionType.QueuedConnection,
         )
+        self._camera_hub.note.connect(
+            self._on_camera_stream_note,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._camera_stream_note = ""
         self._topview_label: QLabel | None = None
         self._overall_label: QLabel | None = None
         self._camera_status: dict[str, QLabel] = {}
@@ -923,6 +929,9 @@ class CompleteMachinePanel:
         sc.set_camera_frame_callback(
             lambda kind, jpeg: self._camera_hub.frame.emit(kind, jpeg)
         )
+        note_cb = getattr(sc, "set_camera_stream_note_callback", None)
+        if callable(note_cb):
+            note_cb(lambda text: self._camera_hub.note.emit(text))
 
     def _set_camera_status(self, kind: str, text: str) -> None:
         """更新指定摄像头状态文本。"""
@@ -943,6 +952,7 @@ class CompleteMachinePanel:
         if kind in self._camera_busy:
             return
         self._camera_busy.add(kind)
+        self._camera_stream_note = ""
         self._set_camera_status(kind, "状态：正在打开…")
 
         def worker() -> None:
@@ -952,18 +962,24 @@ class CompleteMachinePanel:
             def finish() -> None:
                 """回 UI 线程刷新打开结果与预览。"""
                 self._camera_busy.discard(kind)
-                self._set_camera_status(kind, f"状态：{msg}")
                 self.host._append_log(f"摄像头 {kind}: {msg}")
-                if not ok:
-                    QMessageBox.warning(self.host.parent, "提示", msg)
-                    return
                 label = (
                     self._topview_label
                     if kind == "TOPVIEW"
                     else self._overall_label
                 )
-                if label is not None:
-                    label.setText("等待图像流…")
+                note = self._camera_stream_note
+                if note:
+                    self._set_camera_status(kind, f"状态：{note}")
+                    if label is not None:
+                        label.setText(note)
+                else:
+                    self._set_camera_status(kind, f"状态：{msg}")
+                    if ok and label is not None:
+                        label.setText("等待图像流…")
+                if not ok:
+                    QMessageBox.warning(self.host.parent, "提示", msg)
+                    return
 
             self.host.parent.run_on_ui(finish)
 
@@ -1010,6 +1026,27 @@ class CompleteMachinePanel:
             daemon=True,
             name=f"CameraClose-{kind}",
         ).start()
+
+    def _on_camera_stream_note(self, text: str) -> None:
+        """图像流中断或解包失败时，改状态行，避免一直停在等待。"""
+        self._camera_stream_note = text
+        self.host._append_log(f"摄像头: {text}")
+        for kind, lab in self._camera_status.items():
+            if lab is None:
+                continue
+            cur = lab.text()
+            if not any(
+                mark in cur
+                for mark in ("等待图像流", "已打开摄像头", "正在打开", "图像流", "解不出")
+            ):
+                continue
+            lab.setText(f"状态：{text}")
+            label = self._topview_label if kind == "TOPVIEW" else self._overall_label
+            if label is None:
+                continue
+            pix = label.pixmap()
+            if pix is None or pix.isNull():
+                label.setText(text)
 
     def _on_camera_frame(self, kind: str, jpeg: bytes) -> None:
         """把 JPEG 帧显示到对应预览区。"""
