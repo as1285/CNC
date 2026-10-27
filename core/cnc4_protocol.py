@@ -505,10 +505,17 @@ def strip_cnc_status_reports_from_rx(rx: bytes) -> bytes:
     return bytes(out)
 
 
+_STATUS_INLINE_RE = re.compile(
+    r"<(?:Ready|Idle|Alarm|Hold|Pause|Moving|Run|Home|Jog|Check)\b[^>\r\n]*>",
+    re.IGNORECASE,
+)
+
+
 def strip_cnc_status_report_lines(text: str) -> str:
     """去掉文本中的周期性状态行，保留业务响应。"""
     if not text:
         return ""
+    text = _STATUS_INLINE_RE.sub("", text)
     kept: list[str] = []
     for line in text.splitlines():
         s = line.strip()

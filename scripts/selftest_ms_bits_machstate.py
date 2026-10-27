@@ -143,10 +143,20 @@ def main() -> int:
     text, kind = format_periodic_status_badge({"status": "Pause"})
     assert "暂停" in text and kind == "hold"
 
-    from core.cnc4_protocol import format_non_fefe_as_ascii, is_cnc_status_report_text
+    from core.cnc4_protocol import (
+        format_non_fefe_as_ascii,
+        is_cnc_status_report_text,
+        strip_cnc_status_report_lines,
+    )
 
     assert is_cnc_status_report_text("<Pause|MPos:0,0,0,0>")
     assert is_cnc_status_report_text("<Moving|MPos:0,0,0,0>")
+    status = "<Ready|MPos:-1,0,0,0|WPos:0,0,0,0|T:1|PADS:[0,0]>"
+    mixed = status + "\n{'toolData':[null],'T':1}\n" + status
+    kept = strip_cnc_status_report_lines(mixed)
+    assert "toolData" in kept and "Ready" not in kept
+    inline = strip_cnc_status_report_lines(status + "{'toolData':[[1]],'T':2}")
+    assert inline == "{'toolData':[[1]],'T':2}"
     parsed_curr = parse_machine_status_text(
         "<Ready|MPos:0,0,0,0|TM:0|CM:1|PM:2|Pc:12|Cc:34|Ic:660|MS:" + ("0" * 42) + ">"
     )

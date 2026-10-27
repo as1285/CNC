@@ -7722,11 +7722,23 @@ class MainWindow(QMainWindow):
             return False
         return True
 
-    def _filter_test_result_response_text(self, text: str, result_widget) -> str:
-        """写入测试结果前过滤周期性状态报文；机器信息页保留。"""
+    @staticmethod
+    def _command_omits_periodic_status(command) -> bool:
+        """读刀回包里不展示周期状态。$A / $T 的有效内容是刀数据，不是 <Ready|...>。"""
+        if not isinstance(command, str):
+            return False
+        cmd = command.strip().upper()
+        return cmd in {"$A", "$T"}
+
+    def _filter_test_result_response_text(
+        self, text: str, result_widget, command=None
+    ) -> str:
+        """写入测试结果前过滤周期性状态报文；机器信息页保留。读刀指令始终过滤。"""
+        if self._is_machine_info_result_widget(result_widget):
+            return text or ""
         if (
-            self._is_machine_info_result_widget(result_widget)
-            or not self._periodic_status_filter_enabled_cached
+            not self._periodic_status_filter_enabled_cached
+            and not self._command_omits_periodic_status(command)
         ):
             return text or ""
         return self._strip_cnc_status_report_lines(text)
@@ -7871,7 +7883,10 @@ class MainWindow(QMainWindow):
             return
         keep_status = (
             self._is_machine_info_result_widget(result_widget)
-            or not self._periodic_status_filter_enabled_cached
+            or (
+                not self._periodic_status_filter_enabled_cached
+                and not self._command_omits_periodic_status(command)
+            )
         )
         candidates = wifi_response_decode_candidates(response)
         parsed_text_blocks: list[str] = []
@@ -8137,6 +8152,7 @@ class MainWindow(QMainWindow):
         response_text = self._filter_test_result_response_text(
             format_wifi_response_text(data, max_chars=20000),
             widget,
+            state.get("command"),
         )
         shown = (response_text or "").strip()
         if not shown:
@@ -8362,7 +8378,9 @@ class MainWindow(QMainWindow):
                 and not self._should_skip_status_poll_exchange_log(command, rt)
             ):
                 raw_response_text = response_text
-                response_text = self._filter_test_result_response_text(response_text, rt)
+                response_text = self._filter_test_result_response_text(
+                    response_text, rt, command
+                )
                 response_text = self._annotate_machine_param_response(command, response_text)
                 sent = command.strip() if isinstance(command, str) else wire_log
                 block = self._format_clicked_command_result_block(
