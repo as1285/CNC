@@ -618,9 +618,8 @@ class AutoTestRunner(QObject):
         return lambda msg: self._append_log(f"[{tag}] {msg}")
 
     def _wire_dispatch_controllers(self) -> None:
-        """RFID / 分中：controllers.py 状态机，依赖串口 RX 分发（PROBE / toolData）。"""
+        """RFID：controllers.py 状态机，依赖串口 RX 分发 toolData。"""
         from controllers import (
-            CenteringController,
             RFIDWriteReadTestController,
             ToolChangeRFIDTestController,
         )
@@ -629,7 +628,6 @@ class AutoTestRunner(QObject):
         for name, cls in (
             ("RFID读写测试", RFIDWriteReadTestController),
             ("装取刀RFID测试", ToolChangeRFIDTestController),
-            ("分中测试-50x50", CenteringController),
         ):
             c = cls(self._executor)
             c.setParent(parent_w)
@@ -744,11 +742,8 @@ class AutoTestRunner(QObject):
             )
 
     def _wire_dispatch_handlers(self) -> None:
-        """注册本页控制器的 PROBE / RFID 回调（独立于生产测试全局 dispatch）。"""
+        """注册本页控制器的 RFID 回调（独立于生产测试全局 dispatch）。"""
         self._dispatch.clear()
-        centering = self._controllers.get("分中测试-50x50")
-        if centering is not None and hasattr(centering, "on_probe"):
-            self._dispatch.register_probe_xyz(centering.on_probe)
         for name in ("RFID读写测试",):
             ctrl = self._controllers.get(name)
             if ctrl is not None and hasattr(ctrl, "on_rfid_result"):
@@ -2326,11 +2321,10 @@ class AutoTestRunner(QObject):
             self._append_log(f"自动保存汇总失败: {e}")
 
     def _any_dispatch_test_running(self) -> bool:
-        """是否有依赖 RX 分发的 RFID/分中项正在跑。"""
+        """是否有依赖 RX 分发的 RFID 项正在跑。"""
         names = (
             "RFID读写测试",
             "装取刀RFID测试",
-            "分中测试-50x50",
         )
         for name in names:
             ctrl = self._controllers.get(name)

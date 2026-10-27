@@ -80,12 +80,6 @@ SUITE_ITEMS: tuple[SuiteItemSpec, ...] = (
         {"tool_no": 1, "total_count": 5},
         ("magazine", "rfid"),
     ),
-    SuiteItemSpec(
-        "分中测试-50x50",
-        "外设",
-        {"width": 50, "height": 50, "repeat_count": 3},
-        ("peripheral", "probe"),
-    ),
     SuiteItemSpec("主轴刀柄自动测试", "外设", {"cycles": 1}, ("peripheral",)),
     SuiteItemSpec(
         "主轴转速自动测试",
@@ -186,10 +180,8 @@ CATEGORY_ORDER: tuple[str, ...] = (
     "回归",
 )
 
-# 仍属外设功能（计入新版本点检），但列表上不进「外设」折叠框，铺在刀库与外设之间。
-OUTSIDE_GROUP_ITEMS: tuple[str, ...] = (
-    "分中测试-50x50",
-)
+# 不进分类折叠框、铺在刀库与外设之间的项。目前为空。
+OUTSIDE_GROUP_ITEMS: tuple[str, ...] = ()
 
 CATEGORY_EXPAND_DEFAULT: dict[str, bool] = {
     "刀库": True,
@@ -267,7 +259,6 @@ ITEM_TIMEOUT_SEC: dict[str, float] = {
     SCREEN_SN_ITEM_NAME: 30.0,
     "RFID读写测试": 600.0,
     "装取刀RFID测试": 1800.0,
-    "分中测试-50x50": 900.0,
     "主轴刀柄自动测试": 300.0,
     "主轴转速自动测试": 900.0,
     "探针自动测试": 300.0,
@@ -289,7 +280,6 @@ ITEM_EST_SEC: dict[str, float] = {
     SCREEN_SN_ITEM_NAME: 8.0,
     "RFID读写测试": 40.0,
     "装取刀RFID测试": 300.0,
-    "分中测试-50x50": 180.0,
     "主轴刀柄自动测试": 15.0,
     "主轴转速自动测试": 180.0,
     "探针自动测试": 15.0,
@@ -397,9 +387,6 @@ ITEM_PARAM_SPECS: dict[str, tuple[ParamSpec, ...]] = {
         ParamSpec("round_count", "轮", 1, 100, 1, "写入-读回轮数"),
         ParamSpec("reads_per_round", "读", 1, 20, 3, "每轮 $A 读取次数"),
     ),
-    "分中测试-50x50": (
-        ParamSpec("repeat_count", "次", 1, 50, 3, "分中重复次数"),
-    ),
     "主轴刀柄自动测试": (ParamSpec("cycles", "轮", 1, 200, 1, "紧松刀循环轮数"),),
     "探针自动测试": (ParamSpec("cycles", "轮", 1, 200, 1, "探针升降轮数"),),
     "刀库门自动测试": (ParamSpec("cycles", "轮", 1, 200, 1, "开关门轮数"),),
@@ -488,25 +475,6 @@ $A 读取全部刀位 RFID，轴不再动。下一拍还刀写在读回回调里
 通过
 每一次取刀都要当前刀号正确且刀槽 RFID 为空；每一次还刀的 RFID 判定也要成功。有一次失败，整项为 FAIL。
 日志若停在「发送: N2 $A」之后没有「装刀判断成功/失败」，就是还在等 toolData，还刀指令尚未发出。
-""",
-    "分中测试-50x50": """\
-做什么
-在 50×50 工件上重复分中，看各面慢探读数稳不稳定。
-
-怎么实现
-CenteringController 全程用 G91 相对运动，围绕当前点展开，不用绝对坐标。
-每个面都是双段探测：快探、回退、再慢探并记录。套件固定宽度 50、高度 50，重复次数用页面上的「次」。
-开始前需把探针停在工件中心正上方，当前 XY 当作中心。
-
-步骤
-1. 记下起点机械坐标。
-2. 每一轮先探 Z 上表面：快探 → 回退 → 慢探记录。
-3. 再按同样方式探左、右、上、下四面。
-4. 用左右、上下的中点得到这一轮中心。
-5. 按页面次数重复。
-
-通过
-固定位置模式下，各面慢探极差小于 0.005 mm。
 """,
     "主轴刀柄自动测试": """\
 做什么

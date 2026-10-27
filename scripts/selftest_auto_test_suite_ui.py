@@ -26,7 +26,6 @@ from PySide6.QtWidgets import QApplication, QTabWidget
 
 from suite_registry import (
     HEADER_ITEMS,
-    OUTSIDE_GROUP_ITEMS,
     PRESETS,
     SCREEN_SN_ITEM_NAME,
     SUITE_ITEMS,
@@ -223,13 +222,12 @@ def test_spot_check_defaults_to_none_selected() -> None:
 
 
 def test_outside_items_leave_peripheral_group() -> None:
-    """分中铺在刀库与外设折叠框之间，不跟外设全选。"""
+    """分中已从点检移除；刀库与外设之间不再插组外项。"""
     runner, _p, _nb = _build_page()
-    outside = set(OUTSIDE_GROUP_ITEMS)
+    _check("分中测试-50x50" not in {i.name for i in runner._test_items}, "分中测试不应再出现在点检")
+    _check(getattr(runner, "_outside_host", None) is None, "不应再有组外容器")
     peri = runner._category_groups["外设"]
     mag = runner._category_groups["刀库"]
-    host = getattr(runner, "_outside_host", None)
-    _check(host is not None, "组外项应有独立容器")
 
     widgets = []
     layout = runner._check_layout
@@ -237,36 +235,28 @@ def test_outside_items_leave_peripheral_group() -> None:
         w = layout.itemAt(i).widget()
         if w is not None:
             widgets.append(w)
-    _check(
-        widgets.index(mag) < widgets.index(host) < widgets.index(peri),
-        "组外项应夹在刀库与外设之间",
-    )
+    _check(widgets.index(mag) + 1 == widgets.index(peri), "刀库应直接接到外设")
     header = getattr(runner, "_header_host", None)
     _check(header is not None and widgets.index(header) < widgets.index(mag), "小屏 SN 应在刀库之前")
     for item in runner._test_items:
         parent = item.row_widget.parent()
-        if item.name in outside:
-            _check(parent is host, f"{item.name} 应在折叠框外")
-        elif item.name in HEADER_ITEMS:
+        if item.name in HEADER_ITEMS:
             _check(parent is header, f"{item.name} 应在顶部")
         elif item.category == "外设":
             _check(parent is peri._content, f"{item.name} 应留在外设分组内")
     inside = [
         i
         for i in runner._test_items
-        if i.category == "外设" and i.name not in outside and i.name not in HEADER_ITEMS
+        if i.category == "外设" and i.name not in HEADER_ITEMS
     ]
-    _check(f"/{len(inside)}" in peri._btn.text(), f"外设标题不应再计入组外项: {peri._btn.text()}")
+    _check(f"/{len(inside)}" in peri._btn.text(), f"外设标题计数不符: {peri._btn.text()}")
 
     runner.deselect_all_btn.click()
     runner._set_category_checks("外设", True)
     _check(all(i.enabled for i in inside), "外设全选应勾满组内项")
-    for name in OUTSIDE_GROUP_ITEMS:
-        item = next(i for i in runner._test_items if i.name == name)
-        _check(not item.enabled, f"外设全选不应勾上组外项 {name}")
     sn_item = next(i for i in runner._test_items if i.name == SCREEN_SN_ITEM_NAME)
     _check(not sn_item.enabled, "外设全选不应勾上顶部的小屏 SN 项")
-    _ok("组外项：分中在外设折叠框外")
+    _ok("分中已从点检移除，刀库直接接到外设")
 
 
 def test_category_and_global_buttons_click() -> None:
