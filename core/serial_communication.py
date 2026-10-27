@@ -108,6 +108,7 @@ class SerialCommunication:
         # 实时控制指令可仅中断当前响应等待，释放端口锁，但不关闭连接。
         self._response_wait_cancel = threading.Event()
         self.connection_mode = "serial"  # serial | wifi
+        self._link_probe = None
         self._rx_interest_acquire = None
         self._rx_interest_release = None
 
@@ -281,6 +282,7 @@ class SerialCommunication:
             if not ok:
                 return False, msg
             bridge.set_link_lost_callback(self._on_bridge_link_lost)
+            self._start_link_probe(bridge)
             with self._port_lock:
                 self.serial_port = bridge
                 self.connection_mode = "wifi"
@@ -321,8 +323,34 @@ class SerialCommunication:
         except Exception as e:
             return False, f"连接失败: {str(e)}"
     
+    def _start_link_probe(self, bridge) -> None:
+        """小屏连上后开始旁路采样，断连报告不占用业务流。"""
+        self._stop_link_probe()
+        from core.screen_link_probe import ScreenLinkProbe
+
+        probe = ScreenLinkProbe(bridge.host, bridge.port, bridge.link_facts)
+        probe.start()
+        self._link_probe = probe
+
+    def _stop_link_probe(self) -> None:
+        probe = self._link_probe
+        self._link_probe = None
+        if probe is not None:
+            probe.stop()
+
+    def take_link_probe_report(self, trigger: str) -> str:
+        """取出当前采样拼成的断连诊断；没有探针时返回空串。"""
+        probe = self._link_probe
+        if probe is None:
+            return ""
+        try:
+            return probe.format_disconnect_report(trigger)
+        except Exception as exc:
+            return f"小屏断连诊断失败：{exc}"
+
     def disconnect(self):
         """断开串口或小屏 gRPC"""
+        self._stop_link_probe()
         self._io_cancel.set()
         self._response_wait_cancel.set()
         with self._port_lock:

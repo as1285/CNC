@@ -957,14 +957,14 @@ class MainWindow(QMainWindow):
         self._wifi_auto_reconnect_tries = 0
 
     def _maybe_schedule_wifi_auto_reconnect(self) -> None:
-        """链路超时类断流后，安排最多两次自动重连。"""
+        """链路超时类断流后，安排最多三次自动重连。"""
         if not getattr(self, "_wifi_reconnect_after_disconnect", False):
             return
         self._wifi_reconnect_after_disconnect = False
         self._schedule_wifi_auto_reconnect(from_failure=False)
 
     def _schedule_wifi_auto_reconnect(self, *, from_failure: bool) -> None:
-        """10 秒后后台重连小屏；超过 2 次则停止。"""
+        """10 秒后后台重连小屏；超过 3 次则停止。"""
         if getattr(self, "_closing", False):
             return
         if getattr(self, "_wifi_stability_hold", False):
@@ -972,7 +972,7 @@ class MainWindow(QMainWindow):
         if not self._connection_mode_is_wifi():
             return
         tries = int(getattr(self, "_wifi_auto_reconnect_tries", 0) or 0)
-        if tries >= 2:
+        if tries >= 3:
             if from_failure:
                 self.log("小屏 gRPC 自动重连已达上限，请手动连接", level="WARNING")
             return
@@ -980,7 +980,7 @@ class MainWindow(QMainWindow):
         n = self._wifi_auto_reconnect_tries
         gen = int(getattr(self, "_wifi_auto_reconnect_gen", 0) or 0) + 1
         self._wifi_auto_reconnect_gen = gen
-        self.log(f"小屏 gRPC 将在 10 秒后自动重连（第 {n}/2 次）")
+        self.log(f"小屏 gRPC 将在 10 秒后自动重连（第 {n}/3 次）")
 
         def _fire() -> None:
             if gen != getattr(self, "_wifi_auto_reconnect_gen", 0):
@@ -1114,6 +1114,12 @@ class MainWindow(QMainWindow):
 
     def _on_grpc_link_lost(self, reason: str) -> None:
         """小屏 gRPC 流意外结束后，同步顶部连接栏；超时类断流稍后再连。"""
+        try:
+            report = self.serial_comm.take_link_probe_report(reason or "小屏连接断开")
+        except Exception as exc:
+            report = f"小屏断连诊断失败：{exc}"
+        if report:
+            self.log(report, level="WARNING")
         hold = bool(getattr(self, "_wifi_stability_hold", False))
         self._wifi_reconnect_after_disconnect = (
             (not hold) and grpc_link_lost_is_transient(reason)

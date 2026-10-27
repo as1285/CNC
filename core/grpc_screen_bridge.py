@@ -911,6 +911,27 @@ class GrpcScreenBridge:
             return "", b""
         return kind, jpeg
 
+    def link_facts(self) -> dict:
+        """给断连诊断用的通道快照：gRPC 状态、业务静默秒数、最近 RpcError。"""
+        state_name = ""
+        channel = self._channel
+        if channel is not None:
+            try:
+                state = channel.get_state(try_to_connect=False)
+                state_name = getattr(state, "name", "") or str(state)
+            except Exception:
+                state_name = ""
+        age = None
+        if self._last_rx_mono > 0:
+            age = max(0.0, time.monotonic() - self._last_rx_mono)
+        return {
+            "host": self.host or "",
+            "port": int(self.port or 65002),
+            "grpc_state": state_name,
+            "app_age_sec": age,
+            "rpc_error": self._last_error or "",
+        }
+
     @property
     def is_open(self) -> bool:
         """是否已建立可用的小屏 gRPC 连接。"""

@@ -25,6 +25,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QHBoxLayout,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -35,7 +36,7 @@ from common.executor import CommandExecutor
 from common.port import SerialCommandClient
 from controllers import format_z_centering_report_lines
 from dispatch import production_test_dispatch
-from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
+from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button
 from ui.qt_widget_shims import QPushButton
 
 
@@ -128,6 +129,19 @@ class ProductionTestModule:
         apply_compact_layout(
             root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
         )
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        for label, opener in (
+            ("SN绑定", self._open_sn_binding),
+            ("SN绑定查询", self._open_sn_search),
+            ("填写测试结果", self._open_submit_result),
+        ):
+            btn = QPushButton(label)
+            tune_push_button(btn, role="compact")
+            btn.clicked.connect(opener)
+            tools.addWidget(btn)
+        tools.addStretch(1)
+        root.addLayout(tools)
 
         split = QSplitter(Qt.Orientation.Vertical)
         root.addWidget(split, 1)
@@ -158,6 +172,24 @@ class ProductionTestModule:
 
         self._sub_tabs.currentChanged.connect(self._ensure_sub_tab_built)
         self.parent.schedule_ui(0, self._finish_production_init)
+
+    def _open_sn_binding(self) -> None:
+        """打开整机/部件 SN 绑定窗口。"""
+        from ui.modules.lab_records import SnBindingDialog
+
+        SnBindingDialog(self.parent).exec()
+
+    def _open_sn_search(self) -> None:
+        """打开 SN 绑定查询窗口。"""
+        from ui.modules.lab_records import SnBindingSearchDialog
+
+        SnBindingSearchDialog(self.parent).exec()
+
+    def _open_submit_result(self) -> None:
+        """打开测试结果提交窗口。"""
+        from ui.modules.lab_records import SubmitResultDialog
+
+        SubmitResultDialog(self.parent).exec()
 
     def _finish_production_init(self) -> None:
         """补齐执行器、分发注册并构建当前子页。"""
