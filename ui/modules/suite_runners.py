@@ -125,7 +125,7 @@ class _MsBitCycleRunner(_SuiteRunnerBase):
         cmd_set_0: str,
         label_1: str,
         label_0: str,
-        cycles: int = 3,
+        cycles: int = 1,
         interval_ms: int = 0,
         timeout_sec: float = 30.0,
         settle_values: tuple[int, ...] | None = None,

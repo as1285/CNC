@@ -281,6 +281,49 @@ def test_new_coverage_items_wired() -> None:
     _ok("已下线项不再接线；刀库门仍传注册表默认参数")
 
 
+def test_peripheral_rounds_default_to_one() -> None:
+    """外设循环项默认 1 轮；保存里的旧默认 3/2 会迁成 1，手改过的轮数保留。"""
+    runner, _p, _nb = _build_page()
+    names = (
+        "主轴刀柄自动测试",
+        "主轴转速自动测试",
+        "探针自动测试",
+        "刀库门自动测试",
+        "辅助设备自动测试",
+        "排渣螺杆自动测试",
+    )
+    for name in names:
+        item = next(i for i in runner._test_items if i.name == name)
+        key = "rounds" if name == "主轴转速自动测试" else "cycles"
+        _check(int(item.start_kw.get(key, 0)) == 1, f"{name} 默认应为 1 轮，实际 {item.start_kw}")
+        edit = item.param_spins[key]
+        _check(edit.text() == "1", f"{name} 输入框应显示 1，实际 {edit.text()!r}")
+
+    runner._settings.setValue("peripheral_round_default_rev", "")
+    runner._settings.setValue(
+        "item_params",
+        [
+            "主轴刀柄自动测试/cycles=3",
+            "探针自动测试/cycles=5",
+            "刀库门自动测试/cycles=3",
+            "辅助设备自动测试/cycles=2",
+        ],
+    )
+    runner._restore_item_params()
+    runner._migrate_peripheral_round_defaults()
+    by_name = {i.name: i for i in runner._test_items}
+    _check(by_name["主轴刀柄自动测试"].start_kw["cycles"] == 1, "旧默认 3 轮应迁成 1")
+    _check(by_name["刀库门自动测试"].start_kw["cycles"] == 1, "刀库门旧默认应迁成 1")
+    _check(by_name["辅助设备自动测试"].start_kw["cycles"] == 1, "辅助设备旧默认 2 轮应迁成 1")
+    _check(by_name["探针自动测试"].start_kw["cycles"] == 5, "手改过的 5 轮应保留")
+    _check(by_name["主轴刀柄自动测试"].param_spins["cycles"].text() == "1", "迁移后输入框应显示 1")
+
+    by_name["主轴刀柄自动测试"].start_kw["cycles"] = 3
+    runner._migrate_peripheral_round_defaults()
+    _check(by_name["主轴刀柄自动测试"].start_kw["cycles"] == 3, "迁移只做一次，之后改回 3 轮应保留")
+    _ok("外设项默认 1 轮，旧默认值会迁移")
+
+
 def test_choice_param_scenario() -> None:
     """场景下拉：写回 start_kw 且随启动参数下传。"""
     from suite_registry import item_choice_specs
@@ -624,6 +667,7 @@ def main() -> int:
         test_category_and_global_buttons_click,
         test_select_all_respects_filter,
         test_new_coverage_items_wired,
+        test_peripheral_rounds_default_to_one,
         test_choice_param_scenario,
         test_real_runners_accept_registry_kw,
         test_param_spin_writes_start_kw,

@@ -86,6 +86,14 @@ from ui.qt_widget_shims import QCheckBox, QLabel, QPushButton, QProgressBar
 
 _SETTINGS_ORG = "CNC4TestTool"
 _SETTINGS_APP = "AutoTestRunner"
+# 外设轮数从 3/2 改为 1 后，只迁移仍停在旧默认值的保存项，用户改过的轮数保留。
+_PERIPHERAL_ROUND_REV = "1"
+_OLD_PERIPHERAL_ROUNDS: dict[str, tuple[str, int]] = {
+    "主轴刀柄自动测试": ("cycles", 3),
+    "探针自动测试": ("cycles", 3),
+    "刀库门自动测试": ("cycles", 3),
+    "辅助设备自动测试": ("cycles", 2),
+}
 _QUIET_EXCHANGE_CMDS = frozenset({"?", "$X", "$x"})
 # 旧套件项名 → 合并后的 RFID 读写项（写后读回校验）
 _SUITE_ITEM_ALIASES: dict[str, str] = {
@@ -1403,6 +1411,7 @@ class AutoTestRunner(QObject):
             else:
                 self._apply_version_check_preset()
             self._restore_item_params()
+            self._migrate_peripheral_round_defaults()
             self._update_count()
         except Exception:
             pass
@@ -1480,6 +1489,29 @@ class AutoTestRunner(QObject):
             sp = (getattr(item, "param_spins", {}) or {}).get(key)
             if sp is not None:
                 sp.setText(str(num))
+
+    def _migrate_peripheral_round_defaults(self) -> None:
+        """把仍保存着旧默认轮数的外设项收成 1 轮，只做一次。"""
+        rev = self._settings.value("peripheral_round_default_rev", "")
+        if str(rev) == _PERIPHERAL_ROUND_REV:
+            return
+        for item in self._test_items:
+            spec = _OLD_PERIPHERAL_ROUNDS.get(item.name)
+            if spec is None:
+                continue
+            key, old = spec
+            try:
+                cur = int(item.start_kw.get(key, old))
+            except (TypeError, ValueError):
+                continue
+            if cur != old:
+                continue
+            item.start_kw[key] = 1
+            edit = (getattr(item, "param_spins", {}) or {}).get(key)
+            if edit is not None:
+                edit.setText("1")
+        self._settings.setValue("peripheral_round_default_rev", _PERIPHERAL_ROUND_REV)
+        self._persist_settings()
 
     def _reset_stats_ui(self) -> None:
         """开始测试前清空统计显示。"""
