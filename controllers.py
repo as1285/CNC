@@ -2227,17 +2227,13 @@ class ToolChangeRFIDTestController(QObject):
     ↓
     $A
     ↓
-    parse_rd_rfid_result 返回 RFID
-    ↓
-    判断装刀是否正确
+    当前刀号等于目标刀，且该刀槽 RFID 为空，才算取到刀
 
     T0
     ↓
     $A
     ↓
-    parse_rd_rfid_result 返回 RFID
-    ↓
-    判断是否空刀
+    同一刀槽重新读到 RFID，算还刀成功
 
     循环 N 次
     """
@@ -2369,7 +2365,8 @@ class ToolChangeRFIDTestController(QObject):
         # 装刀检测
         # =====================================================
         if self.state == self.State.WAIT_LOAD_RFID:
-            success = self._check_load_rfid(rfid_dict)
+            success, detail = self._check_load_rfid(rfid_dict)
+            self.progress.emit(detail)
             if success:
                 self.pass_count += 1
                 self.progress.emit(
@@ -2413,12 +2410,30 @@ class ToolChangeRFIDTestController(QObject):
     # =========================================================
     # 判断装刀RFID
     # =========================================================
-    def _check_load_rfid(self, rfid_dict):
-        """判断装刀后目标刀位 RFID 是否符合预期。"""
-        if rfid_dict[self.tool_no-1]==[None]:
-            return True
-        else:
-            return False
+    def _target_slot(self, rfid_dict):
+        """取出目标刀位的 RFID 行；矩阵里没有这一槽时返回 None。"""
+        if not isinstance(rfid_dict, (list, tuple)):
+            return None
+        idx = int(self.tool_no) - 1
+        if idx < 0 or idx >= len(rfid_dict):
+            return None
+        return rfid_dict[idx]
+
+    def _check_load_rfid(self, rfid_dict) -> tuple[bool, str]:
+        """取刀成功：主轴当前刀号是目标刀，且该刀槽 RFID 已空。"""
+        slot = self._target_slot(rfid_dict)
+        slot_empty = slot is not None and rfid_slot_is_empty_tool(slot)
+        try:
+            current = int(machstate.tool_number)
+        except (TypeError, ValueError):
+            current = -1
+        expect = int(self.tool_no)
+        tool_ok = current == expect
+        detail = (
+            f"取刀核对：当前刀号 T{current}，期望 T{expect}；"
+            f"刀槽 RFID {'空' if slot_empty else '仍有数据'}"
+        )
+        return tool_ok and slot_empty, detail
 
     # =========================================================
     # 判断还刀RFID

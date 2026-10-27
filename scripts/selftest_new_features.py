@@ -13,6 +13,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 
 from common.executor import CommandExecutor, executor_is_connected
+from common.state import machstate
 from controllers import (
     RFIDEraseController,
     ToolDoorCycleController,
@@ -127,6 +128,33 @@ def test_rfid_discovery_helpers() -> None:
     assert discover_rfid_slots(snapshots, [1, 2, 3]) == [1, 2]
     assert discover_rfid_slots(snapshots, [2, 3]) == [2]
     print("[PASS] rfid discovery helpers")
+
+
+def test_tool_change_load_checks_tool_and_slot() -> None:
+    """取刀成功要同时满足：当前刀号正确，且目标刀槽 RFID 为空。"""
+    from controllers import ToolChangeRFIDTestController
+
+    ctrl = ToolChangeRFIDTestController(None)
+    ctrl.tool_no = 1
+    saved = machstate.tool_number
+    try:
+        machstate.tool_number = 1
+        ok, detail = ctrl._check_load_rfid([[None], [1, 2]])
+        assert ok is True, detail
+        assert "T1" in detail and "空" in detail
+        machstate.tool_number = 0
+        ok, detail = ctrl._check_load_rfid([[None]])
+        assert ok is False and "T0" in detail
+        machstate.tool_number = 1
+        ok, _detail = ctrl._check_load_rfid(
+            [[1, 1, 90.0, 3.175, 3.175, 3.175, 0.5, 10.0, 20.0, 50.0, 3, 6000]]
+        )
+        assert ok is False
+        ok, _detail = ctrl._check_load_rfid([])
+        assert ok is False
+    finally:
+        machstate.tool_number = saved
+    print("[PASS] tool change load checks tool number and empty slot")
 
 
 def test_limit_trigger_result_ok_ng() -> None:
@@ -463,6 +491,7 @@ def main() -> int:
         test_rfid_erase_command,
         test_rfid_slot_is_erased,
         test_rfid_discovery_helpers,
+        test_tool_change_load_checks_tool_and_slot,
         test_limit_trigger_result_ok_ng,
         test_limit_trigger_reject_no_axis,
         test_ui_wiring_imports,
