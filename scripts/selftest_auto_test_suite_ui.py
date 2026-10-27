@@ -152,12 +152,20 @@ def test_page_build() -> None:
     _check(len(runner._test_items) == len(SUITE_ITEMS), "测试项数量应与注册表一致")
     _check(len(runner._controllers) == len(SUITE_ITEMS), "每项都应有控制器")
     _check(bool(getattr(runner, "_category_groups", None)), "应建立分类分组映射")
+    from suite_registry import item_detail
+
     for item in runner._test_items:
         _check(item.badge is not None, f"{item.name} 应有状态徽标")
         want = {p.key for p in item_param_specs(item.name)}
         got = set((item.param_spins or {}).keys())
         _check(want == got, f"{item.name} 参数 SpinBox 应与注册表一致: {want} vs {got}")
-    _ok("页面构建：分类/徽标/参数 SpinBox 与注册表一致")
+        btn = getattr(item, "detail_button", None)
+        _check(btn is not None and btn.text() == "详情", f"{item.name} 右侧应有详情按钮")
+        detail = item_detail(item.name)
+        _check(bool(detail.strip()), f"{item.name} 应有实现说明")
+    load = item_detail("装取刀RFID测试")
+    _check("N2 $A" in load and "T0" in load, "装取刀详情应写明行号与还刀")
+    _ok("页面构建：分类/徽标/参数 SpinBox/详情 与注册表一致")
 
 
 def test_outside_items_leave_peripheral_group() -> None:
@@ -266,7 +274,7 @@ def test_new_coverage_items_wired() -> None:
     runner._start_all()
     got = fakes["刀库门自动测试"].started_kw
     _check(
-        got.get("cycles") == 3,
+        got.get("cycles") == 1,
         f"刀库门应传注册表默认参数，实际 {got}",
     )
     runner._stop_all()

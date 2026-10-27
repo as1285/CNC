@@ -30,6 +30,7 @@ from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -61,6 +63,7 @@ from suite_registry import (
     format_duration_cn,
     item_check_specs,
     item_choice_specs,
+    item_detail,
     item_est_sec,
     item_param_specs,
     item_timeout_sec,
@@ -181,6 +184,7 @@ class _TestItem:
         self.result: str | None = None
         self.results: list[str] = []
         self.row_widget: QWidget | None = None
+        self.detail_button = None
         self.start_kw = self._clone_start_kw(self.start_kw)
 
     @staticmethod
@@ -627,7 +631,7 @@ class AutoTestRunner(QObject):
         parent_w = self._root_tab or self.parent
         for name, tag, spec in _MS_CYCLE_SPECS:
             kw = dict(
-                cycles=3,
+                cycles=1,
                 settle_values=(0, 1),
                 parent=parent_w,
                 on_log=self._tag_log(tag),
@@ -648,7 +652,7 @@ class AutoTestRunner(QObject):
             _StepListRunner(
                 self._send_sync,
                 list(_AUX_DEVICE_STEPS),
-                cycles=2,
+                cycles=1,
                 interval_ms=1200,
                 parent=parent_w,
                 on_log=self._tag_log("辅助"),
@@ -783,6 +787,7 @@ class AutoTestRunner(QObject):
         item.checkbox = cb
 
         wrap = QWidget(parent)
+        wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         h = QHBoxLayout(wrap)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(4)
@@ -853,7 +858,38 @@ class AutoTestRunner(QObject):
             item.param_spins[ps.key] = edit
             h.addWidget(edit, 0)
         h.addStretch(1)
+        detail_btn = QPushButton(
+            wrap,
+            text="详情",
+            compact=True,
+            command=lambda n=item.name: self._show_item_detail(n),
+        )
+        detail_btn.setToolTip("查看这项的实现和步骤")
+        item.detail_button = detail_btn
+        h.addWidget(detail_btn, 0)
         return wrap
+
+    def _show_item_detail(self, name: str) -> None:
+        """弹出该项的实现说明和步骤。"""
+        host = self._root_tab if isinstance(getattr(self, "_root_tab", None), QWidget) else None
+        dlg = QDialog(host)
+        dlg.setWindowTitle(name)
+        dlg.setMinimumSize(520, 360)
+        dlg.resize(640, 480)
+        root = QVBoxLayout(dlg)
+        apply_compact_layout(root, margins=(8, 8, 8, 8), spacing=6)
+        text = QPlainTextEdit(dlg)
+        text.setReadOnly(True)
+        text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        body = item_detail(name).strip() or "这项还没有说明。"
+        text.setPlainText(body)
+        root.addWidget(text, 1)
+        close_btn = QPushButton(dlg, text="关闭", command=dlg.accept, compact=True)
+        bar = QHBoxLayout()
+        bar.addStretch(1)
+        bar.addWidget(close_btn)
+        root.addLayout(bar)
+        dlg.exec()
 
     @staticmethod
     def _clamped_param_value(item: _TestItem, spec, edit: QLineEdit) -> int:
@@ -971,12 +1007,7 @@ class AutoTestRunner(QObject):
         for i, item in enumerate(items):
             cell = self._make_suite_item_widget(parent, item)
             item.row_widget = cell
-            gl.addWidget(
-                cell,
-                i // cols,
-                i % cols,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            )
+            gl.addWidget(cell, i // cols, i % cols)
         host_layout.addLayout(gl)
 
     def _ordered_magazine_items(self, items: list[_TestItem]) -> list[_TestItem]:
