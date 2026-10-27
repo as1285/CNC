@@ -674,7 +674,6 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
         "摄像头",
         "照明灯/状态灯",
         "排渣系统",
-        "开门检测霍尔",
     ):
         assert need in titles, titles
     for i in range(tabs.count()):

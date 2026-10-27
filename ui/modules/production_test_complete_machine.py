@@ -6,7 +6,7 @@
   主轴端板、第四轴、虎钳、手轮）
 - XYZ 触发运行 / 主轴运行：点动或循环，看状态是否跟上
 - 探针/激光：实时字节 0xB4/0xB5 开关测距激光，对照 LD
-- 风扇吹渣喷雾、照明/状态灯、排渣螺杆、开门霍尔：对照 MS 位
+- 风扇吹渣喷雾、照明/状态灯、排渣螺杆：对照 MS 位
 - 摄像头：仅小屏 gRPC，预览 TOPVIEW / OVERALL JPEG
 
 ``handle_rx`` 收版本与 SN 分片。本页是产线整机点检，不是原理回归套件。
@@ -108,7 +108,6 @@ class CompleteMachinePanel:
             ("摄像头", self._build_cameras),
             ("照明灯/状态灯", self._build_spindle_light),
             ("排渣系统", self._build_slag_discharge),
-            ("开门检测霍尔", self._build_door_hall),
         ):
             page = QWidget()
             idx = tabs.addTab(page, title)
@@ -1068,21 +1067,6 @@ class CompleteMachinePanel:
         )
         label.setPixmap(scaled)
         self._set_camera_status(kind, f"状态：预览中（{kind}）")
-
-    def _build_door_hall(self, page: QWidget) -> None:
-        """创建开门霍尔急停点检页。"""
-        lay = QVBoxLayout(page)
-        lay.addWidget(
-            self._tip(
-                page,
-                "先关闭防护门 → 小屏开安全模式 → 点「进入加工模式($BS)」→ 绿灯亮后开门，检查是否急停。",
-            )
-        )
-        lay.addWidget(
-            QPushButton(page, text="进入加工模式 ($BS)", command=lambda: self._send("$BS"), compact=True),
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        lay.addStretch(1)
 
     def _build_slag_discharge(self, page: QWidget) -> None:
         """创建排渣螺杆正反转点检页。"""
