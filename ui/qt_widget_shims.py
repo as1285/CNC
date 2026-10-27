@@ -69,10 +69,6 @@ class QtStringVar:
             elif isinstance(w, _QLabel):
                 w.setText(self._value)
 
-    def trace_add(self, mode, callback):
-        """记录兼容 Tk 变量追踪的回调。"""
-        self._trace = callback
-
     def _bind_widget(self, w) -> None:
         """把 Qt 控件绑定到字符串变量并同步初始值。"""
         self._widgets.append(w)

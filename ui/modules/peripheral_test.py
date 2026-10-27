@@ -2111,16 +2111,6 @@ class PeripheralTestModule:
                 continue
         return out
 
-    def _read_tool1_xyz(self, start: int) -> tuple[float, float, float] | None:
-        """读取某朝向 1 号刀 XYZ：先粘贴框，再下方输入框（start=210 竖 / 228 横）。"""
-        from utils.magazine_coords import pick_tool1_xyz
-
-        return pick_tool1_xyz(
-            self._magazine_floats_from_paste(),
-            self._magazine_floats_from_entries(),
-            start=start,
-        )
-
     def _apply_magazine_coords_dict(self, coords: dict[int, float], *, send: bool) -> int:
         """把换算结果写入粘贴框/输入框，可选同步发送；返回写入条数。
 

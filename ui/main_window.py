@@ -3150,13 +3150,6 @@ class MainWindow(QMainWindow):
             name="SnEntry",
         ).start()
 
-    @staticmethod
-    def _extract_sn_from_hwtd(cmd: str) -> str | None:
-        """从 ``HWTD:...|SN|...`` 文本取第 7 个字段（SN）。"""
-        from utils.sn_entry import extract_sn_from_hwtd
-
-        return extract_sn_from_hwtd(cmd)
-
     def _maybe_capture_sn_entry_response(self, response: bytes) -> None:
         """串口回包里若含 REPORT_SN_HWVERSION，唤醒等待中的 SN 录入线程。"""
         state = getattr(self, "_sn_entry_pending", None)

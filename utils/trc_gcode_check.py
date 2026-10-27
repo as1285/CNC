@@ -105,15 +105,6 @@ def _is_arc_motion(g_modal: int | None, line_gs: list[int]) -> bool:
     return False
 
 
-def _is_linear_or_rapid(g_modal: int | None, line_gs: list[int]) -> bool:
-    """本行是否为直线/快速运动。"""
-    if any(g in (0, 1) for g in line_gs):
-        return True
-    if g_modal in (0, 1) and not any(g in (0, 1, 2, 3) for g in line_gs):
-        return True
-    return False
-
-
 def _has_motion(words: _LineWords, motion_modal: int | None) -> bool:
     """本行是否产生实际运动（含模态延续）。"""
     line_gs = words.g_codes

@@ -12,11 +12,8 @@ from common.state import get_ms_bit, machstate
 
 from core.cnc4_protocol import DRAWBAR_SPINDLE_STATUS, PROBE_LIFT_STATUS
 
-# 与 utils.peripheral_principle_common 中 MS_* 一致
-MS_TD = 27
-MS_CM = 28
+# 探针升缩位，与 utils.peripheral_principle_common.MS_PM 一致
 MS_PM = 29
-MS_VCS = 37
 
 _MS_NAMES: dict[int, str] = {
     27: "TD",
@@ -42,20 +39,9 @@ _MS_VALUE_HINTS: dict[int, dict[int, str]] = {
     },
 }
 
-# 可发令的稳态：0松开 / 1夹紧 / 6上电初始静止（2/3 为运动中，不可作为决策态）
-MS_VCS_SETTLED = (0, 1, 6)
-
-
-# 拉刀/探针 MS 位：4/5 为故障态，6/7 为过渡态（等 0/1 稳态）
+# 拉刀/探针 MS 位：4/5 为故障态
 DRAWBAR_FAULT_VALUES = (4, 5)
 PROBE_FAULT_VALUES = (4, 5)
-DRAWBAR_SETTLED_VALUES = (0, 1)
-PROBE_SETTLED_VALUES = (0, 1)
-
-
-def is_drawbar_fault(val: int | None) -> bool:
-    """拉刀主轴 MS 位是否为限位异常/急停未知。"""
-    return val in DRAWBAR_FAULT_VALUES
 
 
 def is_probe_fault(val: int | None) -> bool:

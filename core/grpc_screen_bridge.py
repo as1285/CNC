@@ -911,13 +911,6 @@ class GrpcScreenBridge:
             return "", b""
         return kind, jpeg
 
-    @staticmethod
-    def _parse_camera_frame(resp) -> tuple[str, bytes]:
-        """从 SendImageResponse 解析相机类型与 JPEG bytes。"""
-        camera = str(getattr(resp, "cameraType", "") or "")
-        raw = bytes(getattr(resp, "content", b"") or b"")
-        return GrpcScreenBridge._parse_camera_payload(camera, raw)
-
     @property
     def is_open(self) -> bool:
         """是否已建立可用的小屏 gRPC 连接。"""

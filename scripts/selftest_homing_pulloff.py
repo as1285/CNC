@@ -24,8 +24,7 @@ def test_homing_pulloff_wire() -> None:
     assert "_fetch_machine_profile" not in src
     assert "回零原理回归" not in src
     assert "_start_principle_regression" not in src
-    assert "_parse_is_homed" in src
-    assert "|H:" in src
+    assert "_parse_is_homed" not in src
     assert "行程摸底" in src
     assert "_start_travel_survey" in src
     assert "TravelSurveyController" in src
@@ -37,21 +36,6 @@ def test_homing_pulloff_wire() -> None:
     assert "软限位功能测" in src
     assert "_start_soft_limit_motion" in src
     _ok("homing_test travel survey + far prep; pulloff and principle regression removed")
-
-
-def test_parse_is_homed() -> None:
-    """断言 |_H:| 解析为已回零 / 未回零 / 未知。"""
-    from ui.modules.homing_test import HomingTestModule
-
-    class _Dummy:
-        """测试替身：占位宿主，供 HomingTestModule 构造。"""
-        pass
-
-    mod = HomingTestModule(_Dummy(), None, lambda *a, **k: None, lambda: False, lambda *a, **k: None)
-    assert mod._parse_is_homed("<Ready|MPos:0,0,0|H:1|SF:0>") is True
-    assert mod._parse_is_homed("<Ready|MPos:0,0,0|H:0|SF:0>") is False
-    assert mod._parse_is_homed("<Ready|MPos:0,0,0|HW:1>") is None
-    _ok("parse |H: isHomed")
 
 
 def test_far_hard_limit_travel() -> None:
@@ -129,7 +113,6 @@ def test_short_rev_dist_and_targets() -> None:
 def main() -> int:
     """运行本文件离线自测。"""
     test_homing_pulloff_wire()
-    test_parse_is_homed()
     test_far_hard_limit_travel()
     test_short_rev_dist_and_targets()
     print("all ok")

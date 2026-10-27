@@ -61,10 +61,8 @@ FONT_MONO = "Consolas"
 
 # 仍被各页 import 的别名（取值均指向上面两族）
 FONT_UI_SMALL = FONT_STATUS = FONT_UI
-FONT_OTA_HEADING = FONT_UI
 
 PAD_PAGE = (6, 4)
-PAD_SECTION = (4, 3)
 SPACING_COMPACT = 4
 SPACING_SECTION = 6
 

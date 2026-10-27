@@ -1,4 +1,4 @@
-"""离线自测：machine_profile 解析与回抽门控。"""
+"""离线自测：machine_profile 解析行程与版本。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from utils.machine_profile import (
-    NEW_PULLOFF_EXTRA_MM,
     build_machine_profile,
     fallback_profile,
     parse_dollar_settings_numeric,
@@ -62,85 +61,36 @@ def test_parse_report_sn_hwversion() -> None:
     _ok("parse REPORT_SN_HWVERSION")
 
 
-def test_pulloff_modes() -> None:
-    """断言回抽期望随 auto/plus2 与旧版门控变化。"""
+def test_travel_and_summary() -> None:
+    """断言 $$ 行程、$27 与摘要。"""
     p = build_machine_profile(
         dollar_text="$27=5\n$130=240\n$131=206\n$132=127\n",
         version_text="[main-version:1.0.17],[vice-version:1.0.0]",
     )
-    e_auto, n_auto = p.pulloff_expect_mm(mode="auto")
-    assert abs(e_auto - 5.0) < 1e-6
-    assert "$27" in n_auto
-    e2, n2 = p.pulloff_expect_mm(mode="plus2")
-    assert abs(e2 - NEW_PULLOFF_EXTRA_MM) < 1e-6
-    assert "2" in n2
-
-    old = build_machine_profile(
-        dollar_text="$27=5\n$130=240\n",
-        version_text="[vice-version:0.5.3]",
-    )
-    assert old.is_old_version_hint
-    e_old, n_old = old.pulloff_expect_mm(mode="plus2")
-    assert abs(e_old - 5.0) < 1e-6
-    assert "OldVersion" in n_old
-    _ok("pulloff mode + OldVersion gate")
+    assert abs(p.travel_mm("X") - 240.0) < 1e-6
+    assert abs(p.travel_mm("Y") - 206.0) < 1e-6
+    assert abs(p.travel_mm("Z") - 127.0) < 1e-6
+    assert abs(p.homing_pulloff_mm - 5.0) < 1e-6
+    text = p.summary()
+    assert "$27=5" in text and "$130=240" in text
+    assert p.main_version == "1.0.17"
+    fb = fallback_profile()
+    assert fb.travel_mm("Z") > 0
+    assert "pulloff_expect_mm" not in dir(p)
+    _ok("travel, $27 and summary")
 
 
-def test_geometry() -> None:
-    """断言轴几何由行程推导且不含 mid。"""
-    p = fallback_profile()
-    g = p.axis_geometry("X", expect_mm=5.0, tol_mm=1.0)
-    assert g["probe"] >= 15.0
-    assert g["retract"] < 0
-    assert "mid" not in g
-    assert g["travel"] > 0
-    _ok("axis geometry from travel")
-
-
-def test_safe_retract_not_half_travel() -> None:
-    """撞限位后只小幅退让：曾用半行程回中，Z 下移 63.5mm 险撞刀库。"""
-    from utils.machine_profile import SAFE_RETRACT_FEED, SAFE_RETRACT_MM
-
-    p = fallback_profile()
-    for ax in ("X", "Y", "Z"):
-        g = p.axis_geometry(ax, expect_mm=2.0, tol_mm=1.0)
-        r = g["retract"]
-        assert r < 0, (ax, r)
-        # 必须远小于半行程；Z 应为 -10 而非 -63.5
-        assert abs(r) <= SAFE_RETRACT_MM + 1e-6, (ax, r)
-        half_travel = max(20.0, g["travel"] * 0.5)
-        assert abs(r) < half_travel / 2, (ax, r, half_travel)
-        assert g["retract_feed"] == SAFE_RETRACT_FEED
-        assert g["retract_feed"] <= 500.0
-    z = p.axis_geometry("Z", expect_mm=2.0, tol_mm=1.0)
-    assert abs(z["retract"] - (-10.0)) < 1e-6, z["retract"]
-
-    # 退让必须真正脱离限位：始终大于 回抽期望+容差
-    for expect, tol in ((2.0, 1.0), (5.0, 1.0), (40.0, 5.0)):
-        g = p.axis_geometry("Z", expect_mm=expect, tol_mm=tol)
-        assert abs(g["retract"]) > expect + tol, (expect, tol, g["retract"])
-
-    # 短行程轴也不能停在限位上
-    short = build_machine_profile(dollar_text="$130=30.000\n$131=30.000\n$132=30.000\n$27=5.000")
-    g = short.axis_geometry("Z", expect_mm=2.0, tol_mm=1.0)
-    assert abs(g["retract"]) > 3.0, g["retract"]
-    assert abs(g["retract"]) <= 10.0, g["retract"]
-    _ok("safe retract replaces half-travel mid (Z -10 @ F300)")
-
-
-def test_no_half_travel_motion_left() -> None:
-    """回抽退让不得再按 mid 发运动指令，且不得用 F1500。"""
+def test_pulloff_helpers_removed() -> None:
+    """回抽验证已从回零页和 5.3 回归里拿掉。"""
     b53 = (ROOT / "utils" / "branch53_regression_auto.py").read_text(encoding="utf-8")
-    assert 'geom["retract"]' in b53
-    assert 'geom["mid"]' not in b53, "回抽验证不应再回行程中点"
-    assert "F1500" not in b53, "退让不应使用快速进给"
-    assert "退让脱离限位" in b53
-
+    profile = (ROOT / "utils" / "machine_profile.py").read_text(encoding="utf-8")
     homing = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
+    assert "run_pulloff_suite" not in b53
+    assert "def pulloff_expect_mm" not in profile
+    assert "def axis_geometry" not in profile
+    assert "回零回抽验证" not in homing
     assert "def _unlock_and_retract" not in homing
-    assert "def _verify_axis_pulloff" not in homing
-    assert "g['mid']" not in homing
-    _ok("no half-travel retract motion remains")
+    _ok("pulloff helpers removed")
 
 
 def test_homing_ui_wire() -> None:
@@ -159,10 +109,8 @@ def main() -> int:
     test_parse_dollar()
     test_parse_version()
     test_parse_report_sn_hwversion()
-    test_pulloff_modes()
-    test_geometry()
-    test_safe_retract_not_half_travel()
-    test_no_half_travel_motion_left()
+    test_travel_and_summary()
+    test_pulloff_helpers_removed()
     test_homing_ui_wire()
     print("all ok")
     return 0

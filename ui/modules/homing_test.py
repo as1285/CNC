@@ -759,13 +759,6 @@ class HomingTestModule:
             return int(m2.group(1)) == 1
         return "<alarm" in low
 
-    def _parse_is_homed(self, text: str) -> bool | None:
-        """从实时状态解析 ``|H:``（sys.isHomed）；无字段返回 None。"""
-        m = re.search(r"\|H:(\d+)", text or "")
-        if not m:
-            return None
-        return m.group(1) != "0"
-
     def _axes_to_verify(self, key: str) -> tuple[str, ...]:
         """回零成功后需校验为 0 的轴。"""
         has_a = bool(self._has_a_axis)

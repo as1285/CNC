@@ -1,16 +1,10 @@
-﻿"""5.3 换刀分支（feature/5.3v-new-change-tool 等）关键路径回归。
-
-覆盖其它分支近期 BUG：换刀中外设互锁、新回零回抽(+2mm)/$27、
-刀库门与主轴停转等可自动化部分。
-"""
+﻿"""5.3 换刀分支关键路径：换刀过程中注入外设指令，确认流程能收尾。"""
 
 from __future__ import annotations
 
-import re
 import time
 from typing import Callable
 
-from utils.machine_profile import build_machine_profile, fallback_profile
 from utils.peripheral_principle_common import (
     PrincipleReport,
     parse_alarm_code,
@@ -69,21 +63,6 @@ def _wait_idle(
         if stop_wait(0.25):
             return False, "已停止"
     return False, "等待 Idle 超时"
-
-
-def _parse_mpos_abs(text: str, axis: str) -> float | None:
-    """从状态行取指定轴 MPos 绝对值。"""
-    m = re.search(r"MPos:([^|>\r\n]+)", text or "", re.IGNORECASE)
-    if not m:
-        return None
-    parts = [p.strip() for p in m.group(1).split(",") if p.strip() != ""]
-    idx = {"X": 0, "Y": 1, "Z": 2, "A": 3}.get(axis.upper())
-    if idx is None or idx >= len(parts):
-        return None
-    try:
-        return abs(float(parts[idx]))
-    except ValueError:
-        return None
 
 
 def run_toolchange_interlock(
@@ -151,99 +130,5 @@ def run_toolchange_interlock(
             record(report, log, "收尾状态", None, f"Idle 但见 Alarm:{alarm}")
     else:
         record(report, log, "收尾无Alarm", True, "ok")
-    log(report.summary())
-    return report
-
-
-def run_pulloff_suite(
-    *,
-    send: SendFn,
-    log: LogFn,
-    stop_wait: StopWaitFn,
-    query_status: QueryStatusFn,
-    axis: str = "Z",
-    mode: str = "plus2",
-    tol: float = 1.0,
-    feed: float = 50.0,
-) -> PrincipleReport:
-    """单轴回零后慢速撞限位，按 $27 或 +2mm 判定（5.3 新回零逻辑默认 plus2）。"""
-    report = PrincipleReport(title="新回零回抽验证")
-    axis = (axis or "Z").upper()
-    if axis not in ("X", "Y", "Z"):
-        axis = "Z"
-    log(f"开始 [{report.title}] 轴={axis} 模式={mode}")
-    send_log(send, log, "解锁", "$X")
-    if stop_wait(0.3):
-        record(report, log, "流程", None, "已停止")
-        return report
-
-    send_log(send, log, "读$$", "$$")
-    stop_wait(1.0)
-    dollar = _status(query_status)
-    send_log(send, log, "读$V", "$V")
-    stop_wait(0.6)
-    ver = _status(query_status)
-    profile = build_machine_profile(dollar_text=dollar, version_text=ver)
-    if not profile.settings:
-        profile = fallback_profile()
-    expect, note = profile.pulloff_expect_mm(mode=mode)
-    record(report, log, "期望回抽", True, f"{note} → {expect:g}±{tol:g}")
-
-    cmd = {"X": "$HX", "Y": "$HY", "Z": "$HZ"}[axis]
-    send_log(send, log, "回零", cmd)
-    ok, detail = _wait_idle(query_status, stop_wait, timeout=180.0)
-    record(report, log, f"{cmd} Idle", ok, detail)
-    if not ok:
-        log(report.summary())
-        return report
-
-    geom = profile.axis_geometry(axis, expect_mm=expect, tol_mm=tol)
-    target = geom["probe"]
-    send_log(send, log, "逼近限位", f"G53 G90 G21 G1 {axis}{target:g} F{feed:g}")
-    hit_pos = None
-    t0 = time.time()
-    while time.time() - t0 < 90.0:
-        if stop_wait(0):
-            record(report, log, "流程", None, "已停止")
-            return report
-        st = _status(query_status)
-        if parse_alarm_code(st) == 1 or "<alarm" in st.lower():
-            hit_pos = _parse_mpos_abs(st, axis)
-            break
-        if _idle(st) and time.time() - t0 > 2.0:
-            record(report, log, "撞限位", False, "未触发硬限位即停稳")
-            try:
-                send("$X")
-            except Exception:
-                pass
-            log(report.summary())
-            return report
-        stop_wait(0.25)
-
-    try:
-        send("$X")
-    except Exception:
-        pass
-    stop_wait(0.3)
-    # 只退让到脱离限位即可；勿回行程中点（Z 半行程下移途中可能撞刀库/工件）
-    retract = geom["retract"]
-    retract_feed = geom["retract_feed"]
-    send_log(
-        send, log, "退让脱离限位", f"G53 G90 G21 G1 {axis}{retract:g} F{retract_feed:g}"
-    )
-    _wait_idle(query_status, stop_wait, timeout=60.0)
-
-    if hit_pos is None:
-        record(report, log, "撞限位|MPos|", False, "未解析到触发坐标")
-    else:
-        lo, hi = expect - tol, expect + tol
-        ok_span = lo <= hit_pos <= hi
-        record(
-            report,
-            log,
-            f"|MPos|≈期望",
-            ok_span,
-            f"|MPos|={hit_pos:.4f} 期望={expect:g}±{tol:g}",
-        )
     log(report.summary())
     return report

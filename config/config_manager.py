@@ -165,11 +165,7 @@ class ConfigManager:
         if theme is None:
             theme = self.config.get("ui", {}).get("theme", "light")
         return self.config.get("themes", {}).get(theme, self.config.get("themes", {}).get("light", {}))
-    
-    def set_theme(self, theme):
-        """设置主题"""
-        return self.set("ui.theme", theme)
-    
+
     def save_if_modified(self):
         """当配置被修改时保存"""
         if self._modified:

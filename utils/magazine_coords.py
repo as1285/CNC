@@ -47,13 +47,6 @@ $244=-21.990
 $245=-40.000
 """
 
-# 写回时保留设备 1 号刀，仅更新其余槽
-NON_T1_PARAMS: tuple[int, ...] = tuple(
-    p
-    for p in range(210, 246)
-    if p not in (210, 211, 212, 228, 229, 230)
-)
-
 
 def parse_magazine_coord_batch(text: str) -> dict[int, float]:
     """解析 ``$210=…``～``$245=…`` 为参号→浮点值。"""

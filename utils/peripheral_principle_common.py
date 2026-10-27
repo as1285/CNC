@@ -16,20 +16,16 @@ WaitMsBitFn = Callable[[int, tuple[int, ...], float], float]
 # MS 0-based（与 core/machine_status_parse._MS_FIELDS 一致）
 MS_L = 5
 MS_AF = 6
-MS_SC = 13
 MS_FA = 14
 MS_EV = 15
-MS_SE = 16
 MS_TK = 19
 MS_FSW = 20
 MS_LSW = 21
 MS_RSW = 22
 MS_TD = 27
-MS_CM = 28
 MS_PM = 29
 MS_C = 30
 MS_B = 31
-MS_LA2 = 36
 MS_VCS = 37
 
 

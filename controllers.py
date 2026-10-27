@@ -872,15 +872,6 @@ class CenteringController(QObject):
             f"停在 Z{park_z:.4f}，Z0=机械 Z{sz:.4f}"
         )
 
-    def _move_to_detected_center(self):
-        """兼容旧调用：与设工件零点同一条落位路径。"""
-        center = self._compute_detected_center()
-        if center is None:
-            self.progress.emit("分中结果不完整，无法移动到探测中心")
-            return
-        self._apply_detected_center_as_work_zero(center)
-
-
     def _finish(self):
         """一轮分中结束；未达重复次数则回位后继续，否则汇总各面慢探极差。"""
         self._accepting_probe = False

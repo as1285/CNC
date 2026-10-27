@@ -1277,7 +1277,7 @@ class OTAUpgradeModule:
                     rejected += 1
                     self.log(f"  小写被拒绝: {text or '无回包'}")
             if self.serial_comm.is_connected() or self._wait_link_ready(20.0):
-                ok2, raw2, after = self._query_all_zones()
+                ok2, _raw, after = self._query_all_zones()
             else:
                 ok2, after = False, {}
             if not ok2:
