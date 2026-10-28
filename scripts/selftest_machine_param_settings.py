@@ -184,6 +184,7 @@ def test_desc_covers_user_table() -> None:
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "产测初始化" in ui
     assert "核对海外重点参数" in ui
+    assert "海外参数正常" in ui
     assert "diff_overseas_prod_check" in ui
     assert "_run_prod_init_check" in ui
     assert "_annotate_machine_param_response" in mw

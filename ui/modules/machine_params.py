@@ -4,7 +4,7 @@
 （编号、协议默认、产测初始化、说明）。``$$`` 回包按 ``$N=`` 行解析后填树；选中项可改值下发。
 
 「核对海外重点参数」打开后，``$$`` 查完只对比海外机重点项
-（$27/$36/$51/$53/$54/$56/$57/$59/$61/$64），不同则弹框列出。
+（$27/$36/$51/$53/$54/$56/$57/$59/$61/$64）。一致弹框「海外参数正常」，不同则列出差异。
 
 DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零方向等），
 产线改参请先备份。``$$`` 多帧、间隔长，走慢车道加长超时。
@@ -15,6 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QDialog,
     QGroupBox,
+    QMessageBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -365,7 +366,7 @@ class MachineParamsModule:
         return shown
 
     def _run_prod_init_check(self) -> None:
-        """对比海外重点参数和产测初始化；有差异则标色并弹框。"""
+        """对比海外重点参数和产测初始化。一致弹「海外参数正常」，有差异则标色并列出。"""
         if not self._prod_check_enabled():
             self._clear_prod_diff_highlights()
             return
@@ -380,7 +381,7 @@ class MachineParamsModule:
         if read == 0:
             if self._param_status_label is not None:
                 self._param_status_label.setText(
-                    "已开启海外重点参数核对：请先查询机器参数，查完后重点项不一致会弹框提示"
+                    "已开启海外重点参数核对：请先查询机器参数，查完后弹框提示核对结果"
                 )
             return
         if not diffs:
@@ -389,6 +390,7 @@ class MachineParamsModule:
                     f"海外重点参数核对通过：{total} 项均与产测初始化一致"
                 )
             self.log(f"海外重点参数核对：{total} 项一致")
+            self._show_prod_init_ok_dialog(total)
             return
         report = format_prod_init_diff_report(diffs)
         if self._param_status_label is not None:
@@ -463,6 +465,23 @@ class MachineParamsModule:
         btn_row.addStretch()
         btn_row.addWidget(QPushButton(dlg, text="确定", command=dlg.accept, primary=True))
         layout.addLayout(btn_row)
+        self._exec_check_dialog(dlg)
+
+    def _show_prod_init_ok_dialog(self, total: int) -> None:
+        """核对通过时弹框提示海外参数正常。"""
+        box = QMessageBox(self.parent)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("海外参数正常")
+        box.setText("海外参数正常")
+        box.setInformativeText(f"{total} 项重点参数均与产测初始化一致。")
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        ok_btn = box.button(QMessageBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("确定")
+        self._exec_check_dialog(box)
+
+    def _exec_check_dialog(self, dlg) -> None:
+        """弹出核对结果。弹框期间若又查完一次，关掉后再核一次。"""
         self._prod_diff_dialog_open = True
         try:
             dlg.exec()
