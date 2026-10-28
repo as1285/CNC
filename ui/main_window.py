@@ -7671,6 +7671,11 @@ class MainWindow(QMainWindow):
             rt = getattr(self.production_test_module, "result_text", None)
             if rt is not None:
                 return rt
+        if tab_text == "固件版本" and getattr(self, "production_test_module", None):
+            fw = getattr(self.production_test_module, "_firmware_version", None)
+            rt = getattr(fw, "result_text", None) if fw is not None else None
+            if rt is not None:
+                return rt
         return None
 
     def _maybe_refresh_machine_info_from_rx(

@@ -177,8 +177,6 @@ def test_ui_wiring_merged_tabs() -> None:
         "show_centering_result",
         "导出Excel",
         "_export_centering_excel",
-        "获取sn和小屏固件版本",
-        "REQUEST_SN_HWVERSION",
         "风扇吹渣喷雾",
         "照明灯/状态灯",
         "主轴灯开",
@@ -189,6 +187,12 @@ def test_ui_wiring_merged_tabs() -> None:
         "净风器风扇",
     ):
         assert needle in cm, f"missing complete-machine wiring: {needle}"
+    fw = (ROOT / "ui" / "modules" / "production_test_firmware_version.py").read_text(
+        encoding="utf-8"
+    )
+    for needle in ("获取sn和小屏固件版本", "REQUEST_SN_HWVERSION", "获取固件版本"):
+        assert needle in fw, f"missing firmware-version wiring: {needle}"
+    assert "attach_firmware_version_tab" in text
 
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "生产测试需独立转发" in mw
@@ -641,8 +645,9 @@ def test_auto_burn_ui_build(app: QApplication) -> None:
 
 
 def test_complete_machine_ui_build(app: QApplication) -> None:
-    """断言整机子页标题，并解析 $V / SN 回包。"""
+    """断言整机子页标题，并解析独立固件版本页的 $V / SN 回包。"""
     from ui.modules.production_test_complete_machine import CompleteMachinePanel
+    from ui.modules.production_test_firmware_version import FirmwareVersionPanel
 
     class Host:
         """测试替身：未连接宿主，供整机面板构建。"""
@@ -661,13 +666,18 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
             """测试替身：忽略日志。"""
             pass
 
+        def _timer_parent(self):
+            """测试替身：返回定时器父控件。"""
+            return root
+
     panel = CompleteMachinePanel(Host())
     root = QWidget()
     tabs = panel.build(root)
-    assert tabs.count() >= 8
+    assert tabs.count() >= 7
     titles = [tabs.tabText(i) for i in range(tabs.count())]
+    assert "固件版本" not in titles, titles
     for need in (
-        "固件版本",
+        "XYZ轴触发运行",
         "主轴运行",
         "探针/激光",
         "风扇吹渣喷雾",
@@ -681,25 +691,15 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
         assert tabs.widget(i).layout() is not None
     print(f"[PASS] CompleteMachinePanel UI build ({tabs.count()} sub-tabs)")
 
-    logs: list[str] = []
-
     class LiveHost(Host):
-        """测试替身：已连接宿主，收集日志并提供定时器父对象。"""
-        def _append_log(self, msg: str) -> None:
-            """测试替身：收集日志文本。"""
-            logs.append(msg)
-
-        def _timer_parent(self):
-            """测试替身：返回定时器父控件。"""
-            return root
+        """测试替身：已连接宿主。"""
 
         def is_connected(self) -> bool:
             """测试替身：返回已连接。"""
             return True
 
-    live = CompleteMachinePanel(LiveHost())
-    live_tabs = live.build(root)
-    live._ensure_built(0)
+    live = FirmwareVersionPanel(LiveHost())
+    live.build(root)
     live._waiting_version = True
     live.handle_rx(b"[main-version:1.0.29-a,main-hwd:1.2.3]")
     assert "主控：固件版本 1.0.29-a，硬件版本 1.2.3" in live._mcu_labels["main-version"].text()
@@ -709,7 +709,7 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     )
     assert "0.5.3" in live.small_screen_hw_label.text()
     assert "H01260601A0053A" in live.sn_label.text()
-    print("[PASS] CompleteMachinePanel SN / $V parse")
+    print("[PASS] FirmwareVersionPanel SN / $V parse")
 
 
 def test_wifi_wire_unlock_payload_gets_newline() -> None:
@@ -898,6 +898,10 @@ def test_production_test_tab_list(app: QApplication) -> None:
     )
     for need in expected:
         assert need in titles, titles
+    top_titles = [notebook.tabText(i) for i in range(notebook.count())]
+    assert "固件版本" in top_titles, top_titles
+    assert mod._firmware_version is not None
+    assert mod._firmware_version.result_text is not None
 
     # 构建全部顶层子页，确认不抛异常
     for title in expected:

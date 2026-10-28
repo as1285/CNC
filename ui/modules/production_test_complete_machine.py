@@ -1,15 +1,15 @@
-"""生产测试 → 整机：整机级功能点检（版本、轴运行、主轴、探针/激光、排渣、摄像头等）。
+"""生产测试 → 整机：整机级功能点检（轴运行、主轴、探针/激光、排渣、摄像头等）。
 
 由 ``ProductionTestModule`` 注入发送与日志。子页首次点开才构建。
 
-- 固件版本：发 ``$V``，解析各 MCU 的 ``*-version`` / ``*-hwd``（主控、刀库、副控、
-  主轴端板、第四轴、虎钳、手轮）
+固件版本与小屏 SN 在主窗口顶层「固件版本」页，不在本页。
+
 - XYZ 触发运行 / 主轴运行：点动或循环，看状态是否跟上
 - 探针/激光：实时字节 0xB4/0xB5 开关测距激光，对照 LD
 - 风扇吹渣喷雾、照明/状态灯、排渣螺杆：对照 MS 位
 - 摄像头：仅小屏 gRPC，预览 TOPVIEW / OVERALL JPEG
 
-``handle_rx`` 收版本与 SN 分片。本页是产线整机点检，不是原理回归套件。
+本页是产线整机点检，不是原理回归套件。
 """
 
 from __future__ import annotations
@@ -25,9 +25,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QPushButton as _QtPushButton,
     QRadioButton,
-    QSizePolicy,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -37,22 +35,10 @@ from PySide6.QtWidgets import (
 
 from common.state import machstate
 from ui.qt_widget_shims import QLineEdit, QPushButton, QtStringVar
-from utils.machine_profile import parse_report_sn_hwversion, parse_version_report
 
 # 与独立产测 auto_test3 一致：实时通道打开/关闭测距激光
 LASER_ON_BYTE = 0xB4
 LASER_OFF_BYTE = 0xB5
-
-# $V 回包里的模组：固件 *-version + 硬件 *-hwd
-_MCU_VERSION_ROWS = (
-    ("主控", "main-version", "main-hwd"),
-    ("刀库", "magazine_tool-version", "magazine_tool-hwd"),
-    ("副控", "vice-version", "vice-hwd"),
-    ("主轴端板", "spindle_end-version", "spindle_end-hwd"),
-    ("第四轴", "extended-axis-version", "extended-axis-hwd"),
-    ("电动虎钳", "extended-vise-version", "extended-vise-hwd"),
-    ("手轮", "handwheel-version", "handwheel-hwd"),
-)
 
 
 class _CameraFrameHub(QObject):
@@ -63,10 +49,10 @@ class _CameraFrameHub(QObject):
 
 
 class CompleteMachinePanel:
-    """整机子 Tab：固件/XYZ/主轴/外设开关等，由 ProductionTestModule 注入发送接口。"""
+    """整机子 Tab：XYZ/主轴/外设开关等，由 ProductionTestModule 注入发送接口。"""
 
     def __init__(self, host) -> None:
-        """保存宿主并初始化整机子页、摄像头与版本等待状态。"""
+        """保存宿主并初始化整机子页与摄像头状态。"""
         self.host = host
         self._tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tabs: QTabWidget | None = None
@@ -87,11 +73,6 @@ class CompleteMachinePanel:
         self._camera_busy: set[str] = set()
         self._fan_timer: QTimer | None = None
         self._platform_height: float | None = None
-        self._waiting_version = False
-        self._waiting_sn = False
-        self._version_parts: dict[str, str] = {}
-        self._mcu_labels: dict[str, QLabel] = {}
-        self._version_settle: QTimer | None = None
         self._ensure_camera_callback()
 
     def build(self, parent: QWidget) -> QTabWidget:
@@ -101,7 +82,6 @@ class CompleteMachinePanel:
         tabs.setElideMode(Qt.TextElideMode.ElideNone)
         self._tabs = tabs
         for title, builder in (
-            ("固件版本", self._build_version),
             ("XYZ轴触发运行", self._build_xyz_run),
             ("主轴运行", self._build_spindle_run),
             ("探针/激光", self._build_spindle_probe),
@@ -118,16 +98,12 @@ class CompleteMachinePanel:
         return tabs
 
     def halt(self) -> None:
-        """停止风扇/螺杆定时器并取消版本等待。"""
+        """停止风扇/螺杆定时器。"""
         if self._fan_timer is not None and self._fan_timer.isActive():
             self._fan_timer.stop()
         for timer in self._screw_timers.values():
             if timer.isActive():
                 timer.stop()
-        self._waiting_version = False
-        self._waiting_sn = False
-        if self._version_settle is not None:
-            self._version_settle.stop()
 
     def _ensure_built(self, index: int) -> None:
         """首次切换到子页时再构建控件。"""
@@ -179,150 +155,6 @@ class CompleteMachinePanel:
         return lab
 
     # ----- pages -----
-
-    def _version_line(self, page: QWidget, text: str) -> QLabel:
-        """固件版本页的加粗单行文案，字号与产测软件整机页一致。"""
-        lab = QLabel(text, page)
-        lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        lab.setStyleSheet(
-            "QLabel { font-size: 12pt; font-weight: 700; background: transparent; }"
-        )
-        return lab
-
-    def _version_full_button(self, page: QWidget, text: str, command) -> _QtPushButton:
-        """整页宽的查询按钮，贴在版本页底部。"""
-        btn = _QtPushButton(text, page)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        btn.setFixedHeight(36)
-        btn.setStyleSheet("QPushButton { min-height: 34px; border-radius: 2px; }")
-        btn.clicked.connect(command)
-        return btn
-
-    @staticmethod
-    def _mcu_line(title: str, fw: str, hw: str) -> str:
-        """单行模组版本，对齐产测软件「固件版本 x，硬件版本 y」。"""
-        return f"{title}：固件版本 {fw}，硬件版本 {hw}"
-
-    def _build_version(self, page: QWidget) -> None:
-        """创建固件版本与 SN 查询页。"""
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 16, 20, 12)
-        lay.setSpacing(8)
-        self._mcu_labels = {}
-        for title, fw_key, hw_key in _MCU_VERSION_ROWS:
-            lab = self._version_line(page, self._mcu_line(title, "未读取", "未读取"))
-            lay.addWidget(lab)
-            self._mcu_labels[fw_key] = lab
-            self._mcu_labels[hw_key] = lab
-
-        lay.addSpacing(18)
-        self.small_screen_hw_label = self._version_line(page, "小屏硬件版本：未读取")
-        self.sn_label = self._version_line(page, "SN：未读取")
-        lay.addWidget(self.small_screen_hw_label)
-        lay.addWidget(self.sn_label)
-        lay.addStretch(1)
-        lay.addWidget(self._version_full_button(page, "获取固件版本", self._query_version))
-        lay.addWidget(
-            self._version_full_button(page, "获取sn和小屏固件版本", self._query_sn_and_screen)
-        )
-
-    def needs_rx(self) -> bool:
-        """判断是否正在等待版本或 SN 回包。"""
-        return self._waiting_version or self._waiting_sn
-
-    def handle_rx(self, rx: bytes | str) -> None:
-        """解析版本/$V 与 SN 回包并刷新标签。"""
-        if not self.needs_rx():
-            return
-        text = rx.decode("utf-8", errors="ignore") if isinstance(rx, (bytes, bytearray)) else str(rx)
-        if not text.strip():
-            return
-        if self._waiting_sn:
-            parsed = parse_report_sn_hwversion(text)
-            if parsed is not None:
-                self._on_small_screen_version(*parsed)
-        if self._waiting_version and "version:" in text.lower():
-            self._on_version_chunk(text)
-
-    def _query_version(self) -> None:
-        """发送 $V 并等待各 MCU 版本分段。"""
-        if not self.host.is_connected():
-            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
-            return
-        self._version_parts.clear()
-        self._waiting_version = True
-        self.host._append_log("开始读取固件版本，等待返回")
-        self.host._append_log("正在读取固件及硬件版本...")
-        self._send("$V")
-        self._arm_version_settle()
-
-    def _query_sn_and_screen(self) -> None:
-        """请求 SN 与小屏硬件版本。"""
-        if not self.host.is_connected():
-            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
-            return
-        self._waiting_sn = True
-        self.host._append_log("开始读取 SN 和小屏硬件版本")
-        self.host._append_log("正在读取 SN 和小屏硬件版本...")
-        self._send("REQUEST_SN_HWVERSION")
-
-    def _arm_version_settle(self) -> None:
-        """启动版本回包收齐定时器。"""
-        if self._version_settle is None:
-            self._version_settle = QTimer(self.host._timer_parent())
-            self._version_settle.setSingleShot(True)
-            self._version_settle.timeout.connect(self._finish_version_wait)
-        self._version_settle.start(1200)
-
-    def _on_version_chunk(self, text: str) -> None:
-        """合并一段 $V 回包并刷新 MCU 标签。"""
-        parts = parse_version_report(text)
-        changed = False
-        for key, value in parts.items():
-            if key == "raw" or not value:
-                continue
-            if self._version_parts.get(key) != value:
-                self._version_parts[key] = value
-                changed = True
-        if not changed:
-            return
-        self.host._append_log(f"固件版本分段数据已收到：{parts.get('raw', text.strip())[:240]}")
-        self._refresh_mcu_labels()
-        self._arm_version_settle()
-
-    def _refresh_mcu_labels(self) -> None:
-        """按已收版本刷新各模组标签。"""
-        for title, fw_key, hw_key in _MCU_VERSION_ROWS:
-            lab = self._mcu_labels.get(fw_key)
-            if lab is None:
-                continue
-            fw = self._version_parts.get(fw_key) or "未读取"
-            hw = self._version_parts.get(hw_key) or "未读取"
-            lab.setText(self._mcu_line(title, fw, hw))
-
-    def _finish_version_wait(self) -> None:
-        """结束版本等待并汇总日志。"""
-        if not self._waiting_version:
-            return
-        self._waiting_version = False
-        bits = [
-            f"{title} 固件 {self._version_parts.get(fw, '—')} / 硬件 {self._version_parts.get(hw, '—')}"
-            for title, fw, hw in _MCU_VERSION_ROWS
-        ]
-        self.host._append_log("固件及硬件版本读取完成：" + "；".join(bits))
-
-    def _on_small_screen_version(self, board_hw_version: str, sn: str) -> None:
-        """显示小屏硬件版本与 SN。"""
-        self._waiting_sn = False
-        hw = board_hw_version or "—"
-        serial = sn or "—"
-        if hasattr(self, "small_screen_hw_label") and self.small_screen_hw_label is not None:
-            self.small_screen_hw_label.setText(f"小屏硬件版本：{hw}")
-        if hasattr(self, "sn_label") and self.sn_label is not None:
-            self.sn_label.setText(f"SN：{serial}")
-        self.host._append_log(f"读取到小屏版本：boardHwVersion={hw}, sn={serial}")
-        self.host._append_log(f"小屏版本读取完成：硬件版本 {hw}，SN {serial}")
 
     def _build_xyz_run(self, page: QWidget) -> None:
         """创建 XYZ 回零与撞限位运行页。"""

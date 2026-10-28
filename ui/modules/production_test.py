@@ -3,6 +3,7 @@
 挂载：主窗口顶层「生产测试」。上半是子标签（首次点开才建控件），下半是共用结果日志。
 
 子页文件：
+- 固件版本在主窗口顶层页签（``production_test_firmware_version``），不在整机子页里
 - 整机 ``production_test_complete_machine``
 - 三轴 ``production_test_xyz``
 - 刀库 ``production_test_tool_library``
@@ -62,6 +63,7 @@ class ProductionTestModule:
         self._xyz = None
         self._tool_library = None
         self._complete_machine = None
+        self._firmware_version = None
         self._auto_burn = None
         self._spindle_cooling = None
         self._z_probe = None
@@ -170,7 +172,26 @@ class ProductionTestModule:
             self._sub_tab_builders[idx] = builder
 
         self._sub_tabs.currentChanged.connect(self._ensure_sub_tab_built)
+        self.attach_firmware_version_tab()
         self.parent.schedule_ui(0, self._finish_production_init)
+
+    def attach_firmware_version_tab(self) -> None:
+        """在主窗口顶层、生产测试页后面挂独立的固件版本页。"""
+        if self._firmware_version is not None:
+            return
+        from ui.modules.production_test_firmware_version import FirmwareVersionPanel
+
+        self._firmware_version = FirmwareVersionPanel(self)
+        page = self._firmware_version.build(self.notebook)
+        prod_idx = -1
+        for i in range(self.notebook.count()):
+            if self.notebook.tabText(i) == "生产测试":
+                prod_idx = i
+                break
+        if prod_idx >= 0:
+            self.notebook.insertTab(prod_idx + 1, page, "固件版本")
+        else:
+            self.notebook.addTab(page, "固件版本")
 
     def _open_sn_binding(self) -> None:
         """打开整机/部件 SN 绑定窗口。"""
@@ -358,10 +379,11 @@ class ProductionTestModule:
         )
 
     def needs_serial_rx(self, rx: bytes) -> bool:
-        """测试运行、整机回包、或 $$ 机器参数注入时需要处理串口数据。"""
+        """测试运行、固件版本回包、或 $$ 机器参数注入时需要处理串口数据。"""
         if self._shutdown or not rx:
             return False
-        if self._complete_machine is not None and self._complete_machine.needs_rx():
+        fw = self._firmware_version
+        if fw is not None and fw.needs_rx():
             return True
         if b"REPORT_SN_HWVERSION" in rx:
             return True
@@ -378,11 +400,12 @@ class ProductionTestModule:
         return b"\xfe\xfe" in rx.lower()
 
     def handle_serial_rx(self, rx: bytes) -> None:
-        """把串口回包转给整机页、分发器和运行中的控制器。"""
+        """把串口回包转给固件版本页、分发器和运行中的控制器。"""
         if self._shutdown or not rx:
             return
-        if self._complete_machine is not None:
-            self._complete_machine.handle_rx(rx)
+        fw = self._firmware_version
+        if fw is not None:
+            fw.handle_rx(rx)
         if self._any_test_running() and (
             b"[PROBE:" in rx
             or b"toolData" in rx
@@ -482,6 +505,7 @@ class ProductionTestModule:
             self._fourth_axis,
             self._spindle_cooling,
             self._complete_machine,
+            self._firmware_version,
         ):
             if panel is not None:
                 panel.halt()
