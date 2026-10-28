@@ -2476,12 +2476,15 @@ class ToolChangeRFIDTestController(QObject):
 Z_PROBE_STRESS_RANGE_MM = 0.01
 Z_PROBE_FAST_FEED = 300
 Z_PROBE_SLOW_FEED = 30
+# 探针重复伸缩：M121 等到 MS.PM=0（升），M122 等到 MS.PM=1（降），再发下一条。
+Z_PROBE_STROKE_PM_TIMEOUT_S = 30.0
 
 
 class ZProbeStressTestController(QObject):
     """Z 轴探针持续触发：每轮降下探针，快探后再慢探记录触发值，然后升起。
 
     另支持只做探针重复伸缩（M121/M122），不走 Z 向探测。
+    伸缩时查询探针状态：上移等到 MS.PM=0、下移等到 MS.PM=1，再发下一条。
     慢探触发值极差小于 0.01mm 为通过。
     """
 
@@ -2516,6 +2519,8 @@ class ZProbeStressTestController(QObject):
         self._step_started = 0.0
         self._probe_grace_start = 0.0
         self._wait_gen = 0
+        self._probe_query_mono = 0.0
+        self._probe_wait_noted = False
 
     def start(self, times=20):
         """启动 Z 向快探+慢探往复，每轮记录慢探触发值。"""
@@ -2592,6 +2597,8 @@ class ZProbeStressTestController(QObject):
         self.state = state
         self._step_started = time.monotonic()
         self._probe_grace_start = 0.0
+        self._probe_query_mono = 0.0
+        self._probe_wait_noted = False
         self._wait_gen += 1
         gen = self._wait_gen
         self.executor.enqueue(cmd)
@@ -2617,7 +2624,70 @@ class ZProbeStressTestController(QObject):
                 return
             QTimer.singleShot(50, lambda g=gen: self._wait_idle(g))
             return
+        want = self._stroke_pm_target()
+        if want is not None:
+            self._wait_probe_pm(gen, want)
+            return
         self._after_motion()
+
+    def _stroke_pm_target(self) -> int | None:
+        """探针重复伸缩时期望的 MS.PM：上移 0，下移 1。"""
+        if self.mode != "stroke":
+            return None
+        if self.state == self.State.STROKE_UP:
+            return 0
+        if self.state == self.State.STROKE_DOWN:
+            return 1
+        return None
+
+    def _query_probe_status(self) -> None:
+        """发一次 ?，让周期状态里的探针位刷新。"""
+        now = time.monotonic()
+        if now - self._probe_query_mono < 0.2:
+            return
+        self._probe_query_mono = now
+        client = getattr(self.executor, "client", None)
+        send = getattr(client, "send_text", None)
+        if not callable(send):
+            return
+        try:
+            send("?")
+        except Exception:
+            return
+
+    def _wait_probe_pm(self, gen: int | None, want: int) -> None:
+        """查询探针状态，升/降到位后再进入下一步。"""
+        if not self.running:
+            return
+        if gen is not None and gen != self._wait_gen:
+            return
+        from common.ms_verify import MS_PM, is_probe_fault, ms_bit_label
+        from common.state import get_ms_bit
+
+        self._query_probe_status()
+        val = get_ms_bit(MS_PM)
+        cycle = self.current + 1
+        label = "上移" if want == 0 else "下移"
+        if is_probe_fault(val):
+            self._finish(f"NG:探针状态故障 {ms_bit_label(MS_PM, val)}")
+            return
+        if val == want:
+            self.progress.emit(
+                f"第 {cycle}/{self.total} 次探针{label}到位 {ms_bit_label(MS_PM, val)}"
+            )
+            self._after_motion()
+            return
+        if time.monotonic() - self._step_started > Z_PROBE_STROKE_PM_TIMEOUT_S:
+            self._finish(
+                f"NG:探针状态超时，当前 {ms_bit_label(MS_PM, val)}，期望 MS.PM={want}"
+            )
+            return
+        if not self._probe_wait_noted:
+            self._probe_wait_noted = True
+            self.progress.emit(
+                f"第 {cycle}/{self.total} 次等待探针{label}，当前 {ms_bit_label(MS_PM, val)}"
+            )
+        QTimer.singleShot(80, lambda g=gen, w=want: self._wait_probe_pm(g, w))
 
     def _after_motion(self) -> None:
         """一条非探测指令完成后，进入该轮的下一步。"""

@@ -381,7 +381,8 @@ class ZProbePanel:
         tip = QLabel(
             page,
             text="1. 每次先降下探针，沿 Z 向下快探后再慢探并记录触发值，然后升起探针。"
-            "默认来回 20 次；Z轴运行无异响卡顿，丝杆无变形，慢探触发值误差小于0.01mm。",
+            "默认来回 20 次；Z轴运行无异响卡顿，丝杆无变形，慢探触发值误差小于0.01mm。"
+            "探针重复伸缩会查询探针状态，上移或下移到位后再发下一条。",
         )
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -506,12 +507,12 @@ class ZProbePanel:
         times = self._stress_times()
         if times is None:
             return
-        self.host._start_poll()
         ctrl = self.host._controllers.get("z_probe")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "探针控制器未就绪")
             return
         ctrl.start_stroke(times)
+        self.host._start_poll()
 
     def start(self) -> None:
         """启动 Z 轴行程持续触发：降下、快探、慢探记录、升起。"""
@@ -521,12 +522,12 @@ class ZProbePanel:
         times = self._stress_times()
         if times is None:
             return
-        self.host._start_poll()
         ctrl = self.host._controllers.get("z_probe")
         if ctrl is None:
             QMessageBox.warning(self.host.parent, "提示", "探针控制器未就绪")
             return
         ctrl.start(times)
+        self.host._start_poll()
 
     def stop(self) -> None:
         """停止 Z 轴探针往复测试。"""

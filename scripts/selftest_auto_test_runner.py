@@ -707,7 +707,90 @@ def test_zprobe_controller_reports_result() -> None:
     assert "Z轴行程持续触发探针" in page
     assert "探针重复伸缩" in page
     assert "慢探触发值误差小于0.01mm" in page
+    assert "查询探针状态" in page
     _ok("ZProbeStressTestController finished/stop result")
+
+
+def test_stroke_waits_for_probe_status() -> None:
+    """探针重复伸缩：MS.PM 未到位不发下一条，到位或故障才推进。"""
+    from PySide6.QtWidgets import QApplication
+
+    from common.state import machstate
+    from controllers import ZProbeStressTestController
+
+    QApplication.instance() or QApplication([])
+    saved = machstate.ms_bits
+
+    class _Client:
+        """测试替身：记录状态查询。"""
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send_text(self, text: str) -> None:
+            """测试替身：记下 ?。"""
+            self.sent.append(str(text))
+
+    class _Ex:
+        """测试替身：记录动作指令。"""
+
+        def __init__(self) -> None:
+            self.client = _Client()
+            self.waiting = False
+            self.sent: list[str] = []
+
+        def enqueue(self, cmd, *_a, **_k) -> None:
+            """测试替身：记下指令。"""
+            self.sent.append(str(cmd))
+
+        def clear(self) -> None:
+            """测试替身：忽略清空。"""
+            pass
+
+    def set_pm(val: int) -> None:
+        """把 MS.PM 写成指定值。"""
+        bits = ["0"] * 40
+        bits[29] = str(val)
+        machstate.ms_bits = "".join(bits)
+
+    try:
+        ex = _Ex()
+        ctrl = ZProbeStressTestController(ex)
+        ctrl.running = True
+        ctrl.mode = "stroke"
+        ctrl.total = 2
+        ctrl.current = 0
+        ctrl.state = ctrl.State.STROKE_UP
+        ctrl._step_started = time.monotonic()
+        ctrl._wait_gen = 3
+        set_pm(1)
+        ctrl._wait_probe_pm(3, 0)
+        assert ex.sent == [], ex.sent
+        assert "?" in ex.client.sent
+        set_pm(7)
+        ctrl._probe_query_mono = 0.0
+        ctrl._wait_probe_pm(3, 0)
+        assert ex.sent == [], ex.sent
+        set_pm(0)
+        ctrl._wait_probe_pm(3, 0)
+        assert ex.sent == ["M122"], ex.sent
+
+        ex.sent.clear()
+        ctrl.running = True
+        ctrl.last_result = ""
+        ctrl.state = ctrl.State.STROKE_UP
+        ctrl._wait_gen = 4
+        ctrl._step_started = time.monotonic()
+        set_pm(4)
+        got: list[dict] = []
+        ctrl.finished.connect(got.append)
+        ctrl._wait_probe_pm(4, 0)
+        assert ex.sent == []
+        assert got and str(got[0]["result"]).startswith("NG")
+        assert "故障" in got[0]["result"]
+    finally:
+        machstate.ms_bits = saved
+    _ok("stroke waits for probe MS.PM before next command")
 
 
 def test_limit_trigger_stop_emits_finished() -> None:
@@ -925,6 +1008,7 @@ def main() -> int:
     test_z_centering_repeat_stats()
     test_z_centering_excel_export()
     test_zprobe_controller_reports_result()
+    test_stroke_waits_for_probe_status()
     test_limit_trigger_stop_emits_finished()
     test_aggregate_selftest_runner_exists()
     test_precision_module_removed_from_runner()
