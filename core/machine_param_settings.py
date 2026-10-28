@@ -387,6 +387,77 @@ def machine_param_prod_init(num: int) -> str:
     return MACHINE_PARAM_PROD_INIT.get(int(num), "")
 
 
+class MachineParamProdDiff(NamedTuple):
+    """一条当前值与产测初始化不一致的参数。"""
+
+    num: int
+    actual: str
+    expected: str
+    summary: str
+
+
+def machine_param_values_equal(actual: str, expected: str) -> bool:
+    """两边数值相同则真。都能按十进制解析时忽略小数尾零（10.000 与 10）。"""
+    left = _setting_value_only(actual)
+    right = _setting_value_only(expected)
+    if left == right:
+        return True
+    try:
+        return Decimal(left) == Decimal(right)
+    except InvalidOperation:
+        return False
+
+
+def _machine_param_short_summary(num: int) -> str:
+    """参数说明的短标题，供差异弹框使用。"""
+    desc = MACHINE_PARAM_DOLLAR_DESC.get(int(num), "")
+    desc = re.sub(r"^\$\d+\s*", "", desc).strip()
+    for sep in ("。", "；", "（"):
+        idx = desc.find(sep)
+        if idx > 0:
+            desc = desc[:idx].strip()
+            break
+    return desc
+
+
+def diff_machine_params_vs_prod_init(values: dict[int, str]) -> list[MachineParamProdDiff]:
+    """对比已读数值与产测初始化。产测不改的编号、未读到的编号不计入。"""
+    diffs: list[MachineParamProdDiff] = []
+    for num in sorted(MACHINE_PARAM_PROD_INIT):
+        if num not in values:
+            continue
+        actual = _setting_value_only(str(values[num]))
+        if not actual or actual == "—":
+            continue
+        expected = MACHINE_PARAM_PROD_INIT[num]
+        if machine_param_values_equal(actual, expected):
+            continue
+        diffs.append(
+            MachineParamProdDiff(
+                num=num,
+                actual=actual,
+                expected=expected,
+                summary=_machine_param_short_summary(num),
+            )
+        )
+    return diffs
+
+
+def format_prod_init_diff_report(diffs: Iterable[MachineParamProdDiff]) -> str:
+    """把产测初始化差异格式化成多行文本。"""
+    rows = list(diffs)
+    lines = [f"与产测初始化不一致，共 {len(rows)} 项：", ""]
+    for row in rows:
+        title = f"${row.num}"
+        if row.summary:
+            title += f"  {row.summary}"
+        lines.append(title)
+        lines.append(f"    当前：{row.actual}")
+        lines.append(f"    产测初始化：{row.expected}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def format_machine_param_value_note(num: int) -> str:
     """说明，并附协议默认；产测初始值与默认不同时一并写出。"""
     # $3 不附协议说明，回包保持 $3=值 本身。

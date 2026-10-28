@@ -3,13 +3,16 @@
 挂载：主窗口「机器」子标签。规格来自 ``core.machine_param_settings``
 （编号、协议默认、产测初始化、说明）。``$$`` 回包按 ``$N=`` 行解析后填树；选中项可改值下发。
 
+「核对产测初始化」打开后，``$$`` 查完把已读数值和产测初始化对比，不同则弹框列出。
+
 DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零方向等），
 产线改参请先备份。``$$`` 多帧、间隔长，走慢车道加长超时。
 """
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
+    QDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -24,13 +27,16 @@ from PySide6.QtWidgets import (
 from core.machine_param_settings import (
     MACHINE_PARAM_DBG_HELP,
     MACHINE_PARAM_DOLLAR_DESC,
+    MACHINE_PARAM_PROD_INIT,
+    diff_machine_params_vs_prod_init,
+    format_prod_init_diff_report,
     iter_machine_param_spec_rows,
     machine_param_default,
     machine_param_prod_init,
     parse_dollar_settings_from_rx,
 )
-from ui.qt_style import PAD_PAGE, WrapLabel, apply_compact_layout, make_scroll_text
-from ui.qt_widget_shims import QLineEdit, QPushButton
+from ui.qt_style import PAD_PAGE, WrapLabel, apply_compact_layout, current_palette, make_scroll_text
+from ui.qt_widget_shims import QCheckBox, QLineEdit, QPushButton
 
 
 class MachineParamsModule:
@@ -50,6 +56,11 @@ class MachineParamsModule:
         self._applying_params = False
         self._dbg_bit_edit = None
         self._dbg_val_edit = None
+        self._prod_check_box = None
+        self._prod_check_timer: QTimer | None = None
+        self._prod_diff_highlighted: set[int] = set()
+        self._prod_diff_dialog_open = False
+        self._prod_check_pending = False
 
     def get_ui_context(self):
         """返回机器参数页的测试结果写入上下文。"""
@@ -74,8 +85,21 @@ class MachineParamsModule:
         btn_row.addWidget(btn_query)
         btn_row.addWidget(btn_write)
         btn_row.addWidget(btn_clear)
+        self._prod_check_box = QCheckBox(
+            tab,
+            text="核对产测初始化",
+            command=self._on_prod_check_toggled,
+        )
+        self._prod_check_box.setToolTip(
+            "开启后，查询 $$ 结束时对比「数值」和「产测初始化」。"
+            "不一致则弹框列出差异项，并在表中标出。产测不改的参数不参与核对。"
+        )
+        btn_row.addWidget(self._prod_check_box)
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
+        self._prod_check_timer = QTimer(tab)
+        self._prod_check_timer.setSingleShot(True)
+        self._prod_check_timer.timeout.connect(self._run_prod_init_check)
 
         dbg_row = QHBoxLayout()
         dbg_row.setSpacing(6)
@@ -150,6 +174,7 @@ class MachineParamsModule:
         self._param_tree.clear()
         self._param_tree_items.clear()
         self._param_values.clear()
+        self._prod_diff_highlighted.clear()
         self._applying_params = True
         try:
             for num, desc in iter_machine_param_spec_rows():
@@ -219,6 +244,7 @@ class MachineParamsModule:
         if self._param_status_label is not None:
             self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
         self.send_command_async(cmd, ui_context=self.get_ui_context())
+        self._refresh_prod_diff_marks()
 
     def _on_write_selected(self) -> None:
         """手动发送当前选中参数行的 $N=值 指令。"""
@@ -241,6 +267,7 @@ class MachineParamsModule:
         if self._param_status_label is not None:
             self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
         self.send_command_async(cmd, ui_context=self.get_ui_context())
+        self._refresh_prod_diff_marks()
 
     def _reset_machine_param_values(self) -> None:
         """重置参数树中的已读数值和提示文案。"""
@@ -258,20 +285,181 @@ class MachineParamsModule:
                 item.setText(4, MACHINE_PARAM_DOLLAR_DESC.get(num, item.text(4)))
         finally:
             self._applying_params = False
+        self._clear_prod_diff_highlights()
         if self._param_status_label is not None:
             self._param_status_label.setText(
                 "点击「查询机器参数」从固件读取；双击「数值」列可编辑，修改完成后自动发送 $N=值"
             )
 
-    def schedule_params_update_from_rx(self, rx: bytes) -> None:
-        """从串口回包解析机器参数并调度到 UI 线程刷新。"""
+    def schedule_params_update_from_rx(self, rx: bytes, source_command: str = "") -> None:
+        """从串口回包解析机器参数并调度到 UI 线程刷新。
+
+        ``$$`` 整表查完后，若「核对产测初始化」开着，再对比产测初值。
+        边收边刷的预览不走这里，避免半表弹框。同一次回包可能刷新两次，定时器合并成一次核对。
+        """
         values = parse_dollar_settings_from_rx(rx)
+        check_prod = (source_command or "").strip() == "$$"
 
         def apply():
             """在 UI 线程应用解析出的机器参数值。"""
             self._apply_machine_param_values(values)
+            if check_prod and values:
+                self._schedule_prod_init_check()
 
         self.parent.run_on_ui(apply)
+
+    def _prod_check_enabled(self) -> bool:
+        """「核对产测初始化」开关是否打开。"""
+        box = self._prod_check_box
+        return box is not None and box.isChecked()
+
+    def _on_prod_check_toggled(self) -> None:
+        """开关变化：打开则立刻核对本页已读数值，关闭则去掉差异标色。"""
+        if self._prod_check_timer is not None:
+            self._prod_check_timer.stop()
+        if self._prod_check_enabled():
+            self._run_prod_init_check()
+            return
+        self._prod_check_pending = False
+        self._clear_prod_diff_highlights()
+
+    def _schedule_prod_init_check(self) -> None:
+        """合并同一次 $$ 的重复刷新，稍后再核对。"""
+        if not self._prod_check_enabled():
+            return
+        timer = self._prod_check_timer
+        if timer is None:
+            timer = QTimer(self.parent)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._run_prod_init_check)
+            self._prod_check_timer = timer
+        timer.start(300)
+
+    def _refresh_prod_diff_marks(self) -> None:
+        """开关开着时，按当前表格重画差异标色，不弹框。"""
+        if not self._prod_check_enabled():
+            return
+        diffs = diff_machine_params_vs_prod_init(self._shown_param_values())
+        self._highlight_prod_diffs({row.num for row in diffs}, focus=False)
+
+    def _shown_param_values(self) -> dict[int, str]:
+        """参数树「数值」列里已经读到的项。"""
+        shown: dict[int, str] = {}
+        for num, item in self._param_tree_items.items():
+            if item is None:
+                continue
+            val = (item.text(1) or "").strip()
+            if val and val != "—":
+                shown[num] = val
+        return shown
+
+    def _run_prod_init_check(self) -> None:
+        """对比已读数值和产测初始化；有差异则标色并弹框。"""
+        if not self._prod_check_enabled():
+            self._clear_prod_diff_highlights()
+            return
+        if self._prod_diff_dialog_open:
+            self._prod_check_pending = True
+            return
+        shown = self._shown_param_values()
+        compared = sum(1 for num in shown if num in MACHINE_PARAM_PROD_INIT)
+        diffs = diff_machine_params_vs_prod_init(shown)
+        self._highlight_prod_diffs({row.num for row in diffs}, focus=True)
+        if compared == 0:
+            if self._param_status_label is not None:
+                self._param_status_label.setText(
+                    "已开启核对产测初始化：请先查询机器参数，查完后与产测初始化不同的项会弹框提示"
+                )
+            return
+        if not diffs:
+            if self._param_status_label is not None:
+                self._param_status_label.setText(
+                    f"产测初始化核对通过：已读 {compared} 项均与产测初始化一致"
+                )
+            self.log(f"产测初始化核对：{compared} 项一致")
+            return
+        report = format_prod_init_diff_report(diffs)
+        if self._param_status_label is not None:
+            self._param_status_label.setText(
+                f"产测初始化不一致 {len(diffs)} 项（已核对 {compared} 项），已弹框列出"
+            )
+        self.log(f"产测初始化核对：不一致 {len(diffs)} 项\n{report}", level="WARNING")
+        self._show_prod_init_diff_dialog(diffs)
+
+    def _highlight_prod_diffs(self, nums: set[int], *, focus: bool) -> None:
+        """把不一致的参数行标成警告色，其余行恢复。focus 时滚到第一项。"""
+        self._applying_params = True
+        try:
+            self._clear_prod_diff_highlights()
+            if not nums or self._param_tree is None:
+                return
+            brush = QBrush(QColor(current_palette().warning))
+            first = None
+            for num in sorted(nums):
+                item = self._param_tree_items.get(num)
+                if item is None:
+                    continue
+                for col in (0, 1, 3):
+                    item.setForeground(col, brush)
+                self._prod_diff_highlighted.add(num)
+                if first is None:
+                    first = item
+            if focus and first is not None:
+                self._param_tree.scrollToItem(first)
+                self._param_tree.setCurrentItem(first)
+        finally:
+            self._applying_params = False
+
+    def _clear_prod_diff_highlights(self) -> None:
+        """去掉产测差异标色。setForeground 会触发 itemChanged，这里挡住以免误下发。"""
+        prev = self._applying_params
+        self._applying_params = True
+        try:
+            plain = QBrush()
+            for num in list(self._prod_diff_highlighted):
+                item = self._param_tree_items.get(num)
+                if item is not None:
+                    for col in (0, 1, 3):
+                        item.setForeground(col, plain)
+            self._prod_diff_highlighted.clear()
+        finally:
+            self._applying_params = prev
+
+    def _show_prod_init_diff_dialog(self, diffs) -> None:
+        """弹框列出与产测初始化不同的参数。"""
+        dlg = QDialog(self.parent)
+        dlg.setWindowTitle("产测初始化不一致")
+        dlg.resize(640, 420)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel(f"以下 {len(diffs)} 项当前数值与产测初始化不同："))
+        tree = QTreeWidget(dlg)
+        tree.setRootIsDecorated(False)
+        tree.setColumnCount(4)
+        tree.setHeaderLabels(["参数", "当前数值", "产测初始化", "说明"])
+        hdr = tree.header()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        tree.setColumnWidth(0, 64)
+        for row in diffs:
+            QTreeWidgetItem(tree, [f"${row.num}", row.actual, row.expected, row.summary])
+        layout.addWidget(tree, 1)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_row.addWidget(QPushButton(dlg, text="确定", command=dlg.accept, primary=True))
+        layout.addLayout(btn_row)
+        self._prod_diff_dialog_open = True
+        try:
+            dlg.exec()
+        finally:
+            self._prod_diff_dialog_open = False
+            pending = self._prod_check_pending
+            self._prod_check_pending = False
+        if pending and self._prod_check_enabled():
+            self._schedule_prod_init_check()
 
     def _apply_machine_param_values(self, values: dict[int, str]) -> None:
         """将解析出的机器参数值写入参数树。"""

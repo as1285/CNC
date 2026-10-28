@@ -7688,7 +7688,7 @@ class MainWindow(QMainWindow):
             and isinstance(command, str)
             and command.strip().startswith("$")
         ):
-            mp.schedule_params_update_from_rx(response)
+            mp.schedule_params_update_from_rx(response, source_command=command)
         # 任意 $$ / $49 / $20 回包都同步顶部安全模式与软限位（不依赖当前是否在机器参数页）
         if isinstance(command, str) and response:
             cmd = command.strip()

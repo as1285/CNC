@@ -13,13 +13,16 @@ from core.machine_param_settings import (
     MACHINE_PARAM_DEFAULTS,
     MACHINE_PARAM_DOLLAR_DESC,
     annotate_machine_param_text,
+    diff_machine_params_vs_prod_init,
     explain_spindle_thermal_comp,
     format_dbg_explain,
     format_machine_param_lines,
     format_machine_param_value_note,
+    format_prod_init_diff_report,
     iter_machine_param_spec_rows,
     machine_param_default,
     machine_param_prod_init,
+    machine_param_values_equal,
     parse_dbg_setting,
     parse_dollar_settings_from_lines,
 )
@@ -177,8 +180,40 @@ def test_desc_covers_user_table() -> None:
     ui = (ROOT / "ui" / "modules" / "machine_params.py").read_text(encoding="utf-8")
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "产测初始化" in ui
+    assert "核对产测初始化" in ui
+    assert "_run_prod_init_check" in ui
     assert "_annotate_machine_param_response" in mw
+    assert "source_command=command" in mw
     _ok("desc coverage")
+
+
+def test_prod_init_diff_ignores_decimal_tail_and_unlisted() -> None:
+    """已读值与产测初始化按数值比较；产测不改的编号不报差异。"""
+    assert machine_param_values_equal("10.000", "10")
+    assert machine_param_values_equal("0.010", "0.01")
+    assert machine_param_values_equal("200.000", "200")
+    assert not machine_param_values_equal("5", "3")
+    shown = {
+        num: machine_param_prod_init(num)
+        for num in (1, 11, 24, 27, 51, 130, 255)
+    }
+    shown[24] = "50.000"
+    shown[27] = "3.000"
+    shown[130] = "200"
+    shown[0] = "99"
+    assert diff_machine_params_vs_prod_init(shown) == []
+    shown[27] = "5.000"
+    shown[51] = "1"
+    diffs = diff_machine_params_vs_prod_init(shown)
+    assert [row.num for row in diffs] == [27, 51]
+    assert diffs[0].actual == "5.000" and diffs[0].expected == "3"
+    assert "复位返回行程" in diffs[0].summary
+    assert diffs[1].expected == "0"
+    report = format_prod_init_diff_report(diffs)
+    assert "$27" in report and "产测初始化：3" in report
+    assert "$51" in report and "$0" not in report
+    assert diff_machine_params_vs_prod_init({27: "—"}) == []
+    _ok("prod init diff")
 
 
 def main() -> int:
@@ -188,6 +223,7 @@ def main() -> int:
     test_format_includes_desc_and_default()
     test_dbg_parse_and_format()
     test_desc_covers_user_table()
+    test_prod_init_diff_ignores_decimal_tail_and_unlisted()
     print("all ok")
     return 0
 
