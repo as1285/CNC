@@ -443,7 +443,7 @@ def test_peripheral_magazine_inner_tabs() -> None:
         for i in range(module.peripheral_notebook.count())
     ]
     assert outer == [
-        "主轴控制",
+        "主轴末端板",
         "刀库测试",
         "虎钳",
         "第四轴",

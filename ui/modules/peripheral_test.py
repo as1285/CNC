@@ -418,7 +418,7 @@ class PeripheralTestModule:
         self.parent.schedule_ui(200, self._apply_peripheral_result_sash)
 
         self._peripheral_sub_builders = [
-            ("主轴控制", self.create_spindle_tab),
+            ("主轴末端板", self.create_spindle_tab),
             ("刀库测试", self.create_tool_changer_tab),
             ("虎钳", self.create_vise_tab),
             ("第四轴", self.create_fourth_axis_tab),
@@ -1042,7 +1042,7 @@ class PeripheralTestModule:
     def create_spindle_tab(self, page=None):
         """创建主轴、刀柄、探针和倍率控制测试页。"""
         self._fill_spindle_speed_combo()
-        _inner, lay = self._scroll_tab("主轴控制", page)
+        _inner, lay = self._scroll_tab("主轴末端板", page)
 
         sc = QGroupBox("主轴控制")
         sc_l = QVBoxLayout(sc)
