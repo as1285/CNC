@@ -25,6 +25,7 @@ from core.machine_param_settings import (
     machine_param_default,
     machine_param_prod_init,
     machine_param_values_equal,
+    prod_init_is_set,
     parse_dbg_setting,
     parse_dollar_settings_from_lines,
 )
@@ -250,6 +251,32 @@ def test_overseas_key_params_only() -> None:
     _ok("overseas key params")
 
 
+def test_blank_prod_init_is_not_compared() -> None:
+    """产测初始化列为空时，即使已读到数值也不对比。"""
+    assert not prod_init_is_set(238)
+    assert not prod_init_is_set(245)
+    assert not prod_init_is_set(246)
+    assert not prod_init_is_set(254)
+    assert not prod_init_is_set(256)
+    assert prod_init_is_set(255)
+    assert machine_param_prod_init(238) == ""
+    shown = {
+        238: "-12.550",
+        245: "-40.000",
+        246: "0.000000",
+        254: "0.000000",
+        255: "9",
+        256: "1",
+    }
+    diffs = diff_machine_params_vs_prod_init(shown)
+    assert [row.num for row in diffs] == [255]
+    assert diffs[0].expected == "2"
+    overseas = {n: machine_param_prod_init(n) for n in OVERSEAS_PROD_CHECK_NUMS}
+    overseas.update(shown)
+    assert diff_overseas_prod_check(overseas) == []
+    _ok("blank prod init skipped")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_spec_has_50_and_defaults()
@@ -259,6 +286,7 @@ def main() -> int:
     test_desc_covers_user_table()
     test_prod_init_diff_ignores_decimal_tail_and_unlisted()
     test_overseas_key_params_only()
+    test_blank_prod_init_is_not_compared()
     print("all ok")
     return 0
 

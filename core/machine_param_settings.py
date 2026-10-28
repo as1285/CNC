@@ -401,6 +401,11 @@ def machine_param_prod_init(num: int) -> str:
     return MACHINE_PARAM_PROD_INIT.get(int(num), "")
 
 
+def prod_init_is_set(num: int) -> bool:
+    """产测初始化有值才参与核对。空列不对比。"""
+    return bool(str(machine_param_prod_init(num)).strip())
+
+
 class MachineParamProdDiff(NamedTuple):
     """一条当前值与产测初始化不一致的参数。"""
 
@@ -435,10 +440,10 @@ def _machine_param_short_summary(num: int) -> str:
 
 
 def diff_machine_params_vs_prod_init(values: dict[int, str]) -> list[MachineParamProdDiff]:
-    """对比已读数值与产测初始化。产测不改的编号、未读到的编号不计入。"""
+    """对比已读数值与产测初始化。产测初始化为空、或本次没读到的编号不计入。"""
     diffs: list[MachineParamProdDiff] = []
     for num in sorted(MACHINE_PARAM_PROD_INIT):
-        if num not in values:
+        if not prod_init_is_set(num) or num not in values:
             continue
         actual = _setting_value_only(str(values[num]))
         if not actual or actual == "—":
@@ -458,9 +463,11 @@ def diff_machine_params_vs_prod_init(values: dict[int, str]) -> list[MachinePara
 
 
 def diff_overseas_prod_check(values: dict[int, str]) -> list[MachineParamProdDiff]:
-    """海外重点参数与产测初始化的差异。没读到的重点项记为「未读到」。"""
+    """海外重点参数与产测初始化的差异。产测初始化为空的不对比；没读到的记为「未读到」。"""
     diffs: list[MachineParamProdDiff] = []
     for num in OVERSEAS_PROD_CHECK_NUMS:
+        if not prod_init_is_set(num):
+            continue
         expected = machine_param_prod_init(num)
         summary = _machine_param_short_summary(num)
         raw = values.get(num)
