@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable
+from decimal import Decimal, InvalidOperation
+from typing import Iterable, NamedTuple
 
 from utils.crc_utils import calculate_crc
 
@@ -318,7 +319,7 @@ MACHINE_PARAM_PROD_INIT: dict[int, str] = {
     30: "18000",
     31: "0",
     32: "0",
-    36: "30",
+    36: "60",
     46: "20",
     47: "0",
     48: "200",

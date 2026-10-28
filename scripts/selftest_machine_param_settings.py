@@ -158,7 +158,7 @@ def test_desc_covers_user_table() -> None:
     assert "Alarm:42" in MACHINE_PARAM_DOLLAR_DESC[65]
     assert machine_param_prod_init(0) == ""
     assert machine_param_prod_init(27) == "3"
-    assert machine_param_prod_init(36) == "30"
+    assert machine_param_prod_init(36) == "60"
     assert machine_param_prod_init(51) == "0"
     assert machine_param_prod_init(53) == "0"
     assert machine_param_prod_init(54) == "0"
