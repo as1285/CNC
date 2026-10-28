@@ -36,7 +36,7 @@ from common.executor import CommandExecutor
 from common.port import SerialCommandClient
 from controllers import format_z_centering_report_lines
 from dispatch import production_test_dispatch
-from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text, tune_push_button
+from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QPushButton
 
 
@@ -136,8 +136,7 @@ class ProductionTestModule:
             ("SN绑定查询", self._open_sn_search),
             ("填写测试结果", self._open_submit_result),
         ):
-            btn = QPushButton(label)
-            tune_push_button(btn, role="compact")
+            btn = QPushButton(tab, text=label, compact=True)
             btn.clicked.connect(opener)
             tools.addWidget(btn)
         tools.addStretch(1)
