@@ -5,8 +5,7 @@
 
 子页（左栏顺序）：
 - 主轴：紧松刀、启停、转速阶梯/倍率自动、主轴原理回归
-- 刀库：内层「刀库控制 / 对刀设置 / RFID」
-- 对刀参数：``$T`` 解析、刀库坐标粘贴/快照还原（``utils.tool_setting_snapshot``）
+- 刀库：内层「刀库控制 / 对刀设置 / 对刀参数 / RFID」。对刀参数做 ``$T`` 解析、刀库坐标粘贴和快照还原（``utils.tool_setting_snapshot``）
 - 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
@@ -421,7 +420,6 @@ class PeripheralTestModule:
         self._peripheral_sub_builders = [
             ("主轴控制", self.create_spindle_tab),
             ("刀库测试", self.create_tool_changer_tab),
-            ("对刀参数", self.create_tool_setting_tab),
             ("虎钳", self.create_vise_tab),
             ("第四轴", self.create_fourth_axis_tab),
             ("副控制器", self.create_subcontroller_tab),
@@ -707,7 +705,7 @@ class PeripheralTestModule:
         self._add_principle_bar(layout, "vise")
 
     def create_tool_changer_tab(self, page=None):
-        """刀库测试：内层「刀库控制 / 对刀设置 / RFID」。"""
+        """刀库测试：内层「刀库控制 / 对刀设置 / 对刀参数 / RFID」。"""
         tab = page if page is not None else QWidget()
         if page is None:
             self.peripheral_notebook.addTab(tab, "刀库测试")
@@ -730,6 +728,10 @@ class PeripheralTestModule:
         _i2, lay2 = self._scroll_into(ts_page)
         lay2.addWidget(self._build_tool_setting_group())
         lay2.addStretch()
+
+        param_page = QWidget()
+        inner_nb.addTab(param_page, "对刀参数")
+        self.create_tool_setting_tab(param_page)
 
         rfid_page = QWidget()
         inner_nb.addTab(rfid_page, "RFID")
@@ -1865,7 +1867,7 @@ class PeripheralTestModule:
         lay.addStretch()
 
     def create_tool_setting_tab(self, page=None):
-        """创建对刀参数读取、编辑和写回测试页。"""
+        """创建刀库内层「对刀参数」页：读取、编辑和写回。"""
         _inner, lay = self._scroll_tab("对刀参数", page)
         top = QHBoxLayout()
         top.setSpacing(8)

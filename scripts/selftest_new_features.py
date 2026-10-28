@@ -445,7 +445,6 @@ def test_peripheral_magazine_inner_tabs() -> None:
     assert outer == [
         "主轴控制",
         "刀库测试",
-        "对刀参数",
         "虎钳",
         "第四轴",
         "副控制器",
@@ -455,7 +454,7 @@ def test_peripheral_magazine_inner_tabs() -> None:
     module._ensure_peripheral_sub_tab_built(mag_idx)
     inner = module._magazine_inner_tabs
     mag = [inner.tabText(i) for i in range(inner.count())]
-    assert mag == ["刀库控制", "对刀设置", "RFID"], mag
+    assert mag == ["刀库控制", "对刀设置", "对刀参数", "RFID"], mag
     assert module.tool_number_entry is not None
     assert module._ts_current_tool_combo is not None
     assert "tool_setting" in module._ts_coord_labels
