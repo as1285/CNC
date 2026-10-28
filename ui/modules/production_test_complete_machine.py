@@ -21,12 +21,13 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPushButton as _QtPushButton,
     QRadioButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -179,46 +180,52 @@ class CompleteMachinePanel:
 
     # ----- pages -----
 
+    def _version_line(self, page: QWidget, text: str) -> QLabel:
+        """固件版本页的加粗单行文案，字号与产测软件整机页一致。"""
+        lab = QLabel(text, page)
+        lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lab.setStyleSheet(
+            "QLabel { font-size: 12pt; font-weight: 700; background: transparent; }"
+        )
+        return lab
+
+    def _version_full_button(self, page: QWidget, text: str, command) -> _QtPushButton:
+        """整页宽的查询按钮，贴在版本页底部。"""
+        btn = _QtPushButton(text, page)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        btn.setFixedHeight(36)
+        btn.setStyleSheet("QPushButton { min-height: 34px; border-radius: 2px; }")
+        btn.clicked.connect(command)
+        return btn
+
+    @staticmethod
+    def _mcu_line(title: str, fw: str, hw: str) -> str:
+        """单行模组版本，对齐产测软件「固件版本 x，硬件版本 y」。"""
+        return f"{title}：固件版本 {fw}，硬件版本 {hw}"
+
     def _build_version(self, page: QWidget) -> None:
         """创建固件版本与 SN 查询页。"""
         lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 16, 20, 12)
+        lay.setSpacing(8)
         self._mcu_labels = {}
-        grid = QGridLayout()
-        for row, (title, fw_key, hw_key) in enumerate(_MCU_VERSION_ROWS):
-            name = QLabel(page, text=f"{title}：")
-            lab = QLabel(page, text="固件 —  /  硬件 —")
-            lab.setWordWrap(True)
-            grid.addWidget(name, row, 0)
-            grid.addWidget(lab, row, 1)
+        for title, fw_key, hw_key in _MCU_VERSION_ROWS:
+            lab = self._version_line(page, self._mcu_line(title, "未读取", "未读取"))
+            lay.addWidget(lab)
             self._mcu_labels[fw_key] = lab
             self._mcu_labels[hw_key] = lab
-        lay.addLayout(grid)
 
-        self.small_screen_hw_label = QLabel(page, text="小屏硬件版本：未读取")
-        self.sn_label = QLabel(page, text="SN：未读取")
+        lay.addSpacing(18)
+        self.small_screen_hw_label = self._version_line(page, "小屏硬件版本：未读取")
+        self.sn_label = self._version_line(page, "SN：未读取")
         lay.addWidget(self.small_screen_hw_label)
         lay.addWidget(self.sn_label)
-
-        btns = QHBoxLayout()
-        btns.addWidget(
-            QPushButton(
-                page,
-                text="获取固件版本",
-                command=self._query_version,
-                compact=True,
-            )
-        )
-        btns.addWidget(
-            QPushButton(
-                page,
-                text="获取sn和小屏固件版本",
-                command=self._query_sn_and_screen,
-                compact=True,
-            )
-        )
-        btns.addStretch(1)
-        lay.addLayout(btns)
         lay.addStretch(1)
+        lay.addWidget(self._version_full_button(page, "获取固件版本", self._query_version))
+        lay.addWidget(
+            self._version_full_button(page, "获取sn和小屏固件版本", self._query_sn_and_screen)
+        )
 
     def needs_rx(self) -> bool:
         """判断是否正在等待版本或 SN 回包。"""
@@ -290,9 +297,9 @@ class CompleteMachinePanel:
             lab = self._mcu_labels.get(fw_key)
             if lab is None:
                 continue
-            fw = self._version_parts.get(fw_key, "—")
-            hw = self._version_parts.get(hw_key, "—")
-            lab.setText(f"固件 {fw}  /  硬件 {hw}")
+            fw = self._version_parts.get(fw_key) or "未读取"
+            hw = self._version_parts.get(hw_key) or "未读取"
+            lab.setText(self._mcu_line(title, fw, hw))
 
     def _finish_version_wait(self) -> None:
         """结束版本等待并汇总日志。"""

@@ -702,7 +702,7 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     live._ensure_built(0)
     live._waiting_version = True
     live.handle_rx(b"[main-version:1.0.29-a,main-hwd:1.2.3]")
-    assert "1.0.29-a" in live._mcu_labels["main-version"].text()
+    assert "主控：固件版本 1.0.29-a，硬件版本 1.2.3" in live._mcu_labels["main-version"].text()
     live._waiting_sn = True
     live.handle_rx(
         b'REPORT_SN_HWVERSION{"boardHwVersion":"0.5.3","sn":"H01260601A0053A"}'
