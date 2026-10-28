@@ -12,8 +12,10 @@ if str(ROOT) not in sys.path:
 from core.machine_param_settings import (
     MACHINE_PARAM_DEFAULTS,
     MACHINE_PARAM_DOLLAR_DESC,
+    OVERSEAS_PROD_CHECK_NUMS,
     annotate_machine_param_text,
     diff_machine_params_vs_prod_init,
+    diff_overseas_prod_check,
     explain_spindle_thermal_comp,
     format_dbg_explain,
     format_machine_param_lines,
@@ -180,7 +182,8 @@ def test_desc_covers_user_table() -> None:
     ui = (ROOT / "ui" / "modules" / "machine_params.py").read_text(encoding="utf-8")
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "产测初始化" in ui
-    assert "核对产测初始化" in ui
+    assert "核对海外重点参数" in ui
+    assert "diff_overseas_prod_check" in ui
     assert "_run_prod_init_check" in ui
     assert "_annotate_machine_param_response" in mw
     assert "source_command=command" in mw
@@ -216,6 +219,37 @@ def test_prod_init_diff_ignores_decimal_tail_and_unlisted() -> None:
     _ok("prod init diff")
 
 
+def test_overseas_key_params_only() -> None:
+    """海外核对只盯指定 10 项，行程脉冲等差异不报。"""
+    expected = {
+        27: "3",
+        36: "60",
+        51: "0",
+        53: "0",
+        54: "0",
+        56: "4000",
+        57: "0",
+        59: "1",
+        61: "1",
+        64: "6000",
+    }
+    assert tuple(sorted(expected)) == OVERSEAS_PROD_CHECK_NUMS
+    assert {n: machine_param_prod_init(n) for n in OVERSEAS_PROD_CHECK_NUMS} == expected
+    shown = {n: expected[n] for n in expected}
+    shown[56] = "4000.000"
+    shown[100] = "1"
+    shown[130] = "180"
+    assert diff_overseas_prod_check(shown) == []
+    shown[27] = "5"
+    del shown[54]
+    diffs = diff_overseas_prod_check(shown)
+    assert [row.num for row in diffs] == [27, 54]
+    assert diffs[0].actual == "5" and diffs[0].expected == "3"
+    assert diffs[1].actual == "未读到" and diffs[1].expected == "0"
+    assert all(row.num != 100 for row in diffs)
+    _ok("overseas key params")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_spec_has_50_and_defaults()
@@ -224,6 +258,7 @@ def main() -> int:
     test_dbg_parse_and_format()
     test_desc_covers_user_table()
     test_prod_init_diff_ignores_decimal_tail_and_unlisted()
+    test_overseas_key_params_only()
     print("all ok")
     return 0
 

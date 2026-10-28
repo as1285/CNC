@@ -3,7 +3,8 @@
 挂载：主窗口「机器」子标签。规格来自 ``core.machine_param_settings``
 （编号、协议默认、产测初始化、说明）。``$$`` 回包按 ``$N=`` 行解析后填树；选中项可改值下发。
 
-「核对产测初始化」打开后，``$$`` 查完把已读数值和产测初始化对比，不同则弹框列出。
+「核对海外重点参数」打开后，``$$`` 查完只对比海外机重点项
+（$27/$36/$51/$53/$54/$56/$57/$59/$61/$64），不同则弹框列出。
 
 DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零方向等），
 产线改参请先备份。``$$`` 多帧、间隔长，走慢车道加长超时。
@@ -27,8 +28,8 @@ from PySide6.QtWidgets import (
 from core.machine_param_settings import (
     MACHINE_PARAM_DBG_HELP,
     MACHINE_PARAM_DOLLAR_DESC,
-    MACHINE_PARAM_PROD_INIT,
-    diff_machine_params_vs_prod_init,
+    OVERSEAS_PROD_CHECK_NUMS,
+    diff_overseas_prod_check,
     format_prod_init_diff_report,
     iter_machine_param_spec_rows,
     machine_param_default,
@@ -87,12 +88,14 @@ class MachineParamsModule:
         btn_row.addWidget(btn_clear)
         self._prod_check_box = QCheckBox(
             tab,
-            text="核对产测初始化",
+            text="核对海外重点参数",
             command=self._on_prod_check_toggled,
         )
         self._prod_check_box.setToolTip(
-            "开启后，查询 $$ 结束时对比「数值」和「产测初始化」。"
-            "不一致则弹框列出差异项，并在表中标出。产测不改的参数不参与核对。"
+            "开启后只核对海外机重点参数是否与产测初始化一致：\n"
+            "$27=3，$36=60，$51=0，$53=0，$54=0，"
+            "$56=4000，$57=0，$59=1，$61=1，$64=6000。\n"
+            "其他参数即使和产测初始化不同也不弹框。"
         )
         btn_row.addWidget(self._prod_check_box)
         btn_row.addStretch()
@@ -294,7 +297,7 @@ class MachineParamsModule:
     def schedule_params_update_from_rx(self, rx: bytes, source_command: str = "") -> None:
         """从串口回包解析机器参数并调度到 UI 线程刷新。
 
-        ``$$`` 整表查完后，若「核对产测初始化」开着，再对比产测初值。
+        ``$$`` 整表查完后，若「核对海外重点参数」开着，再对比这 10 项。
         边收边刷的预览不走这里，避免半表弹框。同一次回包可能刷新两次，定时器合并成一次核对。
         """
         values = parse_dollar_settings_from_rx(rx)
@@ -309,7 +312,7 @@ class MachineParamsModule:
         self.parent.run_on_ui(apply)
 
     def _prod_check_enabled(self) -> bool:
-        """「核对产测初始化」开关是否打开。"""
+        """「核对海外重点参数」开关是否打开。"""
         box = self._prod_check_box
         return box is not None and box.isChecked()
 
@@ -335,11 +338,18 @@ class MachineParamsModule:
             self._prod_check_timer = timer
         timer.start(300)
 
+    def _overseas_prod_diffs(self) -> list:
+        """已读到至少一项重点参数时，返回不一致和未读到的重点项。"""
+        shown = self._shown_param_values()
+        if not any(num in shown for num in OVERSEAS_PROD_CHECK_NUMS):
+            return []
+        return diff_overseas_prod_check(shown)
+
     def _refresh_prod_diff_marks(self) -> None:
-        """开关开着时，按当前表格重画差异标色，不弹框。"""
+        """开关开着时，按当前表格重画海外重点差异标色，不弹框。"""
         if not self._prod_check_enabled():
             return
-        diffs = diff_machine_params_vs_prod_init(self._shown_param_values())
+        diffs = self._overseas_prod_diffs()
         self._highlight_prod_diffs({row.num for row in diffs}, focus=False)
 
     def _shown_param_values(self) -> dict[int, str]:
@@ -354,7 +364,7 @@ class MachineParamsModule:
         return shown
 
     def _run_prod_init_check(self) -> None:
-        """对比已读数值和产测初始化；有差异则标色并弹框。"""
+        """对比海外重点参数和产测初始化；有差异则标色并弹框。"""
         if not self._prod_check_enabled():
             self._clear_prod_diff_highlights()
             return
@@ -362,28 +372,29 @@ class MachineParamsModule:
             self._prod_check_pending = True
             return
         shown = self._shown_param_values()
-        compared = sum(1 for num in shown if num in MACHINE_PARAM_PROD_INIT)
-        diffs = diff_machine_params_vs_prod_init(shown)
+        read = sum(1 for num in OVERSEAS_PROD_CHECK_NUMS if num in shown)
+        total = len(OVERSEAS_PROD_CHECK_NUMS)
+        diffs = diff_overseas_prod_check(shown) if read else []
         self._highlight_prod_diffs({row.num for row in diffs}, focus=True)
-        if compared == 0:
+        if read == 0:
             if self._param_status_label is not None:
                 self._param_status_label.setText(
-                    "已开启核对产测初始化：请先查询机器参数，查完后与产测初始化不同的项会弹框提示"
+                    "已开启海外重点参数核对：请先查询机器参数，查完后重点项不一致会弹框提示"
                 )
             return
         if not diffs:
             if self._param_status_label is not None:
                 self._param_status_label.setText(
-                    f"产测初始化核对通过：已读 {compared} 项均与产测初始化一致"
+                    f"海外重点参数核对通过：{total} 项均与产测初始化一致"
                 )
-            self.log(f"产测初始化核对：{compared} 项一致")
+            self.log(f"海外重点参数核对：{total} 项一致")
             return
         report = format_prod_init_diff_report(diffs)
         if self._param_status_label is not None:
             self._param_status_label.setText(
-                f"产测初始化不一致 {len(diffs)} 项（已核对 {compared} 项），已弹框列出"
+                f"海外重点参数不一致 {len(diffs)} 项（已读 {read}/{total}），已弹框列出"
             )
-        self.log(f"产测初始化核对：不一致 {len(diffs)} 项\n{report}", level="WARNING")
+        self.log(f"海外重点参数核对：不一致 {len(diffs)} 项\n{report}", level="WARNING")
         self._show_prod_init_diff_dialog(diffs)
 
     def _highlight_prod_diffs(self, nums: set[int], *, focus: bool) -> None:
@@ -428,12 +439,12 @@ class MachineParamsModule:
     def _show_prod_init_diff_dialog(self, diffs) -> None:
         """弹框列出与产测初始化不同的参数。"""
         dlg = QDialog(self.parent)
-        dlg.setWindowTitle("产测初始化不一致")
+        dlg.setWindowTitle("海外重点参数不一致")
         dlg.resize(640, 420)
         layout = QVBoxLayout(dlg)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
-        layout.addWidget(QLabel(f"以下 {len(diffs)} 项当前数值与产测初始化不同："))
+        layout.addWidget(QLabel(f"以下 {len(diffs)} 项海外重点参数与产测初始化不同："))
         tree = QTreeWidget(dlg)
         tree.setRootIsDecorated(False)
         tree.setColumnCount(4)

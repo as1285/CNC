@@ -357,6 +357,20 @@ MACHINE_PARAM_PROD_INIT: dict[int, str] = {
     255: "2",
 }
 
+# 海外机必须与产测初始化一致的参数。核对开关只报这些，其余产测初值仍在表里展示。
+OVERSEAS_PROD_CHECK_NUMS: tuple[int, ...] = (
+    27,  # 3
+    36,  # 60
+    51,  # 0
+    53,  # 0
+    54,  # 0
+    56,  # 4000
+    57,  # 0
+    59,  # 1
+    61,  # 1
+    64,  # 6000
+)
+
 MACHINE_PARAM_DBG_HELP = (
     "DEBUG：$DBG=目标=值（正式版未加此功能，特调联系固件）。"
     "例：$DBG=ST=20 主轴温度，"
@@ -440,6 +454,23 @@ def diff_machine_params_vs_prod_init(values: dict[int, str]) -> list[MachinePara
                 summary=_machine_param_short_summary(num),
             )
         )
+    return diffs
+
+
+def diff_overseas_prod_check(values: dict[int, str]) -> list[MachineParamProdDiff]:
+    """海外重点参数与产测初始化的差异。没读到的重点项记为「未读到」。"""
+    diffs: list[MachineParamProdDiff] = []
+    for num in OVERSEAS_PROD_CHECK_NUMS:
+        expected = machine_param_prod_init(num)
+        summary = _machine_param_short_summary(num)
+        raw = values.get(num)
+        actual = "" if raw is None else _setting_value_only(str(raw))
+        if not actual or actual == "—":
+            diffs.append(MachineParamProdDiff(num, "未读到", expected, summary))
+            continue
+        if machine_param_values_equal(actual, expected):
+            continue
+        diffs.append(MachineParamProdDiff(num, actual, expected, summary))
     return diffs
 
 
