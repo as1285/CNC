@@ -401,6 +401,16 @@ def machine_param_prod_init(num: int) -> str:
     return MACHINE_PARAM_PROD_INIT.get(int(num), "")
 
 
+def overseas_prod_restore_assignments() -> list[tuple[int, str]]:
+    """海外重点参数要写回的产测初始化值。空值不写。"""
+    rows: list[tuple[int, str]] = []
+    for num in OVERSEAS_PROD_CHECK_NUMS:
+        val = machine_param_prod_init(num).strip()
+        if val:
+            rows.append((int(num), val))
+    return rows
+
+
 def prod_init_is_set(num: int) -> bool:
     """产测初始化有值才参与核对。空列不对比。"""
     return bool(str(machine_param_prod_init(num)).strip())

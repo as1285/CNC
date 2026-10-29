@@ -25,6 +25,7 @@ from core.machine_param_settings import (
     machine_param_default,
     machine_param_prod_init,
     machine_param_values_equal,
+    overseas_prod_restore_assignments,
     prod_init_is_set,
     parse_dbg_setting,
     parse_dollar_settings_from_lines,
@@ -184,6 +185,8 @@ def test_desc_covers_user_table() -> None:
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "产测初始化" in ui
     assert "核对海外重点参数" in ui
+    assert "一键恢复海外参数" in ui
+    assert "overseas_prod_restore_assignments" in ui
     assert "海外参数正常" in ui
     assert "diff_overseas_prod_check" in ui
     assert "_run_prod_init_check" in ui
@@ -249,6 +252,7 @@ def test_overseas_key_params_only() -> None:
     assert diffs[0].actual == "5" and diffs[0].expected == "3"
     assert diffs[1].actual == "未读到" and diffs[1].expected == "0"
     assert all(row.num != 100 for row in diffs)
+    assert overseas_prod_restore_assignments() == list(expected.items())
     _ok("overseas key params")
 
 

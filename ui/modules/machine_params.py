@@ -5,6 +5,7 @@
 
 「核对海外重点参数」打开后，``$$`` 查完只对比海外机重点项
 （$27/$36/$51/$53/$54/$56/$57/$59/$61/$64）。一致弹框「海外参数正常」，不同则列出差异。
+「一键恢复海外参数」把这 10 项写回产测初始化。
 
 DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零方向等），
 产线改参请先备份。``$$`` 多帧、间隔长，走慢车道加长超时。
@@ -31,6 +32,7 @@ from core.machine_param_settings import (
     MACHINE_PARAM_DOLLAR_DESC,
     OVERSEAS_PROD_CHECK_NUMS,
     diff_overseas_prod_check,
+    overseas_prod_restore_assignments,
     format_prod_init_diff_report,
     iter_machine_param_spec_rows,
     machine_param_default,
@@ -100,6 +102,18 @@ class MachineParamsModule:
             "其他参数即使和产测初始化不同也不弹框。"
         )
         btn_row.addWidget(self._prod_check_box)
+        btn_restore = QPushButton(
+            tab,
+            text="一键恢复海外参数",
+            command=self._on_restore_overseas_params,
+            compact=True,
+        )
+        btn_restore.setToolTip(
+            "把海外重点参数写回产测初始化：\n"
+            "$27=3，$36=60，$51=0，$53=0，$54=0，\n"
+            "$56=4000，$57=0，$59=1，$61=1，$64=6000。"
+        )
+        btn_row.addWidget(btn_restore)
         btn_row.addStretch()
         tab_layout.addLayout(btn_row)
         self._prod_check_timer = QTimer(tab)
@@ -544,6 +558,50 @@ class MachineParamsModule:
     def _on_query(self) -> None:
         """发送 $$ 查询机器参数并固定写入本页结果区。"""
         self.send_command_async("$$", ui_context=self.get_ui_context())
+
+    def _on_restore_overseas_params(self) -> None:
+        """把海外重点参数写回产测初始化，再查一次 $$。"""
+        rows = overseas_prod_restore_assignments()
+        if not rows:
+            self.log("海外重点参数没有可写的产测初始化值", level="WARNING")
+            return
+        lines = "\n".join(f"${num}={val}" for num, val in rows)
+        reply = QMessageBox.question(
+            self.parent,
+            "确认恢复海外参数",
+            "将把以下海外重点参数写回产测初始化默认值：\n\n"
+            f"{lines}\n\n"
+            "会覆盖机台当前值。确定继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ui = self.get_ui_context()
+        self._applying_params = True
+        try:
+            for num, val in rows:
+                self._param_values[num] = val
+                item = self._param_tree_items.get(num)
+                if item is not None:
+                    item.setText(1, val)
+        finally:
+            self._applying_params = False
+        for index, (num, val) in enumerate(rows):
+            cmd = f"${num}={val}"
+            self.log(f"机器参数写入: {cmd}")
+            self.send_command_async(
+                cmd,
+                ui_context=ui,
+                clear_result=(index == 0),
+            )
+        if self._param_status_label is not None:
+            self._param_status_label.setText(
+                f"已发送 {len(rows)} 条海外默认参数，正在重新查询"
+            )
+        self.log(f"一键恢复海外参数: 已发送 {len(rows)} 项")
+        self._refresh_prod_diff_marks()
+        self.send_command_async("$$", ui_context=ui, clear_result=False)
 
     def _on_send_dbg(self) -> None:
         """发送 ``$DBG=目标=值``（MS 位 / ST 温度 / A 报警）。"""
