@@ -6,6 +6,8 @@
 「核对海外重点参数」打开后，``$$`` 查完只对比海外机重点项
 （$27/$36/$51/$53/$54/$56/$57/$59/$61/$64）。一致弹框「海外参数正常」，不同则列出差异。
 「一键恢复海外参数」把这 10 项写回产测初始化。
+$27 复位返回行程若有变化，刀库竖着和横着的 1–5 号刀、对刀仪 X/Y
+按同样的增减量改写（5 改到 3 则各减 2），Z 不动。
 
 DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零方向等），
 产线改参请先备份。``$$`` 多帧、间隔长，走慢车道加长超时。
@@ -30,9 +32,12 @@ from PySide6.QtWidgets import (
 from core.machine_param_settings import (
     MACHINE_PARAM_DBG_HELP,
     MACHINE_PARAM_DOLLAR_DESC,
+    HOMING_PULLBACK_PARAM,
     OVERSEAS_PROD_CHECK_NUMS,
     diff_overseas_prod_check,
+    homing_pullback_delta,
     overseas_prod_restore_assignments,
+    shift_magazine_xy_for_pullback,
     format_prod_init_diff_report,
     iter_machine_param_spec_rows,
     machine_param_default,
@@ -111,7 +116,9 @@ class MachineParamsModule:
         btn_restore.setToolTip(
             "把海外重点参数写回产测初始化：\n"
             "$27=3，$36=60，$51=0，$53=0，$54=0，\n"
-            "$56=4000，$57=0，$59=1，$61=1，$64=6000。"
+            "$56=4000，$57=0，$59=1，$61=1，$64=6000。\n"
+            "$27 相对当前值有变化时，刀库 1–5 号刀和对刀仪的 X/Y\n"
+            "加减同样的量（5 改到 3 则减 2）。"
         )
         btn_row.addWidget(btn_restore)
         btn_row.addStretch()
@@ -263,6 +270,8 @@ class MachineParamsModule:
         if self._param_status_label is not None:
             self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
         self.send_command_async(cmd, ui_context=self.get_ui_context())
+        if num == HOMING_PULLBACK_PARAM:
+            self._queue_magazine_xy_for_pullback(prev, val)
         self._refresh_prod_diff_marks()
 
     def _on_write_selected(self) -> None:
@@ -280,12 +289,15 @@ class MachineParamsModule:
         if not val or val == "—":
             self.log("数值为空，无法写入", level="WARNING")
             return
+        prev = self._param_values.get(num)
         self._param_values[num] = val
         cmd = f"${num}={val}"
         self.log(f"机器参数写入: {cmd}")
         if self._param_status_label is not None:
             self._param_status_label.setText(f"已发送 {cmd}，请查看右侧协议解析确认")
         self.send_command_async(cmd, ui_context=self.get_ui_context())
+        if num == HOMING_PULLBACK_PARAM and prev != val:
+            self._queue_magazine_xy_for_pullback(prev, val)
         self._refresh_prod_diff_marks()
 
     def _reset_machine_param_values(self) -> None:
@@ -559,25 +571,8 @@ class MachineParamsModule:
         """发送 $$ 查询机器参数并固定写入本页结果区。"""
         self.send_command_async("$$", ui_context=self.get_ui_context())
 
-    def _on_restore_overseas_params(self) -> None:
-        """把海外重点参数写回产测初始化，再查一次 $$。"""
-        rows = overseas_prod_restore_assignments()
-        if not rows:
-            self.log("海外重点参数没有可写的产测初始化值", level="WARNING")
-            return
-        lines = "\n".join(f"${num}={val}" for num, val in rows)
-        reply = QMessageBox.question(
-            self.parent,
-            "确认恢复海外参数",
-            "将把以下海外重点参数写回产测初始化默认值：\n\n"
-            f"{lines}\n\n"
-            "会覆盖机台当前值。确定继续？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-        ui = self.get_ui_context()
+    def _write_param_values(self, rows: list[tuple[int, str]]) -> None:
+        """把参数值写入表格，不因此再触发自动下发。"""
         self._applying_params = True
         try:
             for num, val in rows:
@@ -587,6 +582,99 @@ class MachineParamsModule:
                     item.setText(1, val)
         finally:
             self._applying_params = False
+
+    def _pullback_xy_shift_note(
+        self,
+        old_pullback: str,
+        new_pullback: str,
+        updates: list[tuple[int, str]],
+        missing: list[int],
+    ) -> str:
+        """恢复确认框里说明刀库 X/Y 会跟着 $27 增减。"""
+        delta = homing_pullback_delta(old_pullback, new_pullback)
+        if delta is None:
+            if new_pullback and not str(old_pullback or "").strip():
+                return "未读到当前 $27，刀库坐标不会跟随调整。请先查询机器参数。\n\n"
+            return ""
+        amount = format(abs(delta), "f").rstrip("0").rstrip(".")
+        verb = "减" if delta < 0 else "加"
+        note = (
+            f"$27 由 {old_pullback} 改为 {new_pullback}，"
+            f"刀库竖着和横着的 1–5 号刀、对刀仪 X/Y 将各{verb} {amount}"
+            f"（{len(updates)} 项）。\n"
+        )
+        if missing:
+            note += f"有 {len(missing)} 项坐标未读到，这些不会改。\n"
+        return note + "\n"
+
+    def _queue_magazine_xy_for_pullback(self, old_pullback: str | None, new_pullback: str) -> None:
+        """$27 已改时，按变化量改写已读到的刀库 X/Y。"""
+        old_text = str(old_pullback or "")
+        updates, missing = shift_magazine_xy_for_pullback(
+            self._shown_param_values(), old_text, new_pullback
+        )
+        if homing_pullback_delta(old_text, new_pullback) is None:
+            if not old_text.strip() or old_text.strip() == "—":
+                self.log("未读到原 $27，刀库 X/Y 未跟随调整", level="WARNING")
+            return
+        self._write_param_values(updates)
+        self._send_magazine_xy_updates(updates, missing, old_text, new_pullback)
+
+    def _send_magazine_xy_updates(
+        self,
+        updates: list[tuple[int, str]],
+        missing: list[int],
+        old_pullback: str,
+        new_pullback: str,
+    ) -> None:
+        """下发跟随 $27 的刀库 X/Y，并记一条汇总日志。"""
+        ui = self.get_ui_context()
+        for num, val in updates:
+            cmd = f"${num}={val}"
+            self.log(f"机器参数写入: {cmd}（跟随 $27）")
+            self.send_command_async(cmd, ui_context=ui, clear_result=False)
+        delta = homing_pullback_delta(old_pullback, new_pullback)
+        if delta is None:
+            return
+        amount = format(abs(delta), "f").rstrip("0").rstrip(".")
+        verb = "减" if delta < 0 else "加"
+        if missing:
+            self.log(
+                f"$27 变化后刀库 X/Y 各{verb} {amount}，"
+                f"已写 {len(updates)} 项，{len(missing)} 项未读到未改",
+                level="WARNING",
+            )
+            return
+        if updates:
+            self.log(
+                f"$27 变化后刀库 1–5 号刀和对刀仪 X/Y 已各{verb} {amount}，共 {len(updates)} 项"
+            )
+
+    def _on_restore_overseas_params(self) -> None:
+        """把海外重点参数写回产测初始化。$27 有变化时同步改刀库 X/Y，再查一次 $$。"""
+        rows = overseas_prod_restore_assignments()
+        if not rows:
+            self.log("海外重点参数没有可写的产测初始化值", level="WARNING")
+            return
+        shown = self._shown_param_values()
+        new27 = next((val for num, val in rows if num == HOMING_PULLBACK_PARAM), "")
+        old27 = shown.get(HOMING_PULLBACK_PARAM, "")
+        xy_updates, xy_missing = shift_magazine_xy_for_pullback(shown, old27, new27)
+        lines = "\n".join(f"${num}={val}" for num, val in rows)
+        reply = QMessageBox.question(
+            self.parent,
+            "确认恢复海外参数",
+            "将把以下海外重点参数写回产测初始化默认值：\n\n"
+            f"{lines}\n\n"
+            f"{self._pullback_xy_shift_note(old27, new27, xy_updates, xy_missing)}"
+            "会覆盖机台当前值。确定继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ui = self.get_ui_context()
+        self._write_param_values(rows + xy_updates)
         for index, (num, val) in enumerate(rows):
             cmd = f"${num}={val}"
             self.log(f"机器参数写入: {cmd}")
@@ -595,11 +683,18 @@ class MachineParamsModule:
                 ui_context=ui,
                 clear_result=(index == 0),
             )
+        self._send_magazine_xy_updates(xy_updates, xy_missing, old27, new27)
         if self._param_status_label is not None:
-            self._param_status_label.setText(
-                f"已发送 {len(rows)} 条海外默认参数，正在重新查询"
-            )
-        self.log(f"一键恢复海外参数: 已发送 {len(rows)} 项")
+            if xy_updates:
+                self._param_status_label.setText(
+                    f"已发送 {len(rows) + len(xy_updates)} 条参数"
+                    "（含刀库 X/Y 跟随 $27），正在重新查询"
+                )
+            else:
+                self._param_status_label.setText(
+                    f"已发送 {len(rows)} 条海外默认参数，正在重新查询"
+                )
+        self.log(f"一键恢复海外参数: 已发送 {len(rows)} 项重点参数")
         self._refresh_prod_diff_marks()
         self.send_command_async("$$", ui_context=ui, clear_result=False)
 

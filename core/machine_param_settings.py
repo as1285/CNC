@@ -411,6 +411,83 @@ def overseas_prod_restore_assignments() -> list[tuple[int, str]]:
     return rows
 
 
+# 复位返回行程。变化量要同步到刀库坐标的 X/Y。
+HOMING_PULLBACK_PARAM = 27
+
+
+def magazine_xy_param_nums() -> tuple[int, ...]:
+    """刀库竖着、横着各 5 把刀和对刀仪的 X、Y 参号。Z 不在其中。"""
+    nums: list[int] = []
+    for start in (210, 228):
+        for slot in range(6):
+            base = start + slot * 3
+            nums.append(base)
+            nums.append(base + 1)
+    return tuple(nums)
+
+
+MAGAZINE_XY_PARAM_NUMS: tuple[int, ...] = magazine_xy_param_nums()
+
+
+def homing_pullback_delta(old_pullback: str, new_pullback: str) -> Decimal | None:
+    """$27 新值减旧值。5 改到 3 得到 -2。不是数字或没有变化时返回 None。"""
+    old_text = _setting_value_only(old_pullback)
+    new_text = _setting_value_only(new_pullback)
+    if not old_text or not new_text or old_text == "—" or new_text == "—":
+        return None
+    try:
+        old_d = Decimal(old_text)
+        new_d = Decimal(new_text)
+    except InvalidOperation:
+        return None
+    if old_d == new_d:
+        return None
+    return new_d - old_d
+
+
+def _format_shifted_coord(original: str, delta: Decimal) -> str | None:
+    """坐标加上变化量，至少保留 3 位小数。"""
+    try:
+        old = Decimal(_setting_value_only(original))
+    except InvalidOperation:
+        return None
+    exp = old.as_tuple().exponent
+    places = -exp if isinstance(exp, int) and exp < 0 else 0
+    places = max(places, 3)
+    new = (old + delta).quantize(Decimal(1).scaleb(-places))
+    return format(new, "f")
+
+
+def shift_magazine_xy_for_pullback(
+    values: dict[int, str],
+    old_pullback: str,
+    new_pullback: str,
+) -> tuple[list[tuple[int, str]], list[int]]:
+    """按 $27 的变化量改刀库 X/Y。
+
+    竖着 $210–$226、横着 $228–$244：1–5 号刀和对刀仪的 X、Y 都加上
+    （新行程 − 旧行程）。5 改到 3 时各减 2，Z 不动。
+    返回（要写入的参号和值，未读到或无法解析的参号）。
+    """
+    delta = homing_pullback_delta(old_pullback, new_pullback)
+    if delta is None:
+        return [], []
+    updates: list[tuple[int, str]] = []
+    missing: list[int] = []
+    for num in MAGAZINE_XY_PARAM_NUMS:
+        raw = values.get(num)
+        actual = "" if raw is None else _setting_value_only(str(raw))
+        if not actual or actual == "—":
+            missing.append(num)
+            continue
+        formatted = _format_shifted_coord(actual, delta)
+        if formatted is None:
+            missing.append(num)
+            continue
+        updates.append((num, formatted))
+    return updates, missing
+
+
 def prod_init_is_set(num: int) -> bool:
     """产测初始化有值才参与核对。空列不对比。"""
     return bool(str(machine_param_prod_init(num)).strip())

@@ -21,12 +21,15 @@ from core.machine_param_settings import (
     format_machine_param_lines,
     format_machine_param_value_note,
     format_prod_init_diff_report,
+    homing_pullback_delta,
     iter_machine_param_spec_rows,
+    MAGAZINE_XY_PARAM_NUMS,
     machine_param_default,
     machine_param_prod_init,
     machine_param_values_equal,
     overseas_prod_restore_assignments,
     prod_init_is_set,
+    shift_magazine_xy_for_pullback,
     parse_dbg_setting,
     parse_dollar_settings_from_lines,
 )
@@ -187,6 +190,7 @@ def test_desc_covers_user_table() -> None:
     assert "核对海外重点参数" in ui
     assert "一键恢复海外参数" in ui
     assert "overseas_prod_restore_assignments" in ui
+    assert "shift_magazine_xy_for_pullback" in ui
     assert "海外参数正常" in ui
     assert "diff_overseas_prod_check" in ui
     assert "_run_prod_init_check" in ui
@@ -256,6 +260,44 @@ def test_overseas_key_params_only() -> None:
     _ok("overseas key params")
 
 
+def test_pullback_shifts_magazine_xy() -> None:
+    """$27 变化量同步到刀库 5 把刀和对刀仪的 X/Y，Z 不动。"""
+    assert len(MAGAZINE_XY_PARAM_NUMS) == 24
+    assert homing_pullback_delta("5.000", "3") == homing_pullback_delta("5", "3")
+    assert homing_pullback_delta("5", "3") == -2
+    assert homing_pullback_delta("3", "5") == 2
+    assert homing_pullback_delta("5", "5.000") is None
+    values = {
+        210: "-1.736",
+        211: "-31.561",
+        212: "-106.000",
+        225: "-11.836",
+        226: "-3.000",
+        228: "-155.180",
+        229: "-12.550",
+        243: "-185.000",
+        244: "-21.990",
+        245: "-40.000",
+    }
+    updates, missing = shift_magazine_xy_for_pullback(values, "5.000", "3")
+    got = dict(updates)
+    assert got[210] == "-3.736"
+    assert got[211] == "-33.561"
+    assert 212 not in got and 212 not in missing
+    assert got[225] == "-13.836"
+    assert got[226] == "-5.000"
+    assert got[228] == "-157.180"
+    assert got[229] == "-14.550"
+    assert got[243] == "-187.000"
+    assert got[244] == "-23.990"
+    assert 245 not in got
+    assert 213 in missing
+    plus, _missing_plus = shift_magazine_xy_for_pullback(values, "3", "4.5")
+    assert dict(plus)[210] == "-0.236"
+    assert shift_magazine_xy_for_pullback(values, "5", "5") == ([], [])
+    _ok("pullback shifts magazine xy")
+
+
 def test_blank_prod_init_is_not_compared() -> None:
     """产测初始化列为空时，即使已读到数值也不对比。"""
     assert not prod_init_is_set(238)
@@ -291,6 +333,7 @@ def main() -> int:
     test_desc_covers_user_table()
     test_prod_init_diff_ignores_decimal_tail_and_unlisted()
     test_overseas_key_params_only()
+    test_pullback_shifts_magazine_xy()
     test_blank_prod_init_is_not_compared()
     print("all ok")
     return 0
