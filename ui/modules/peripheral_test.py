@@ -9,7 +9,7 @@
 - 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
-- 辅助：喷淋、吹渣、照明、风扇等，对照 MS 位
+- 辅助：照明、风扇、吸盘等，对照 MS 位。不含喷淋、吹渣、主轴喷气
 
 「单板测试」由 ``single_board_test.py`` 挂在本页 notebook 下，走另一套 CRC/帧格式。
 切走外设页时会停自动循环，避免后台继续发令。
@@ -509,7 +509,7 @@ class PeripheralTestModule:
         return grid
 
     def create_auxiliary_tab(self, page=None):
-        """创建喷淋、吹渣和其他辅助设备控制页。"""
+        """创建风扇、吸盘、照明和状态灯控制页。不含喷淋、吹渣、主轴喷气。"""
         _inner, tab_layout = self._scroll_tab("辅助设备", page)
         tab_layout.setSpacing(4)
         tab_layout.setContentsMargins(4, 4, 4, 4)
@@ -526,44 +526,12 @@ class PeripheralTestModule:
             group_l.addLayout(self._btn_grid(items, cols=cols, max_width=max_width))
             return group
 
-        # 第一行：喷淋 / 吹渣；其它单独放下一行，避免挤进右侧结果区
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        row.setAlignment(Qt.AlignmentFlag.AlignTop)
-        row.addWidget(
-            _compact_group(
-                "喷淋",
-                (
-                    ("左喷淋开 M7", "M7"),
-                    ("右喷淋开 M8", "M8"),
-                    ("喷淋关 M9", "M9"),
-                ),
-                3,
-                108,
-            )
-        )
-        row.addWidget(
-            _compact_group(
-                "吹渣",
-                (
-                    ("前吹渣开 M104", "M104"),
-                    ("中吹渣开 M105", "M105"),
-                    ("后吹渣开 M106", "M106"),
-                    ("吹渣关 M107", "M107"),
-                ),
-                4,
-                118,
-            )
-        )
-        row.addStretch(1)
-        tab_layout.addLayout(row)
-
         other_row = QHBoxLayout()
         other_row.setSpacing(4)
         other_row.setAlignment(Qt.AlignmentFlag.AlignTop)
         other_row.addWidget(
             _compact_group(
-                "其他",
+                "风扇 / 吸盘 / 照明",
                 (
                     ("风扇开 M102", "M102"),
                     ("风扇关 M103", "M103"),
@@ -619,7 +587,8 @@ class PeripheralTestModule:
         auto_l.setContentsMargins(4, 8, 4, 4)
         auto_l.setSpacing(2)
         auto_hint = QLabel(
-            "每轮：喷淋开→关、吹渣开→关、风扇/吸盘/照明开→关、状态灯红→蓝→绿、主轴灯开→关。"
+            "每轮：风扇/吸盘/照明开→关、状态灯红→蓝→绿、主轴灯开→关。"
+            "不含喷淋、吹渣和主轴喷气。"
         )
         auto_hint.setWordWrap(True)
         auto_l.addWidget(auto_hint)
@@ -3256,7 +3225,8 @@ class PeripheralTestModule:
         self.log("辅助设备自动测试: 已请求停止", "INFO")
 
     def _start_aux_auto_test(self) -> None:
-        """按间隔与次数循环喷淋/吹渣/风扇/吸盘/照明/状态灯。"""
+        """按间隔与次数循环风扇/吸盘/照明/状态灯。"""
+        from ui.modules.auto_test_runner import _AUX_DEVICE_STEPS
         from utils.chip_auger_auto_scenarios import format_cmd_for_log
 
         if self._aux_auto_thread is not None and self._aux_auto_thread.is_alive():
@@ -3274,26 +3244,7 @@ class PeripheralTestModule:
         n = max(1, min(n, 100_000))
         interval_sec = interval_ms / 1000.0
 
-        steps = (
-            ("左喷淋开", "M7"),
-            ("右喷淋开", "M8"),
-            ("喷淋关", "M9"),
-            ("前吹渣开", "M104"),
-            ("中吹渣开", "M105"),
-            ("后吹渣开", "M106"),
-            ("吹渣关", "M107"),
-            ("空气净化风扇开", "M102"),
-            ("空气净化风扇关", "M103"),
-            ("真空吸盘开", "M125"),
-            ("真空吸盘关", "M126"),
-            ("照明灯开", "M138"),
-            ("照明灯关", "M139"),
-            ("状态灯红色", "M244"),
-            ("状态灯蓝色", "M245"),
-            ("状态灯绿色", "M246"),
-            ("主轴灯光开", "M247"),
-            ("主轴灯光关", "M248"),
-        )
+        steps = list(_AUX_DEVICE_STEPS)
 
         ui_ctx = self._peripheral_result_ui_context()
         tw = ui_ctx[0] if ui_ctx else None

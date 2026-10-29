@@ -35,27 +35,21 @@ def test_aux_simulate() -> None:
     """断言辅助设备原理模拟有 PASS 行。"""
     from utils.peripheral_principle_auto import run_aux_principle
 
-    bits = {5: 0, 6: 0, 30: 0, 31: 0}  # L AF C B
+    bits = {5: 0, 6: 0}  # L AF
+    sent: list[str] = []
 
     def send(cmd):
         """测试替身：按指令翻转伪造 MS 位。"""
         c = str(cmd)
+        sent.append(c)
         if c == "M138":
             bits[5] = 1
         elif c == "M139":
             bits[5] = 0
-        elif c == "M7":
-            bits[30] = 1
-        elif c == "M9":
-            bits[30] = 0
         elif c == "M102":
             bits[6] = 1
         elif c == "M103":
             bits[6] = 0
-        elif c == "M104":
-            bits[31] = 1
-        elif c == "M107":
-            bits[31] = 0
 
     report = run_aux_principle(
         send=send,
@@ -66,6 +60,8 @@ def test_aux_simulate() -> None:
         hold_sec=0.01,
     )
     assert any(m == "PASS" for _, m, _ in report.rows)
+    blocked = {"M7", "M8", "M9", "M104", "M105", "M106", "M107", "M113", "M114"}
+    assert blocked.isdisjoint(sent), sent
     _ok("aux principle simulate")
 
 

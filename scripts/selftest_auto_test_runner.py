@@ -211,6 +211,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "from ui.modules.suite_runners import" in src
     # 外设接线表驱动（位号/指令与外设测试页一致）
     assert "_MS_CYCLE_SPECS" in src and "_AUX_DEVICE_STEPS" in src
+    assert "左喷淋开" not in src and "前吹渣开" not in src
     assert "from suite_registry import" in src
     assert "SUITE_ITEMS" in src
     assert "MAGAZINE_SUBGROUPS" in src

@@ -12,8 +12,6 @@ from typing import Callable
 from utils.magazine_coords import compute_magazine_coords_from_tool1
 from utils.peripheral_principle_common import (
     MS_AF,
-    MS_B,
-    MS_C,
     MS_EV,
     MS_FA,
     MS_FSW,
@@ -57,7 +55,7 @@ MODULE_META: dict[str, tuple[str, str]] = {
     ),
     "aux": (
         "辅助设备原理回归",
-        "照明/喷淋/风扇/吹渣发令后对照 MS.L/C/AF/B（无位则 SKIP）。",
+        "照明/风扇发令后对照 MS.L/AF（无位则 SKIP）。不含喷淋、吹渣、主轴喷气。",
     ),
     "chip_auger": (
         "排渣螺杆原理回归",
@@ -515,7 +513,7 @@ def run_aux_principle(
     query_ms_bit: QueryMsBitFn | None = None,
     hold_sec: float = 0.6,
 ) -> PrincipleReport:
-    """照明/喷淋/风扇/吹渣发令后对照对应 MS 位。"""
+    """照明/风扇发令后对照对应 MS 位。不含喷淋、吹渣、主轴喷气。"""
     report = PrincipleReport(title="辅助设备原理回归")
     log(f"开始 [{report.title}]")
     send_log(send, log, "解锁", "$X")
@@ -547,23 +545,9 @@ def run_aux_principle(
     pulse("M138", "M139", MS_L, "照明灯")
     if stop_wait(0):
         return report
-    pulse("M7", "M9", MS_C, "喷淋", on_val=1, off_val=0)
-    if stop_wait(0):
-        return report
     pulse("M102", "M103", MS_AF, "净化风扇")
     if stop_wait(0):
         return report
-    # 吹渣：开前吹渣 B 期望非 0，关=0
-    send_log(send, log, "前吹渣", "M104")
-    stop_wait(hold_sec)
-    b1 = query_ms_bit(MS_B) if query_ms_bit else None
-    send_log(send, log, "吹渣关", "M107")
-    stop_wait(hold_sec)
-    b2 = query_ms_bit(MS_B) if query_ms_bit else None
-    if b1 is None and b2 is None:
-        record(report, log, "吹渣", None, "无 MS.B，已发令")
-    else:
-        record(report, log, "吹渣", (b2 == 0 if b2 is not None else None), f"开后B={b1} 关后B={b2}")
 
     send_log(send, log, "状态灯红", "M244")
     stop_wait(0.3)
