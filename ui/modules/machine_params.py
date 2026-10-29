@@ -3,8 +3,9 @@
 挂载：主窗口「机器」子标签。规格来自 ``core.machine_param_settings``
 （编号、协议默认、产测初始化、说明）。``$$`` 回包按 ``$N=`` 行解析后填树；选中项可改值下发。
 
-「核对海外重点参数」打开后，``$$`` 查完只对比海外机重点项
-（$27/$36/$51/$53/$54/$56/$57/$59/$61/$64）。一致弹框「海外参数正常」，不同则列出差异。
+表里海外重点参数整行红字显示（$27/$36/$51/$53/$54/$56/$57/$59/$61/$64）。
+「核对海外重点参数」打开后，``$$`` 查完只对比这 10 项。
+一致弹框「海外参数正常」，不同则该行浅红底并列出差异。
 「一键恢复海外参数」把这 10 项写回产测初始化。
 $27 复位返回行程若有变化，刀库竖着和横着的 1–5 号刀、对刀仪 X/Y
 按同样的增减量改写（5 改到 3 则各减 2），Z 不动。
@@ -14,8 +15,9 @@ DBG 位有单独编辑。写参数会改机台行为（行程、速度、回零�
 """
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QBrush, QColor, QFont, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QGroupBox,
     QMessageBox,
@@ -23,6 +25,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -46,6 +51,83 @@ from core.machine_param_settings import (
 )
 from ui.qt_style import PAD_PAGE, WrapLabel, apply_compact_layout, current_palette, make_scroll_text
 from ui.qt_widget_shims import QCheckBox, QLineEdit, QPushButton
+
+_OVERSEAS_NUMS = set(OVERSEAS_PROD_CHECK_NUMS)
+
+
+def _role_color(value):
+    """单元格前景/背景里的有效颜色。没设或空刷时返回 None。"""
+    if isinstance(value, QBrush):
+        if value.style() == Qt.BrushStyle.NoBrush:
+            return None
+        color = value.color()
+        return color if color.isValid() else None
+    if isinstance(value, QColor):
+        return value if value.isValid() else None
+    return None
+
+
+def _danger_brush() -> QBrush:
+    """海外重点参数红字。"""
+    return QBrush(QColor(current_palette().danger))
+
+
+def _danger_tint_brush() -> QBrush:
+    """不一致行的浅红底，跟当前主题底色混合。"""
+    danger = QColor(current_palette().danger)
+    surface = QColor(current_palette().surface)
+    return QBrush(
+        QColor(
+            (surface.red() * 3 + danger.red()) // 4,
+            (surface.green() * 3 + danger.green()) // 4,
+            (surface.blue() * 3 + danger.blue()) // 4,
+        )
+    )
+
+
+class _OverseasParamColorDelegate(QStyledItemDelegate):
+    """全局样式把条目文字颜色写死了，自定义前景/背景要自己画才看得见。"""
+
+    def paint(self, painter, option, index) -> None:
+        """有红字或浅红底时盖住样式表的默认字色。"""
+        fg = _role_color(index.data(Qt.ItemDataRole.ForegroundRole))
+        bg = _role_color(index.data(Qt.ItemDataRole.BackgroundRole))
+        if fg is None and bg is None:
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        text = opt.text
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget)
+        opt.text = ""
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        painter.save()
+        try:
+            if bg is not None:
+                painter.fillRect(option.rect, bg)
+            if fg is None:
+                selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+                role = (
+                    QPalette.ColorRole.HighlightedText
+                    if selected
+                    else QPalette.ColorRole.Text
+                )
+                fg = opt.palette.color(role)
+            if text and text_rect.width() > 0:
+                painter.setPen(fg)
+                painter.setFont(opt.font)
+                shown = painter.fontMetrics().elidedText(
+                    text, opt.textElideMode, text_rect.width()
+                )
+                painter.drawText(
+                    text_rect,
+                    int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                    shown,
+                )
+        finally:
+            painter.restore()
 
 
 class MachineParamsModule:
@@ -103,6 +185,7 @@ class MachineParamsModule:
             "开启后只核对海外机重点参数是否与产测初始化一致：\n"
             "$27=3，$36=60，$51=0，$53=0，$54=0，"
             "$56=4000，$57=0，$59=1，$61=1，$64=6000。\n"
+            "这 10 项在左侧表里以红字显示；不一致时整行浅红底。\n"
             "产测初始化为空的参数不对比。\n"
             "其他参数即使和产测初始化不同也不弹框。"
         )
@@ -175,6 +258,7 @@ class MachineParamsModule:
         self._param_tree.setColumnWidth(1, 100)
         self._param_tree.setColumnWidth(2, 72)
         self._param_tree.setColumnWidth(3, 88)
+        self._param_tree.setItemDelegate(_OverseasParamColorDelegate(self._param_tree))
         self._param_tree.itemChanged.connect(self._on_param_item_changed)
         self._param_tree.itemDoubleClicked.connect(self._on_param_item_double_clicked)
         left_layout.addWidget(self._param_tree, 1)
@@ -224,6 +308,7 @@ class MachineParamsModule:
                 self._param_tree_items[num] = item
         finally:
             self._applying_params = False
+        self._apply_overseas_row_colors(set())
 
     def _param_num_from_item(self, item: QTreeWidgetItem) -> int | None:
         """从参数树行中解析机器参数编号。"""
@@ -345,7 +430,7 @@ class MachineParamsModule:
         return box is not None and box.isChecked()
 
     def _on_prod_check_toggled(self) -> None:
-        """开关变化：打开则立刻核对本页已读数值，关闭则去掉差异标色。"""
+        """开关变化：打开则立刻核对本页已读数值，关闭则去掉不一致行的浅红底。"""
         if self._prod_check_timer is not None:
             self._prod_check_timer.stop()
         if self._prod_check_enabled():
@@ -426,44 +511,48 @@ class MachineParamsModule:
         self.log(f"海外重点参数核对：不一致 {len(diffs)} 项\n{report}", level="WARNING")
         self._show_prod_init_diff_dialog(diffs)
 
-    def _highlight_prod_diffs(self, nums: set[int], *, focus: bool) -> None:
-        """把不一致的参数行标成警告色，其余行恢复。focus 时滚到第一项。"""
-        self._applying_params = True
-        try:
-            self._clear_prod_diff_highlights()
-            if not nums or self._param_tree is None:
-                return
-            brush = QBrush(QColor(current_palette().warning))
-            first = None
-            for num in sorted(nums):
-                item = self._param_tree_items.get(num)
-                if item is None:
-                    continue
-                for col in (0, 1, 3):
-                    item.setForeground(col, brush)
-                self._prod_diff_highlighted.add(num)
-                if first is None:
-                    first = item
-            if focus and first is not None:
-                self._param_tree.scrollToItem(first)
-                self._param_tree.setCurrentItem(first)
-        finally:
-            self._applying_params = False
-
-    def _clear_prod_diff_highlights(self) -> None:
-        """去掉产测差异标色。setForeground 会触发 itemChanged，这里挡住以免误下发。"""
+    def _apply_overseas_row_colors(self, diff_nums: set[int]) -> None:
+        """海外重点行整行红字。diff_nums 里的行再铺浅红底。改颜色会触发 itemChanged，这里挡住以免误下发。"""
+        if self._param_tree is None:
+            return
         prev = self._applying_params
         self._applying_params = True
         try:
-            plain = QBrush()
-            for num in list(self._prod_diff_highlighted):
+            fg = _danger_brush()
+            bg = _danger_tint_brush()
+            marked = {num for num in diff_nums if num in _OVERSEAS_NUMS}
+            for num in OVERSEAS_PROD_CHECK_NUMS:
                 item = self._param_tree_items.get(num)
-                if item is not None:
-                    for col in (0, 1, 3):
-                        item.setForeground(col, plain)
-            self._prod_diff_highlighted.clear()
+                if item is None:
+                    continue
+                mismatch = num in marked
+                for col in range(item.columnCount()):
+                    item.setForeground(col, fg)
+                    if mismatch:
+                        item.setBackground(col, bg)
+                    else:
+                        item.setData(col, Qt.ItemDataRole.BackgroundRole, None)
+            self._prod_diff_highlighted = marked
         finally:
             self._applying_params = prev
+
+    def _highlight_prod_diffs(self, nums: set[int], *, focus: bool) -> None:
+        """按当前差异重画红字和浅红底。focus 时滚到第一项不一致。"""
+        self._apply_overseas_row_colors(nums)
+        if not focus or not nums or self._param_tree is None:
+            return
+        first = None
+        for num in sorted(nums):
+            first = self._param_tree_items.get(num)
+            if first is not None:
+                break
+        if first is not None:
+            self._param_tree.scrollToItem(first)
+            self._param_tree.setCurrentItem(first)
+
+    def _clear_prod_diff_highlights(self) -> None:
+        """去掉不一致行的浅红底。海外重点行仍保持红字。"""
+        self._apply_overseas_row_colors(set())
 
     def _show_prod_init_diff_dialog(self, diffs) -> None:
         """弹框列出与产测初始化不同的参数。"""
@@ -484,8 +573,14 @@ class MachineParamsModule:
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         tree.setColumnWidth(0, 64)
+        tree.setItemDelegate(_OverseasParamColorDelegate(tree))
+        fg = _danger_brush()
+        bg = _danger_tint_brush()
         for row in diffs:
-            QTreeWidgetItem(tree, [f"${row.num}", row.actual, row.expected, row.summary])
+            item = QTreeWidgetItem(tree, [f"${row.num}", row.actual, row.expected, row.summary])
+            for col in range(item.columnCount()):
+                item.setForeground(col, fg)
+                item.setBackground(col, bg)
         layout.addWidget(tree, 1)
         btn_row = QHBoxLayout()
         btn_row.addStretch()

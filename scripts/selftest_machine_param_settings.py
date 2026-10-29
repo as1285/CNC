@@ -193,6 +193,9 @@ def test_desc_covers_user_table() -> None:
     assert "shift_magazine_xy_for_pullback" in ui
     assert "海外参数正常" in ui
     assert "diff_overseas_prod_check" in ui
+    assert "_OverseasParamColorDelegate" in ui
+    assert "current_palette().danger" in ui
+    assert "红字" in ui
     assert "_run_prod_init_check" in ui
     assert "_annotate_machine_param_response" in mw
     assert "source_command=command" in mw
@@ -324,8 +327,79 @@ def test_blank_prod_init_is_not_compared() -> None:
     _ok("blank prod init skipped")
 
 
+def _red_pixels(image, rect) -> int:
+    """统计矩形里偏红的像素，用来确认红字没有被样式表盖住。"""
+    count = 0
+    right = min(rect.right(), rect.left() + 140)
+    bottom = rect.bottom()
+    for y in range(max(0, rect.top()), max(0, bottom)):
+        for x in range(max(0, rect.left()), max(0, right)):
+            color = image.pixelColor(x, y)
+            if color.red() > 140 and color.red() > color.green() + 40 and color.red() > color.blue() + 40:
+                count += 1
+    return count
+
+
+def test_overseas_rows_paint_red() -> None:
+    """样式表写死条目字色时，海外行仍要画出红字；选中后也不能变回黑字。"""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication, QTreeWidget, QTreeWidgetItem
+
+    from ui.modules.machine_params import (
+        _OVERSEAS_NUMS,
+        _OverseasParamColorDelegate,
+        _danger_brush,
+        _danger_tint_brush,
+    )
+    from ui.qt_style import FONT_MONO, apply_theme
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    apply_theme(app, "light")
+    tree = QTreeWidget()
+    tree.setFont(QFont(FONT_MONO, 12))
+    tree.setColumnCount(2)
+    tree.setHeaderLabels(["参数", "数值"])
+    tree.setItemDelegate(_OverseasParamColorDelegate(tree))
+    tree.setColumnWidth(0, 80)
+    tree.setColumnWidth(1, 80)
+    normal = QTreeWidgetItem(tree, ["$1", "10"])
+    hot = QTreeWidgetItem(tree, ["$54", "1"])
+    assert 54 in _OVERSEAS_NUMS and 1 not in _OVERSEAS_NUMS
+    fg = _danger_brush()
+    bg = _danger_tint_brush()
+    for col in range(hot.columnCount()):
+        hot.setForeground(col, fg)
+        hot.setBackground(col, bg)
+    tree.resize(360, 140)
+    tree.show()
+    app.processEvents()
+
+    def grab_red(item) -> int:
+        image = tree.viewport().grab().toImage()
+        return _red_pixels(image, tree.visualItemRect(item))
+
+    hot_red = grab_red(hot)
+    normal_red = grab_red(normal)
+    tree.setCurrentItem(hot)
+    app.processEvents()
+    selected_red = grab_red(hot)
+    if hot_red < 8 or selected_red < 8 or normal_red > hot_red // 4:
+        image = tree.viewport().grab().toImage()
+        fail_path = ROOT / "scripts" / "_overseas_color_fail.png"
+        image.save(str(fail_path))
+        raise AssertionError(
+            f"overseas red paint failed: hot={hot_red} selected={selected_red} "
+            f"normal={normal_red} saved={fail_path}"
+        )
+    _ok("overseas rows paint red")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
+    test_overseas_rows_paint_red()
     test_spec_has_50_and_defaults()
     test_parse_dollar_including_50()
     test_format_includes_desc_and_default()
