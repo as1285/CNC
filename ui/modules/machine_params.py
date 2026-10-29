@@ -6,7 +6,7 @@
 表里海外重点参数整行红字显示（$27/$36/$51/$53/$54/$56/$57/$59/$61/$64）。
 「核对海外重点参数」打开后，``$$`` 查完只对比这 10 项。
 一致弹框「海外参数正常」，不同则该行浅红底并列出差异。
-「一键恢复海外参数」把这 10 项写回产测初始化。
+「一键恢复海外参数」只把与当前值不同的重点项写回产测初始化，已一致的不再下发。
 $27 复位返回行程若有变化，刀库竖着和横着的 1–5 号刀、对刀仪 X/Y
 按同样的增减量改写（5 改到 3 则各减 2），Z 不动。
 
@@ -42,6 +42,7 @@ from core.machine_param_settings import (
     diff_overseas_prod_check,
     homing_pullback_delta,
     overseas_prod_restore_assignments,
+    overseas_prod_restore_pending,
     shift_magazine_xy_for_pullback,
     format_prod_init_diff_report,
     iter_machine_param_spec_rows,
@@ -197,9 +198,10 @@ class MachineParamsModule:
             compact=True,
         )
         btn_restore.setToolTip(
-            "把海外重点参数写回产测初始化：\n"
+            "把与当前值不同的海外重点参数写回产测初始化：\n"
             "$27=3，$36=60，$51=0，$53=0，$54=0，\n"
             "$56=4000，$57=0，$59=1，$61=1，$64=6000。\n"
+            "已与产测初始化一致的不再下发。\n"
             "$27 相对当前值有变化时，刀库 1–5 号刀和对刀仪的 X/Y\n"
             "加减同样的量（5 改到 3 则减 2）。"
         )
@@ -746,22 +748,37 @@ class MachineParamsModule:
             )
 
     def _on_restore_overseas_params(self) -> None:
-        """把海外重点参数写回产测初始化。$27 有变化时同步改刀库 X/Y，再查一次 $$。"""
-        rows = overseas_prod_restore_assignments()
-        if not rows:
+        """只把与当前值不同的海外重点参数写回产测初始化。已一致的不下发。
+
+        $27 有变化时同步改刀库 X/Y，再查一次 $$。
+        """
+        catalog = overseas_prod_restore_assignments()
+        if not catalog:
             self.log("海外重点参数没有可写的产测初始化值", level="WARNING")
             return
         shown = self._shown_param_values()
+        rows = overseas_prod_restore_pending(shown)
+        if not rows:
+            self._show_overseas_restore_noop()
+            return
+        skipped = len(catalog) - len(rows)
         new27 = next((val for num, val in rows if num == HOMING_PULLBACK_PARAM), "")
         old27 = shown.get(HOMING_PULLBACK_PARAM, "")
         xy_updates, xy_missing = shift_magazine_xy_for_pullback(shown, old27, new27)
         lines = "\n".join(f"${num}={val}" for num, val in rows)
+        if skipped:
+            intro = "以下参数与当前值不同，将写回产测初始化：\n\n"
+            skip_note = f"其余 {skipped} 项已一致，不再发送。\n\n"
+        else:
+            intro = "将把以下海外重点参数写回产测初始化默认值：\n\n"
+            skip_note = ""
         reply = QMessageBox.question(
             self.parent,
             "确认恢复海外参数",
-            "将把以下海外重点参数写回产测初始化默认值：\n\n"
+            f"{intro}"
             f"{lines}\n\n"
             f"{self._pullback_xy_shift_note(old27, new27, xy_updates, xy_missing)}"
+            f"{skip_note}"
             "会覆盖机台当前值。确定继续？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -789,9 +806,30 @@ class MachineParamsModule:
                 self._param_status_label.setText(
                     f"已发送 {len(rows)} 条海外默认参数，正在重新查询"
                 )
-        self.log(f"一键恢复海外参数: 已发送 {len(rows)} 项重点参数")
+        if skipped:
+            self.log(
+                f"一键恢复海外参数: 已发送 {len(rows)} 项不同参数，"
+                f"{skipped} 项已一致未发送"
+            )
+        else:
+            self.log(f"一键恢复海外参数: 已发送 {len(rows)} 项重点参数")
         self._refresh_prod_diff_marks()
         self.send_command_async("$$", ui_context=ui, clear_result=False)
+
+    def _show_overseas_restore_noop(self) -> None:
+        """当前重点参数已与产测初始化一致时，提示并不下发。"""
+        box = QMessageBox(self.parent)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("海外参数已一致")
+        box.setText("海外重点参数均与产测初始化一致，无需再发送。")
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        ok_btn = box.button(QMessageBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("确定")
+        box.exec()
+        self.log("一键恢复海外参数: 当前已与产测初始化一致，未发送")
+        if self._param_status_label is not None:
+            self._param_status_label.setText("海外重点参数已与产测初始化一致，未发送")
 
     def _on_send_dbg(self) -> None:
         """发送 ``$DBG=目标=值``（MS 位 / ST 温度 / A 报警）。"""

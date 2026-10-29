@@ -28,6 +28,7 @@ from core.machine_param_settings import (
     machine_param_prod_init,
     machine_param_values_equal,
     overseas_prod_restore_assignments,
+    overseas_prod_restore_pending,
     prod_init_is_set,
     shift_magazine_xy_for_pullback,
     parse_dbg_setting,
@@ -190,6 +191,8 @@ def test_desc_covers_user_table() -> None:
     assert "核对海外重点参数" in ui
     assert "一键恢复海外参数" in ui
     assert "overseas_prod_restore_assignments" in ui
+    assert "overseas_prod_restore_pending" in ui
+    assert "已一致，不再发送" in ui
     assert "shift_magazine_xy_for_pullback" in ui
     assert "海外参数正常" in ui
     assert "diff_overseas_prod_check" in ui
@@ -260,6 +263,17 @@ def test_overseas_key_params_only() -> None:
     assert diffs[1].actual == "未读到" and diffs[1].expected == "0"
     assert all(row.num != 100 for row in diffs)
     assert overseas_prod_restore_assignments() == list(expected.items())
+    assert overseas_prod_restore_pending({}) == list(expected.items())
+    assert overseas_prod_restore_pending(expected) == []
+    matched = dict(expected)
+    matched[27] = "3.000"
+    matched[56] = "4000.000"
+    assert overseas_prod_restore_pending(matched) == []
+    changed = dict(expected)
+    changed[27] = "5"
+    changed[56] = "100"
+    del changed[61]
+    assert overseas_prod_restore_pending(changed) == [(27, "3"), (56, "4000"), (61, "1")]
     _ok("overseas key params")
 
 

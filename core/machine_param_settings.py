@@ -411,6 +411,18 @@ def overseas_prod_restore_assignments() -> list[tuple[int, str]]:
     return rows
 
 
+def overseas_prod_restore_pending(values: dict[int, str]) -> list[tuple[int, str]]:
+    """只保留当前值与产测初始化不同、或还没读到的项。已一致的不再下发。"""
+    pending: list[tuple[int, str]] = []
+    for num, val in overseas_prod_restore_assignments():
+        raw = values.get(num)
+        actual = "" if raw is None else _setting_value_only(str(raw))
+        if actual and actual != "—" and machine_param_values_equal(actual, val):
+            continue
+        pending.append((num, val))
+    return pending
+
+
 # 复位返回行程。变化量要同步到刀库坐标的 X/Y。
 HOMING_PULLBACK_PARAM = 27
 
