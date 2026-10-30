@@ -1,0 +1,8 @@
+{
+  "iot_region": "us-east-1",
+  "iot_account_id": "270484777224",
+  "profile_name": "nestpad-ota",
+  "sn_attribute": "SN",
+  "csv_path": "",
+  "version_fields": {}
+}

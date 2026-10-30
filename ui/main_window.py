@@ -5,7 +5,7 @@
 - 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，软限位、安全模式、丢包监控、自动解锁
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
 - 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
-  OTA、控制台、效率、生产测试、芯片类型、专项测试、点检测试）；步骤之间让出约一帧
+  OTA、云端版本、控制台、效率、生产测试、芯片类型、专项测试、点检测试）；步骤之间让出约一帧
 - 「换刀专项测试」「WiFi连断稳定性」「分中Z压测」以及顶层「点检测试」首次切换时再构建（启动时不预加载）
 - 发令：``_send_command_async`` → 快/慢双队列 → ``send_command`` →
   ``SerialCommunication``；急停/``?`` 走快车道
@@ -5726,6 +5726,7 @@ class MainWindow(QMainWindow):
             self._init_machine_modules,
             self._init_machine_params_module,
             self._init_ota_module,
+            self._init_iot_shadow_module,
             self._init_console_module,
             self._init_efficiency_module,
             self._init_production_module,
@@ -6008,6 +6009,12 @@ class MainWindow(QMainWindow):
         self.ota_upgrade_module = OTAUpgradeModule(
             self, self.notebook, self.serial_comm, self.log
         )
+
+    def _init_iot_shadow_module(self) -> None:
+        """延迟初始化云端版本页：按 SN 读 AWS IoT 默认影子。"""
+        from ui.modules.iot_shadow_query import IotShadowQueryModule
+
+        self.iot_shadow_query_module = IotShadowQueryModule(self, self.notebook)
 
     def _init_console_module(self) -> None:
         """延迟创建控制台页（点动 / GCODE / 日志）。"""
