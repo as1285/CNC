@@ -210,3 +210,7 @@ scripts/dump_tax_obfuscated_strings.js
 scripts/classify_routes_auth.py
 scripts/download_tax_images.py
 scripts/crawl_tax_images.py
+
+# 网页服务依赖与本机配置（不进桌面 EXE，也不入库）
+web/node_modules/
+web/config.json

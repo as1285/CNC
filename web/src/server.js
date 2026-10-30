@@ -1,0 +1,246 @@
+/**
+ * 小屏网页服务。只监听本目录配置，不导入桌面程序。
+ * 同一进程同时只保持一条小屏 gRPC。
+ */
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { WebSocketServer } from "ws";
+
+import { ScreenLink } from "./screen-link.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PUBLIC = path.join(ROOT, "public");
+const link = new ScreenLink();
+const sockets = new Set();
+let chain = Promise.resolve();
+
+const config = loadConfig();
+link.onRx = (text) => broadcast({ type: "rx", text });
+link.onLost = (message) => {
+  broadcast({ type: "log", level: "warning", text: message });
+  broadcastState();
+};
+
+function loadConfig() {
+  const example = JSON.parse(fs.readFileSync(path.join(ROOT, "config.example.json"), "utf8"));
+  const localPath = path.join(ROOT, "config.json");
+  if (!fs.existsSync(localPath)) {
+    return example;
+  }
+  const local = JSON.parse(fs.readFileSync(localPath, "utf8"));
+  return { ...example, ...local };
+}
+
+function enqueue(task) {
+  const run = chain.then(task, task);
+  chain = run.then(() => {}, () => {});
+  return run;
+}
+
+function broadcast(message) {
+  const raw = JSON.stringify(message);
+  for (const socket of sockets) {
+    if (socket.readyState === 1) {
+      socket.send(raw);
+    }
+  }
+}
+
+function broadcastState() {
+  broadcast({ type: "state", ...publicState() });
+}
+
+function publicState() {
+  return {
+    ...link.snapshot(),
+    needToken: Boolean(config.accessToken),
+  };
+}
+
+function tokenOf(req) {
+  const header = req.headers.authorization || "";
+  if (header.startsWith("Bearer ")) {
+    return header.slice(7).trim();
+  }
+  const url = new URL(req.url, "http://127.0.0.1");
+  return url.searchParams.get("token") || "";
+}
+
+function authorized(req) {
+  if (!config.accessToken) {
+    return true;
+  }
+  return tokenOf(req) === config.accessToken;
+}
+
+function sendJson(res, status, body) {
+  const raw = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(raw),
+  });
+  res.end(raw);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 65536) {
+        reject(new Error("请求体过大"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new Error("请求体不是 JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function serveStatic(req, res) {
+  const url = new URL(req.url, "http://127.0.0.1");
+  const name = url.pathname === "/" ? "index.html" : path.basename(url.pathname);
+  const file = path.join(PUBLIC, name);
+  if (!file.startsWith(PUBLIC) || !fs.existsSync(file)) {
+    sendJson(res, 404, { ok: false, message: "页面不存在" });
+    return;
+  }
+  const type = name.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8";
+  res.writeHead(200, { "Content-Type": type });
+  fs.createReadStream(file).pipe(res);
+}
+
+async function handleApi(req, res) {
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/api/meta") {
+    sendJson(res, 200, { needToken: Boolean(config.accessToken) });
+    return;
+  }
+  if (!authorized(req)) {
+    sendJson(res, 401, { ok: false, message: "访问口令不正确" });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/session") {
+    sendJson(res, 200, { ok: true, ...publicState() });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/connect") {
+    const body = await readJson(req);
+    const result = await enqueue(() => link.connect({
+      host: body.host,
+      password: body.password,
+      port: body.port || 65002,
+    }));
+    broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
+    broadcastState();
+    sendJson(res, result.ok ? 200 : 400, result);
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/disconnect") {
+    await enqueue(() => link.close());
+    broadcast({ type: "log", level: "info", text: "小屏 gRPC 已断开" });
+    broadcastState();
+    sendJson(res, 200, { ok: true, message: "小屏 gRPC 已断开" });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/command") {
+    const body = await readJson(req);
+    const lines = String(body.command || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) {
+      sendJson(res, 400, { ok: false, message: "指令为空" });
+      return;
+    }
+    const sent = [];
+    try {
+      await enqueue(async () => {
+        for (const line of lines) {
+          sent.push(link.sendText(line));
+        }
+      });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "发送失败" });
+      return;
+    }
+    for (const wire of sent) {
+      broadcast({ type: "log", level: "info", text: `已发送 ${wire.replace(/\n/g, "\\n")}` });
+    }
+    sendJson(res, 200, { ok: true, sent });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/estop") {
+    try {
+      const wire = await enqueue(() => link.sendText("0x18"));
+      broadcast({ type: "log", level: "warning", text: `已发送急停 ${wire.replace(/\n/g, "\\n")}` });
+      sendJson(res, 200, { ok: true, message: "已发送急停" });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "急停发送失败" });
+    }
+    return;
+  }
+  sendJson(res, 404, { ok: false, message: "接口不存在" });
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname.startsWith("/api/")) {
+      await handleApi(req, res);
+      return;
+    }
+    if (req.method === "GET") {
+      serveStatic(req, res);
+      return;
+    }
+    sendJson(res, 405, { ok: false, message: "方法不允许" });
+  } catch (err) {
+    if (!res.headersSent) {
+      sendJson(res, 400, { ok: false, message: err.message || "请求失败" });
+    }
+  }
+});
+
+const wss = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+  if (!req.url.startsWith("/ws")) {
+    socket.destroy();
+    return;
+  }
+  if (!authorized(req)) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    sockets.add(ws);
+    ws.send(JSON.stringify({ type: "state", ...publicState() }));
+    ws.on("close", () => sockets.delete(ws));
+  });
+});
+
+server.listen(config.listenPort, config.listenHost, () => {
+  const where = `http://${config.listenHost}:${config.listenPort}`;
+  console.log(`小屏网页服务已启动 ${where}`);
+  if (config.listenHost !== "127.0.0.1" && !config.accessToken) {
+    console.warn("当前监听非本机且未设置 accessToken，车间网内可直接下发指令");
+  }
+});
+
+process.on("SIGINT", () => {
+  link.close().finally(() => process.exit(0));
+});
