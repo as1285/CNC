@@ -63,6 +63,7 @@ hiddenimports = [
     'rf200',
     'utils.tool_setting_snapshot',
     'utils.z_centering_excel',
+    'utils.feed_override_auto',
 ]
 
 # 排除测试包与可选重型依赖，避免 Analysis 扫入数万行无用模块

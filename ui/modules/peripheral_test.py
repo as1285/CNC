@@ -244,6 +244,11 @@ class PeripheralTestModule:
         self._unclamp_pulse_auto_thread = None
         self._unclamp_pulse_timeout_sec = QLineEdit("120")
         self._unclamp_pulse_timeout_label = QLabel("松刀超时(s):")
+        self._feed_ov_auto_stop = threading.Event()
+        self._feed_ov_auto_stop.set()
+        self._feed_ov_auto_thread = None
+        self._feed_ov_distance = QLineEdit("100")
+        self._feed_ov_feed = QLineEdit("300")
         # 主轴页统一自动测试：原理回归 / 刀柄 / 探针 / 转速场景
         self._spindle_page_auto_kind = QComboBox()
         self._spindle_page_auto_kind.addItem("原理回归", "principle")
@@ -1224,6 +1229,30 @@ class PeripheralTestModule:
             feed_rt_btns.append(br)
         _add_pct_grid("队列 (0x01)", feed_q_btns)
         _add_pct_grid("实时 (0x04，单字节)", feed_rt_btns)
+
+        feed_auto = QHBoxLayout()
+        feed_auto.setSpacing(6)
+        feed_auto.addWidget(QLabel("自动:"))
+        feed_auto.addWidget(QLabel("距离(mm):"))
+        self._feed_ov_distance.setMaximumWidth(52)
+        self._feed_ov_distance.setToolTip("沿 X 移动的距离，默认 100")
+        feed_auto.addWidget(self._feed_ov_distance)
+        feed_auto.addWidget(QLabel("F:"))
+        self._feed_ov_feed.setMaximumWidth(64)
+        self._feed_ov_feed.setToolTip("编程进给 mm/min。运动中再按实时倍率缩放")
+        feed_auto.addWidget(self._feed_ov_feed)
+        feed_auto.addWidget(self._pbtn("开始", self._start_feed_override_auto, max_width=52))
+        feed_auto.addWidget(self._pbtn("停止", self._stop_feed_override_auto, max_width=52))
+        feed_auto.addStretch(1)
+        ov_l.addLayout(feed_auto)
+        feed_auto_tip = QLabel(
+            "先读机械坐标 X 和 $130：向右是 +X（靠近 0），向左是 -X（靠近 -$130）。"
+            "哪边剩余行程够这段距离就往哪边走。运动中依次发实时倍率 50/100/150/80%，"
+            "核对状态 FR/FB 和实际进给 FS。"
+        )
+        feed_auto_tip.setFont(QFont(FONT_UI_SMALL, 9))
+        feed_auto_tip.setWordWrap(True)
+        ov_l.addWidget(feed_auto_tip)
 
         ov_l.addWidget(QLabel("主轴转速倍率 (M225–M232 / 0xD0–0xD7):"))
         spin_q_btns: list[QPushButton] = []
@@ -3535,6 +3564,7 @@ class PeripheralTestModule:
             self._probe_auto_thread,
             self._spindle_speed_auto_thread,
             self._unclamp_pulse_auto_thread,
+            self._feed_ov_auto_thread,
         ):
             if th is not None and th.is_alive():
                 return True
@@ -3606,6 +3636,7 @@ class PeripheralTestModule:
         self._probe_auto_stop.set()
         self._spindle_speed_auto_stop.set()
         self._unclamp_pulse_auto_stop.set()
+        self._feed_ov_auto_stop.set()
         self.log("自动测试: 已请求停止", "INFO")
         try:
             self.parent.send_command("M05", quick_debug_ui=False, log_level="DEBUG")
@@ -3848,6 +3879,105 @@ class PeripheralTestModule:
         self.log(
             f"松刀26000上限自检已启动（超时 {timeout_sec:.0f}s，"
             f"固件上限 {UNCLAMP_PULSE_LIMIT} 脉冲）",
+            "INFO",
+        )
+
+    def _stop_feed_override_auto(self) -> None:
+        """停止进给倍率自动测试；工作线程里会发缓停。"""
+        self._feed_ov_auto_stop.set()
+        self.log("进给倍率自动测试: 已请求停止", "INFO")
+
+    def _start_feed_override_auto(self) -> None:
+        """按当前机械坐标 X 选左右方向，运动中改实时进给倍率并校验。"""
+        from utils.feed_override_auto import response_text, run_feed_override_auto
+
+        if (
+            self._feed_ov_auto_thread is not None
+            and self._feed_ov_auto_thread.is_alive()
+        ):
+            self.log("进给倍率自动测试已在运行中", "WARNING")
+            return
+        if self._spindle_page_auto_busy():
+            self.log("请先停止当前自动测试再开始进给倍率自动测试", "WARNING")
+            return
+        try:
+            distance = float((self._feed_ov_distance.text() or "100").strip())
+        except ValueError:
+            distance = 100.0
+        try:
+            feed = float((self._feed_ov_feed.text() or "300").strip())
+        except ValueError:
+            feed = 300.0
+        distance = max(10.0, min(abs(distance), 500.0))
+        feed = max(50.0, min(feed, 8000.0))
+
+        ui_ctx = self._peripheral_result_ui_context()
+        tw = ui_ctx[0] if ui_ctx else None
+        if tw is not None:
+            self.parent._clear_text_widget_safe(tw)
+            self.parent.insert_test_result_block(
+                tw,
+                f"=== 进给倍率自动测试（距离 {distance:g} mm，F={feed:g}）===\n\n",
+            )
+        append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
+        self._feed_ov_auto_stop.clear()
+
+        def stop_wait(sec: float) -> bool:
+            """等待停止事件或超时。"""
+            return self._feed_ov_auto_stop.wait(sec)
+
+        def send(cmd: str | bytes) -> object:
+            """同步下发进给倍率测试指令。"""
+            return self.parent.send_command(cmd, quick_debug_ui=False, log_level="DEBUG")
+
+        def query_status() -> str | None:
+            """查询实时状态并解码为文本。"""
+            try:
+                resp = self.parent.send_command("?", quick_debug_ui=False, log_level="DEBUG")
+            except Exception:
+                return None
+            return response_text(resp)
+
+        def log_line(msg: str) -> None:
+            """写入主日志和右侧测试结果。"""
+            text = str(msg or "").rstrip()
+            if not text:
+                return
+            self.log(f"进给倍率: {text}", "INFO")
+            append_line(f"{text}\n")
+
+        def worker() -> None:
+            """后台执行进给倍率自动测试。"""
+            try:
+                report = run_feed_override_auto(
+                    send=send,
+                    log=log_line,
+                    stop_wait=stop_wait,
+                    query_status=query_status,
+                    distance_mm=distance,
+                    feed_mm_min=feed,
+                )
+                flush_lines()
+                level = "INFO" if report.ok else "WARNING"
+                self.log(f"进给倍率自动测试结束: {report.summary()}", level)
+                if tw is not None:
+                    self.parent.insert_test_result_block(
+                        tw,
+                        f"\n=== 进给倍率自动测试结束: {report.summary()} ===\n"
+                        f"{report.detail}\n",
+                    )
+            except Exception as exc:
+                self.log(f"进给倍率自动测试异常: {exc}", "ERROR")
+            finally:
+                flush_lines()
+                self._feed_ov_auto_stop.set()
+
+        self._feed_ov_auto_thread = threading.Thread(
+            target=worker, daemon=True, name="FeedOverrideAuto"
+        )
+        self._feed_ov_auto_thread.start()
+        self.log(
+            f"进给倍率自动测试: 已启动 距离={distance:g} mm F={feed:g}",
             "INFO",
         )
 
