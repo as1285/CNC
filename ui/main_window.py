@@ -8109,11 +8109,21 @@ class MainWindow(QMainWindow):
                 "stop_on_status_line": True,
             }
         elif self._is_sn_entry_exchange_command(command):
-            # HWTD / REQUEST_SN：第二条写硬件版本往往不再主动推 REPORT_SN，回包也比 80ms 静默窗口晚
-            read_kw = {
-                "total_timeout": 5.0,
-                "idle_sec": 0.5,
-            }
+            from utils.sn_entry import is_request_sn_hwversion_command
+
+            if is_request_sn_hwversion_command(command):
+                # 读 SN：REPORT 一到就停。周期 <Ready|...> 不刷新静默，避免拖满总超时。
+                read_kw = {
+                    "total_timeout": 2.0,
+                    "idle_sec": 0.2,
+                    "idle_ignores_status": True,
+                }
+            else:
+                # HWTD：第二条写硬件版本往往不再主动推 REPORT_SN，回包也比 80ms 静默窗口晚
+                read_kw = {
+                    "total_timeout": 5.0,
+                    "idle_sec": 0.5,
+                }
         elif isinstance(command, str):
             cmd_u = command.strip().upper()
             if cmd_u == "$A" or cmd_u == "$PL" or cmd_u == "$$":
@@ -8168,19 +8178,29 @@ class MainWindow(QMainWindow):
             user_cb = on_rx_progress
 
             def _rx_progress(buf: bytes, _preview=preview_cb, _user=user_cb, _cmd=cmd_u) -> None:
-                """预览、调用方刷新，以及 $PL 收齐后立刻结束等待。"""
+                """预览、调用方刷新；$PL 或 SN 回读收齐后立刻结束等待。"""
                 if _preview is not None:
                     _preview(buf)
                 if _user is not None:
                     _user(buf)
-                if _cmd != "$PL":
+                if _cmd == "$PL":
+                    from core.packet_loss_pl import PL_EXPECTED_MODULES, parse_pl_response
+
+                    if len(parse_pl_response(buf)) >= PL_EXPECTED_MODULES:
+                        self.serial_comm.interrupt_pending_response()
                     return
-                from core.packet_loss_pl import PL_EXPECTED_MODULES, parse_pl_response
+                if _cmd.startswith("REQUEST_SN_HWVERSION"):
+                    from utils.sn_entry import request_sn_report_ready
 
-                if len(parse_pl_response(buf)) >= PL_EXPECTED_MODULES:
-                    self.serial_comm.interrupt_pending_response()
+                    if request_sn_report_ready(buf):
+                        self.serial_comm.interrupt_pending_response()
 
-            if preview_cb is not None or user_cb is not None or cmd_u == "$PL":
+            if (
+                preview_cb is not None
+                or user_cb is not None
+                or cmd_u == "$PL"
+                or cmd_u.startswith("REQUEST_SN_HWVERSION")
+            ):
                 read_kw["on_progress"] = _rx_progress
 
         if self.serial_comm.is_wifi_mode:

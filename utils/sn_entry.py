@@ -29,15 +29,34 @@ def coerce_send_command_response(response) -> bytes | None:
     return None
 
 
-def is_sn_entry_exchange_command(command) -> bool:
-    """HWTD 写入或 REQUEST_SN 回读需要更长的收包窗口。"""
+def _exchange_command_head(command) -> str:
+    """取指令开头，便于区分 HWTD 写入和 REQUEST_SN 回读。"""
     if isinstance(command, str):
-        head = command.strip().upper()
-        return head.startswith("HWTD") or head.startswith("REQUEST_SN_HWVERSION")
+        return command.strip().upper()
     if isinstance(command, (bytes, bytearray)):
-        head = bytes(command[:24]).split(b"\x00", 1)[0].upper()
-        return head.startswith(b"HWTD") or head.startswith(b"REQUEST_SN_HWVERSION")
-    return False
+        return bytes(command[:24]).split(b"\x00", 1)[0].decode("ascii", errors="ignore").upper()
+    return ""
+
+
+def is_sn_entry_exchange_command(command) -> bool:
+    """HWTD 写入或 REQUEST_SN 回读，收包窗口不同于普通指令。"""
+    head = _exchange_command_head(command)
+    return head.startswith("HWTD") or head.startswith("REQUEST_SN_HWVERSION")
+
+
+def is_request_sn_hwversion_command(command) -> bool:
+    """纯回读 ``REQUEST_SN_HWVERSION``。收齐 REPORT 即可结束，不必占满 HWTD 的长窗口。"""
+    return _exchange_command_head(command).startswith("REQUEST_SN_HWVERSION")
+
+
+def request_sn_report_ready(buf: bytes) -> bool:
+    """缓冲里已经有可解析的 ``REPORT_SN_HWVERSION``。"""
+    if not buf or b"REPORT_SN_HWVERSION" not in buf:
+        return False
+    from utils.machine_profile import parse_report_sn_hwversion
+
+    text = bytes(buf).decode("utf-8", errors="ignore")
+    return parse_report_sn_hwversion(text) is not None
 
 
 def extract_sn_from_hwtd(cmd: str) -> str | None:
