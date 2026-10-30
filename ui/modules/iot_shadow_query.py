@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -41,6 +41,15 @@ from ui.qt_style import (
 )
 
 
+def refresh_button_label(busy: bool, remaining: int) -> str:
+    """刷新按钮文案：进行中、冷却中、可点击。"""
+    if busy:
+        return "正在刷新设备列表…"
+    if remaining > 0:
+        return f"{remaining} 秒后可刷新"
+    return "刷新设备列表"
+
+
 class IotShadowQueryModule:
     """云端版本页：输入 SN 查询，或刷新 SN 与 Thing 名的本地表。"""
 
@@ -51,6 +60,7 @@ class IotShadowQueryModule:
         self._query_busy = False
         self._refresh_busy = False
         self._records: list[DeviceRecord] = []
+        self._cooldown_timer: QTimer | None = None
         self.create_tab()
 
     def _get_service(self) -> DeviceQueryService:
@@ -100,24 +110,56 @@ class IotShadowQueryModule:
         self.result_layout.setSpacing(4)
         page.addWidget(self.result_host)
 
+        header = QHBoxLayout()
+        title = QLabel("设备列表")
+        title.setStyleSheet("font-weight: 700;")
+        header.addWidget(title)
+        header.addStretch(1)
+        self.ready_label = QLabel("待生成")
+        header.addWidget(self.ready_label)
+        page.addLayout(header)
+
+        desc = QLabel("从 AWS IoT 获取 SN 与设备号的映射。")
+        desc.setWordWrap(True)
+        page.addWidget(desc)
+
+        metrics = QHBoxLayout()
+        self.device_count_value = self._add_metric(metrics, "已处理设备")
+        self.page_count_value = self._add_metric(metrics, "已处理页数")
+        page.addLayout(metrics)
+
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(6)
-        self.progress.setVisible(False)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
         page.addWidget(self.progress)
 
-        self.refresh_label = QLabel(self._csv_hint())
+        status_row = QHBoxLayout()
+        self.refresh_status_label = QLabel("等待刷新")
+        status_row.addWidget(self.refresh_status_label)
+        status_row.addStretch(1)
+        self.elapsed_label = QLabel("")
+        status_row.addWidget(self.elapsed_label)
+        page.addLayout(status_row)
+
+        self.missing_label = QLabel("")
+        page.addWidget(self.missing_label)
+
+        self.refresh_button = QPushButton("刷新设备列表")
+        tune_push_button(self.refresh_button, role="wide", min_width=160)
+        self.refresh_button.clicked.connect(self.refresh_csv)
+        page.addWidget(self.refresh_button)
+
+        self.refresh_label = QLabel("CSV 不存在或没有对应 SN 时，可手动刷新设备列表后再查询。")
         self.refresh_label.setWordWrap(True)
         page.addWidget(self.refresh_label)
-
-        refresh_row = QHBoxLayout()
-        self.refresh_button = QPushButton("刷新设备列表")
-        tune_push_button(self.refresh_button, role="wide")
-        self.refresh_button.clicked.connect(self.refresh_csv)
-        refresh_row.addWidget(self.refresh_button)
-        refresh_row.addStretch(1)
-        page.addLayout(refresh_row)
         page.addStretch(1)
+
+        self._cooldown_timer = QTimer(tab)
+        self._cooldown_timer.setInterval(1000)
+        self._cooldown_timer.timeout.connect(self._tick_cooldown)
+        self._show_saved_inventory()
 
     def query(self) -> None:
         """按当前输入的 SN 查询影子版本。"""
@@ -136,10 +178,13 @@ class IotShadowQueryModule:
         """从 AWS IoT 重新拉取 SN 与 Thing 名。"""
         if self._refresh_busy:
             return
+        if self._get_service().refresh_remaining_seconds() > 0:
+            self._apply_refresh_button()
+            return
         self._refresh_busy = True
-        self.refresh_button.setEnabled(False)
-        self.progress.setVisible(True)
+        self._apply_refresh_button()
         self.progress.setRange(0, 0)
+        self.refresh_status_label.setText("正在刷新")
         self.refresh_label.setText("正在从 AWS IoT 获取 SN 与设备号的映射。")
         threading.Thread(target=self._refresh_worker, daemon=True).start()
 
@@ -181,27 +226,89 @@ class IotShadowQueryModule:
         self.message_label.setText("设备版本查询失败：" + message)
 
     def _show_refresh_progress(self, progress: RefreshProgress) -> None:
-        self.refresh_label.setText(
-            f"{progress.status_text}  ·  已处理设备 {progress.processed_devices}"
-            f"  ·  已处理页数 {progress.processed_pages}"
-            f"  ·  缺少 SN：{progress.missing_sn_count} 台"
-            f"  ·  {progress.elapsed_seconds:.1f} 秒"
-        )
+        self._paint_refresh(progress)
 
     def _show_refresh_done(self, progress: RefreshProgress) -> None:
         self._refresh_busy = False
-        self.progress.setVisible(False)
-        self.refresh_button.setEnabled(True)
-        self.refresh_label.setText(
-            f"刷新完成，写入 {progress.written_devices} 台。"
-            f"缺少 SN：{progress.missing_sn_count} 台。{self._csv_hint()}"
-        )
+        self.ready_label.setText("已就绪")
+        self._paint_refresh(progress)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100)
+        self.refresh_label.setText(self._csv_hint())
+        self._apply_refresh_button()
 
     def _show_refresh_error(self, message: str) -> None:
         self._refresh_busy = False
-        self.progress.setVisible(False)
-        self.refresh_button.setEnabled(True)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.refresh_status_label.setText("刷新失败")
         self.refresh_label.setText("刷新失败：" + message)
+        self._apply_refresh_button()
+
+    def _paint_refresh(self, progress: RefreshProgress) -> None:
+        """把一页刷新进度写到设备列表区。"""
+        self.device_count_value.setText(str(progress.processed_devices))
+        self.page_count_value.setText(str(progress.processed_pages))
+        self.refresh_status_label.setText(progress.status_text)
+        self.elapsed_label.setText(f"{progress.elapsed_seconds:.1f} 秒")
+        if progress.processed_devices > 0:
+            self.missing_label.setText(f"缺少 SN：{progress.missing_sn_count} 台")
+        if progress.error_text:
+            self.refresh_label.setText(progress.error_text)
+
+    def _show_saved_inventory(self) -> None:
+        """打开页面时展示已经落盘的设备表，不必先打 AWS。"""
+        try:
+            service = self._get_service()
+            ready = service.config.csv_path.is_file()
+            devices, missing = service.repository.summarize()
+        except Exception as exc:
+            self.ready_label.setText("待生成")
+            self.refresh_label.setText(str(exc))
+            self._apply_refresh_button()
+            return
+        self.ready_label.setText("已就绪" if ready else "待生成")
+        self.device_count_value.setText(str(devices))
+        self.page_count_value.setText("—")
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100 if ready else 0)
+        self.refresh_status_label.setText("使用已有设备列表" if ready else "等待刷新")
+        self.elapsed_label.setText("")
+        self.missing_label.setText(f"缺少 SN：{missing} 台" if devices else "")
+        self.refresh_label.setText(
+            "CSV 不存在或没有对应 SN 时，可手动刷新设备列表后再查询。\n" + self._csv_hint()
+        )
+        self._apply_refresh_button()
+
+    def _tick_cooldown(self) -> None:
+        self._apply_refresh_button()
+
+    def _apply_refresh_button(self) -> None:
+        remaining = 0
+        if self._service is not None:
+            remaining = self._service.refresh_remaining_seconds()
+        self.refresh_button.setText(refresh_button_label(self._refresh_busy, remaining))
+        self.refresh_button.setEnabled(not self._refresh_busy and remaining <= 0)
+        timer = self._cooldown_timer
+        if timer is None:
+            return
+        if remaining > 0 and not self._refresh_busy:
+            if not timer.isActive():
+                timer.start()
+        elif timer.isActive():
+            timer.stop()
+
+    def _add_metric(self, layout: QHBoxLayout, caption: str) -> QLabel:
+        box = QWidget()
+        column = QVBoxLayout(box)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(QLabel(caption))
+        value = QLabel("0")
+        value.setStyleSheet("font-size: 16pt; font-weight: 700;")
+        column.addWidget(value)
+        layout.addWidget(box, 1)
+        return value
 
     def _render_devices(self, devices: list[DeviceRecord]) -> None:
         while self.result_layout.count():

@@ -274,6 +274,23 @@ class ThingRepository:
                 raise ValueError(f"CSV 格式无法读取：{exc}") from exc
         return things
 
+    def summarize(self) -> tuple[int, int]:
+        """统计已有 CSV 的设备数和缺少 SN 的行数。文件不存在时返回 (0, 0)。"""
+        if not self.csv_path.is_file():
+            return 0, 0
+        devices = 0
+        missing = 0
+        with self.csv_path.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fieldnames = set(reader.fieldnames or [])
+            if not {"thing_name", "sn"}.issubset(fieldnames):
+                raise ValueError("CSV 必须包含 thing_name 和 sn 列")
+            for row in reader:
+                devices += 1
+                if not str(row.get("sn") or "").strip():
+                    missing += 1
+        return devices, missing
+
     def replace_all(self, things: Iterable[Thing]) -> int:
         """先写入同目录临时文件，再原子替换 CSV。设备名为空时不替换原文件。"""
         self.csv_path.parent.mkdir(parents=True, exist_ok=True)

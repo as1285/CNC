@@ -214,6 +214,42 @@ def test_configured_version_path_and_refresh() -> None:
         _ok("configured path and refresh")
 
 
+def test_inventory_summary_and_cooldown() -> None:
+    """断言本地表能统计缺 SN，刷新成功后 5 秒内不能再刷。"""
+    import tempfile
+    import time
+
+    from core.iot_shadow_query import CooldownError, Thing
+    from ui.modules.iot_shadow_query import refresh_button_label
+
+    assert refresh_button_label(True, 0) == "正在刷新设备列表…"
+    assert refresh_button_label(False, 4) == "4 秒后可刷新"
+    assert refresh_button_label(False, 0) == "刷新设备列表"
+
+    with tempfile.TemporaryDirectory() as directory:
+        service, _gateway = _service(
+            Path(directory),
+            {},
+            [[Thing("T1", "SN1"), Thing("T2", "")]],
+        )
+        assert service.repository.summarize() == (0, 0)
+        progress = service.refresh_inventory()
+        assert progress.processed_devices == 2
+        assert progress.missing_sn_count == 1
+        assert progress.processed_pages == 1
+        assert service.repository.summarize() == (2, 1)
+        assert service.refresh_remaining_seconds() > 0
+        try:
+            service.refresh_inventory()
+        except CooldownError as exc:
+            assert exc.remaining_seconds >= 1
+        else:
+            raise AssertionError("cooldown should block a second refresh")
+        service._last_refresh_at = time.monotonic() - 10
+        assert service.refresh_remaining_seconds() == 0
+        _ok("inventory summary and cooldown")
+
+
 def test_page_builds() -> None:
     """断言云端版本页能挂到标签上，且主窗口会初始化它。"""
     from PySide6.QtWidgets import QApplication, QTabWidget
@@ -246,6 +282,7 @@ def main() -> int:
     test_missing_csv_and_sn()
     test_shadow_errors()
     test_configured_version_path_and_refresh()
+    test_inventory_summary_and_cooldown()
     test_page_builds()
     print("selftest_iot_shadow_query: OK")
     return 0
