@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -39,6 +41,16 @@ from ui.qt_style import (
     tune_form_control,
     tune_push_button,
 )
+
+
+_INVENTORY_HINT = "CSV 不存在或没有对应 SN 时，可手动刷新设备列表后再查询。"
+
+
+def inventory_folder(path: Path) -> Path:
+    """设备表所在目录。路径指向 csv 文件时，打开它旁边的文件夹。"""
+    if path.is_dir():
+        return path
+    return path.parent
 
 
 def refresh_button_label(busy: bool, remaining: int) -> str:
@@ -151,9 +163,20 @@ class IotShadowQueryModule:
         self.refresh_button.clicked.connect(self.refresh_csv)
         page.addWidget(self.refresh_button)
 
-        self.refresh_label = QLabel("CSV 不存在或没有对应 SN 时，可手动刷新设备列表后再查询。")
+        self.refresh_label = QLabel(_INVENTORY_HINT)
         self.refresh_label.setWordWrap(True)
         page.addWidget(self.refresh_label)
+
+        path_row = QHBoxLayout()
+        self.path_label = QLabel("")
+        self.path_label.setWordWrap(True)
+        self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        path_row.addWidget(self.path_label, 1)
+        self.open_folder_button = QPushButton("打开文件夹")
+        tune_push_button(self.open_folder_button, role="compact", min_width=88)
+        self.open_folder_button.clicked.connect(self._open_csv_folder)
+        path_row.addWidget(self.open_folder_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        page.addLayout(path_row)
         page.addStretch(1)
 
         self._cooldown_timer = QTimer(tab)
@@ -234,7 +257,8 @@ class IotShadowQueryModule:
         self._paint_refresh(progress)
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
-        self.refresh_label.setText(self._csv_hint())
+        self.refresh_label.setText(_INVENTORY_HINT)
+        self._set_path_text()
         self._apply_refresh_button()
 
     def _show_refresh_error(self, message: str) -> None:
@@ -265,6 +289,7 @@ class IotShadowQueryModule:
         except Exception as exc:
             self.ready_label.setText("待生成")
             self.refresh_label.setText(str(exc))
+            self._set_path_text()
             self._apply_refresh_button()
             return
         self.ready_label.setText("已就绪" if ready else "待生成")
@@ -275,9 +300,8 @@ class IotShadowQueryModule:
         self.refresh_status_label.setText("使用已有设备列表" if ready else "等待刷新")
         self.elapsed_label.setText("")
         self.missing_label.setText(f"缺少 SN：{missing} 台" if devices else "")
-        self.refresh_label.setText(
-            "CSV 不存在或没有对应 SN 时，可手动刷新设备列表后再查询。\n" + self._csv_hint()
-        )
+        self.refresh_label.setText(_INVENTORY_HINT)
+        self._set_path_text()
         self._apply_refresh_button()
 
     def _tick_cooldown(self) -> None:
@@ -373,10 +397,25 @@ class IotShadowQueryModule:
         column.addWidget(close_button)
         dialog.exec()
 
-    def _csv_hint(self) -> str:
+    def _set_path_text(self) -> None:
+        """刷新路径文字。按钮始终跟在这行旁边。"""
         try:
             path = self._get_service().config.csv_path
+            region = self._get_service().config.iot_region
         except Exception as exc:
-            return str(exc)
-        region = self._get_service().config.iot_region
-        return f"设备列表：{path}  ·  {region}"
+            self.path_label.setText(str(exc))
+            self.open_folder_button.setEnabled(False)
+            return
+        self.path_label.setText(f"设备列表：{path}  ·  {region}")
+        self.open_folder_button.setEnabled(True)
+
+    def _open_csv_folder(self) -> None:
+        """用系统文件管理器打开设备表所在文件夹。"""
+        try:
+            folder = inventory_folder(self._get_service().config.csv_path)
+        except Exception as exc:
+            self.refresh_label.setText(str(exc))
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.refresh_label.setText(f"无法打开文件夹：{folder}")

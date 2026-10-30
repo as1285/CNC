@@ -250,9 +250,24 @@ def test_inventory_summary_and_cooldown() -> None:
         _ok("inventory summary and cooldown")
 
 
+def test_inventory_folder_opens_csv_parent() -> None:
+    """断言点按钮时打开的是 csv 所在文件夹，不是文件本身。"""
+    import tempfile
+
+    from ui.modules.iot_shadow_query import inventory_folder
+
+    missing = Path("does-not-exist-iot") / "iot_things.csv"
+    assert inventory_folder(missing) == missing.parent
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        assert inventory_folder(folder) == folder
+        assert inventory_folder(folder / "iot_things.csv") == folder
+    _ok("inventory folder")
+
+
 def test_page_builds() -> None:
     """断言云端版本页能挂到标签上，且主窗口会初始化它。"""
-    from PySide6.QtWidgets import QApplication, QTabWidget
+    from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget
 
     from ui.modules.iot_shadow_query import IotShadowQueryModule
 
@@ -266,6 +281,8 @@ def test_page_builds() -> None:
     IotShadowQueryModule(_Host(), tabs)
     titles = [tabs.tabText(i) for i in range(tabs.count())]
     assert "云端版本" in titles, titles
+    button_text = [button.text() for button in tabs.findChildren(QPushButton)]
+    assert "打开文件夹" in button_text, button_text
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_init_iot_shadow_module" in source
     _ok("page builds")
@@ -283,6 +300,7 @@ def main() -> int:
     test_shadow_errors()
     test_configured_version_path_and_refresh()
     test_inventory_summary_and_cooldown()
+    test_inventory_folder_opens_csv_parent()
     test_page_builds()
     print("selftest_iot_shadow_query: OK")
     return 0
