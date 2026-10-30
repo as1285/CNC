@@ -38,6 +38,8 @@ def test_plan_direction() -> None:
     assert unknown.ok and unknown.direction == "向左"
     deep = plan_x_move(-180.0, 100.0, None)
     assert deep.ok and deep.direction == "向右"
+    full = plan_x_move(-200.0, 200.0, None)
+    assert full.ok and full.direction == "向右" and abs(full.target_x) < 1e-6
     _ok("plan x direction")
 
 
@@ -68,7 +70,14 @@ def test_parse_status_fields() -> None:
     _ok("parse status")
 
 
-def _run_with(mpos: float, travel: float, *, fs_scale: float = 1.0, feed: float = 300.0):
+def _run_with(
+    mpos: float,
+    travel: float,
+    *,
+    fs_scale: float = 1.0,
+    feed: float = 300.0,
+    idle_after: int = 80,
+):
     """用脚本状态机跑一遍自动测试。fs_scale=0 时实际进给始终为 0。"""
     from utils.feed_override_auto import run_feed_override_auto
 
@@ -107,7 +116,7 @@ def _run_with(mpos: float, travel: float, *, fs_scale: float = 1.0, feed: float 
         """运动若干次点名后回到目标点 Ready。"""
         if state["moving"]:
             state["polls"] += 1
-            if state["polls"] > 12:
+            if state["polls"] > idle_after:
                 state["moving"] = False
                 state["x"] = state["target"]
             else:
@@ -118,30 +127,45 @@ def _run_with(mpos: float, travel: float, *, fs_scale: float = 1.0, feed: float 
                 )
         return f"<Ready|MPos:{state['x']:.4f},0,0,0|FR:{state['fr']}|FS:0,0>"
 
+    holds: list[float] = []
+
+    def stop_wait(sec: float) -> bool:
+        """记下不少于 0.5 秒的保持，测试里不等待。"""
+        if sec >= 0.5:
+            holds.append(sec)
+        return False
+
     logs: list[str] = []
     report = run_feed_override_auto(
         send=send,
         log=logs.append,
-        stop_wait=lambda _sec: False,
+        stop_wait=stop_wait,
         query_status=query,
         distance_mm=100.0,
         feed_mm_min=feed,
     )
-    return report, sent, logs
+    return report, sent, logs, holds
 
 
 def test_run_moves_left_and_checks_override() -> None:
-    """X=0、$130=300 时向左 100，运动中核对四档实时倍率并恢复 100%。"""
-    report, sent, logs = _run_with(0.0, 300.0)
+    """X=0、$130=300 时向左 100；10%～150% 每档保持约 1 秒并核对。"""
+    from utils.feed_override_auto import DEFAULT_FEED_OVERRIDE_PCTS
+
+    report, sent, logs, holds = _run_with(0.0, 300.0)
     assert report.ok, (report.detail, logs)
     assert report.direction == "向左"
-    assert report.checks_ok == 5
+    assert report.checks_ok == len(DEFAULT_FEED_OVERRIDE_PCTS) + 1
+    assert DEFAULT_FEED_OVERRIDE_PCTS[0] == 10
+    assert DEFAULT_FEED_OVERRIDE_PCTS[-1] == 150
+    assert 0 not in DEFAULT_FEED_OVERRIDE_PCTS
+    assert len(holds) == len(DEFAULT_FEED_OVERRIDE_PCTS)
+    assert all(0.8 <= sec <= 1.05 for sec in holds)
     text_cmds = [c for c in sent if isinstance(c, str)]
     assert any("G53 G90 G1 X-100.0000" in c for c in text_cmds), text_cmds
     blobs = [c for c in sent if isinstance(c, bytes)]
-    assert bytes([0xC5]) in blobs
+    assert bytes([0xC0]) not in blobs
+    assert bytes([0xC1]) in blobs
     assert bytes([0xCF]) in blobs
-    assert bytes([0xC8]) in blobs
     assert blobs[-1] == bytes([0xCA])
     assert bytes([0x19]) not in blobs
     assert any("向左" in line for line in logs)
@@ -150,7 +174,7 @@ def test_run_moves_left_and_checks_override() -> None:
 
 def test_run_refuses_short_travel() -> None:
     """两侧剩余都不够 100 mm 时不发 G53。"""
-    report, sent, _logs = _run_with(-10.0, 50.0)
+    report, sent, _logs, _holds = _run_with(-10.0, 50.0)
     assert not report.ok
     assert report.detail.startswith("FAIL")
     assert not any(isinstance(c, str) and "G53" in c for c in sent)
@@ -160,7 +184,7 @@ def test_run_refuses_short_travel() -> None:
 
 def test_run_fails_when_feed_does_not_follow() -> None:
     """实际进给不随倍率变化时判失败，并缓停。"""
-    report, sent, _logs = _run_with(0.0, 300.0, fs_scale=0.0)
+    report, sent, _logs, _holds = _run_with(0.0, 300.0, fs_scale=0.0)
     assert not report.ok
     assert report.checks_fail >= 1
     assert bytes([0x19]) in [c for c in sent if isinstance(c, bytes)]
@@ -172,7 +196,8 @@ def test_ui_wire() -> None:
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "_start_feed_override_auto" in peri
     assert "_stop_feed_override_auto" in peri
-    assert "_feed_ov_distance" in peri
+    assert "MAX_DISTANCE_MM" in peri
+    assert "10% 到 150%" in peri
     spec = (ROOT / "CNC4TestTool.spec").read_text(encoding="utf-8")
     assert "utils.feed_override_auto" in spec
     _ok("ui wire")

@@ -1234,8 +1234,8 @@ class PeripheralTestModule:
         feed_auto.setSpacing(6)
         feed_auto.addWidget(QLabel("自动:"))
         feed_auto.addWidget(QLabel("距离(mm):"))
-        self._feed_ov_distance.setMaximumWidth(52)
-        self._feed_ov_distance.setToolTip("沿 X 移动的距离，默认 100")
+        self._feed_ov_distance.setMaximumWidth(56)
+        self._feed_ov_distance.setToolTip("沿 X 移动的距离，10～200 mm，默认 100")
         feed_auto.addWidget(self._feed_ov_distance)
         feed_auto.addWidget(QLabel("F:"))
         self._feed_ov_feed.setMaximumWidth(64)
@@ -1247,8 +1247,9 @@ class PeripheralTestModule:
         ov_l.addLayout(feed_auto)
         feed_auto_tip = QLabel(
             "先读机械坐标 X 和 $130：向右是 +X（靠近 0），向左是 -X（靠近 -$130）。"
-            "哪边剩余行程够这段距离就往哪边走。运动中依次发实时倍率 50/100/150/80%，"
-            "核对状态 FR/FB 和实际进给 FS。"
+            "哪边剩余行程够这段距离就往哪边走，最长 200 mm，可以走到机械 0。"
+            "运动中从 10% 到 150% 每档发一次实时倍率（不发 0%），保持 1 秒再换下一档，"
+            "核对状态 FR/FB 和实际进给 FS。一段走不完就换向继续。"
         )
         feed_auto_tip.setFont(QFont(FONT_UI_SMALL, 9))
         feed_auto_tip.setWordWrap(True)
@@ -3889,7 +3890,11 @@ class PeripheralTestModule:
 
     def _start_feed_override_auto(self) -> None:
         """按当前机械坐标 X 选左右方向，运动中改实时进给倍率并校验。"""
-        from utils.feed_override_auto import response_text, run_feed_override_auto
+        from utils.feed_override_auto import (
+            MAX_DISTANCE_MM,
+            response_text,
+            run_feed_override_auto,
+        )
 
         if (
             self._feed_ov_auto_thread is not None
@@ -3908,7 +3913,7 @@ class PeripheralTestModule:
             feed = float((self._feed_ov_feed.text() or "300").strip())
         except ValueError:
             feed = 300.0
-        distance = max(10.0, min(abs(distance), 500.0))
+        distance = max(10.0, min(abs(distance), MAX_DISTANCE_MM))
         feed = max(50.0, min(feed, 8000.0))
 
         ui_ctx = self._peripheral_result_ui_context()

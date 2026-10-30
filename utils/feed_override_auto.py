@@ -2,12 +2,14 @@
 
 向右为机械坐标 +X（靠近 0），向左为 -X（靠近 ``-$130``）。
 实时进给倍率 ``0xC0``～``0xCF`` 对应 0%～150%（每档 10%）。
-0% 会把进给停住，自动流程不发 0%，以免 100 mm 行程走不完。
+0% 会把进给停住，自动流程不发 0%。其余每档保持 1 秒再换下一档。
+一段行程盖不住全部档位时，换向再走，直到各档都在运动中核对完。
 """
 
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -16,18 +18,21 @@ LogFn = Callable[[str], None]
 StopWaitFn = Callable[[float], bool]
 QueryStatusFn = Callable[[], str | None]
 
-# 运动中依次下发的实时进给倍率。含明显变速，且不会把进给打成 0。
-DEFAULT_FEED_OVERRIDE_PCTS: tuple[int, ...] = (50, 100, 150, 80)
-# 软限位内侧留边，避免目标贴在 0 或 -$130 上。
-X_LIMIT_MARGIN_MM = 2.0
-# 到位允许误差。
+# 除 0% 外每档都测。0% 会把进给停住，100 mm / 200 mm 行程走不完。
+DEFAULT_FEED_OVERRIDE_PCTS: tuple[int, ...] = tuple(range(10, 151, 10))
+# 距离输入上限（mm）。允许走到机械 0，不再内缩 2 mm。
+MAX_DISTANCE_MM = 200.0
+X_LIMIT_MARGIN_MM = 0.0
+# 到位允许误差。只在单段走完时核对。
 POSITION_TOL_MM = 2.0
 # 实际进给 FS 相对「编程 F × 倍率」的容差。
 FS_TOL_RATIO = 0.20
-FS_TOL_ABS = 40.0
+FS_TOL_ABS = 15.0
 OVERRIDE_PCT_TOL = 1.0
 MOTION_START_TIMEOUT_SEC = 8.0
 OVERRIDE_SETTLE_SEC = 2.0
+# 每一档倍率至少保持这么久，再发下一档。
+OVERRIDE_HOLD_SEC = 1.0
 
 _DOLLAR_130_RE = re.compile(r"\$130\s*=\s*([-+]?\d+(?:\.\d+)?)")
 _STATUS_RE = re.compile(r"<[^<>]*>")
@@ -162,7 +167,7 @@ def plan_x_move(
 ) -> XMovePlan:
     """按当前机械坐标 X 决定向左还是向右移动 ``distance_mm``。
 
-    行程已知时，只走向剩余空间不少于该距离的一侧（相对 0 与 ``-$130`` 各留 2 mm）。
+    行程已知时，只走向剩余空间不少于该距离的一侧（可到机械 0 与 ``-$130``）。
     两侧都够则走向剩余更多的一侧；一样多时向右。
     读不到 ``$130`` 时：向右到机械 0 的剩余不足该距离则向左，否则向右。
     """
@@ -351,15 +356,76 @@ def run_feed_override_auto(
             log(report.detail)
             return report
 
-        for pct in pcts:
+        segments = 1
+
+        def start_another(origin_x: float) -> bool:
+            """本段走完后按当前位置再选方向，继续给后面的倍率留运动时间。"""
+            nonlocal segments, stopped
+            nxt = plan_x_move(origin_x, distance, travel)
+            log(nxt.detail)
+            if not nxt.ok:
+                report.detail = f"FAIL: {nxt.detail}"
+                log(report.detail)
+                return False
+            report.direction = nxt.direction
+            report.target_x = nxt.target_x
+            cmd = f"G53 G90 G1 X{nxt.target_x:.4f} F{feed:g}"
+            resp = response_text(send(cmd)).lower()
+            log(f"移动: {cmd}")
+            segments += 1
+            if "error:" in resp:
+                report.detail = f"FAIL: 移动被拒绝 {resp.strip()[:120]}"
+                log(report.detail)
+                return False
+            if not _wait_until(
+                query, stop_wait, _is_moving_text, MOTION_START_TIMEOUT_SEC
+            ):
+                if halted():
+                    stopped = True
+                    report.detail = "STOPPED"
+                    soft_stop()
+                    return False
+                fresh = query()
+                if _is_alarm(fresh, merge_status(fresh)):
+                    report.detail = f"FAIL: {_alarm_detail(fresh)}"
+                else:
+                    report.detail = "FAIL: 发出移动后未进入运动"
+                log(report.detail)
+                return False
+            return True
+
+        def ensure_moving() -> bool:
+            """不在运动中就换向再走。已经在走则直接返回。"""
+            nonlocal stopped
             if halted():
                 stopped = True
                 report.detail = "STOPPED"
                 soft_stop()
+                return False
+            text = query()
+            if _is_alarm(text):
+                report.detail = f"FAIL: {_alarm_detail(text)}"
+                log(report.detail)
+                return False
+            if _is_moving_text(text):
+                return True
+            origin = parse_mpos_x(merge_status(text))
+            if origin is None:
+                report.detail = "FAIL: 续走时读不到机械坐标 X"
+                log(report.detail)
+                return False
+            log("本段已走完，换向继续")
+            return start_another(origin)
+
+        for pct in pcts:
+            if not ensure_moving():
+                if report.detail == "STOPPED":
+                    stopped = True
                 return report
             expect_feed = feed * (pct / 100.0)
             payload = feed_override_realtime_byte(pct)
             changed_override = True
+            started = time.monotonic()
             send(payload)
             log(f"实时进给倍率 {pct}% ({payload.hex()})")
             ok, reason = _wait_override_sample(
@@ -373,6 +439,23 @@ def run_feed_override_auto(
                 report.detail = "STOPPED"
                 soft_stop()
                 return report
+            if not ok and "运动已结束" in reason:
+                if not ensure_moving():
+                    if report.detail == "STOPPED":
+                        stopped = True
+                    return report
+                send(payload)
+                ok, reason = _wait_override_sample(
+                    query,
+                    stop_wait,
+                    pct=pct,
+                    expect_feed=expect_feed,
+                )
+                if reason == "STOPPED":
+                    stopped = True
+                    report.detail = "STOPPED"
+                    soft_stop()
+                    return report
             if not ok:
                 report.checks_fail += 1
                 report.detail = f"FAIL: {pct}% {reason}"
@@ -381,6 +464,12 @@ def run_feed_override_auto(
                 return report
             report.checks_ok += 1
             log(f"  通过 {reason}")
+            remain = OVERRIDE_HOLD_SEC - (time.monotonic() - started)
+            if remain > 0 and stop_wait(remain):
+                stopped = True
+                report.detail = "STOPPED"
+                soft_stop()
+                return report
 
         timeout = _motion_timeout_sec(distance, feed, pcts)
         reached, end_text = _wait_idle(query, stop_wait, timeout)
@@ -410,17 +499,20 @@ def run_feed_override_auto(
             report.detail = "FAIL: 到位后读不到机械坐标 X"
             log(report.detail)
             return report
-        err = abs(end_x - plan.target_x)
-        if err > POSITION_TOL_MM:
-            report.checks_fail += 1
-            report.detail = (
-                f"FAIL: 到位 X={end_x:.4f} 目标 {plan.target_x:.4f} "
-                f"误差 {err:.3f} mm"
-            )
-            log(report.detail)
-            return report
-        report.checks_ok += 1
-        log(f"  到位 X={end_x:.4f} 误差 {err:.3f} mm")
+        if segments == 1:
+            err = abs(end_x - plan.target_x)
+            if err > POSITION_TOL_MM:
+                report.checks_fail += 1
+                report.detail = (
+                    f"FAIL: 到位 X={end_x:.4f} 目标 {plan.target_x:.4f} "
+                    f"误差 {err:.3f} mm"
+                )
+                log(report.detail)
+                return report
+            report.checks_ok += 1
+            log(f"  到位 X={end_x:.4f} 误差 {err:.3f} mm")
+        else:
+            log(f"  换向后续走结束 X={end_x:.4f}")
         report.detail = "完成"
         return report
     except Exception as exc:
