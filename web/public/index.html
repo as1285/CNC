@@ -4,59 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>小屏联调</title>
-  <style>
-    :root { color: #1c1c1c; background: #f6f5f3; font-family: "Segoe UI", "PingFang SC", sans-serif; }
-    body { margin: 0; }
-    main { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
-    h1 { font-size: 22px; margin: 0 0 6px; }
-    p { margin: 0; color: #5c5852; line-height: 1.5; }
-    form, section { margin-top: 18px; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-    input, textarea, button { font: inherit; }
-    input, textarea { border: 1px solid #c9c4bc; background: #fff; border-radius: 6px; padding: 7px 8px; }
-    input { width: 160px; }
-    textarea { width: 100%; min-height: 72px; box-sizing: border-box; }
-    button { border: 0; border-radius: 6px; padding: 8px 12px; background: #2c2a27; color: #fff; cursor: pointer; }
-    button.stop { background: #9f2d20; }
-    button:disabled { opacity: 0.45; cursor: default; }
-    #status { margin-top: 12px; font-weight: 600; }
-    #log { margin-top: 8px; background: #1c1c1c; color: #f3efe8; border-radius: 8px; min-height: 280px; max-height: 460px; overflow: auto; padding: 12px; white-space: pre-wrap; word-break: break-all; font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 13px; }
-    .warn { color: #e6b35a; }
-  </style>
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <main>
-    <h1>小屏联调</h1>
-    <p>只通过小屏 gRPC 收发指令。桌面 EXE 仍用原来的程序，两边不要同时连同一台小屏。断开连接不会自动急停。</p>
+  <header>
+    <div class="title">
+      <h1>小屏联调</h1>
+      <p id="link-state">未连接</p>
+    </div>
     <form id="link">
-      <div class="row">
-        <label>小屏 IP<input id="host" autocomplete="off" placeholder="172.16.7.181"></label>
-        <label>密码<input id="password" type="password" autocomplete="off"></label>
-        <label>端口<input id="port" value="65002" inputmode="numeric"></label>
-        <label id="token-field">访问口令<input id="token" type="password" autocomplete="off"></label>
-      </div>
-      <div class="row" style="margin-top: 10px">
-        <button type="submit" id="connect">连接</button>
-        <button type="button" id="disconnect">断开</button>
-        <button type="button" class="stop" id="estop">急停</button>
-        <button type="button" id="unlock">解锁 $X</button>
-        <button type="button" id="query">查询状态 ?</button>
-      </div>
+      <label>小屏 IP<input id="host" autocomplete="off" placeholder="172.16.7.181"></label>
+      <label>密码<input id="password" type="password" autocomplete="off"></label>
+      <label>端口<input id="port" value="65002" inputmode="numeric"></label>
+      <label id="token-field">访问口令<input id="token" type="password" autocomplete="off"></label>
+      <button type="submit" id="connect">连接</button>
+      <button type="button" id="disconnect">断开</button>
+      <button type="button" class="stop" id="estop">急停</button>
+      <button type="button" id="unlock">解锁</button>
     </form>
-    <div id="status">未连接</div>
-    <section>
-      <label>指令（一行一条）
-        <textarea id="command" placeholder="$$"></textarea>
-      </label>
-      <div class="row" style="margin-top: 10px">
-        <button type="button" id="send">发送</button>
-      </div>
-    </section>
-    <section>
-      <div id="log"></div>
-    </section>
+  </header>
+  <nav id="nav"></nav>
+  <div id="subnav"></div>
+  <main>
+    <p id="blurb"></p>
+    <div id="page"></div>
   </main>
-  <script src="/app.js"></script>
+  <section class="log-panel">
+    <div class="log-bar">
+      <strong id="statusline">状态：—</strong>
+      <label><input id="show-status" type="checkbox">记录周期状态</label>
+    </div>
+    <div id="log"></div>
+  </section>
+  <script src="/app.js" type="module"></script>
 </body>
 </html>

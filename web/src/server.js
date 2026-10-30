@@ -5,26 +5,18 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { WebSocketServer } from "ws";
 
+import { PAGES } from "./catalog.js";
 import { ScreenLink } from "./screen-link.js";
+import { convertTool } from "./tools.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC = path.join(ROOT, "public");
-const link = new ScreenLink();
-const sockets = new Set();
-let chain = Promise.resolve();
 
-const config = loadConfig();
-link.onRx = (text) => broadcast({ type: "rx", text });
-link.onLost = (message) => {
-  broadcast({ type: "log", level: "warning", text: message });
-  broadcastState();
-};
-
-function loadConfig() {
+export function loadConfig() {
   const example = JSON.parse(fs.readFileSync(path.join(ROOT, "config.example.json"), "utf8"));
   const localPath = path.join(ROOT, "config.json");
   if (!fs.existsSync(localPath)) {
@@ -34,32 +26,6 @@ function loadConfig() {
   return { ...example, ...local };
 }
 
-function enqueue(task) {
-  const run = chain.then(task, task);
-  chain = run.then(() => {}, () => {});
-  return run;
-}
-
-function broadcast(message) {
-  const raw = JSON.stringify(message);
-  for (const socket of sockets) {
-    if (socket.readyState === 1) {
-      socket.send(raw);
-    }
-  }
-}
-
-function broadcastState() {
-  broadcast({ type: "state", ...publicState() });
-}
-
-function publicState() {
-  return {
-    ...link.snapshot(),
-    needToken: Boolean(config.accessToken),
-  };
-}
-
 function tokenOf(req) {
   const header = req.headers.authorization || "";
   if (header.startsWith("Bearer ")) {
@@ -67,13 +33,6 @@ function tokenOf(req) {
   }
   const url = new URL(req.url, "http://127.0.0.1");
   return url.searchParams.get("token") || "";
-}
-
-function authorized(req) {
-  if (!config.accessToken) {
-    return true;
-  }
-  return tokenOf(req) === config.accessToken;
 }
 
 function sendJson(res, status, body) {
@@ -117,45 +76,62 @@ function serveStatic(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   const name = url.pathname === "/" ? "index.html" : path.basename(url.pathname);
   const file = path.join(PUBLIC, name);
-  if (!file.startsWith(PUBLIC) || !fs.existsSync(file)) {
+  if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
     sendJson(res, 404, { ok: false, message: "页面不存在" });
     return;
   }
-  const type = name.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8";
+  const type = name.endsWith(".js")
+    ? "text/javascript; charset=utf-8"
+    : name.endsWith(".css")
+      ? "text/css; charset=utf-8"
+      : "text/html; charset=utf-8";
   res.writeHead(200, { "Content-Type": type });
   fs.createReadStream(file).pipe(res);
 }
 
-async function handleApi(req, res) {
+async function handleApi(req, res, ctx) {
   const url = new URL(req.url, "http://127.0.0.1");
   if (req.method === "GET" && url.pathname === "/api/meta") {
-    sendJson(res, 200, { needToken: Boolean(config.accessToken) });
+    sendJson(res, 200, { needToken: Boolean(ctx.config.accessToken) });
     return;
   }
-  if (!authorized(req)) {
+  if (req.method === "GET" && url.pathname === "/api/pages") {
+    sendJson(res, 200, { pages: PAGES });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/tools") {
+    const body = await readJson(req);
+    try {
+      sendJson(res, 200, { ok: true, result: convertTool(body.op, body.input) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "换算失败" });
+    }
+    return;
+  }
+  if (!ctx.authorized(req)) {
     sendJson(res, 401, { ok: false, message: "访问口令不正确" });
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/session") {
-    sendJson(res, 200, { ok: true, ...publicState() });
+    sendJson(res, 200, { ok: true, ...ctx.publicState() });
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/connect") {
     const body = await readJson(req);
-    const result = await enqueue(() => link.connect({
+    const result = await ctx.enqueue(() => ctx.link.connect({
       host: body.host,
       password: body.password,
       port: body.port || 65002,
     }));
-    broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
-    broadcastState();
+    ctx.broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
+    ctx.broadcastState();
     sendJson(res, result.ok ? 200 : 400, result);
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/disconnect") {
-    await enqueue(() => link.close());
-    broadcast({ type: "log", level: "info", text: "小屏 gRPC 已断开" });
-    broadcastState();
+    await ctx.enqueue(() => ctx.link.close());
+    ctx.broadcast({ type: "log", level: "info", text: "小屏 gRPC 已断开" });
+    ctx.broadcastState();
     sendJson(res, 200, { ok: true, message: "小屏 gRPC 已断开" });
     return;
   }
@@ -168,9 +144,9 @@ async function handleApi(req, res) {
     }
     const sent = [];
     try {
-      await enqueue(async () => {
+      await ctx.enqueue(async () => {
         for (const line of lines) {
-          sent.push(link.sendText(line));
+          sent.push(ctx.link.sendText(line));
         }
       });
     } catch (err) {
@@ -178,15 +154,15 @@ async function handleApi(req, res) {
       return;
     }
     for (const wire of sent) {
-      broadcast({ type: "log", level: "info", text: `已发送 ${wire.replace(/\n/g, "\\n")}` });
+      ctx.broadcast({ type: "log", level: "info", text: `已发送 ${wire.replace(/\n/g, "\\n")}` });
     }
     sendJson(res, 200, { ok: true, sent });
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/estop") {
     try {
-      const wire = await enqueue(() => link.sendText("0x18"));
-      broadcast({ type: "log", level: "warning", text: `已发送急停 ${wire.replace(/\n/g, "\\n")}` });
+      const wire = await ctx.enqueue(() => ctx.link.sendText("0x18"));
+      ctx.broadcast({ type: "log", level: "warning", text: `已发送急停 ${wire.replace(/\n/g, "\\n")}` });
       sendJson(res, 200, { ok: true, message: "已发送急停" });
     } catch (err) {
       sendJson(res, 400, { ok: false, message: err.message || "急停发送失败" });
@@ -196,51 +172,106 @@ async function handleApi(req, res) {
   sendJson(res, 404, { ok: false, message: "接口不存在" });
 }
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, "http://127.0.0.1");
-    if (url.pathname.startsWith("/api/")) {
-      await handleApi(req, res);
-      return;
-    }
-    if (req.method === "GET") {
-      serveStatic(req, res);
-      return;
-    }
-    sendJson(res, 405, { ok: false, message: "方法不允许" });
-  } catch (err) {
-    if (!res.headersSent) {
-      sendJson(res, 400, { ok: false, message: err.message || "请求失败" });
-    }
-  }
-});
+export function createApp(config) {
+  const link = new ScreenLink();
+  const sockets = new Set();
+  let chain = Promise.resolve();
 
-const wss = new WebSocketServer({ noServer: true });
-server.on("upgrade", (req, socket, head) => {
-  if (!req.url.startsWith("/ws")) {
-    socket.destroy();
-    return;
+  function enqueue(task) {
+    const run = chain.then(task, task);
+    chain = run.then(() => {}, () => {});
+    return run;
   }
-  if (!authorized(req)) {
-    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-    socket.destroy();
-    return;
+
+  function broadcast(message) {
+    const raw = JSON.stringify(message);
+    for (const socket of sockets) {
+      if (socket.readyState === 1) {
+        socket.send(raw);
+      }
+    }
   }
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    sockets.add(ws);
-    ws.send(JSON.stringify({ type: "state", ...publicState() }));
-    ws.on("close", () => sockets.delete(ws));
+
+  function publicState() {
+    return { ...link.snapshot(), needToken: Boolean(config.accessToken) };
+  }
+
+  function broadcastState() {
+    broadcast({ type: "state", ...publicState() });
+  }
+
+  function authorized(req) {
+    if (!config.accessToken) {
+      return true;
+    }
+    return tokenOf(req) === config.accessToken;
+  }
+
+  link.onRx = (text) => broadcast({ type: "rx", text });
+  link.onLost = (message) => {
+    broadcast({ type: "log", level: "warning", text: message });
+    broadcastState();
+  };
+
+  const ctx = { config, link, enqueue, broadcast, broadcastState, authorized, publicState };
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname.startsWith("/api/")) {
+        await handleApi(req, res, ctx);
+        return;
+      }
+      if (req.method === "GET") {
+        serveStatic(req, res);
+        return;
+      }
+      sendJson(res, 405, { ok: false, message: "方法不允许" });
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, 400, { ok: false, message: err.message || "请求失败" });
+      }
+    }
   });
-});
 
-server.listen(config.listenPort, config.listenHost, () => {
-  const where = `http://${config.listenHost}:${config.listenPort}`;
-  console.log(`小屏网页服务已启动 ${where}`);
-  if (config.listenHost !== "127.0.0.1" && !config.accessToken) {
-    console.warn("当前监听非本机且未设置 accessToken，车间网内可直接下发指令");
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    if (!req.url.startsWith("/ws")) {
+      socket.destroy();
+      return;
+    }
+    if (!authorized(req)) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      sockets.add(ws);
+      ws.send(JSON.stringify({ type: "state", ...publicState() }));
+      ws.on("close", () => sockets.delete(ws));
+    });
+  });
+  return { server, link };
+}
+
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) {
+    return false;
   }
-});
+  return import.meta.url === pathToFileURL(path.resolve(entry)).href;
+}
 
-process.on("SIGINT", () => {
-  link.close().finally(() => process.exit(0));
-});
+if (isMainModule()) {
+  const config = loadConfig();
+  const { server, link } = createApp(config);
+  server.listen(config.listenPort, config.listenHost, () => {
+    const where = `http://${config.listenHost}:${config.listenPort}`;
+    console.log(`小屏网页服务已启动 ${where}`);
+    if (config.listenHost !== "127.0.0.1" && !config.accessToken) {
+      console.warn("当前监听非本机且未设置 accessToken，车间网内可直接下发指令");
+    }
+  });
+  process.on("SIGINT", () => {
+    link.close().finally(() => process.exit(0));
+  });
+}
