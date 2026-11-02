@@ -536,16 +536,14 @@ class PeripheralTestModule:
         other_row.setAlignment(Qt.AlignmentFlag.AlignTop)
         other_row.addWidget(
             _compact_group(
-                "风扇 / 吸盘 / 照明",
+                "风扇 / 吸盘",
                 (
                     ("风扇开 M102", "M102"),
                     ("风扇关 M103", "M103"),
                     ("吸盘开 M125", "M125"),
                     ("吸盘关 M126", "M126"),
-                    ("照明开 M138", "M138"),
-                    ("照明关 M139", "M139"),
                 ),
-                6,
+                4,
                 108,
             )
         )
