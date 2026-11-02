@@ -875,7 +875,9 @@ class PeripheralTestModule:
         gl.setContentsMargins(4, 4, 4, 4)
         gl.setSpacing(4)
 
-        tip = QLabel("读取 $T 刷新坐标；回零先开门，再 XY、后 Z（刀位 Z 为零位+30）。")
+        tip = QLabel(
+            "读取 $T 刷新坐标；回零先开门，先抬 Z 到机械零位，再走 XY，最后降 Z（刀位 Z 为零位+30）。"
+        )
         tip.setWordWrap(True)
         tip.setFont(QFont(FONT_UI_SMALL, 9))
         gl.addWidget(tip)
@@ -976,7 +978,7 @@ class PeripheralTestModule:
             self.send_command(f"{p}={v}")
 
     def _ts_go_zero(self, key: str) -> None:
-        """先开门，再按已缓存坐标走到对刀仪或刀位上方。"""
+        """先开门并抬到机械 Z0，再按已缓存坐标走到对刀仪或刀位上方。"""
         pos = self._ts_zero_positions.get(key)
         if pos is None:
             QMessageBox.warning(self.parent, "提示", "请先点击读取刀库信息获取坐标")
@@ -984,12 +986,13 @@ class PeripheralTestModule:
         x, y, z = pos
         move_z = z if key == "tool_setting" else z + 30
         self.send_command("M117")
-        # 先 XY 到位，再降 Z，避免斜插撞刀库
+        # 先抬到机械 Z0，再走 XY，最后降 Z，避免带刀横移或斜插撞刀库
+        self.send_command("G53 G90 G1 Z0 F1000")
         self.send_command(f"G53 G90 G1 X{x:.4f} Y{y:.4f} F1000")
         self.send_command(f"G53 G90 G1 Z{move_z:.4f} F1000")
         self.log(
-            f"对刀设置: 先 XY 再 Z 到 {key} 零位上方 "
-            f"X{x:.4f} Y{y:.4f} → Z{move_z:.4f}",
+            f"对刀设置: 先抬 Z 到机械零位，再 XY，再降 Z 到 {key} "
+            f"Z0 → X{x:.4f} Y{y:.4f} → Z{move_z:.4f}",
             "INFO",
         )
 
