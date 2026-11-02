@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +49,7 @@ SOFTWARE_VERSION_LABELS: dict[str, str] = {
 
 LIST_THINGS_PAGE_SIZE = 250
 REFRESH_COOLDOWN_SEC = 5
+BATCH_QUERY_WORKERS = 8
 _HARDWARE_SUFFIXES = ("hwversion", "hardwareversion")
 
 
@@ -130,6 +132,43 @@ class QueryResult:
 
 
 @dataclass
+class FieldDiff:
+    """一台设备上，某个版本和对比版本不一致。"""
+
+    name: str
+    label: str
+    expected: str
+    actual: str
+
+
+@dataclass
+class DeviceCompare:
+    """一台设备与对比版本的核对结果。"""
+
+    sn: str
+    thing_name: str
+    status: str
+    diffs: list[FieldDiff] = field(default_factory=list)
+    error_text: str = ""
+
+
+@dataclass
+class BatchCompareResult:
+    """按 SN 前缀批量查询并对比后的汇总。"""
+
+    status: str
+    message: str
+    prefix: str
+    total: int = 0
+    checked: int = 0
+    matched: int = 0
+    mismatched_sns: list[str] = field(default_factory=list)
+    failed_count: int = 0
+    not_found_count: int = 0
+    detail_text: str = ""
+
+
+@dataclass
 class RefreshProgress:
     """刷新设备列表时的进度。"""
 
@@ -192,6 +231,62 @@ def load_config(path: Path | None = None) -> AppConfig:
     )
 
 
+def expected_versions_path() -> Path:
+    """本机保存的对比版本。不入库。"""
+    return project_root() / "config" / "iot_expected_versions.json"
+
+
+def load_expected_versions(path: Path | None = None) -> tuple[str, dict[str, str]]:
+    """读取上次保存的 SN 前缀和对比版本。文件缺失或损坏时回到前缀 PA、空版本。"""
+    target = path or expected_versions_path()
+    if not target.is_file():
+        return "PA", {}
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return "PA", {}
+    if not isinstance(loaded, dict):
+        return "PA", {}
+    prefix = str(loaded.get("prefix") or "PA").strip() or "PA"
+    raw = loaded.get("expected") or {}
+    expected: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            text = str(value).strip()
+            if text:
+                expected[str(key)] = text
+    return prefix, expected
+
+
+def save_expected_versions(prefix: str, expected: dict[str, str], path: Path | None = None) -> Path:
+    """原子写入对比版本。空白项不保存。"""
+    target = path or expected_versions_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "prefix": prefix.strip() or "PA",
+        "expected": {
+            str(key): str(value).strip()
+            for key, value in expected.items()
+            if str(value).strip()
+        },
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=".iot_expected.",
+        suffix=".tmp",
+        dir=target.parent,
+    )
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def parse_shadow_document(raw: bytes | str) -> dict[str, Any]:
     """解析 GetThingShadow 的 payload，并去掉 metadata。"""
     text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
@@ -250,6 +345,30 @@ class ThingRepository:
         """返回 CSV 里所有匹配该 SN 的设备。同一 SN 可以对应多台。"""
         wanted = sn.strip()
         things: list[Thing] = []
+        for line_num, thing in self._iter_things():
+            if thing.sn != wanted:
+                continue
+            if not thing.thing_name:
+                raise ValueError(f"CSV 第 {line_num} 行匹配 SN，但设备名为空")
+            things.append(thing)
+        return things
+
+    def list_by_sn_prefix(self, prefix: str) -> list[Thing]:
+        """返回 SN 以前缀开头的设备。比较时忽略大小写，空 SN 跳过。"""
+        needle = prefix.strip().casefold()
+        if not needle:
+            raise ValueError("SN 前缀不能为空")
+        things: list[Thing] = []
+        for line_num, thing in self._iter_things():
+            if not thing.sn or not thing.sn.casefold().startswith(needle):
+                continue
+            if not thing.thing_name:
+                raise ValueError(f"CSV 第 {line_num} 行匹配 SN 前缀，但设备名为空")
+            things.append(thing)
+        return things
+
+    def _iter_things(self) -> Iterator[tuple[int, Thing]]:
+        """逐行读出 CSV。文件不存在时抛出 FileNotFoundError。"""
         try:
             handle = self.csv_path.open(encoding="utf-8-sig", newline="")
         except FileNotFoundError:
@@ -264,15 +383,10 @@ class ThingRepository:
                     raise ValueError("CSV 必须包含 thing_name 和 sn 列")
                 for row in reader:
                     row_sn = str(row.get("sn") or "").strip()
-                    if row_sn != wanted:
-                        continue
                     thing_name = str(row.get("thing_name") or "").strip()
-                    if not thing_name:
-                        raise ValueError(f"CSV 第 {reader.line_num} 行匹配 SN，但设备名为空")
-                    things.append(Thing(thing_name=thing_name, sn=row_sn))
+                    yield reader.line_num, Thing(thing_name=thing_name, sn=row_sn)
             except csv.Error as exc:
                 raise ValueError(f"CSV 格式无法读取：{exc}") from exc
-        return things
 
     def summarize(self) -> tuple[int, int]:
         """统计已有 CSV 的设备数和缺少 SN 的行数。文件不存在时返回 (0, 0)。"""
@@ -467,6 +581,85 @@ class DeviceQueryService:
         result.message = format_query_message(result)
         return result
 
+    def compare_by_sn_prefix(
+        self,
+        prefix: str,
+        expected: dict[str, str],
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> BatchCompareResult:
+        """筛出 SN 前缀匹配的设备，并行读影子，再和对比版本核对。
+
+        只比较 ``expected`` 里非空的字段。取消后已读完的设备仍会计入结果。
+        """
+        wanted = prefix.strip()
+        if not wanted:
+            raise ValueError("SN 前缀不能为空")
+        cleaned = {str(key): str(value).strip() for key, value in expected.items() if str(value).strip()}
+        if not cleaned:
+            result = BatchCompareResult(status="no_expected", message="", prefix=wanted)
+            result.message = format_batch_message(result)
+            return result
+        try:
+            things = self.repository.list_by_sn_prefix(wanted)
+        except FileNotFoundError:
+            result = BatchCompareResult(status="csv_missing", message="", prefix=wanted)
+            result.message = format_batch_message(result)
+            return result
+        if not things:
+            result = BatchCompareResult(status="empty", message="", prefix=wanted)
+            result.message = format_batch_message(result)
+            return result
+        total = len(things)
+        if cancel_event is not None and cancel_event.is_set():
+            result = BatchCompareResult(status="cancelled", message="", prefix=wanted, total=total)
+            result.message = format_batch_message(result)
+            return result
+        if on_progress is not None:
+            on_progress(0, total)
+        slots: list[DeviceCompare | None] = [None] * total
+        cancelled = False
+        workers = min(BATCH_QUERY_WORKERS, total)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(self._compare_one, index, thing, cleaned, cancel_event)
+                for index, thing in enumerate(things)
+            ]
+            for future in as_completed(futures):
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    for pending in futures:
+                        pending.cancel()
+                if future.cancelled():
+                    cancelled = True
+                    continue
+                try:
+                    index, compared = future.result()
+                except CancelledError:
+                    cancelled = True
+                    continue
+                if compared is None:
+                    cancelled = True
+                    continue
+                slots[index] = compared
+                if on_progress is not None:
+                    on_progress(sum(item is not None for item in slots), total)
+        devices = [item for item in slots if item is not None]
+        result = BatchCompareResult(
+            status="cancelled" if cancelled else "ok",
+            message="",
+            prefix=wanted,
+            total=total,
+            checked=len(devices),
+            matched=sum(1 for item in devices if item.status == "match"),
+            mismatched_sns=mismatched_sns(devices),
+            failed_count=sum(1 for item in devices if item.status == "failed"),
+            not_found_count=sum(1 for item in devices if item.status == "not_found"),
+            detail_text=render_compare_detail(devices),
+        )
+        result.message = format_batch_message(result)
+        return result
+
     def refresh_inventory(
         self,
         on_progress: Callable[[RefreshProgress], None] | None = None,
@@ -568,6 +761,28 @@ class DeviceQueryService:
         record.software_rows = [row for row in rows if not row.is_hardware]
         return record
 
+    def _compare_one(
+        self,
+        index: int,
+        thing: Thing,
+        expected: dict[str, str],
+        cancel_event: threading.Event | None,
+    ) -> tuple[int, DeviceCompare | None]:
+        """读一台影子并对比。开始前已取消则不再访问 AWS。"""
+        if cancel_event is not None and cancel_event.is_set():
+            return index, None
+        try:
+            record = self._query_device(thing)
+        except Exception as exc:
+            record = DeviceRecord(
+                thing_name=thing.thing_name,
+                sn=thing.sn,
+                shadow_status="error",
+                status_text="读取失败",
+                error_text=str(exc),
+            )
+        return index, compare_device(record, expected)
+
     def _extract_versions(self, reported: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         """``version_fields`` 有配置时按路径取；否则自动发现名字里带 version 的字段。"""
         versions: dict[str, Any] = {}
@@ -608,6 +823,121 @@ def format_query_message(result: QueryResult) -> str:
     if incomplete:
         return "设备版本查询完成，部分设备未提供完整版本信息。" + summary
     return "设备版本查询成功：" + summary
+
+
+def version_actual(versions: dict[str, Any], field_name: str) -> str | None:
+    """按字段名或最后一段名字取上报值。没有该字段时返回 None。"""
+    if field_name in versions:
+        value = versions[field_name]
+        if value is None or value == "":
+            return None
+        return _display_value(value).strip()
+    leaf = field_name.rsplit(".", 1)[-1].casefold()
+    for key, value in versions.items():
+        if str(key).rsplit(".", 1)[-1].casefold() != leaf:
+            continue
+        if value is None or value == "":
+            return None
+        return _display_value(value).strip()
+    return None
+
+
+def diff_against_expected(versions: dict[str, Any], expected: dict[str, str]) -> list[FieldDiff]:
+    """空白的期望项不参与对比。值一致则不产生差异。"""
+    diffs: list[FieldDiff] = []
+    for name, raw in expected.items():
+        wanted = str(raw).strip()
+        if not wanted:
+            continue
+        actual = version_actual(versions, str(name))
+        if actual == wanted:
+            continue
+        label, _is_hardware, _order = version_label(str(name))
+        diffs.append(
+            FieldDiff(
+                name=str(name),
+                label=label,
+                expected=wanted,
+                actual=actual if actual is not None else "（未上报）",
+            )
+        )
+    return diffs
+
+
+def compare_device(record: DeviceRecord, expected: dict[str, str]) -> DeviceCompare:
+    """把一台影子结果收成一致、不一致、失败或无影子。"""
+    if record.shadow_status == "not_found":
+        return DeviceCompare(
+            sn=record.sn,
+            thing_name=record.thing_name,
+            status="not_found",
+            error_text=record.status_text,
+        )
+    if record.shadow_status != "ok":
+        return DeviceCompare(
+            sn=record.sn,
+            thing_name=record.thing_name,
+            status="failed",
+            error_text=record.error_text or record.status_text,
+        )
+    diffs = diff_against_expected(record.versions, expected)
+    return DeviceCompare(
+        sn=record.sn,
+        thing_name=record.thing_name,
+        status="mismatch" if diffs else "match",
+        diffs=diffs,
+    )
+
+
+def mismatched_sns(devices: list[DeviceCompare]) -> list[str]:
+    """按设备顺序收集版本不同的 SN，同一 SN 只出现一次。"""
+    seen: list[str] = []
+    for device in devices:
+        if device.status == "mismatch" and device.sn not in seen:
+            seen.append(device.sn)
+    return seen
+
+
+def render_compare_detail(devices: list[DeviceCompare]) -> str:
+    """版本差异、读取失败、无影子的可读明细。"""
+    lines: list[str] = []
+    for device in devices:
+        if device.status != "mismatch":
+            continue
+        lines.append(f"{device.sn}    {device.thing_name}")
+        for diff in device.diffs:
+            lines.append(f"  {diff.label}：期望 {diff.expected}，实际 {diff.actual}")
+    failed = [device for device in devices if device.status == "failed"]
+    missing = [device for device in devices if device.status == "not_found"]
+    if failed:
+        if lines:
+            lines.append("")
+        lines.append("读取失败")
+        for device in failed:
+            lines.append(f"{device.sn}    {device.thing_name}    {device.error_text or '读取失败'}")
+    if missing:
+        if lines:
+            lines.append("")
+        lines.append("无默认影子")
+        for device in missing:
+            lines.append(f"{device.sn}    {device.thing_name}")
+    return "\n".join(lines)
+
+
+def format_batch_message(result: BatchCompareResult) -> str:
+    """批量对比结束后的那一行说明。"""
+    if result.status == "no_expected":
+        return "请先设置对比版本：查询一台设备后点「设为对比版本」，或直接填写要核对的版本号。"
+    if result.status == "csv_missing":
+        return "CSV 不存在，请先刷新设备列表，再批量查询。"
+    if result.status == "empty":
+        return f"设备列表里没有以 {result.prefix} 开头的 SN。"
+    head = "批量查询已停止。" if result.status == "cancelled" else "批量对比完成。"
+    return (
+        f"{head}共 {result.total} 台，已核对 {result.checked} 台，"
+        f"一致 {result.matched} 台，版本不同 {len(result.mismatched_sns)} 个 SN，"
+        f"读取失败 {result.failed_count} 台，无影子 {result.not_found_count} 台。"
+    )
 
 
 def _version_rows(versions: dict[str, Any]) -> list[VersionRow]:

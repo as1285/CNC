@@ -326,6 +326,235 @@ def test_query_button_stays_on_screen_and_clicks() -> None:
     _ok("query button stays on screen")
 
 
+def test_prefix_batch_compare() -> None:
+    """断言只查 PA 前缀，版本不同的 SN 按表内顺序给出，取消时不再读影子。"""
+    import tempfile
+    import threading
+
+    from core.iot_shadow_query import GatewayError, Thing
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        service, gateway = _service(
+            root,
+            {
+                "MATCH": {
+                    "state": {"reported": {"mainFirmwareVersion": "1.0.63", "softwareVersion": "v1"}},
+                    "timestamp": 1,
+                },
+                "DIFF": {
+                    "state": {
+                        "reported": {
+                            "mainFirmwareVersion": "1.0.51",
+                            "board": {"softwareVersion": "old"},
+                        }
+                    },
+                    "timestamp": 1,
+                },
+                "MISSING": GatewayError("ResourceNotFoundException", "No shadow"),
+                "DENIED": GatewayError("AccessDeniedException", "no"),
+                "OTHER": {"state": {"reported": {"mainFirmwareVersion": "0"}}, "timestamp": 1},
+            },
+        )
+        service.repository.replace_all(
+            [
+                Thing("MATCH", "PA2610000010001"),
+                Thing("DIFF", "PA2610000010002"),
+                Thing("MISSING", "PA2610000010003"),
+                Thing("DENIED", "pa2610000010004"),
+                Thing("OTHER", "XX1"),
+                Thing("EMPTYSN", ""),
+            ]
+        )
+        blank = service.compare_by_sn_prefix("PA", {"mainFirmwareVersion": "  "})
+        assert blank.status == "no_expected", blank.message
+        assert gateway.shadow_calls == []
+
+        progress: list[tuple[int, int]] = []
+        result = service.compare_by_sn_prefix(
+            "PA",
+            {"mainFirmwareVersion": "1.0.63", "softwareVersion": "v1"},
+            on_progress=lambda done, total: progress.append((done, total)),
+        )
+        assert result.status == "ok", result.message
+        assert result.total == 4, result.total
+        assert result.checked == 4
+        assert result.matched == 1
+        assert result.mismatched_sns == ["PA2610000010002"], result.mismatched_sns
+        assert result.failed_count == 1
+        assert result.not_found_count == 1
+        assert "XX1" not in result.detail_text
+        assert "主控版本：期望 1.0.63，实际 1.0.51" in result.detail_text
+        assert "小屏版本：期望 v1，实际 old" in result.detail_text
+        assert set(gateway.shadow_calls) == {"MATCH", "DIFF", "MISSING", "DENIED"}
+        assert progress[0] == (0, 4)
+        assert progress[-1] == (4, 4)
+        assert "版本不同 1 个 SN" in result.message
+
+        before = len(gateway.shadow_calls)
+        cancel = threading.Event()
+        cancel.set()
+        stopped = service.compare_by_sn_prefix(
+            "PA",
+            {"mainFirmwareVersion": "1.0.63"},
+            cancel_event=cancel,
+        )
+        assert stopped.status == "cancelled"
+        assert stopped.checked == 0
+        assert len(gateway.shadow_calls) == before
+
+        try:
+            service.compare_by_sn_prefix("  ", {"mainFirmwareVersion": "1"})
+        except ValueError as exc:
+            assert "前缀" in str(exc)
+        else:
+            raise AssertionError("blank prefix should fail")
+
+        service.repository.replace_all([Thing("OTHER", "XX1")])
+        empty = service.compare_by_sn_prefix("PA", {"mainFirmwareVersion": "1.0.63"})
+        assert empty.status == "empty", empty.message
+
+        missing_service, _missing_gateway = _service(root / "absent", {})
+        missing_csv = missing_service.compare_by_sn_prefix("PA", {"mainFirmwareVersion": "1"})
+        assert missing_csv.status == "csv_missing"
+        _ok("prefix batch compare")
+
+
+def test_expected_versions_roundtrip() -> None:
+    """断言对比版本会丢掉空白项，损坏文件时回到默认前缀。"""
+    import tempfile
+
+    from core.iot_shadow_query import load_expected_versions, save_expected_versions
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "iot_expected_versions.json"
+        assert load_expected_versions(path) == ("PA", {})
+        save_expected_versions(
+            " pa ",
+            {"mainFirmwareVersion": "1.0.63", "softwareVersion": "  "},
+            path,
+        )
+        assert load_expected_versions(path) == ("pa", {"mainFirmwareVersion": "1.0.63"})
+        path.write_text("{", encoding="utf-8")
+        assert load_expected_versions(path) == ("PA", {})
+        _ok("expected versions roundtrip")
+
+
+def test_use_current_and_copy_mismatch() -> None:
+    """断言设为对比版本默认只填软件版本，复制按钮只复制 SN。"""
+    import tempfile
+
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication, QTabWidget
+
+    from core.iot_shadow_query import DeviceRecord, VersionRow
+    from ui.modules.iot_shadow_query import IotShadowQueryModule
+
+    QApplication.instance() or QApplication([])
+
+    class _Host:
+        def run_on_ui(self, func, *args, **kwargs):
+            return func(*args, **kwargs)
+
+    with tempfile.TemporaryDirectory() as directory:
+        tabs = QTabWidget()
+        mod = IotShadowQueryModule(_Host(), tabs)
+        mod._expected_path = Path(directory) / "expected.json"
+        mod._records = [
+            DeviceRecord(
+                thing_name="C500",
+                sn="PA2610000010099",
+                shadow_status="ok",
+                status_text="读取成功",
+                hardware_rows=[VersionRow("boardHwVersion", "小屏硬件版本", "0.5.9", True, 0)],
+                software_rows=[VersionRow("mainFirmwareVersion", "主控版本", "1.0.63", False, 3)],
+            )
+        ]
+        mod.use_current_as_expected()
+        assert mod._expected_edits["mainFirmwareVersion"].text() == "1.0.63"
+        assert mod._expected_edits["boardHwVersion"].text() == ""
+        assert "PA2610000010099" in mod.batch_message.text()
+        saved = (Path(directory) / "expected.json").read_text(encoding="utf-8")
+        assert "1.0.63" in saved
+        assert "0.5.9" not in saved
+
+        mod.include_hardware_check.setChecked(True)
+        mod.use_current_as_expected()
+        assert mod._expected_edits["boardHwVersion"].text() == "0.5.9"
+
+        mod.mismatch_edit.setPlainText("PA2610000010002\nPA2610000010008\n")
+        previous = QGuiApplication.clipboard().text()
+        try:
+            mod.copy_mismatch_sns()
+            assert QGuiApplication.clipboard().text() == "PA2610000010002\nPA2610000010008"
+            assert "已复制 2 个 SN" in mod.batch_message.text()
+        finally:
+            QGuiApplication.clipboard().setText(previous)
+        _ok("use current and copy")
+
+
+def test_batch_button_lists_mismatch_sn() -> None:
+    """断言一键查询会把服务返回的不一致 SN 填进可复制文本框。"""
+    import tempfile
+    import time
+
+    from PySide6.QtWidgets import QApplication, QTabWidget
+
+    from core.iot_shadow_query import BatchCompareResult
+    from ui.modules.iot_shadow_query import IotShadowQueryModule
+
+    app = QApplication.instance() or QApplication([])
+
+    class _Host:
+        def __init__(self) -> None:
+            self.pending: list[tuple] = []
+
+        def run_on_ui(self, func, *args, **kwargs):
+            self.pending.append((func, args, kwargs))
+
+    class _Service:
+        def compare_by_sn_prefix(self, prefix, expected, on_progress=None, cancel_event=None):
+            assert prefix == "PA"
+            assert expected["mainFirmwareVersion"] == "1.0.63"
+            if on_progress:
+                on_progress(1, 2)
+            return BatchCompareResult(
+                status="ok",
+                message="批量对比完成。共 2 台，已核对 2 台，一致 1 台，版本不同 1 个 SN，读取失败 0 台，无影子 0 台。",
+                prefix=prefix,
+                total=2,
+                checked=2,
+                matched=1,
+                mismatched_sns=["PA2610000010099"],
+                detail_text="PA2610000010099    C500\n  主控版本：期望 1.0.63，实际 1.0.51",
+            )
+
+    with tempfile.TemporaryDirectory() as directory:
+        host = _Host()
+        tabs = QTabWidget()
+        mod = IotShadowQueryModule(host, tabs)
+        mod._expected_path = Path(directory) / "expected.json"
+        mod._service = _Service()  # type: ignore[assignment]
+        mod._expected_edits["mainFirmwareVersion"].setText("1.0.63")
+        mod.batch_button.click()
+        app.processEvents()
+        assert mod.batch_button.text() == "查询中…", mod.batch_button.text()
+        for _ in range(40):
+            while host.pending:
+                func, args, kwargs = host.pending.pop(0)
+                func(*args, **kwargs)
+            app.processEvents()
+            if not mod._batch_busy:
+                break
+            time.sleep(0.05)
+        assert mod.mismatch_edit.toPlainText() == "PA2610000010099", mod.mismatch_edit.toPlainText()
+        assert "PA2610000010099" in mod.detail_edit.toPlainText()
+        assert mod.mismatch_caption.text() == "版本不同的 SN（1）"
+        assert mod.batch_button.text() == "一键查询并对比"
+        assert mod.batch_button.isEnabled()
+        _ok("batch button lists mismatch")
+
+
 def test_page_builds() -> None:
     """断言云端版本页能挂到标签上，且主窗口会初始化它。"""
     from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget
@@ -344,6 +573,8 @@ def test_page_builds() -> None:
     assert "云端版本" in titles, titles
     button_text = [button.text() for button in tabs.findChildren(QPushButton)]
     assert "打开文件夹" in button_text, button_text
+    assert "一键查询并对比" in button_text, button_text
+    assert "复制不一致 SN" in button_text, button_text
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_init_iot_shadow_module" in source
     _ok("page builds")
@@ -362,7 +593,11 @@ def main() -> int:
     test_configured_version_path_and_refresh()
     test_inventory_summary_and_cooldown()
     test_inventory_folder_opens_csv_parent()
+    test_prefix_batch_compare()
+    test_expected_versions_roundtrip()
     test_query_button_stays_on_screen_and_clicks()
+    test_use_current_and_copy_mismatch()
+    test_batch_button_lists_mismatch_sn()
     test_page_builds()
     print("selftest_iot_shadow_query: OK")
     return 0

@@ -1,6 +1,6 @@
 """云端版本：按 SN 查询 AWS IoT 默认影子里最近一次上报的版本。
 
-挂在主窗口顶层「云端版本」。不占用串口。查询与刷新都在后台线程执行，
+挂在主窗口顶层「云端版本」。不占用串口。查询、批量对比与刷新都在后台线程执行，
 结果经 ``parent.run_on_ui`` 回到主线程。
 """
 from __future__ import annotations
@@ -9,9 +9,11 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,7 +26,10 @@ from PySide6.QtWidgets import (
 )
 
 from core.iot_shadow_query import (
+    HARDWARE_VERSION_LABELS,
+    SOFTWARE_VERSION_LABELS,
     AwsIotGateway,
+    BatchCompareResult,
     CooldownError,
     DeviceQueryService,
     DeviceRecord,
@@ -32,7 +37,10 @@ from core.iot_shadow_query import (
     QueryResult,
     RefreshProgress,
     ThingRepository,
+    expected_versions_path,
     load_config,
+    load_expected_versions,
+    save_expected_versions,
 )
 from ui.qt_style import (
     PAD_PAGE,
@@ -78,6 +86,17 @@ class WrappingLabel(QLabel):
         return self.fontMetrics().boundingRect(0, 0, width, 10_000, int(Qt.TextFlag.TextWordWrap), self.text()).height() + 2
 
 
+def _row_value(rows: dict[str, str], name: str) -> str:
+    """用字段名或最后一段名字，从当前查询结果里取出版本。"""
+    if name in rows:
+        return rows[name]
+    leaf = name.casefold()
+    for key, value in rows.items():
+        if str(key).rsplit(".", 1)[-1].casefold() == leaf:
+            return value
+    return ""
+
+
 def refresh_button_label(busy: bool, remaining: int) -> str:
     """刷新按钮文案：进行中、冷却中、可点击。"""
     if busy:
@@ -96,6 +115,10 @@ class IotShadowQueryModule:
         self._service: DeviceQueryService | None = None
         self._query_busy = False
         self._refresh_busy = False
+        self._batch_busy = False
+        self._batch_cancel: threading.Event | None = None
+        self._expected_edits: dict[str, QLineEdit] = {}
+        self._expected_path: Path | None = None
         self._records: list[DeviceRecord] = []
         self._cooldown_timer: QTimer | None = None
         self._tab: QWidget | None = None
@@ -150,6 +173,7 @@ class IotShadowQueryModule:
         self.result_layout.setContentsMargins(0, 0, 0, 0)
         self.result_layout.setSpacing(4)
         page.addWidget(self.result_host)
+        self._add_batch_section(page)
 
         header = QHBoxLayout()
         title = QLabel("设备列表")
@@ -210,7 +234,260 @@ class IotShadowQueryModule:
         self._cooldown_timer.timeout.connect(self._tick_cooldown)
         self.notebook.currentChanged.connect(self._on_tab_changed)
         self._show_saved_inventory()
+        self._load_expected_into_form()
         self._on_tab_changed(self.notebook.currentIndex())
+
+    def _add_batch_section(self, page: QVBoxLayout) -> None:
+        """PA 前缀批量查询，并和已保存的对比版本核对。"""
+        title = QLabel("批量核对")
+        title.setStyleSheet("font-weight: 700;")
+        page.addWidget(title)
+        page.addWidget(
+            WrappingLabel(
+                "只查询 SN 以前缀开头的设备，并与下面填写的版本逐项对比。"
+                "留空的版本不参与对比。版本不同的 SN 列在下方，可直接复制。"
+            )
+        )
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("SN 前缀"))
+        self.prefix_edit = QLineEdit()
+        self.prefix_edit.setText("PA")
+        self.prefix_edit.setPlaceholderText("PA")
+        tune_form_control(self.prefix_edit, chars=8, max_chars=12)
+        row.addWidget(self.prefix_edit)
+        self.batch_button = QPushButton("一键查询并对比")
+        tune_push_button(self.batch_button, role="primary", min_width=120)
+        self.batch_button.clicked.connect(lambda checked=False: self.compare_prefix())
+        row.addWidget(self.batch_button)
+        self.stop_batch_button = QPushButton("停止")
+        tune_push_button(self.stop_batch_button, role="compact", min_width=64)
+        self.stop_batch_button.setEnabled(False)
+        self.stop_batch_button.clicked.connect(self.stop_batch)
+        row.addWidget(self.stop_batch_button)
+        row.addStretch(1)
+        page.addLayout(row)
+
+        action_row = QHBoxLayout()
+        self.use_current_button = QPushButton("设为对比版本")
+        tune_push_button(self.use_current_button, role="compact", min_width=112)
+        self.use_current_button.setToolTip("用上面最近一次查询成功的设备，填写软件版本")
+        self.use_current_button.clicked.connect(self.use_current_as_expected)
+        action_row.addWidget(self.use_current_button)
+        self.include_hardware_check = QCheckBox("设为对比版本时包含硬件版本")
+        action_row.addWidget(self.include_hardware_check)
+        action_row.addStretch(1)
+        page.addLayout(action_row)
+
+        self._add_version_fields(page, "软件版本", SOFTWARE_VERSION_LABELS)
+        self._add_version_fields(page, "硬件版本", HARDWARE_VERSION_LABELS)
+
+        self.batch_message = WrappingLabel("填写对比版本，或先查询一台设备后点「设为对比版本」。")
+        page.addWidget(self.batch_message)
+        self.batch_status = QLabel("")
+        page.addWidget(self.batch_status)
+        self.batch_progress = QProgressBar()
+        self.batch_progress.setTextVisible(False)
+        self.batch_progress.setFixedHeight(6)
+        self.batch_progress.setRange(0, 100)
+        self.batch_progress.setValue(0)
+        page.addWidget(self.batch_progress)
+
+        mismatch_head = QHBoxLayout()
+        self.mismatch_caption = QLabel("版本不同的 SN")
+        self.mismatch_caption.setStyleSheet("font-weight: 700;")
+        mismatch_head.addWidget(self.mismatch_caption)
+        mismatch_head.addStretch(1)
+        self.copy_mismatch_button = QPushButton("复制不一致 SN")
+        tune_push_button(self.copy_mismatch_button, role="compact", min_width=112)
+        self.copy_mismatch_button.clicked.connect(self.copy_mismatch_sns)
+        mismatch_head.addWidget(self.copy_mismatch_button)
+        page.addLayout(mismatch_head)
+
+        self.mismatch_edit = QPlainTextEdit()
+        self.mismatch_edit.setReadOnly(True)
+        self.mismatch_edit.setFont(mono_font())
+        self.mismatch_edit.setPlaceholderText("版本不同的 SN 会显示在这里，每行一个。")
+        self.mismatch_edit.setMinimumHeight(96)
+        self.mismatch_edit.setMaximumHeight(160)
+        page.addWidget(self.mismatch_edit)
+
+        detail_caption = QLabel("差异明细")
+        detail_caption.setStyleSheet("font-weight: 700;")
+        page.addWidget(detail_caption)
+        self.detail_edit = QPlainTextEdit()
+        self.detail_edit.setReadOnly(True)
+        self.detail_edit.setFont(mono_font())
+        self.detail_edit.setPlaceholderText("这里说明每个 SN 哪个版本不同，以及读取失败、无影子的设备。")
+        self.detail_edit.setMinimumHeight(96)
+        self.detail_edit.setMaximumHeight(180)
+        page.addWidget(self.detail_edit)
+
+    def _add_version_fields(self, page: QVBoxLayout, title: str, labels: dict[str, str]) -> None:
+        """两列版本输入。留空表示这一项不参与对比。"""
+        page.addWidget(QLabel(title))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        for index, (name, label) in enumerate(labels.items()):
+            caption = QLabel(label)
+            caption.setMinimumWidth(0)
+            edit = QLineEdit()
+            edit.setPlaceholderText("不对比")
+            tune_form_control(edit, chars=14, max_chars=24)
+            row = index // 2
+            col = (index % 2) * 2
+            grid.addWidget(caption, row, col)
+            grid.addWidget(edit, row, col + 1)
+            self._expected_edits[name] = edit
+        page.addLayout(grid)
+
+    def _versions_path(self) -> Path:
+        if self._expected_path is not None:
+            return self._expected_path
+        return expected_versions_path()
+
+    def _load_expected_into_form(self) -> None:
+        """打开页面时恢复上次保存的前缀和对比版本。"""
+        try:
+            prefix, expected = load_expected_versions(self._versions_path())
+        except Exception as exc:
+            self.batch_message.setText(str(exc))
+            return
+        if prefix:
+            self.prefix_edit.setText(prefix)
+        for name, edit in self._expected_edits.items():
+            edit.setText(expected.get(name, ""))
+        if expected:
+            self.batch_message.setText("已载入上次保存的对比版本。留空项不参与对比。")
+
+    def _collect_expected(self) -> dict[str, str]:
+        return {name: edit.text().strip() for name, edit in self._expected_edits.items()}
+
+    def _save_expected_from_form(self) -> None:
+        prefix = self.prefix_edit.text().strip() or "PA"
+        save_expected_versions(prefix, self._collect_expected(), self._versions_path())
+
+    def use_current_as_expected(self) -> None:
+        """用最近一次查询成功的设备填写对比版本，并保存。"""
+        device = next((item for item in self._records if item.shadow_status == "ok"), None)
+        if device is None:
+            self.batch_message.setText("请先查询一台设备，再把它的版本设为对比版本。")
+            return
+        include_hardware = self.include_hardware_check.isChecked()
+        software = {row.name: row.value for row in device.software_rows}
+        hardware = {row.name: row.value for row in device.hardware_rows}
+        for name, edit in self._expected_edits.items():
+            if name in SOFTWARE_VERSION_LABELS:
+                edit.setText(_row_value(software, name))
+            elif include_hardware:
+                edit.setText(_row_value(hardware, name))
+            else:
+                edit.setText("")
+        try:
+            self._save_expected_from_form()
+        except Exception as exc:
+            self.batch_message.setText("对比版本保存失败：" + str(exc))
+            return
+        scope = "软件和硬件版本" if include_hardware else "软件版本"
+        self.batch_message.setText(f"已把 {device.sn} 的{scope}设为对比版本。留空项不参与对比。")
+
+    def compare_prefix(self) -> None:
+        """按前缀批量读影子，并与当前填写的对比版本核对。"""
+        if self._batch_busy:
+            return
+        expected = self._collect_expected()
+        if not any(expected.values()):
+            self.batch_message.setText("请先设置对比版本：查询一台设备后点「设为对比版本」，或直接填写要核对的版本号。")
+            return
+        prefix = self.prefix_edit.text().strip() or "PA"
+        self.prefix_edit.setText(prefix)
+        try:
+            self._save_expected_from_form()
+        except Exception as exc:
+            self.batch_message.setText("对比版本保存失败：" + str(exc))
+            return
+        self._batch_cancel = threading.Event()
+        self._batch_busy = True
+        self.batch_button.setEnabled(False)
+        self.batch_button.setText("查询中…")
+        self.stop_batch_button.setEnabled(True)
+        self.batch_progress.setRange(0, 0)
+        self.batch_status.setText("正在筛选并查询…")
+        self.batch_message.setText(f"正在查询 SN 以 {prefix} 开头的设备。")
+        threading.Thread(
+            target=self._batch_worker,
+            args=(prefix, expected),
+            daemon=True,
+            name="IotShadowBatch",
+        ).start()
+
+    def stop_batch(self) -> None:
+        """停止尚未开始的查询。已经发出的请求会等它返回。"""
+        if self._batch_cancel is not None:
+            self._batch_cancel.set()
+        self.stop_batch_button.setEnabled(False)
+        self.batch_status.setText("正在停止…")
+
+    def copy_mismatch_sns(self) -> None:
+        """把版本不同的 SN 复制到剪贴板，每行一个。"""
+        text = self.mismatch_edit.toPlainText().strip()
+        if not text:
+            self.batch_message.setText("没有可复制的 SN。")
+            return
+        QGuiApplication.clipboard().setText(text)
+        count = len([line for line in text.splitlines() if line.strip()])
+        self.batch_message.setText(f"已复制 {count} 个 SN。")
+
+    def _batch_worker(self, prefix: str, expected: dict[str, str]) -> None:
+        try:
+            result = self._get_service().compare_by_sn_prefix(
+                prefix,
+                expected,
+                on_progress=lambda done, total: self.parent.run_on_ui(self._show_batch_progress, done, total),
+                cancel_event=self._batch_cancel,
+            )
+        except Exception as exc:
+            message = exc.message if isinstance(exc, GatewayError) else str(exc)
+            self.parent.run_on_ui(self._show_batch_error, message)
+            return
+        self.parent.run_on_ui(self._show_batch_result, result)
+
+    def _show_batch_progress(self, done: int, total: int) -> None:
+        self.batch_progress.setRange(0, max(total, 1))
+        self.batch_progress.setValue(min(done, total))
+        self.batch_status.setText(f"正在查询 {done} / {total}")
+
+    def _show_batch_result(self, result: BatchCompareResult) -> None:
+        self._set_batch_idle()
+        self.batch_message.setText(result.message)
+        self.mismatch_edit.setPlainText("\n".join(result.mismatched_sns))
+        self.detail_edit.setPlainText(result.detail_text)
+        count = len(result.mismatched_sns)
+        self.mismatch_caption.setText(f"版本不同的 SN（{count}）")
+        if result.total:
+            self.batch_progress.setRange(0, result.total)
+            self.batch_progress.setValue(result.checked)
+            self.batch_status.setText(f"已核对 {result.checked} / {result.total}")
+        else:
+            self.batch_progress.setRange(0, 100)
+            self.batch_progress.setValue(0)
+            self.batch_status.setText("")
+
+    def _show_batch_error(self, message: str) -> None:
+        self._set_batch_idle()
+        self.batch_progress.setRange(0, 100)
+        self.batch_progress.setValue(0)
+        self.batch_status.setText("批量查询失败")
+        self.batch_message.setText("批量查询失败：" + message)
+
+    def _set_batch_idle(self) -> None:
+        self._batch_busy = False
+        self.batch_button.setEnabled(True)
+        self.batch_button.setText("一键查询并对比")
+        self.stop_batch_button.setEnabled(False)
 
     def query(self) -> None:
         """按当前输入的 SN 查询影子版本。"""
