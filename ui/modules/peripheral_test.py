@@ -5,7 +5,7 @@
 
 子页（左栏顺序）：
 - 主轴：紧松刀、启停、转速阶梯/倍率自动、主轴原理回归
-- 刀库：内层「刀库控制 / 对刀设置 / 对刀参数 / RFID」。刀库控制含原理回归；对刀参数做 ``$T`` 解析、刀库坐标粘贴和快照还原（``utils.tool_setting_snapshot``）
+- 刀库：内层「刀库控制 / 对刀设置 / 对刀参数 / RFID」。对刀参数做 ``$T`` 解析、刀库坐标粘贴和快照还原（``utils.tool_setting_snapshot``）
 - 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
@@ -779,7 +779,6 @@ class PeripheralTestModule:
         tool_chg.addStretch(1)
         auto_l.addLayout(tool_chg)
         lay.addWidget(auto)
-        self._add_principle_bar(lay, "magazine")
 
     def _build_rfid_write_group(self) -> QGroupBox:
         """RFID：按刀号写指令行，并可写入读回校验。"""

@@ -180,7 +180,7 @@ def test_chip_auger_principle_simulate() -> None:
 
 
 def test_ui_wire() -> None:
-    """断言外设页各模块原理回归条已接线。"""
+    """断言外设页各模块原理回归条已接线。刀库控制页不再放原理回归条。"""
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "_add_principle_bar" in peri
     assert "_start_peripheral_principle" in peri
@@ -188,13 +188,13 @@ def test_ui_wire() -> None:
     assert "vise_closed_loop" in peri
     for mid in (
         '"fourth_axis"',
-        '"magazine"',
         '"tool_setting"',
         '"vise"',
         '"aux"',
         '"chip_auger"',
     ):
         assert mid in peri
+    assert '_add_principle_bar(lay, "magazine")' not in peri
     _ok("peripheral_test principle bars")
 
 
