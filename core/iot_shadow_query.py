@@ -330,6 +330,10 @@ class AwsIotGateway:
         self._iot_client: Any = None
         self._iot_data_client: Any = None
 
+    def warm_up(self) -> None:
+        """提前建好数据面客户端，免得第一次点查询时才去扫全部服务模型。"""
+        self._get_iot_data_client()
+
     def read_default_shadow(self, thing_name: str) -> dict[str, Any]:
         """调用 ``get_thing_shadow(thingName=...)``，读未命名的默认影子。"""
         try:
@@ -377,7 +381,8 @@ class AwsIotGateway:
         return config_cls(
             connect_timeout=5,
             read_timeout=5,
-            retries={"mode": "standard", "total_max_attempts": 5},
+            defaults_mode="standard",
+            retries={"mode": "standard", "total_max_attempts": 3},
         )
 
     def _get_iot_client(self) -> Any:
@@ -651,6 +656,9 @@ def _collect_version_fields(
 
 
 def _load_boto() -> tuple[Any, Any, Any, Any]:
+    # 桌面工具只用命名 profile。关掉实例元数据探测，避免后台线程在无 IMDS 时一直卡住。
+    os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
+    os.environ.setdefault("AWS_DEFAULTS_MODE", "standard")
     try:
         import boto3
         from botocore.config import Config

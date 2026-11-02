@@ -265,6 +265,67 @@ def test_inventory_folder_opens_csv_parent() -> None:
     _ok("inventory folder")
 
 
+def test_query_button_stays_on_screen_and_clicks() -> None:
+    """窄窗口里查询按钮仍在视口内，点击后按钮文案会变成查询中。"""
+    import time
+
+    from PySide6.QtWidgets import QApplication, QTabWidget
+
+    from core.iot_shadow_query import QueryResult
+    from ui.modules.iot_shadow_query import IotShadowQueryModule
+
+    app = QApplication.instance() or QApplication([])
+
+    class _Host:
+        def __init__(self) -> None:
+            self.pending: list[tuple] = []
+
+        def run_on_ui(self, func, *args, **kwargs):
+            self.pending.append((func, args, kwargs))
+
+    host = _Host()
+    tabs = QTabWidget()
+    tabs.resize(720, 480)
+    mod = IotShadowQueryModule(host, tabs)
+    tabs.show()
+    app.processEvents()
+    button = mod.query_button
+    inner = button.parentWidget()
+    assert inner is not None
+    assert button.geometry().right() <= inner.width(), (button.geometry(), inner.width())
+    assert button.geometry().left() < 420, button.geometry()
+    assert inner.minimumSizeHint().width() < 720, inner.minimumSizeHint().width()
+
+    class _Service:
+        def query_by_sn(self, sn: str) -> QueryResult:
+            return QueryResult(
+                status="ok",
+                message="设备版本查询成功：匹配 1 台。",
+                sn=sn,
+                devices=[],
+                matched_count=1,
+            )
+
+    mod._service = _Service()  # type: ignore[assignment]
+    mod.sn_edit.setText("PA2610000010207")
+    button.click()
+    app.processEvents()
+    assert mod.query_button.text() == "查询中…", mod.query_button.text()
+    assert not mod.query_button.isEnabled()
+    for _ in range(40):
+        while host.pending:
+            func, args, kwargs = host.pending.pop(0)
+            func(*args, **kwargs)
+        app.processEvents()
+        if not mod._query_busy:
+            break
+        time.sleep(0.05)
+    assert mod.message_label.text() == "设备版本查询成功：匹配 1 台。", mod.message_label.text()
+    assert mod.query_button.text() == "查询设备"
+    assert mod.query_button.isEnabled()
+    _ok("query button stays on screen")
+
+
 def test_page_builds() -> None:
     """断言云端版本页能挂到标签上，且主窗口会初始化它。"""
     from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget
@@ -301,6 +362,7 @@ def main() -> int:
     test_configured_version_path_and_refresh()
     test_inventory_summary_and_cooldown()
     test_inventory_folder_opens_csv_parent()
+    test_query_button_stays_on_screen_and_clicks()
     test_page_builds()
     print("selftest_iot_shadow_query: OK")
     return 0

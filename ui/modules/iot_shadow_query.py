@@ -8,7 +8,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +54,30 @@ def inventory_folder(path: Path) -> Path:
     return path.parent
 
 
+class WrappingLabel(QLabel):
+    """换行说明。普通 QLabel 会把整句宽度当成最小宽度，把右侧按钮挤出窗口。"""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setMinimumWidth(0)
+        policy = self.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        policy.setVerticalPolicy(QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(policy)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, self.fontMetrics().lineSpacing() + 4)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        if width <= 0:
+            return self.fontMetrics().lineSpacing() + 4
+        return self.fontMetrics().boundingRect(0, 0, width, 10_000, int(Qt.TextFlag.TextWordWrap), self.text()).height() + 2
+
+
 def refresh_button_label(busy: bool, remaining: int) -> str:
     """刷新按钮文案：进行中、冷却中、可点击。"""
     if busy:
@@ -73,6 +98,8 @@ class IotShadowQueryModule:
         self._refresh_busy = False
         self._records: list[DeviceRecord] = []
         self._cooldown_timer: QTimer | None = None
+        self._tab: QWidget | None = None
+        self._warm_started = False
         self.create_tab()
 
     def _get_service(self) -> DeviceQueryService:
@@ -88,32 +115,34 @@ class IotShadowQueryModule:
     def create_tab(self) -> None:
         """创建云端版本页。"""
         tab = QWidget()
+        self._tab = tab
         self.notebook.addTab(tab, "云端版本")
         layout = QVBoxLayout(tab)
         apply_compact_layout(layout, margins=(PAD_PAGE[0], 2, PAD_PAGE[0], 2), spacing=4)
 
         scroll, _inner, page = make_scroll_page(tab)
+        # 内容比视口宽时仍能滚到按钮，避免关掉横向滚动后点击落在视口外。
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         layout.addWidget(scroll, 1)
 
-        hint = QLabel("通过 SN 查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。")
-        hint.setWordWrap(True)
+        hint = WrappingLabel("通过 SN 查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。")
         page.addWidget(hint)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("设备 SN"))
         self.sn_edit = QLineEdit()
         self.sn_edit.setPlaceholderText("输入 SN，例如 PA2610000010207")
-        tune_form_control(self.sn_edit, chars=28)
+        tune_form_control(self.sn_edit, chars=22, max_chars=28)
         self.sn_edit.returnPressed.connect(self.query)
-        row.addWidget(self.sn_edit, 1)
+        row.addWidget(self.sn_edit)
         self.query_button = QPushButton("查询设备")
         tune_push_button(self.query_button, role="primary", min_width=88)
-        self.query_button.clicked.connect(self.query)
+        self.query_button.clicked.connect(lambda checked=False: self.query())
         row.addWidget(self.query_button)
+        row.addStretch(1)
         page.addLayout(row)
 
-        self.message_label = QLabel("输入 SN 后查询。CSV 不存在或没有该 SN 时，先刷新设备列表。")
-        self.message_label.setWordWrap(True)
+        self.message_label = WrappingLabel("输入 SN 后查询。CSV 不存在或没有该 SN 时，先刷新设备列表。")
         page.addWidget(self.message_label)
 
         self.result_host = QWidget()
@@ -131,8 +160,7 @@ class IotShadowQueryModule:
         header.addWidget(self.ready_label)
         page.addLayout(header)
 
-        desc = QLabel("从 AWS IoT 获取 SN 与设备号的映射。")
-        desc.setWordWrap(True)
+        desc = WrappingLabel("从 AWS IoT 获取 SN 与设备号的映射。")
         page.addWidget(desc)
 
         metrics = QHBoxLayout()
@@ -163,13 +191,11 @@ class IotShadowQueryModule:
         self.refresh_button.clicked.connect(self.refresh_csv)
         page.addWidget(self.refresh_button)
 
-        self.refresh_label = QLabel(_INVENTORY_HINT)
-        self.refresh_label.setWordWrap(True)
+        self.refresh_label = WrappingLabel(_INVENTORY_HINT)
         page.addWidget(self.refresh_label)
 
         path_row = QHBoxLayout()
-        self.path_label = QLabel("")
-        self.path_label.setWordWrap(True)
+        self.path_label = WrappingLabel("")
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         path_row.addWidget(self.path_label, 1)
         self.open_folder_button = QPushButton("打开文件夹")
@@ -182,7 +208,9 @@ class IotShadowQueryModule:
         self._cooldown_timer = QTimer(tab)
         self._cooldown_timer.setInterval(1000)
         self._cooldown_timer.timeout.connect(self._tick_cooldown)
+        self.notebook.currentChanged.connect(self._on_tab_changed)
         self._show_saved_inventory()
+        self._on_tab_changed(self.notebook.currentIndex())
 
     def query(self) -> None:
         """按当前输入的 SN 查询影子版本。"""
@@ -194,8 +222,32 @@ class IotShadowQueryModule:
             return
         self._query_busy = True
         self.query_button.setEnabled(False)
+        self.query_button.setText("查询中…")
         self.message_label.setText("正在读取设备信息，请稍候…")
         threading.Thread(target=self._query_worker, args=(sn,), daemon=True).start()
+
+    def _on_tab_changed(self, index: int) -> None:
+        """第一次打开本页时预建 AWS 客户端，避免点查询后长时间没有结果。"""
+        if self._warm_started or self._tab is None or index < 0:
+            return
+        if self.notebook.widget(index) is not self._tab:
+            return
+        self._warm_started = True
+        threading.Thread(target=self._warm_worker, daemon=True, name="IotShadowWarmup").start()
+
+    def _warm_worker(self) -> None:
+        try:
+            gateway = self._get_service().gateway
+            warm = getattr(gateway, "warm_up", None)
+            if callable(warm):
+                warm()
+        except Exception:
+            return
+
+    def _set_query_idle(self) -> None:
+        self._query_busy = False
+        self.query_button.setEnabled(True)
+        self.query_button.setText("查询设备")
 
     def refresh_csv(self) -> None:
         """从 AWS IoT 重新拉取 SN 与 Thing 名。"""
@@ -237,15 +289,13 @@ class IotShadowQueryModule:
         self.parent.run_on_ui(self._show_refresh_done, result)
 
     def _show_query_result(self, result: QueryResult) -> None:
-        self._query_busy = False
-        self.query_button.setEnabled(True)
+        self._set_query_idle()
         self.message_label.setText(result.message)
         self._records = list(result.devices)
         self._render_devices(result.devices)
 
     def _show_query_error(self, message: str) -> None:
-        self._query_busy = False
-        self.query_button.setEnabled(True)
+        self._set_query_idle()
         self.message_label.setText("设备版本查询失败：" + message)
 
     def _show_refresh_progress(self, progress: RefreshProgress) -> None:
