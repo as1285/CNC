@@ -479,6 +479,16 @@ export const PAGES = [
       },
     ],
   },
+  {
+    id: "archive",
+    title: "记录",
+    blurb: "连接过的小屏、发出的指令、测试结论和参数快照写在本机 SQLite。库文件是 web/data/screen.db，不上传。",
+    sections: [
+      { title: "已存设备", kind: "archive-devices" },
+      { title: "测试记录", kind: "archive-records" },
+      { title: "收发", kind: "archive-events" },
+    ],
+  },
 ];
 
 export const NAV_GROUPS = [
@@ -486,7 +496,7 @@ export const NAV_GROUPS = [
   { title: "设备", ids: ["machine", "firmware", "cloud", "ota"] },
   { title: "外设", ids: ["peripheral"] },
   { title: "测试", ids: ["production", "special", "checklist"] },
-  { title: "其他", ids: ["chips", "efficiency", "board"] },
+  { title: "其他", ids: ["archive", "chips", "efficiency", "board"] },
 ];
 
 export function walkButtons(pages = PAGES) {

@@ -216,3 +216,4 @@ scripts/crawl_tax_images.py
 # 网页服务依赖与本机配置（不进桌面 EXE，也不入库）
 web/node_modules/
 web/config.json
+web/data/

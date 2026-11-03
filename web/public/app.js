@@ -16,6 +16,7 @@ import {
 import { MCU_ROWS, mcuLine, parseReportSn, parseVersionReport } from "/mod/versions.js";
 
 const hostInput = document.querySelector("#host");
+const savedHost = document.querySelector("#saved-host");
 const passwordInput = document.querySelector("#password");
 const portInput = document.querySelector("#port");
 const tokenInput = document.querySelector("#token");
@@ -57,7 +58,7 @@ let cloudView = 0;
 
 tokenInput.value = sessionStorage.getItem("screen-web-token") || "";
 
-const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note"]);
+const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events"]);
 const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
 function token() {
@@ -113,6 +114,7 @@ function rememberDollars(text) {
   }
   if (found) {
     syncToolCoords();
+    scheduleParamSnapshot();
     if (overseasCheck) {
       scheduleOverseasCheck();
     }
@@ -149,6 +151,7 @@ function rememberVersions(text) {
     window.clearTimeout(rememberVersions.timer);
     rememberVersions.timer = window.setTimeout(() => {
       waitingVersion = false;
+      saveSnapshot("firmware", { versions: { ...versionParts }, screenHw, screenSn }).catch(() => {});
     }, 2500);
   }
   if (waitingSn) {
@@ -158,6 +161,7 @@ function rememberVersions(text) {
       screenSn = parsed.sn;
       waitingSn = false;
       paintFirmware();
+      saveSnapshot("firmware", { versions: { ...versionParts }, screenHw, screenSn }).catch(() => {});
     }
   }
 }
@@ -193,7 +197,39 @@ async function post(url, body) {
 }
 
 async function sendCommand(command) {
-  await post("/api/command", { command });
+  await post("/api/command", { command, page: currentPage?.id || "" });
+}
+
+function currentHost() {
+  return hostInput.value.trim();
+}
+
+async function saveRecord(input) {
+  await post("/api/store/records", {
+    host: currentHost(),
+    sn: screenSn,
+    page: currentPage?.id || "",
+    ...input,
+  });
+}
+
+async function saveSnapshot(kind, body) {
+  const host = currentHost();
+  if (!host) {
+    return;
+  }
+  await post("/api/store/snapshots", { host, kind, body });
+}
+
+let paramSaveTimer = 0;
+function scheduleParamSnapshot() {
+  if (dollars.size < 8 || !currentHost()) {
+    return;
+  }
+  window.clearTimeout(paramSaveTimer);
+  paramSaveTimer = window.setTimeout(() => {
+    saveSnapshot("params", dollarObject()).catch(() => {});
+  }, 1500);
 }
 
 function sleep(ms) {
@@ -324,6 +360,12 @@ function renderSection(section) {
     box.appendChild(toolSettingPanel(section.note));
   } else if (section.kind === "feedauto") {
     box.appendChild(feedPanel(section.note));
+  } else if (section.kind === "archive-devices") {
+    box.appendChild(archiveDevices());
+  } else if (section.kind === "archive-records") {
+    box.appendChild(archiveRecords());
+  } else if (section.kind === "archive-events") {
+    box.appendChild(archiveEvents());
   }
   if (section.buttons && !SKIP_BUTTONS.has(section.kind)) {
     box.appendChild(buttonRow(section.buttons));
@@ -417,6 +459,7 @@ function paramsPanel() {
   const value = field("数值", "", 120);
   writeRow.append(num.label, value.label);
   writeRow.appendChild(button("写入", () => writeParam(num.input.value, value.input.value).catch(showErr)));
+  writeRow.appendChild(button("保存当前参数", () => saveSnapshot("params", dollarObject()).then(() => appendLog("机器参数已写入本机库")).catch(showErr)));
   const check = document.createElement("label");
   check.style.flexDirection = "row";
   check.style.alignItems = "center";
@@ -620,6 +663,8 @@ function toolSettingPanel(text) {
     button("设置刀号", () => sendCommand(`$200=${select.value.slice(1)}`).catch(showErr)),
     button("松刀", () => sendCommand("M234").catch(showErr)),
     button("紧刀", () => sendCommand("M233").catch(showErr)),
+    button("保存刀库坐标", () => saveToolCoords().catch(showErr)),
+    button("恢复刀库坐标", () => restoreToolCoords().catch(showErr)),
   );
   const grid = document.createElement("div");
   grid.className = "tool-grid";
@@ -724,6 +769,13 @@ async function startFeedAuto(distance, feed, status) {
       },
     });
     status.textContent = report.detail;
+    const result = report.detail === "完成" ? "ok" : String(report.detail).startsWith("STOPPED") ? "stopped" : "ng";
+    saveRecord({
+      title: "进给倍率自动测试",
+      result,
+      detail: report.detail,
+      payload: { direction: report.direction, checksOk: report.checksOk, checksFail: report.checksFail },
+    }).catch(() => {});
   } catch (err) {
     status.textContent = err.message;
     appendLog(err.message, "warning");
@@ -1019,6 +1071,136 @@ async function pollCloud(id, onTick) {
   return { error: "已离开页面" };
 }
 
+async function saveToolCoords() {
+  const body = {};
+  for (const [num, value] of dollars) {
+    if ((num >= 200 && num <= 202) || (num >= 210 && num <= 245)) {
+      body[num] = value;
+    }
+  }
+  if (!Object.keys(body).length) {
+    appendLog("还没有刀库坐标，请先读取 $T 或 $$", "warning");
+    return;
+  }
+  await saveSnapshot("tool_coords", body);
+  appendLog(`刀库坐标已写入本机库 ${currentHost()}`);
+}
+
+async function restoreToolCoords() {
+  const host = currentHost();
+  const response = await fetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`, { headers: headers() });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || "没有已保存的刀库坐标");
+  }
+  const lines = Object.entries(data.body || {}).map(([num, value]) => `$${num}=${value}`);
+  if (!lines.length) {
+    throw new Error("快照是空的");
+  }
+  if (!window.confirm(`将把 ${lines.length} 项刀库坐标写回 ${host}，保存于 ${data.saved_at}。确定继续？`)) {
+    return;
+  }
+  await sendCommand(lines.join("\n"));
+  appendLog(`已按本机库恢复刀库坐标 ${data.saved_at}`);
+}
+
+function archiveDevices() {
+  const wrap = document.createElement("div");
+  wrap.appendChild(note("连接成功后会记住 IP、端口和密码，只存在这台电脑上。"));
+  const host = document.createElement("div");
+  wrap.appendChild(host);
+  fetch("/api/store/devices", { headers: headers() }).then((response) => response.json()).then((data) => {
+    host.appendChild(simpleTable(
+      ["设备", "端口", "最近连接", ""],
+      (data.devices || []).map((device) => [
+        `${device.label ? `${device.label} ` : ""}${device.host}`,
+        String(device.port),
+        device.last_seen_at,
+        button("删除", () => removeSavedDevice(device.id).catch(showErr)),
+      ]),
+    ));
+  }).catch(showErr);
+  return wrap;
+}
+
+function archiveRecords() {
+  return remoteTable("/api/store/records?limit=50", "records", ["时间", "设备", "SN", "项目", "结果", "说明"], (row) => [
+    row.created_at, row.host, row.sn, row.title, row.result, row.detail,
+  ]);
+}
+
+function archiveEvents() {
+  return remoteTable("/api/store/events?limit=80", "events", ["时间", "设备", "页面", "类型", "内容"], (row) => [
+    row.created_at, row.host, row.page_id, row.kind, row.text,
+  ]);
+}
+
+function remoteTable(url, key, heads, cells) {
+  const wrap = document.createElement("div");
+  fetch(url, { headers: headers() }).then((response) => response.json()).then((data) => {
+    const rows = data[key] || [];
+    wrap.appendChild(rows.length ? simpleTable(heads, rows.map(cells)) : note("还没有记录"));
+  }).catch(showErr);
+  return wrap;
+}
+
+function simpleTable(heads, rows) {
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  for (const name of heads) {
+    const cell = document.createElement("th");
+    cell.textContent = name;
+    head.appendChild(cell);
+  }
+  table.appendChild(head);
+  for (const values of rows) {
+    const tr = document.createElement("tr");
+    for (const value of values) {
+      const cell = document.createElement("td");
+      if (value instanceof Node) {
+        cell.appendChild(value);
+      } else {
+        cell.textContent = value || "";
+      }
+      tr.appendChild(cell);
+    }
+    table.appendChild(tr);
+  }
+  return table;
+}
+
+async function loadSavedDevices() {
+  const response = await fetch("/api/store/devices", { headers: headers() });
+  const data = await response.json();
+  if (!response.ok) {
+    return;
+  }
+  const current = savedHost.value;
+  savedHost.replaceChildren(new Option("未选择", ""));
+  for (const device of data.devices || []) {
+    const option = new Option(`${device.label ? `${device.label} ` : ""}${device.host}:${device.port}`, String(device.id));
+    option.dataset.host = device.host;
+    option.dataset.port = String(device.port);
+    option.dataset.password = device.password || "";
+    savedHost.append(option);
+  }
+  if ([...savedHost.options].some((option) => option.value === current)) {
+    savedHost.value = current;
+  }
+}
+
+async function removeSavedDevice(id) {
+  const response = await fetch(`/api/store/devices?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: headers() });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || "删除失败");
+  }
+  await loadSavedDevices();
+  if (currentPage?.id === "archive") {
+    selectPage(currentPage);
+  }
+}
+
 function efficiencyForm() {
   const wrap = document.createElement("div");
   const ops = [
@@ -1099,6 +1281,7 @@ document.querySelector("#link").addEventListener("submit", async (event) => {
     });
     appendLog(data.message, "info");
     renderState({ connected: true, host: hostInput.value.trim(), port: Number(portInput.value || 65002) });
+    loadSavedDevices().catch(() => {});
   } catch (err) {
     appendLog(err.message, "warning");
   }
@@ -1159,6 +1342,18 @@ pages = catalog.pages;
 groups = catalog.groups || [{ title: "页面", ids: pages.map((page) => page.id) }];
 renderNav();
 selectPage(pages[0]);
+loadSavedDevices().catch(() => {});
+savedHost.addEventListener("change", () => {
+  const option = savedHost.selectedOptions[0];
+  if (!option?.dataset.host) {
+    return;
+  }
+  hostInput.value = option.dataset.host;
+  portInput.value = option.dataset.port || "65002";
+  if (option.dataset.password) {
+    passwordInput.value = option.dataset.password;
+  }
+});
 fetch("/api/session", { headers: headers() }).then(async (response) => {
   if (response.ok) {
     renderState(await response.json());

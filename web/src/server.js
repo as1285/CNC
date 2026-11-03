@@ -13,6 +13,7 @@ import { WebSocketServer } from "ws";
 import { NAV_GROUPS, PAGES } from "./catalog.js";
 import { createCloudJobs } from "./cloud.js";
 import { ScreenLink } from "./screen-link.js";
+import { openStore, shouldStoreRx } from "./store.js";
 import { convertTool } from "./tools.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,13 +53,13 @@ function sendJson(res, status, body) {
   res.end(raw);
 }
 
-function readJson(req) {
+function readJson(req, max = 65536) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > 65536) {
+      if (size > max) {
         reject(new Error("请求体过大"));
         req.destroy();
         return;
@@ -205,6 +206,10 @@ async function handleApi(req, res, ctx) {
     }
     return;
   }
+  if (url.pathname.startsWith("/api/store")) {
+    await handleStore(req, res, url, ctx);
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/session") {
     sendJson(res, 200, { ok: true, ...ctx.publicState() });
     return;
@@ -217,12 +222,21 @@ async function handleApi(req, res, ctx) {
       port: body.port || 65002,
     }));
     ctx.broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
+    if (result.ok) {
+      try {
+        ctx.store.saveDevice({ host: body.host, port: body.port || 65002, password: body.password, label: body.label });
+        ctx.store.beginSession(body.host, body.port || 65002);
+      } catch (err) {
+        ctx.broadcast({ type: "log", level: "warning", text: `设备未写入本机库: ${err.message}` });
+      }
+    }
     ctx.broadcastState();
     sendJson(res, result.ok ? 200 : 400, result);
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/disconnect") {
     await ctx.enqueue(() => ctx.link.close());
+    ctx.store.endSession();
     ctx.broadcast({ type: "log", level: "info", text: "小屏 gRPC 已断开" });
     ctx.broadcastState();
     sendJson(res, 200, { ok: true, message: "小屏 gRPC 已断开" });
@@ -246,6 +260,14 @@ async function handleApi(req, res, ctx) {
       sendJson(res, 400, { ok: false, message: err.message || "发送失败" });
       return;
     }
+    try {
+      const host = ctx.link.snapshot().host;
+      for (const line of lines) {
+        ctx.store.addEvent({ host, page: body.page, kind: "tx", text: line });
+      }
+    } catch {
+      /* 指令已经发出，记账失败不再改回包 */
+    }
     for (const wire of sent) {
       ctx.broadcast({ type: "log", level: "info", text: `已发送 ${wire.replace(/\n/g, "\\n")}` });
     }
@@ -255,6 +277,11 @@ async function handleApi(req, res, ctx) {
   if (req.method === "POST" && url.pathname === "/api/estop") {
     try {
       const wire = await ctx.enqueue(() => ctx.link.sendText("0x18"));
+      try {
+        ctx.store.addEvent({ host: ctx.link.snapshot().host, page: "header", kind: "tx", level: "warning", text: "0x18" });
+      } catch {
+        /* 急停已发出 */
+      }
       ctx.broadcast({ type: "log", level: "warning", text: `已发送急停 ${wire.replace(/\n/g, "\\n")}` });
       sendJson(res, 200, { ok: true, message: "已发送急停" });
     } catch (err) {
@@ -265,8 +292,62 @@ async function handleApi(req, res, ctx) {
   sendJson(res, 404, { ok: false, message: "接口不存在" });
 }
 
+async function handleStore(req, res, url, ctx) {
+  const store = ctx.store;
+  try {
+    if (req.method === "GET" && url.pathname === "/api/store/devices") {
+      sendJson(res, 200, { ok: true, devices: store.listDevices() });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/store/devices") {
+      const body = await readJson(req);
+      sendJson(res, 200, { ok: true, device: store.saveDevice(body) });
+      return;
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/store/devices") {
+      sendJson(res, 200, { ok: store.deleteDevice(url.searchParams.get("id")) });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/store/events") {
+      sendJson(res, 200, {
+        ok: true,
+        events: store.listEvents({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
+      });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/store/records") {
+      sendJson(res, 200, {
+        ok: true,
+        records: store.listRecords({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
+      });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/store/records") {
+      const body = await readJson(req);
+      sendJson(res, 200, { ok: true, id: store.addRecord(body) });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/store/snapshots") {
+      const row = store.readSnapshot(url.searchParams.get("host") || "", url.searchParams.get("kind") || "");
+      sendJson(res, row ? 200 : 404, row ? { ok: true, ...row } : { ok: false, message: "还没有这份快照" });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/store/snapshots") {
+      const body = await readJson(req, 262144);
+      sendJson(res, 200, { ok: true, ...store.saveSnapshot(body) });
+      return;
+    }
+    sendJson(res, 404, { ok: false, message: "接口不存在" });
+  } catch (err) {
+    if (!res.headersSent) {
+      sendJson(res, 400, { ok: false, message: err.message || "保存失败" });
+    }
+  }
+}
+
 export function createApp(config) {
   const link = new ScreenLink();
+  const store = openStore(config.dataPath || path.join(ROOT, "data", "screen.db"));
   const sockets = new Set();
   let chain = Promise.resolve();
 
@@ -300,8 +381,22 @@ export function createApp(config) {
     return tokenOf(req) === config.accessToken;
   }
 
-  link.onRx = (text) => broadcast({ type: "rx", text });
+  link.onRx = (text) => {
+    broadcast({ type: "rx", text });
+    if (shouldStoreRx(text)) {
+      try {
+        store.addEvent({ host: link.snapshot().host, kind: "rx", text });
+      } catch {
+        /* 尚未连接时的杂包不阻断收发 */
+      }
+    }
+  };
   link.onLost = (message) => {
+    try {
+      store.endSession();
+    } catch {
+      /* 断开记录失败不影响掉线提示 */
+    }
     broadcast({ type: "log", level: "warning", text: message });
     broadcastState();
   };
@@ -315,6 +410,7 @@ export function createApp(config) {
     authorized,
     publicState,
     cloud: createCloudJobs(),
+    store,
   };
   const server = http.createServer(async (req, res) => {
     try {
