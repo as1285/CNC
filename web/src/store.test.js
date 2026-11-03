@@ -9,18 +9,34 @@ test("周期状态不入库，报警保留", () => {
   assert.equal(shouldStoreRx("$130=200"), true);
 });
 
-test("设备、收发、记录和快照会写进本机库", () => {
-  const store = openStore(":memory:");
-  const saved = store.saveDevice({ host: "172.16.7.181", port: 65002, password: "secret", label: "一号机" });
-    assert.equal(saved.host, "172.16.7.181");
-    store.saveDevice({ host: "172.16.7.181", port: 65002, password: "" });
-    assert.equal(store.listDevices()[0].password, "secret");
+test("设备、收发、记录和快照写入 MySQL", async (t) => {
+  const store = openStore({
+    host: process.env.CNC_MYSQL_HOST || "127.0.0.1",
+    port: Number(process.env.CNC_MYSQL_PORT || 3306),
+    user: process.env.CNC_MYSQL_USER || "root",
+    password: process.env.CNC_MYSQL_PASSWORD || "",
+    database: "cnc_screen_test",
+  });
+  try {
+    await store.ready();
+  } catch (err) {
+    await store.close();
+    t.skip(err.message);
+    return;
+  }
+  const host = `test-${process.pid}.local`;
+  try {
+    const saved = await store.saveDevice({ host, port: 65002, password: "secret", label: "一号机" });
+    assert.equal(saved.host, host);
+    await store.saveDevice({ host, port: 65002, password: "" });
+    const listed = await store.listDevices();
+    assert.equal(listed.find((row) => row.host === host).password, "secret");
 
-    const session = store.beginSession("172.16.7.181", 65002);
+    const session = await store.beginSession(host, 65002);
     assert.ok(session > 0);
-    store.addEvent({ host: "172.16.7.181", page: "peripheral", kind: "tx", text: "M05" });
-    store.addRecord({
-      host: "172.16.7.181",
+    await store.addEvent({ host, page: "peripheral", kind: "tx", text: "M05" });
+    await store.addRecord({
+      host,
       sn: "PA1",
       page: "peripheral",
       title: "进给倍率自动测试",
@@ -28,12 +44,16 @@ test("设备、收发、记录和快照会写进本机库", () => {
       detail: "完成",
       payload: { checksOk: 15 },
     });
-    store.saveSnapshot({ host: "172.16.7.181", kind: "tool_coords", body: { 210: "1.5" } });
-    store.endSession();
+    await store.saveSnapshot({ host, kind: "tool_coords", body: { 210: "1.5" } });
+    await store.endSession();
 
-    assert.equal(store.listEvents({ host: "172.16.7.181" }).some((row) => row.text === "M05"), true);
-    assert.equal(store.listRecords({ host: "172.16.7.181" })[0].payload.checksOk, 15);
-    assert.equal(store.readSnapshot("172.16.7.181", "tool_coords").body["210"], "1.5");
-    assert.equal(store.deleteDevice(saved.id), true);
-    assert.equal(store.listDevices().length, 0);
+    const events = await store.listEvents({ host });
+    assert.equal(events.some((row) => row.text === "M05"), true);
+    assert.equal((await store.listRecords({ host }))[0].payload.checksOk, 15);
+    assert.equal((await store.readSnapshot(host, "tool_coords")).body["210"], "1.5");
+    assert.equal(await store.deleteDevice(saved.id), true);
+    assert.equal((await store.listDevices()).some((row) => row.host === host), false);
+  } finally {
+    await store.close();
+  }
 });

@@ -482,7 +482,7 @@ export const PAGES = [
   {
     id: "archive",
     title: "记录",
-    blurb: "连接过的小屏、发出的指令、测试结论和参数快照写在本机 SQLite。库文件是 web/data/screen.db，不上传。",
+    blurb: "连接过的小屏、发出的指令、测试结论和参数快照写在 MySQL 库 cnc_screen。账号在 web/config.json，不入库。",
     sections: [
       { title: "已存设备", kind: "archive-devices" },
       { title: "测试记录", kind: "archive-records" },

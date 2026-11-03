@@ -1,15 +1,66 @@
 /**
- * 网页本机库。设备、收发、测试结论和参数快照写在 SQLite，不上传。
+ * 网页记录库存 MySQL。设备、收发、测试结论和参数快照不写在网页进程里。
  */
-import fs from "node:fs";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import mysql from "mysql2/promise";
 
 const EVENT_KEEP = 4000;
 const RECORD_KEEP = 2000;
 const TEXT_LIMIT = 4000;
 const DETAIL_LIMIT = 8000;
 const JSON_LIMIT = 200000;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS devices (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  host VARCHAR(128) NOT NULL,
+  port INT NOT NULL,
+  label VARCHAR(80) NOT NULL DEFAULT '',
+  password VARCHAR(200) NOT NULL DEFAULT '',
+  last_seen_at CHAR(19) NOT NULL,
+  UNIQUE KEY uk_devices_host_port (host, port)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  device_id BIGINT NULL,
+  host VARCHAR(128) NOT NULL,
+  port INT NOT NULL,
+  started_at CHAR(19) NOT NULL,
+  ended_at CHAR(19) NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS events (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  session_id BIGINT NULL,
+  host VARCHAR(128) NOT NULL DEFAULT '',
+  page_id VARCHAR(40) NOT NULL DEFAULT '',
+  kind VARCHAR(20) NOT NULL,
+  level VARCHAR(20) NOT NULL DEFAULT 'info',
+  text VARCHAR(4000) NOT NULL,
+  created_at CHAR(19) NOT NULL,
+  KEY idx_events_host (host, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS records (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  host VARCHAR(128) NOT NULL DEFAULT '',
+  sn VARCHAR(64) NOT NULL DEFAULT '',
+  page_id VARCHAR(40) NOT NULL DEFAULT '',
+  title VARCHAR(120) NOT NULL,
+  result VARCHAR(32) NOT NULL DEFAULT '',
+  detail TEXT NOT NULL,
+  payload_json MEDIUMTEXT NOT NULL,
+  created_at CHAR(19) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS snapshots (
+  host VARCHAR(128) NOT NULL,
+  kind VARCHAR(32) NOT NULL,
+  body_json MEDIUMTEXT NOT NULL,
+  saved_at CHAR(19) NOT NULL,
+  PRIMARY KEY (host, kind)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+`;
 
 export function shouldStoreRx(text) {
   const value = String(text || "").trim();
@@ -25,234 +76,311 @@ export function shouldStoreRx(text) {
   return true;
 }
 
-export function openStore(dbPath) {
-  if (dbPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  }
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS devices (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      host TEXT NOT NULL,
-      port INTEGER NOT NULL,
-      label TEXT NOT NULL DEFAULT '',
-      password TEXT NOT NULL DEFAULT '',
-      last_seen_at TEXT NOT NULL,
-      UNIQUE(host, port)
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      device_id INTEGER,
-      host TEXT NOT NULL,
-      port INTEGER NOT NULL,
-      started_at TEXT NOT NULL,
-      ended_at TEXT
-    );
-    CREATE TABLE IF NOT EXISTS events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id INTEGER,
-      host TEXT NOT NULL DEFAULT '',
-      page_id TEXT NOT NULL DEFAULT '',
-      kind TEXT NOT NULL,
-      level TEXT NOT NULL DEFAULT 'info',
-      text TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS records (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      host TEXT NOT NULL DEFAULT '',
-      sn TEXT NOT NULL DEFAULT '',
-      page_id TEXT NOT NULL DEFAULT '',
-      title TEXT NOT NULL,
-      result TEXT NOT NULL DEFAULT '',
-      detail TEXT NOT NULL DEFAULT '',
-      payload_json TEXT NOT NULL DEFAULT '{}',
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS snapshots (
-      host TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      body_json TEXT NOT NULL,
-      saved_at TEXT NOT NULL,
-      PRIMARY KEY (host, kind)
-    );
-  `);
+export function openStore(options = {}) {
+  const settings = normalizeMysql(options);
+  let pool = null;
+  let pending = null;
   let writes = 0;
   let sessionId = null;
+
+  async function ready() {
+    if (!pending) {
+      pending = init().catch((err) => {
+        pending = null;
+        throw err;
+      });
+    }
+    return pending;
+  }
+
+  async function init() {
+    let admin;
+    try {
+      admin = await mysql.createConnection({
+        host: settings.host,
+        port: settings.port,
+        user: settings.user,
+        password: settings.password,
+      });
+      await admin.query(
+        `CREATE DATABASE IF NOT EXISTS \`${settings.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+      );
+    } catch (err) {
+      throw new Error(mysqlMessage(err, settings));
+    } finally {
+      if (admin) {
+        await admin.end().catch(() => {});
+      }
+    }
+    pool = mysql.createPool({
+      host: settings.host,
+      port: settings.port,
+      user: settings.user,
+      password: settings.password,
+      database: settings.database,
+      waitForConnections: true,
+      connectionLimit: 8,
+      charset: "utf8mb4",
+      dateStrings: true,
+    });
+    await pool.query("SET NAMES utf8mb4");
+    for (const statement of SCHEMA.split(";").map((item) => item.trim()).filter(Boolean)) {
+      await pool.query(statement);
+    }
+  }
+
+  async function query(sql, params = []) {
+    await ready();
+    const [rows] = await pool.query(sql, params);
+    return rows;
+  }
 
   function touch() {
     writes += 1;
     if (writes % 100 !== 0) {
       return;
     }
-    db.prepare("DELETE FROM events WHERE id < COALESCE((SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?), 0)").run(EVENT_KEEP - 1);
-    db.prepare("DELETE FROM records WHERE id < COALESCE((SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?), 0)").run(RECORD_KEEP - 1);
+    query(
+      "DELETE FROM events WHERE id < IFNULL((SELECT id FROM (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?) AS kept), 0)",
+      [EVENT_KEEP - 1],
+    ).catch(() => {});
+    query(
+      "DELETE FROM records WHERE id < IFNULL((SELECT id FROM (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?) AS kept), 0)",
+      [RECORD_KEEP - 1],
+    ).catch(() => {});
   }
 
   return {
-    path: dbPath,
-    saveDevice(input) {
+    settings,
+    ready,
+    async close() {
+      if (pool) {
+        await pool.end();
+        pool = null;
+      }
+      pending = null;
+    },
+    async saveDevice(input) {
       const host = cleanHost(input.host);
       const port = cleanPort(input.port);
       const label = clip(input.label, 80);
       const password = clip(input.password, 200);
       const seen = nowText();
-      db.prepare(`
-        INSERT INTO devices (host, port, label, password, last_seen_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(host, port) DO UPDATE SET
-          label = CASE WHEN excluded.label != '' THEN excluded.label ELSE devices.label END,
-          password = CASE WHEN excluded.password != '' THEN excluded.password ELSE devices.password END,
-          last_seen_at = excluded.last_seen_at
-      `).run(host, port, label, password, seen);
-      return deviceByHost(db, host, port);
+      await query(
+        `INSERT INTO devices (host, port, label, password, last_seen_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           label = IF(VALUES(label) != '', VALUES(label), label),
+           password = IF(VALUES(password) != '', VALUES(password), password),
+           last_seen_at = VALUES(last_seen_at)`,
+        [host, port, label, password, seen],
+      );
+      return deviceByHost(query, host, port);
     },
-    listDevices() {
-      return db.prepare("SELECT id, host, port, label, password, last_seen_at FROM devices ORDER BY last_seen_at DESC, id DESC").all();
+    async listDevices() {
+      const rows = await query(
+        "SELECT id, host, port, label, password, last_seen_at FROM devices ORDER BY last_seen_at DESC, id DESC",
+      );
+      return rows.map((row) => ({
+        ...row,
+        id: Number(row.id),
+        port: Number(row.port),
+        last_seen_at: formatTime(row.last_seen_at),
+      }));
     },
-    deleteDevice(id) {
-      const info = db.prepare("DELETE FROM devices WHERE id = ?").run(Number(id));
-      return info.changes > 0;
+    async deleteDevice(id) {
+      const info = await query("DELETE FROM devices WHERE id = ?", [Number(id)]);
+      return info.affectedRows > 0;
     },
-    beginSession(host, port) {
+    async beginSession(host, port) {
       const keyHost = cleanHost(host);
       const keyPort = cleanPort(port);
-      this.endSession();
-      const device = deviceByHost(db, keyHost, keyPort);
-      const started = nowText();
-      const info = db.prepare(
+      await this.endSession();
+      const device = await deviceByHost(query, keyHost, keyPort);
+      const info = await query(
         "INSERT INTO sessions (device_id, host, port, started_at) VALUES (?, ?, ?, ?)",
-      ).run(device?.id ?? null, keyHost, keyPort, started);
-      sessionId = Number(info.lastInsertRowid);
-      this.addEvent({ host: keyHost, kind: "session", level: "info", text: `连接 ${keyHost}:${keyPort}` });
+        [device?.id ?? null, keyHost, keyPort, nowText()],
+      );
+      sessionId = Number(info.insertId);
+      await this.addEvent({ host: keyHost, kind: "session", level: "info", text: `连接 ${keyHost}:${keyPort}` });
       return sessionId;
     },
-    endSession() {
+    async endSession() {
       if (!sessionId) {
         return;
       }
-      const row = db.prepare("SELECT host, port FROM sessions WHERE id = ?").get(sessionId);
-      db.prepare("UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL").run(nowText(), sessionId);
-      if (row) {
-        this.addEvent({ host: row.host, kind: "session", level: "info", text: `断开 ${row.host}:${row.port}` });
-      }
+      const rows = await query("SELECT host, port FROM sessions WHERE id = ?", [sessionId]);
+      await query("UPDATE sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", [nowText(), sessionId]);
+      const row = rows[0];
+      const closing = sessionId;
       sessionId = null;
+      if (row) {
+        await this.addEvent({ host: row.host, kind: "session", level: "info", text: `断开 ${row.host}:${row.port}`, session: closing });
+      }
     },
-    addEvent(input) {
+    async addEvent(input) {
       const text = clip(input.text, TEXT_LIMIT);
       if (!text) {
         return null;
       }
-      const info = db.prepare(`
-        INSERT INTO events (session_id, host, page_id, kind, level, text, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        sessionId,
-        clip(input.host, 128),
-        clip(input.page, 40),
-        clip(input.kind || "log", 20),
-        clip(input.level || "info", 20),
-        text,
-        nowText(),
+      const info = await query(
+        `INSERT INTO events (session_id, host, page_id, kind, level, text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          input.session ?? sessionId,
+          clip(input.host, 128),
+          clip(input.page, 40),
+          clip(input.kind || "log", 20),
+          clip(input.level || "info", 20),
+          text,
+          nowText(),
+        ],
       );
       touch();
-      return Number(info.lastInsertRowid);
+      return Number(info.insertId);
     },
-    listEvents({ host = "", limit = 80 } = {}) {
+    async listEvents({ host = "", limit = 80 } = {}) {
       const size = clampLimit(limit, 200);
-      if (host) {
-        return db.prepare(
+      if (String(host || "").trim()) {
+        return query(
           "SELECT id, host, page_id, kind, level, text, created_at FROM events WHERE host = ? ORDER BY id DESC LIMIT ?",
-        ).all(cleanHost(host), size);
+          [cleanHost(host), size],
+        );
       }
-      return db.prepare(
+      return query(
         "SELECT id, host, page_id, kind, level, text, created_at FROM events ORDER BY id DESC LIMIT ?",
-      ).all(size);
+        [size],
+      );
     },
-    addRecord(input) {
+    async addRecord(input) {
       const title = clip(input.title, 120);
       if (!title) {
         throw new Error("记录标题为空");
       }
-      const payload = clip(JSON.stringify(input.payload ?? {}), JSON_LIMIT);
-      const info = db.prepare(`
-        INSERT INTO records (host, sn, page_id, title, result, detail, payload_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        clip(input.host, 128),
-        clip(input.sn, 64),
-        clip(input.page, 40),
-        title,
-        clip(input.result, 32),
-        clip(input.detail, DETAIL_LIMIT),
-        payload,
-        nowText(),
+      const info = await query(
+        `INSERT INTO records (host, sn, page_id, title, result, detail, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          clip(input.host, 128),
+          clip(input.sn, 64),
+          clip(input.page, 40),
+          title,
+          clip(input.result, 32),
+          clip(input.detail, DETAIL_LIMIT),
+          clip(JSON.stringify(input.payload ?? {}), JSON_LIMIT),
+          nowText(),
+        ],
       );
       touch();
-      return Number(info.lastInsertRowid);
+      return Number(info.insertId);
     },
-    listRecords({ host = "", limit = 50 } = {}) {
+    async listRecords({ host = "", limit = 50 } = {}) {
       const size = clampLimit(limit, 200);
-      const rows = host
-        ? db.prepare("SELECT * FROM records WHERE host = ? ORDER BY id DESC LIMIT ?").all(cleanHost(host), size)
-        : db.prepare("SELECT * FROM records ORDER BY id DESC LIMIT ?").all(size);
+      const rows = String(host || "").trim()
+        ? await query("SELECT * FROM records WHERE host = ? ORDER BY id DESC LIMIT ?", [cleanHost(host), size])
+        : await query("SELECT * FROM records ORDER BY id DESC LIMIT ?", [size]);
       return rows.map(recordRow);
     },
-    saveSnapshot(input) {
+    async saveSnapshot(input) {
       const host = cleanHost(input.host);
       const kind = cleanKind(input.kind);
-      const body = clip(JSON.stringify(input.body ?? {}), JSON_LIMIT);
       const saved = nowText();
-      db.prepare(`
-        INSERT INTO snapshots (host, kind, body_json, saved_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(host, kind) DO UPDATE SET
-          body_json = excluded.body_json,
-          saved_at = excluded.saved_at
-      `).run(host, kind, body, saved);
+      await query(
+        `INSERT INTO snapshots (host, kind, body_json, saved_at)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE body_json = VALUES(body_json), saved_at = VALUES(saved_at)`,
+        [host, kind, clip(JSON.stringify(input.body ?? {}), JSON_LIMIT), saved],
+      );
       return { host, kind, saved_at: saved };
     },
-    readSnapshot(host, kind) {
-      const row = db.prepare(
+    async readSnapshot(host, kind) {
+      const rows = await query(
         "SELECT host, kind, body_json, saved_at FROM snapshots WHERE host = ? AND kind = ?",
-      ).get(cleanHost(host), cleanKind(kind));
+        [cleanHost(host), cleanKind(kind)],
+      );
+      const row = rows[0];
       if (!row) {
         return null;
       }
       return {
         host: row.host,
         kind: row.kind,
-        saved_at: row.saved_at,
-        body: JSON.parse(row.body_json),
+        saved_at: formatTime(row.saved_at),
+        body: parseJson(row.body_json),
       };
     },
   };
 }
 
-function deviceByHost(db, host, port) {
-  return db.prepare(
+async function deviceByHost(query, host, port) {
+  const rows = await query(
     "SELECT id, host, port, label, password, last_seen_at FROM devices WHERE host = ? AND port = ?",
-  ).get(host, port) || null;
+    [host, port],
+  );
+  const row = rows[0];
+  if (!row) {
+    return null;
+  }
+  return { ...row, id: Number(row.id), port: Number(row.port), last_seen_at: formatTime(row.last_seen_at) };
 }
 
 function recordRow(row) {
-  let payload = {};
-  try {
-    payload = JSON.parse(row.payload_json || "{}");
-  } catch {
-    payload = {};
-  }
   return {
-    id: row.id,
+    id: Number(row.id),
     host: row.host,
     sn: row.sn,
     page: row.page_id,
     title: row.title,
     result: row.result,
     detail: row.detail,
-    payload,
-    created_at: row.created_at,
+    payload: parseJson(row.payload_json),
+    created_at: formatTime(row.created_at),
   };
+}
+
+export function normalizeMysql(options = {}) {
+  const database = String(options.database || "cnc_screen").trim();
+  if (!/^[A-Za-z0-9_]+$/.test(database)) {
+    throw new Error("MySQL 库名只能包含字母、数字和下划线");
+  }
+  const port = Number(options.port || 3306);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("MySQL 端口无效");
+  }
+  return {
+    host: String(options.host || "127.0.0.1").trim() || "127.0.0.1",
+    port,
+    user: String(options.user || "root").trim() || "root",
+    password: String(options.password ?? ""),
+    database,
+  };
+}
+
+function mysqlMessage(err, settings) {
+  const code = err?.code || "";
+  if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "ETIMEDOUT") {
+    return `连不上 MySQL ${settings.host}:${settings.port}。请先启动数据库，并在 web/config.json 填写 mysql 账号`;
+  }
+  if (code === "ER_ACCESS_DENIED_ERROR") {
+    return `MySQL 拒绝了 ${settings.user}@${settings.host}。请检查 web/config.json 里的 mysql 密码`;
+  }
+  return err?.message || "MySQL 连接失败";
+}
+
+function parseJson(value) {
+  try {
+    return JSON.parse(String(value || "{}"));
+  } catch {
+    return {};
+  }
+}
+
+function formatTime(value) {
+  if (value instanceof Date) {
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())} ${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
+  }
+  return String(value ?? "");
 }
 
 function cleanHost(host) {
@@ -292,7 +420,5 @@ function clampLimit(limit, max) {
 }
 
 function nowText() {
-  const date = new Date();
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  return formatTime(new Date());
 }

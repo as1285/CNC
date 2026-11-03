@@ -459,7 +459,7 @@ function paramsPanel() {
   const value = field("数值", "", 120);
   writeRow.append(num.label, value.label);
   writeRow.appendChild(button("写入", () => writeParam(num.input.value, value.input.value).catch(showErr)));
-  writeRow.appendChild(button("保存当前参数", () => saveSnapshot("params", dollarObject()).then(() => appendLog("机器参数已写入本机库")).catch(showErr)));
+  writeRow.appendChild(button("保存当前参数", () => saveSnapshot("params", dollarObject()).then(() => appendLog("机器参数已写入 MySQL")).catch(showErr)));
   const check = document.createElement("label");
   check.style.flexDirection = "row";
   check.style.alignItems = "center";
@@ -1083,7 +1083,7 @@ async function saveToolCoords() {
     return;
   }
   await saveSnapshot("tool_coords", body);
-  appendLog(`刀库坐标已写入本机库 ${currentHost()}`);
+  appendLog(`刀库坐标已写入 MySQL ${currentHost()}`);
 }
 
 async function restoreToolCoords() {
@@ -1101,12 +1101,12 @@ async function restoreToolCoords() {
     return;
   }
   await sendCommand(lines.join("\n"));
-  appendLog(`已按本机库恢复刀库坐标 ${data.saved_at}`);
+  appendLog(`已按 MySQL 恢复刀库坐标 ${data.saved_at}`);
 }
 
 function archiveDevices() {
   const wrap = document.createElement("div");
-  wrap.appendChild(note("连接成功后会记住 IP、端口和密码，只存在这台电脑上。"));
+  wrap.appendChild(note("连接成功后会记住 IP、端口和密码，写在 MySQL，不放进网页仓库。"));
   const host = document.createElement("div");
   wrap.appendChild(host);
   fetch("/api/store/devices", { headers: headers() }).then((response) => response.json()).then((data) => {

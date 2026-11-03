@@ -32,7 +32,11 @@ export function loadConfig() {
     return example;
   }
   const local = JSON.parse(fs.readFileSync(localPath, "utf8"));
-  return { ...example, ...local };
+  return {
+    ...example,
+    ...local,
+    mysql: { ...(example.mysql || {}), ...(local.mysql || {}) },
+  };
 }
 
 function tokenOf(req) {
@@ -224,8 +228,8 @@ async function handleApi(req, res, ctx) {
     ctx.broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
     if (result.ok) {
       try {
-        ctx.store.saveDevice({ host: body.host, port: body.port || 65002, password: body.password, label: body.label });
-        ctx.store.beginSession(body.host, body.port || 65002);
+        await ctx.store.saveDevice({ host: body.host, port: body.port || 65002, password: body.password, label: body.label });
+        await ctx.store.beginSession(body.host, body.port || 65002);
       } catch (err) {
         ctx.broadcast({ type: "log", level: "warning", text: `设备未写入本机库: ${err.message}` });
       }
@@ -236,7 +240,7 @@ async function handleApi(req, res, ctx) {
   }
   if (req.method === "POST" && url.pathname === "/api/disconnect") {
     await ctx.enqueue(() => ctx.link.close());
-    ctx.store.endSession();
+    await ctx.store.endSession();
     ctx.broadcast({ type: "log", level: "info", text: "小屏 gRPC 已断开" });
     ctx.broadcastState();
     sendJson(res, 200, { ok: true, message: "小屏 gRPC 已断开" });
@@ -263,7 +267,7 @@ async function handleApi(req, res, ctx) {
     try {
       const host = ctx.link.snapshot().host;
       for (const line of lines) {
-        ctx.store.addEvent({ host, page: body.page, kind: "tx", text: line });
+        await ctx.store.addEvent({ host, page: body.page, kind: "tx", text: line });
       }
     } catch {
       /* 指令已经发出，记账失败不再改回包 */
@@ -278,7 +282,7 @@ async function handleApi(req, res, ctx) {
     try {
       const wire = await ctx.enqueue(() => ctx.link.sendText("0x18"));
       try {
-        ctx.store.addEvent({ host: ctx.link.snapshot().host, page: "header", kind: "tx", level: "warning", text: "0x18" });
+        await ctx.store.addEvent({ host: ctx.link.snapshot().host, page: "header", kind: "tx", level: "warning", text: "0x18" });
       } catch {
         /* 急停已发出 */
       }
@@ -296,45 +300,45 @@ async function handleStore(req, res, url, ctx) {
   const store = ctx.store;
   try {
     if (req.method === "GET" && url.pathname === "/api/store/devices") {
-      sendJson(res, 200, { ok: true, devices: store.listDevices() });
+      sendJson(res, 200, { ok: true, devices: await store.listDevices() });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/store/devices") {
       const body = await readJson(req);
-      sendJson(res, 200, { ok: true, device: store.saveDevice(body) });
+      sendJson(res, 200, { ok: true, device: await store.saveDevice(body) });
       return;
     }
     if (req.method === "DELETE" && url.pathname === "/api/store/devices") {
-      sendJson(res, 200, { ok: store.deleteDevice(url.searchParams.get("id")) });
+      sendJson(res, 200, { ok: await store.deleteDevice(url.searchParams.get("id")) });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/events") {
       sendJson(res, 200, {
         ok: true,
-        events: store.listEvents({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
+        events: await store.listEvents({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
       });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/records") {
       sendJson(res, 200, {
         ok: true,
-        records: store.listRecords({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
+        records: await store.listRecords({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
       });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/store/records") {
       const body = await readJson(req);
-      sendJson(res, 200, { ok: true, id: store.addRecord(body) });
+      sendJson(res, 200, { ok: true, id: await store.addRecord(body) });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/snapshots") {
-      const row = store.readSnapshot(url.searchParams.get("host") || "", url.searchParams.get("kind") || "");
+      const row = await store.readSnapshot(url.searchParams.get("host") || "", url.searchParams.get("kind") || "");
       sendJson(res, row ? 200 : 404, row ? { ok: true, ...row } : { ok: false, message: "还没有这份快照" });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/store/snapshots") {
       const body = await readJson(req, 262144);
-      sendJson(res, 200, { ok: true, ...store.saveSnapshot(body) });
+      sendJson(res, 200, { ok: true, ...(await store.saveSnapshot(body)) });
       return;
     }
     sendJson(res, 404, { ok: false, message: "接口不存在" });
@@ -347,7 +351,7 @@ async function handleStore(req, res, url, ctx) {
 
 export function createApp(config) {
   const link = new ScreenLink();
-  const store = openStore(config.dataPath || path.join(ROOT, "data", "screen.db"));
+  const store = openStore(config.mysql || {});
   const sockets = new Set();
   let chain = Promise.resolve();
 
@@ -385,7 +389,7 @@ export function createApp(config) {
     broadcast({ type: "rx", text });
     if (shouldStoreRx(text)) {
       try {
-        store.addEvent({ host: link.snapshot().host, kind: "rx", text });
+        store.addEvent({ host: link.snapshot().host, kind: "rx", text }).catch(() => {});
       } catch {
         /* 尚未连接时的杂包不阻断收发 */
       }
@@ -393,7 +397,7 @@ export function createApp(config) {
   };
   link.onLost = (message) => {
     try {
-      store.endSession();
+      store.endSession().catch(() => {});
     } catch {
       /* 断开记录失败不影响掉线提示 */
     }
@@ -452,7 +456,7 @@ export function createApp(config) {
       ws.on("close", () => sockets.delete(ws));
     });
   });
-  return { server, link };
+  return { server, link, store };
 }
 
 function isMainModule() {
@@ -465,15 +469,21 @@ function isMainModule() {
 
 if (isMainModule()) {
   const config = loadConfig();
-  const { server, link } = createApp(config);
+  const { server, link, store } = createApp(config);
   server.listen(config.listenPort, config.listenHost, () => {
     const where = `http://${config.listenHost}:${config.listenPort}`;
     console.log(`小屏网页服务已启动 ${where}`);
+    store.ready().then(() => {
+      const mysqlConfig = config.mysql || {};
+      console.log(`MySQL 已连接 ${mysqlConfig.host || "127.0.0.1"}:${mysqlConfig.port || 3306}/${mysqlConfig.database || "cnc_screen"}`);
+    }).catch((err) => {
+      console.error(`MySQL 不可用: ${err.message}`);
+    });
     if (config.listenHost !== "127.0.0.1" && !config.accessToken) {
       console.warn("当前监听非本机且未设置 accessToken，车间网内可直接下发指令");
     }
   });
   process.on("SIGINT", () => {
-    link.close().finally(() => process.exit(0));
+    store.close().finally(() => link.close().finally(() => process.exit(0)));
   });
 }

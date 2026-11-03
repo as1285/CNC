@@ -5,7 +5,7 @@ import { PAGES } from "./catalog.js";
 import { createApp } from "./server.js";
 
 test("页面接口和首页能打开全部分页", async () => {
-  const { server, link } = createApp({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "", dataPath: ":memory:" });
+  const { server, link } = createApp({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "" });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   try {
