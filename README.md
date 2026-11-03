@@ -9,6 +9,8 @@ python main.py
 
 根目录 `config.json` 填串口 / 小屏 IP 与密码（**勿提交**）。产测现场参数可复制 `config/auto_test.template.json` → `config/auto_test.json`。
 
+浏览器联调同一台小屏时用 `web/`，说明见 [web/README.md](web/README.md)。网页和桌面程序不要同时连同一台小屏。
+
 ---
 
 ## 怎么跑起来
@@ -26,7 +28,7 @@ main.py → MainWindow
 - 发令：`_send_command_async`（后台线程写端口，勿在 UI 线程直接发）
 - 启动：首屏只建日志/主控；其余页分帧创建并让出绘制。`pyserial`、产测控制器、自动化 Runner、OTA 库在用到时再加载
 - 完成判定：看 `machstate`（Ready / Moving / Homing），不是「有回包就算成功」
-- 自动化：专项测试 → 自动化测试（项表在 `suite_registry.py`）；小屏 WiFi 反复连断见专项测试 → WiFi连断稳定性
+- 自动化：点检测试跑外设与刀库套件，原理回归在专项测试 → 回归（项表在 `suite_registry.py`）；小屏 WiFi 反复连断见专项测试 → WiFi连断稳定性
 - 两套 CRC：主控 `cnc4_protocol` ≠ 单板 `single_board_protocol`，勿混用
 - 后台线程不改 Qt 控件，走 `run_on_ui` 或 Signal
 - 滚动日志同类只保留最近 3 份（`utils/log_retention.py`）
@@ -42,13 +44,16 @@ main.py → MainWindow
 | 日志 / 主控测试 | 收发、组帧、CRC |
 | 外设测试 | 主轴、刀库（控制/对刀设置/RFID）、对刀参数、虎钳、第四轴、副控、辅助、单板 |
 | 实时指令 | `0x04` 单字节实时指令 |
-| 机器 | `0x3F` / MS / `$$`（被动刷新状态） |
+| 机器 | 机器信息 `?` / `$PL` / `$V`；机器参数 `$$`。海外重点项可核对，一键恢复只写回不一致的值；`$27` 变化会同步刀库和对刀仪的 X/Y |
+| 固件版本 | `$V` 读各板固件/硬件版本，`REQUEST_SN_HWVERSION` 读小屏硬件版本和 SN |
+| 云端版本 | 按 SN 查 AWS IoT 影子里最近上报的版本，也可按前缀批量核对 |
 | OTA / 控制台 / 效率 | 升级、点动与 Gcode、进制转换 |
 | 生产测试 | 整机、三轴、刀库（RFID/开盖组合/灯带）、探针、第四轴、虎钳、散热、烧录 |
 | 芯片类型 | 型号一览；烧录仍在生产测试 → 自动烧录 |
-| 专项测试 | 回零、换刀、自动化测试套件、WiFi 连断稳定性 |
+| 专项测试 | 回零、换刀、WiFi 连断稳定性、分中 Z 压测、原理回归 |
+| 点检测试 | 外设与刀库的一键套件（项表在 `suite_registry.py`） |
 
-外设测试 → 刀库测试 → **对刀设置**（内层页）：读取 `$T`、设当前刀号、松/紧刀、对刀仪与 T1～T5 重置零位 / 回零。回零顺序为 **先 XY、再 Z**（刀位 Z 在零位上方 +30mm），避免斜插撞刀库。
+外设测试 → 刀库测试 → **对刀设置**（内层页）：读取 `$T`、设当前刀号、松/紧刀、对刀仪与 T1～T5 重置零位 / 回零。回零先开门，先抬 Z 到机械零位，再走 XY，最后降 Z（刀位 Z 在零位上方 +30mm），避免带刀横移或斜插撞刀库。
 
 XYZ 精度先开光栅尺；烧录固件放 `hex/<分区>/`。崩溃看 `log/native_crash.log`、`gui_diagnostics.db`。
 
@@ -57,9 +62,10 @@ XYZ 精度先开光栅尺；烧录固件放 `hex/<分区>/`。崩溃看 `log/nat
 ## 目录
 
 ```
-main.py                 # 入口
+main.py                 # 桌面入口
+web/                    # 小屏网页（Node）。用法见 web/README.md
 config/                 # ConfigManager、常量、模板
-core/                   # 串口/gRPC、协议、OTA、Alarm
+core/                   # 串口/gRPC、协议、OTA、Alarm、云端影子
 ui/                     # MainWindow + modules/ 各功能页
 common/                 # machstate、发令执行器
 utils/                  # 自动化场景、解析辅助、日志保留等
@@ -85,3 +91,17 @@ python scripts/run_all_selftests.py --list     # 只列出脚本
 ```
 
 分发整个 `dist\CNC4TestTool` 文件夹（含 `_internal`）。快捷键：`Ctrl+Q` 退出，`Ctrl+T` 主题，`Ctrl+7` 连接，`Ctrl+8` 刷新串口。
+
+---
+
+## 小屏网页
+
+浏览器里联调小屏，不参与桌面 EXE 打包。不要和桌面程序同时连接同一台小屏。
+
+```powershell
+cd web
+npm install
+npm start
+```
+
+打开 `http://127.0.0.1:8787`。页面、MySQL 和车间访问见 [web/README.md](web/README.md)。
