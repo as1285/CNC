@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PAGES, walkButtons } from "./catalog.js";
+import { NAV_GROUPS, PAGES, walkButtons } from "./catalog.js";
 import { commandToWifiWire } from "./wire.js";
 
 const REQUIRED = [
@@ -14,6 +14,8 @@ const REQUIRED = [
   "专项测试",
   "点检测试",
   "芯片类型",
+  "固件版本",
+  "云端版本",
   "OTA升级",
   "效率",
   "单板测试",
@@ -25,6 +27,8 @@ test("桌面顶层页面都有对应网页", () => {
     assert.ok(titles.includes(title), `缺少页面 ${title}`);
   }
   assert.equal(new Set(PAGES.map((page) => page.id)).size, PAGES.length);
+  const grouped = NAV_GROUPS.flatMap((group) => group.ids);
+  assert.deepEqual(new Set(grouped), new Set(PAGES.map((page) => page.id)));
 });
 
 test("每个按钮指令都能编成小屏线上格式", () => {
@@ -42,6 +46,8 @@ test("点检套件项都列在页面上", () => {
   assert.equal(section.items.length, 17);
   assert.ok(section.items.includes("5.3换刀过程互锁"));
   assert.ok(section.items.includes("子模块通信丢包率"));
+  assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "feedauto"), true);
+  assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "toolsetting"), true);
 });
 
 test("实时指令含点动停止和急停", () => {

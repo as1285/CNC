@@ -20,6 +20,8 @@ test("页面接口和首页能打开全部分页", async () => {
       assert.match(JSON.stringify(listed.pages), new RegExp(title));
     }
     assert.match(script, /selectPage/);
+    const mod = await fetch(`${base}/mod/params.js`);
+    assert.equal(mod.status, 200);
     const crc = await fetch(`${base}/api/tools`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

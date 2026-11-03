@@ -1,3 +1,20 @@
+import { runFeedOverrideAuto, mergeStatus } from "/mod/feed-override.js";
+import {
+  OVERSEAS,
+  diffOverseas,
+  pullbackNote,
+  restorePending,
+  shiftMagazineXy,
+} from "/mod/params.js";
+import {
+  applyToolSettingCoords,
+  formatToolCoord,
+  toolSetterWriteParams,
+  toolSettingGoZeroCommands,
+  toolSlotWriteParams,
+} from "/mod/tool-setting.js";
+import { MCU_ROWS, mcuLine, parseReportSn, parseVersionReport } from "/mod/versions.js";
+
 const hostInput = document.querySelector("#host");
 const passwordInput = document.querySelector("#password");
 const portInput = document.querySelector("#port");
@@ -5,19 +22,43 @@ const tokenInput = document.querySelector("#token");
 const tokenField = document.querySelector("#token-field");
 const linkState = document.querySelector("#link-state");
 const nav = document.querySelector("#nav");
-const subnav = document.querySelector("#subnav");
 const blurb = document.querySelector("#blurb");
+const pageTitle = document.querySelector("#page-title");
 const pageNode = document.querySelector("#page");
 const statusline = document.querySelector("#statusline");
 const showStatus = document.querySelector("#show-status");
 const logNode = document.querySelector("#log");
+const logPanel = document.querySelector(".log-panel");
+const notice = document.querySelector("#notice");
 
 const dollars = new Map();
+const rxRecent = [];
+const toolPositions = {};
+const toolLabels = new Map();
+const versionParts = {};
+const verInputs = new Map();
 let pages = [];
+let groups = [];
 let currentPage = null;
-let currentSection = 0;
+let lastMpos = null;
+let orientation = 1;
+let waitingVersion = false;
+let waitingSn = false;
+let screenHw = "";
+let screenSn = "";
+let overseasCheck = false;
+let checkTimer = 0;
+let checkShownForBurst = false;
+let feedRunning = false;
+let feedStop = { requested: false };
+let cloudDevices = [];
+let cloudPoll = 0;
+let cloudView = 0;
 
 tokenInput.value = sessionStorage.getItem("screen-web-token") || "";
+
+const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note"]);
+const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
 function token() {
   return tokenInput.value.trim();
@@ -46,26 +87,90 @@ function appendLog(text, level) {
   logNode.scrollTop = logNode.scrollHeight;
 }
 
+function notify(title, body) {
+  document.querySelector("#notice-title").textContent = title;
+  document.querySelector("#notice-body").textContent = body;
+  notice.showModal();
+}
+
 function renderState(state) {
   linkState.textContent = state.connected ? `已连接 ${state.host}:${state.port}` : "未连接";
+  linkState.classList.toggle("ok", Boolean(state.connected));
+}
+
+function dollarObject() {
+  return Object.fromEntries(dollars);
 }
 
 function rememberDollars(text) {
+  let found = false;
   for (const line of String(text).split(/\r?\n/)) {
     const matched = line.match(/\$(\d+)\s*=\s*([^\s<]+)/);
     if (matched) {
       dollars.set(Number(matched[1]), matched[2]);
+      found = true;
+    }
+  }
+  if (found) {
+    syncToolCoords();
+    if (overseasCheck) {
+      scheduleOverseasCheck();
+    }
+  }
+}
+
+function rememberMotion(text) {
+  const data = mergeStatus(text);
+  if (data.MPos) {
+    const parts = String(data.MPos).split(",").map(Number);
+    if (parts.length >= 3 && parts.every((value) => Number.isFinite(value))) {
+      lastMpos = { x: parts[0], y: parts[1], z: parts[2] };
+    }
+  }
+  if (data.TP != null && String(data.TP).trim() !== "") {
+    const next = Number(data.TP);
+    if (Number.isFinite(next) && next !== orientation) {
+      orientation = next;
+      syncToolCoords();
+    }
+  }
+  if (data.status) {
+    const status = text.match(/<([^>\n]+)>/);
+    if (status) {
+      statusline.textContent = `状态：<${status[1]}>`;
+    }
+  }
+}
+
+function rememberVersions(text) {
+  if (waitingVersion && /version:/i.test(text)) {
+    Object.assign(versionParts, parseVersionReport(text));
+    paintFirmware();
+    window.clearTimeout(rememberVersions.timer);
+    rememberVersions.timer = window.setTimeout(() => {
+      waitingVersion = false;
+    }, 2500);
+  }
+  if (waitingSn) {
+    const parsed = parseReportSn(text);
+    if (parsed) {
+      screenHw = parsed.hw;
+      screenSn = parsed.sn;
+      waitingSn = false;
+      paintFirmware();
     }
   }
 }
 
 function noteRx(text) {
-  rememberDollars(text);
-  const status = text.match(/<([^>\n]+)>/);
-  const periodic = text.includes("MPos:") || /<(Ready|Idle|Moving|Homing|Alarm|Run|Hold)/i.test(text);
-  if (status) {
-    statusline.textContent = `状态：<${status[1]}>`;
+  rxRecent.push(text);
+  if (rxRecent.length > 200) {
+    rxRecent.shift();
   }
+  rememberDollars(text);
+  rememberMotion(text);
+  rememberVersions(text);
+  const periodic = text.includes("MPos:") || /<(Ready|Idle|Moving|Homing|Alarm|Run|Hold)/i.test(text);
   if (periodic && !showStatus.checked) {
     refreshParams();
     return;
@@ -81,7 +186,7 @@ async function post(url, body) {
     body: JSON.stringify(body || {}),
   });
   const data = await response.json();
-  if (!response.ok) {
+  if (!response.ok || data.ok === false) {
     throw new Error(data.message || "请求失败");
   }
   return data;
@@ -89,6 +194,38 @@ async function post(url, body) {
 
 async function sendCommand(command) {
   await post("/api/command", { command });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function sendText(command) {
+  const mark = rxRecent.length;
+  await sendCommand(command);
+  const deadline = Date.now() + 700;
+  while (Date.now() < deadline) {
+    if (rxRecent.length > mark) {
+      await sleep(120);
+      break;
+    }
+    await sleep(40);
+  }
+  return rxRecent.slice(mark).join("\n");
+}
+
+async function queryMachine() {
+  const mark = rxRecent.length;
+  await sendCommand("?");
+  const deadline = Date.now() + 1200;
+  while (Date.now() < deadline) {
+    const chunk = rxRecent.slice(mark).join("\n");
+    if (/<[^>]*MPos:/.test(chunk) || /<Alarm/i.test(chunk)) {
+      return chunk;
+    }
+    await sleep(80);
+  }
+  return rxRecent.slice(mark).join("\n") || rxRecent.slice(-4).join("\n");
 }
 
 function button(label, onClick, className) {
@@ -106,7 +243,12 @@ function buttonRow(buttons) {
   const row = document.createElement("div");
   row.className = "row";
   for (const item of buttons || []) {
-    row.appendChild(button(item.label, () => sendCommand(item.command).catch((err) => appendLog(err.message, "warning"))));
+    row.appendChild(button(item.label, () => {
+      if (item.command === "$$") {
+        checkShownForBurst = false;
+      }
+      sendCommand(item.command).catch((err) => appendLog(err.message, "warning"));
+    }));
   }
   return row;
 }
@@ -121,122 +263,6 @@ function field(labelText, value, width) {
   }
   label.appendChild(input);
   return { label, input };
-}
-
-function renderSection(section) {
-  const box = document.createElement("section");
-  box.className = "group";
-  const title = document.createElement("h2");
-  title.textContent = section.title;
-  box.appendChild(title);
-  if (section.kind === "note") {
-    const note = document.createElement("p");
-    note.className = "note";
-    note.textContent = section.note;
-    box.appendChild(note);
-    return box;
-  }
-  if (section.kind === "log") {
-    const note = document.createElement("p");
-    note.className = "note";
-    note.textContent = "收发记录在页面底部。勾选「记录周期状态」后，Ready 行也会写入日志。";
-    box.appendChild(note);
-    return box;
-  }
-  if (section.kind === "checklist") {
-    const list = document.createElement("ol");
-    list.className = "check-list";
-    for (const name of section.items) {
-      const item = document.createElement("li");
-      item.textContent = name;
-      list.appendChild(item);
-    }
-    box.appendChild(list);
-    return box;
-  }
-  if (section.kind === "chips") {
-    const table = document.createElement("table");
-    const head = document.createElement("tr");
-    for (const name of ["模块", "芯片", "烧录方式", "A/B 地址"]) {
-      const cell = document.createElement("th");
-      cell.textContent = name;
-      head.appendChild(cell);
-    }
-    table.appendChild(head);
-    for (const row of section.rows) {
-      const tr = document.createElement("tr");
-      for (const value of row) {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        tr.appendChild(cell);
-      }
-      table.appendChild(tr);
-    }
-    box.appendChild(table);
-    return box;
-  }
-  if (section.kind === "jog") {
-    const distance = field("距离 mm", "10", 72);
-    const feed = field("速度", "1000", 80);
-    const row = document.createElement("div");
-    row.className = "row";
-    row.append(distance.label, feed.label);
-    for (const axis of ["X", "Y", "Z", "A"]) {
-      row.appendChild(button(`${axis}+`, () => jog(axis, 1, distance.input.value, feed.input.value)));
-      row.appendChild(button(`${axis}-`, () => jog(axis, -1, distance.input.value, feed.input.value)));
-    }
-    box.appendChild(row);
-  }
-  if (section.kind === "spindle") {
-    const speed = field("转速", "1000", 80);
-    const row = document.createElement("div");
-    row.className = "row";
-    row.append(speed.label);
-    row.appendChild(button("正转 M03", () => sendCommand(`M03 S${speed.input.value}`).catch(showErr)));
-    row.appendChild(button("反转 M04", () => sendCommand(`M04 S${speed.input.value}`).catch(showErr)));
-    box.appendChild(row);
-  }
-  if (section.kind === "astep") {
-    const step = field("步长", "5", 72);
-    const feed = field("速度", "20000", 80);
-    const row = document.createElement("div");
-    row.className = "row";
-    row.append(step.label, feed.label);
-    row.appendChild(button("正转一步", () => sendCommand(`G91 G1 A${step.input.value} F${feed.input.value}`).catch(showErr)));
-    row.appendChild(button("反转一步", () => sendCommand(`G91 G1 A-${step.input.value} F${feed.input.value}`).catch(showErr)));
-    box.appendChild(row);
-  }
-  if (section.kind === "gcode") {
-    const area = document.createElement("textarea");
-    area.placeholder = "一行一条 G 代码";
-    const row = document.createElement("div");
-    row.className = "row";
-    row.appendChild(button("发送", () => sendCommand(area.value).catch(showErr)));
-    box.append(area, row);
-  }
-  if (section.kind === "params") {
-    const table = document.createElement("table");
-    table.id = "param-table";
-    const writeRow = document.createElement("div");
-    writeRow.className = "row";
-    const num = field("参数号", "27", 72);
-    const value = field("数值", "", 120);
-    writeRow.append(num.label, value.label);
-    writeRow.appendChild(button("写入", () => sendCommand(`$${num.input.value}=${value.input.value}`).catch(showErr)));
-    box.append(writeRow, table);
-  }
-  if (section.kind === "efficiency") {
-    box.appendChild(efficiencyForm());
-  }
-  if (section.buttons) {
-    box.appendChild(buttonRow(section.buttons));
-  }
-  for (const group of section.groups || []) {
-    const sub = document.createElement("h2");
-    sub.textContent = group.title;
-    box.append(sub, buttonRow(group.buttons));
-  }
-  return box;
 }
 
 function showErr(err) {
@@ -254,28 +280,743 @@ function jog(axis, sign, distance, feed) {
   sendCommand(`$J=G21G91${axis}${signed}F${rate}`).catch(showErr);
 }
 
-function refreshParams() {
-  const table = document.querySelector("#param-table");
-  if (!table) {
-    return;
+function renderSection(section) {
+  const box = document.createElement("section");
+  box.className = "group";
+  if (WIDE.has(section.kind) || (section.groups || []).some((group) => (group.buttons || []).length > 6)) {
+    box.classList.add("wide");
   }
-  table.replaceChildren();
+  const title = document.createElement("h2");
+  title.textContent = section.title;
+  box.appendChild(title);
+  if (section.kind === "note") {
+    box.appendChild(note(section.note));
+  } else if (section.kind === "log") {
+    box.appendChild(note("收发记录在页面底部。勾选「记录周期状态」后，Ready 行也会写入日志。"));
+  } else if (section.kind === "checklist") {
+    const list = document.createElement("ol");
+    list.className = "check-list";
+    for (const name of section.items) {
+      const item = document.createElement("li");
+      item.textContent = name;
+      list.appendChild(item);
+    }
+    box.appendChild(list);
+  } else if (section.kind === "chips") {
+    box.appendChild(chipTable(section.rows));
+  } else if (section.kind === "jog") {
+    box.appendChild(jogRow());
+  } else if (section.kind === "spindle") {
+    box.appendChild(spindleRow());
+  } else if (section.kind === "astep") {
+    box.appendChild(aStepRow());
+  } else if (section.kind === "gcode") {
+    box.appendChild(gcodeBox());
+  } else if (section.kind === "params") {
+    box.appendChild(paramsPanel());
+  } else if (section.kind === "efficiency") {
+    box.appendChild(efficiencyForm());
+  } else if (section.kind === "firmware") {
+    box.appendChild(firmwarePanel());
+  } else if (section.kind === "cloud") {
+    box.appendChild(cloudPanel());
+  } else if (section.kind === "toolsetting") {
+    box.appendChild(toolSettingPanel(section.note));
+  } else if (section.kind === "feedauto") {
+    box.appendChild(feedPanel(section.note));
+  }
+  if (section.buttons && !SKIP_BUTTONS.has(section.kind)) {
+    box.appendChild(buttonRow(section.buttons));
+  }
+  for (const group of section.groups || []) {
+    const sub = document.createElement("h3");
+    sub.textContent = group.title;
+    box.append(sub, buttonRow(group.buttons));
+  }
+  return box;
+}
+
+function note(text) {
+  const node = document.createElement("p");
+  node.className = "note";
+  node.textContent = text;
+  return node;
+}
+
+function chipTable(rows) {
+  const table = document.createElement("table");
   const head = document.createElement("tr");
-  for (const name of ["参数", "数值"]) {
+  for (const name of ["模块", "芯片", "烧录方式", "A/B 地址"]) {
     const cell = document.createElement("th");
     cell.textContent = name;
     head.appendChild(cell);
   }
   table.appendChild(head);
-  for (const num of [...dollars.keys()].sort((a, b) => a - b)) {
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    for (const value of row) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      tr.appendChild(cell);
+    }
+    table.appendChild(tr);
+  }
+  return table;
+}
+
+function jogRow() {
+  const distance = field("距离 mm", "10", 72);
+  const feed = field("速度", "1000", 80);
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(distance.label, feed.label);
+  for (const axis of ["X", "Y", "Z", "A"]) {
+    row.appendChild(button(`${axis}+`, () => jog(axis, 1, distance.input.value, feed.input.value)));
+    row.appendChild(button(`${axis}-`, () => jog(axis, -1, distance.input.value, feed.input.value)));
+  }
+  return row;
+}
+
+function spindleRow() {
+  const speed = field("转速", "1000", 80);
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(speed.label);
+  row.appendChild(button("正转 M03", () => sendCommand(`M03 S${speed.input.value}`).catch(showErr)));
+  row.appendChild(button("反转 M04", () => sendCommand(`M04 S${speed.input.value}`).catch(showErr)));
+  return row;
+}
+
+function aStepRow() {
+  const step = field("步长", "5", 72);
+  const feed = field("速度", "20000", 80);
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(step.label, feed.label);
+  row.appendChild(button("正转一步", () => sendCommand(`G91 G1 A${step.input.value} F${feed.input.value}`).catch(showErr)));
+  row.appendChild(button("反转一步", () => sendCommand(`G91 G1 A-${step.input.value} F${feed.input.value}`).catch(showErr)));
+  return row;
+}
+
+function gcodeBox() {
+  const wrap = document.createElement("div");
+  const area = document.createElement("textarea");
+  area.placeholder = "一行一条 G 代码";
+  const row = document.createElement("div");
+  row.className = "row";
+  row.appendChild(button("发送", () => sendCommand(area.value).catch(showErr)));
+  wrap.append(area, row);
+  return wrap;
+}
+
+function paramsPanel() {
+  const wrap = document.createElement("div");
+  const writeRow = document.createElement("div");
+  writeRow.className = "row";
+  const num = field("参数号", "27", 72);
+  const value = field("数值", "", 120);
+  writeRow.append(num.label, value.label);
+  writeRow.appendChild(button("写入", () => writeParam(num.input.value, value.input.value).catch(showErr)));
+  const check = document.createElement("label");
+  check.style.flexDirection = "row";
+  check.style.alignItems = "center";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = overseasCheck;
+  box.addEventListener("change", () => {
+    overseasCheck = box.checked;
+    refreshParams();
+    if (overseasCheck) {
+      runOverseasCheck();
+    }
+  });
+  check.append(box, document.createTextNode("核对海外重点参数"));
+  writeRow.append(check);
+  writeRow.appendChild(button("一键恢复海外参数", () => restoreOverseas().catch(showErr)));
+  const table = document.createElement("table");
+  table.id = "param-table";
+  wrap.append(writeRow, note("红字是海外重点参数。恢复时只下发和产测初始化不同的项；$27 变化会同步刀库和对刀仪 X/Y。"), table);
+  return wrap;
+}
+
+async function writeParam(rawNum, rawValue) {
+  const num = Number(rawNum);
+  const value = String(rawValue || "").trim();
+  if (!Number.isInteger(num) || !value) {
+    appendLog("请填写参数号和数值", "warning");
+    return;
+  }
+  const values = dollarObject();
+  const commands = [`$${num}=${value}`];
+  if (num === 27) {
+    const shifted = shiftMagazineXy(values, values[27] || "", value);
+    const message = pullbackNote(values[27] || "", value, shifted.updates, shifted.missing);
+    if (message && !window.confirm(`${message}\n确定写入？`)) {
+      return;
+    }
+    for (const [param, next] of shifted.updates) {
+      commands.push(`$${param}=${next}`);
+    }
+  }
+  await sendCommand(commands.join("\n"));
+  appendLog(`机器参数写入: ${commands.join("，")}`);
+}
+
+function scheduleOverseasCheck() {
+  window.clearTimeout(checkTimer);
+  checkTimer = window.setTimeout(() => {
+    if (!overseasCheck || checkShownForBurst) {
+      return;
+    }
+    checkShownForBurst = true;
+    runOverseasCheck();
+  }, 900);
+}
+
+function runOverseasCheck() {
+  const values = dollarObject();
+  const read = OVERSEAS.filter((row) => values[row.num]);
+  if (!read.length) {
+    notify("海外重点参数", "已开启海外重点参数核对：请先查询机器参数，查完后提示核对结果");
+    return;
+  }
+  const diffs = diffOverseas(values);
+  if (!diffs.length) {
+    notify("海外参数正常", `${OVERSEAS.length} 项重点参数均与产测初始化一致。`);
+    appendLog(`海外重点参数核对：${OVERSEAS.length} 项一致`);
+    return;
+  }
+  const lines = diffs.map((row) => `$${row.num}  当前 ${row.actual}  产测 ${row.prod}  ${row.summary}`).join("\n");
+  notify("海外重点参数不一致", `以下 ${diffs.length} 项与产测初始化不同：\n\n${lines}`);
+  appendLog(`海外重点参数核对：不一致 ${diffs.length} 项`, "warning");
+}
+
+async function restoreOverseas() {
+  const values = dollarObject();
+  const pending = restorePending(values);
+  if (!pending.length) {
+    notify("海外参数已一致", "海外重点参数均与产测初始化一致，无需再发送。");
+    appendLog("一键恢复海外参数: 当前已与产测初始化一致，未发送");
+    return;
+  }
+  const new27 = pending.find(([num]) => num === 27)?.[1] || "";
+  const old27 = values[27] || "";
+  const shifted = new27 ? shiftMagazineXy(values, old27, new27) : { updates: [], missing: [] };
+  const lines = pending.map(([num, val]) => `$${num}=${val}`).join("\n");
+  const extra = new27 ? pullbackNote(old27, new27, shifted.updates, shifted.missing) : "";
+  const skipped = OVERSEAS.length - pending.length;
+  const skipNote = skipped ? `\n其余 ${skipped} 项已一致，不再发送。` : "";
+  if (!window.confirm(`以下参数与当前值不同，将写回产测初始化：\n\n${lines}\n\n${extra}${skipNote}\n会覆盖机台当前值。确定继续？`)) {
+    return;
+  }
+  const commands = [
+    ...pending.map(([num, val]) => `$${num}=${val}`),
+    ...shifted.updates.map(([num, val]) => `$${num}=${val}`),
+    "$$",
+  ];
+  checkShownForBurst = false;
+  await sendCommand(commands.join("\n"));
+  appendLog(`一键恢复海外参数: 已发送 ${pending.length} 项重点参数，刀库 X/Y ${shifted.updates.length} 项`);
+}
+
+function refreshParams() {
+  const table = document.querySelector("#param-table");
+  if (!table) {
+    return;
+  }
+  const diffs = new Set(overseasCheck ? diffOverseas(dollarObject()).map((row) => row.num) : []);
+  table.replaceChildren();
+  const head = document.createElement("tr");
+  for (const name of ["参数", "说明", "当前值", "产测初始化"]) {
+    const cell = document.createElement("th");
+    cell.textContent = name;
+    head.appendChild(cell);
+  }
+  table.appendChild(head);
+  const nums = new Set([...OVERSEAS.map((row) => row.num), ...dollars.keys()]);
+  for (const num of [...nums].sort((a, b) => a - b)) {
+    const spec = OVERSEAS.find((row) => row.num === num);
     const row = document.createElement("tr");
-    for (const value of [`$${num}`, dollars.get(num)]) {
+    if (spec) {
+      row.classList.add("overseas");
+    }
+    if (diffs.has(num)) {
+      row.classList.add("diff");
+    }
+    for (const value of [`$${num}`, spec?.summary || "", dollars.get(num) || "—", spec?.prod || ""]) {
       const cell = document.createElement("td");
       cell.textContent = value;
       row.appendChild(cell);
     }
     table.appendChild(row);
   }
+}
+
+function firmwarePanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "version-list";
+  wrap.id = "firmware-list";
+  for (const [title, fw, hw] of MCU_ROWS) {
+    const line = document.createElement("p");
+    line.dataset.fw = fw;
+    line.dataset.hw = hw;
+    wrap.appendChild(line);
+  }
+  const hw = document.createElement("p");
+  hw.id = "screen-hw";
+  const sn = document.createElement("p");
+  sn.id = "screen-sn";
+  wrap.append(hw, sn);
+  wrap.appendChild(button("获取固件版本", () => {
+    waitingVersion = true;
+    for (const key of Object.keys(versionParts)) {
+      delete versionParts[key];
+    }
+    paintFirmware();
+    appendLog("开始读取固件版本，等待返回");
+    sendCommand("$V").catch(showErr);
+  }, "block"));
+  wrap.appendChild(button("获取sn和小屏固件版本", () => {
+    waitingSn = true;
+    appendLog("开始读取小屏硬件版本和 SN");
+    sendCommand("REQUEST_SN_HWVERSION").catch(showErr);
+  }, "block"));
+  paintFirmware(wrap);
+  return wrap;
+}
+
+function paintFirmware(root = document) {
+  const list = root.querySelector ? root : document;
+  for (const line of list.querySelectorAll("[data-fw]")) {
+    const title = MCU_ROWS.find((row) => row[1] === line.dataset.fw)?.[0] || "";
+    line.textContent = mcuLine(title, versionParts[line.dataset.fw], versionParts[line.dataset.hw]);
+  }
+  const hw = list.querySelector("#screen-hw");
+  const sn = list.querySelector("#screen-sn");
+  if (hw) {
+    hw.textContent = `小屏硬件版本：${screenHw || "未读取"}`;
+  }
+  if (sn) {
+    sn.textContent = `SN：${screenSn || "未读取"}`;
+  }
+}
+
+function toolSettingPanel(text) {
+  const wrap = document.createElement("div");
+  wrap.appendChild(note(text));
+  const row = document.createElement("div");
+  row.className = "row";
+  const select = document.createElement("select");
+  for (const name of ["T0", "T1", "T2", "T3", "T4", "T5"]) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  }
+  select.value = "T1";
+  row.append(
+    button("读取刀库信息", () => sendCommand("$T").catch(showErr)),
+    select,
+    button("设置刀号", () => sendCommand(`$200=${select.value.slice(1)}`).catch(showErr)),
+    button("松刀", () => sendCommand("M234").catch(showErr)),
+    button("紧刀", () => sendCommand("M233").catch(showErr)),
+  );
+  const grid = document.createElement("div");
+  grid.className = "tool-grid";
+  addToolRow(grid, "tool_setting");
+  for (let slot = 1; slot <= 5; slot += 1) {
+    addToolRow(grid, `T${slot}`, slot);
+  }
+  wrap.append(row, grid);
+  paintToolLabels();
+  return wrap;
+}
+
+function addToolRow(grid, key, slot) {
+  const label = document.createElement("span");
+  toolLabels.set(key, label);
+  grid.append(label);
+  grid.appendChild(button("重置零位", () => resetTool(key, slot)));
+  grid.appendChild(button("回零", () => goToolZero(key)));
+}
+
+function paintToolLabels() {
+  for (const [key, label] of toolLabels) {
+    label.textContent = formatToolCoord(key, toolPositions[key]);
+  }
+}
+
+function syncToolCoords() {
+  const mapping = {};
+  for (const [num, value] of dollars) {
+    if (num >= 210 && num <= 245) {
+      mapping[num] = value;
+    }
+  }
+  const next = applyToolSettingCoords(mapping, orientation);
+  if (Object.keys(next).length) {
+    Object.assign(toolPositions, next);
+    paintToolLabels();
+  }
+}
+
+function resetTool(key, slot) {
+  if (!lastMpos) {
+    appendLog("还没有机械坐标，请先连接并等待状态", "warning");
+    return;
+  }
+  const params = key === "tool_setting" ? toolSetterWriteParams(orientation) : toolSlotWriteParams(orientation, slot);
+  const values = [lastMpos.x, lastMpos.y, lastMpos.z];
+  toolPositions[key] = { x: values[0], y: values[1], z: values[2] };
+  paintToolLabels();
+  sendCommand(params.map((name, index) => `${name}=${values[index]}`).join("\n")).catch(showErr);
+}
+
+function goToolZero(key) {
+  const pos = toolPositions[key];
+  if (!pos) {
+    appendLog("请先点击读取刀库信息获取坐标", "warning");
+    return;
+  }
+  const commands = toolSettingGoZeroCommands(pos.x, pos.y, pos.z, key);
+  appendLog(`对刀设置: 先抬 Z 到机械零位，再 XY，再降 Z 到 ${key}`);
+  sendCommand(commands.join("\n")).catch(showErr);
+}
+
+function feedPanel(text) {
+  const wrap = document.createElement("div");
+  const distance = field("距离 mm", "100", 72);
+  const feed = field("进给", "300", 80);
+  const status = document.createElement("p");
+  status.className = "note";
+  status.textContent = feedRunning ? "进给倍率自动测试运行中" : text;
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(distance.label, feed.label);
+  row.appendChild(button("开始", () => startFeedAuto(distance.input.value, feed.input.value, status)));
+  row.appendChild(button("停止", () => {
+    feedStop.requested = true;
+    appendLog("进给倍率自动测试: 已请求停止", "warning");
+  }, "stop"));
+  wrap.append(row, status);
+  return wrap;
+}
+
+async function startFeedAuto(distance, feed, status) {
+  if (feedRunning) {
+    appendLog("进给倍率自动测试已在运行中", "warning");
+    return;
+  }
+  feedRunning = true;
+  feedStop = { requested: false };
+  status.textContent = "运行中";
+  appendLog(`进给倍率自动测试: 已启动 距离=${distance} mm F=${feed}`);
+  try {
+    const report = await runFeedOverrideAuto({
+      distanceMm: Number(distance),
+      feedMmMin: Number(feed),
+      stop: feedStop,
+      send: sendText,
+      query: queryMachine,
+      log: (line) => {
+        appendLog(`进给倍率: ${line}`);
+        status.textContent = line;
+      },
+    });
+    status.textContent = report.detail;
+  } catch (err) {
+    status.textContent = err.message;
+    appendLog(err.message, "warning");
+  } finally {
+    feedRunning = false;
+  }
+}
+
+function cloudPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "cloud";
+  const message = document.createElement("p");
+  message.className = "note";
+  message.textContent = "正在读取本机配置…";
+  const sn = field("设备 SN", "", 220);
+  sn.input.placeholder = "例如 PA2610000010207";
+  const queryRow = document.createElement("div");
+  queryRow.className = "row";
+  const queryButton = button("查询设备", () => queryCloud(sn.input, queryButton, message, resultHost).catch(showErr));
+  queryRow.append(sn.label, queryButton);
+  const resultHost = document.createElement("div");
+  const prefix = field("SN 前缀", "PA", 80);
+  const batchMessage = document.createElement("p");
+  batchMessage.className = "note";
+  const progress = document.createElement("progress");
+  progress.max = 100;
+  progress.value = 0;
+  const mismatch = document.createElement("textarea");
+  mismatch.readOnly = true;
+  mismatch.placeholder = "版本不同的 SN 会显示在这里，每行一个。";
+  const detail = document.createElement("textarea");
+  detail.readOnly = true;
+  detail.placeholder = "这里说明每个 SN 哪个版本不同，以及读取失败、无影子的设备。";
+  const batchRow = document.createElement("div");
+  batchRow.className = "row";
+  batchRow.append(
+    prefix.label,
+    button("一键查询并对比", () => startCompare(prefix.input, batchMessage, progress, mismatch, detail).catch(showErr)),
+    button("停止", () => post("/api/cloud/cancel", {}).catch(showErr), "stop"),
+  );
+  const actionRow = document.createElement("div");
+  actionRow.className = "row";
+  const includeHw = document.createElement("input");
+  includeHw.type = "checkbox";
+  const includeLabel = document.createElement("label");
+  includeLabel.style.flexDirection = "row";
+  includeLabel.style.alignItems = "center";
+  includeLabel.append(includeHw, document.createTextNode("设为对比版本时包含硬件版本"));
+  actionRow.append(
+    button("设为对比版本", () => useCurrentExpected(includeHw.checked, batchMessage).catch(showErr)),
+    includeLabel,
+  );
+  const software = document.createElement("div");
+  software.className = "ver-grid";
+  const hardware = document.createElement("div");
+  hardware.className = "ver-grid";
+  const listMessage = document.createElement("p");
+  listMessage.className = "note";
+  const pathLine = document.createElement("p");
+  pathLine.className = "note";
+  const listRow = document.createElement("div");
+  listRow.className = "row";
+  listRow.append(
+    button("刷新设备列表", () => startRefresh(listMessage, progress, pathLine).catch(showErr)),
+    button("打开文件夹", () => post("/api/cloud/open-folder", {}).then((data) => appendLog(data.message)).catch(showErr)),
+  );
+  const copyRow = document.createElement("div");
+  copyRow.className = "row";
+  copyRow.appendChild(button("复制不一致 SN", async () => {
+    await navigator.clipboard.writeText(mismatch.value);
+    appendLog("已复制不一致 SN");
+  }));
+  wrap.append(
+    note("通过 SN 查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。"),
+    queryRow,
+    message,
+    resultHost,
+    document.createElement("h3"),
+    note("只查询 SN 以前缀开头的设备，并与下面填写的版本逐项对比。留空的版本不参与对比。"),
+    batchRow,
+    actionRow,
+    batchMessage,
+    progress,
+  );
+  wrap.querySelector("h3").textContent = "批量核对";
+  const softwareTitle = document.createElement("h3");
+  softwareTitle.textContent = "软件版本";
+  const hardwareTitle = document.createElement("h3");
+  hardwareTitle.textContent = "硬件版本";
+  const mismatchTitle = document.createElement("h3");
+  mismatchTitle.textContent = "版本不同的 SN";
+  const detailTitle = document.createElement("h3");
+  detailTitle.textContent = "差异明细";
+  const listTitle = document.createElement("h3");
+  listTitle.textContent = "设备列表";
+  wrap.append(softwareTitle, software, hardwareTitle, hardware, mismatchTitle, copyRow, mismatch, detailTitle, detail, listTitle, listMessage, listRow, pathLine);
+  loadCloudMeta(prefix.input, message, batchMessage, listMessage, pathLine, software, hardware).catch(showErr);
+  return wrap;
+}
+
+async function loadCloudMeta(prefixInput, message, batchMessage, listMessage, pathLine, software, hardware) {
+  const view = ++cloudView;
+  const data = await fetch("/api/cloud/meta", { headers: headers() }).then(async (response) => {
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.message || "云端配置读取失败");
+    }
+    return body;
+  });
+  if (view !== cloudView) {
+    return;
+  }
+  prefixInput.value = data.prefix || "PA";
+  fillVersionInputs(software, data.labels?.software || [], data.expected || {});
+  fillVersionInputs(hardware, data.labels?.hardware || [], data.expected || {});
+  message.textContent = "输入 SN 后查询。CSV 不存在或没有该 SN 时，先刷新设备列表。";
+  batchMessage.textContent = Object.keys(data.expected || {}).length ? "已载入上次保存的对比版本。留空项不参与对比。" : "填写对比版本，或先查询一台设备后点「设为对比版本」。";
+  listMessage.textContent = data.csv_ready ? "设备列表已生成。" : "从 AWS IoT 获取 SN 与设备号的映射。";
+  pathLine.textContent = data.csv_path || "";
+}
+
+function fillVersionInputs(grid, rows, expected) {
+  grid.replaceChildren();
+  for (const row of rows) {
+    const label = document.createElement("label");
+    label.textContent = row.label;
+    const input = document.createElement("input");
+    input.placeholder = "不对比";
+    input.value = expected[row.name] || "";
+    verInputs.set(row.name, input);
+    label.appendChild(input);
+    grid.appendChild(label);
+  }
+}
+
+function expectedFromForm() {
+  const expected = {};
+  for (const [name, input] of verInputs) {
+    expected[name] = input.value.trim();
+  }
+  return expected;
+}
+
+async function saveExpected(prefix) {
+  await post("/api/cloud/expected", { prefix, expected: expectedFromForm() });
+}
+
+async function queryCloud(input, queryButton, message, resultHost) {
+  queryButton.disabled = true;
+  queryButton.textContent = "查询中";
+  message.textContent = "正在查询…";
+  try {
+    const data = await post("/api/cloud/query", { sn: input.value.trim() });
+    cloudDevices = data.devices || [];
+    message.textContent = data.message || "查询完成";
+    paintCloudDevices(resultHost, cloudDevices);
+  } finally {
+    queryButton.disabled = false;
+    queryButton.textContent = "查询设备";
+  }
+}
+
+function paintCloudDevices(host, devices) {
+  host.replaceChildren();
+  if (!devices.length) {
+    return;
+  }
+  for (const device of devices) {
+    const block = document.createElement("section");
+    const title = document.createElement("h3");
+    title.textContent = `${device.thing_name}    ${device.status_text}`;
+    block.append(title, note(`${device.sn}  ${device.reported_at_text || ""}`));
+    if (device.error_text) {
+      block.appendChild(note(device.error_text));
+    }
+    const table = document.createElement("table");
+    for (const row of [...(device.software_rows || []), ...(device.hardware_rows || [])]) {
+      const tr = document.createElement("tr");
+      for (const value of [row.label, row.value]) {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        tr.appendChild(cell);
+      }
+      table.appendChild(tr);
+    }
+    block.appendChild(table);
+    if (device.shadow_text) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "影子原文";
+      const pre = document.createElement("pre");
+      pre.textContent = device.shadow_text;
+      details.append(summary, pre);
+      block.appendChild(details);
+    }
+    host.appendChild(block);
+  }
+}
+
+async function useCurrentExpected(includeHardware, batchMessage) {
+  const device = cloudDevices.find((item) => item.shadow_status === "ok");
+  if (!device) {
+    batchMessage.textContent = "请先查询一台设备，再把它的版本设为对比版本。";
+    return;
+  }
+  for (const row of device.software_rows || []) {
+    const input = verInputs.get(row.name);
+    if (input) {
+      input.value = row.value;
+    }
+  }
+  if (includeHardware) {
+    for (const row of device.hardware_rows || []) {
+      const input = verInputs.get(row.name);
+      if (input) {
+        input.value = row.value;
+      }
+    }
+  }
+  const prefix = document.querySelector(".cloud input") ? findPrefix() : "PA";
+  await saveExpected(prefix);
+  batchMessage.textContent = "已用这台设备填写对比版本并保存。留空项不参与对比。";
+}
+
+function findPrefix() {
+  const label = [...document.querySelectorAll(".cloud label")].find((item) => item.textContent.startsWith("SN 前缀"));
+  return label?.querySelector("input")?.value.trim() || "PA";
+}
+
+async function startCompare(prefixInput, batchMessage, progress, mismatch, detail) {
+  const prefix = prefixInput.value.trim() || "PA";
+  await saveExpected(prefix);
+  batchMessage.textContent = "正在核对…";
+  mismatch.value = "";
+  detail.value = "";
+  const job = await post("/api/cloud/job", { op: "compare", prefix, expected: expectedFromForm() });
+  const done = await pollCloud(job.id, (data) => {
+    const total = Number(data.progress?.total || 0);
+    const finished = Number(data.progress?.done || 0);
+    progress.max = total || 100;
+    progress.value = finished;
+    if (total) {
+      batchMessage.textContent = `正在核对 ${finished}/${total}`;
+    }
+  });
+  if (done.error) {
+    batchMessage.textContent = done.error;
+    return;
+  }
+  const result = done.result || {};
+  batchMessage.textContent = result.message || "核对完成";
+  mismatch.value = (result.mismatched_sns || []).join("\n");
+  detail.value = result.detail_text || "";
+  progress.max = 100;
+  progress.value = 100;
+}
+
+async function startRefresh(listMessage, progress, pathLine) {
+  listMessage.textContent = "正在刷新设备列表…";
+  const job = await post("/api/cloud/job", { op: "refresh" });
+  const done = await pollCloud(job.id, (data) => {
+    const event = data.progress || {};
+    if (event.processed_devices != null) {
+      listMessage.textContent = `${event.status_text || "正在刷新"}，已处理 ${event.processed_devices} 台，缺 SN ${event.missing_sn_count || 0}`;
+    }
+    progress.removeAttribute("value");
+  });
+  if (done.error) {
+    listMessage.textContent = done.error;
+    return;
+  }
+  const result = done.result || {};
+  listMessage.textContent = result.message || "刷新完成";
+  pathLine.textContent = result.csv_path || pathLine.textContent;
+  progress.max = 100;
+  progress.value = 100;
+}
+
+async function pollCloud(id, onTick) {
+  const gen = ++cloudPoll;
+  while (gen === cloudPoll) {
+    const response = await fetch(`/api/cloud/job?id=${encodeURIComponent(id)}`, { headers: headers() });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.message || "任务失败");
+    }
+    onTick(data);
+    if (!data.running) {
+      return data;
+    }
+    await sleep(800);
+  }
+  return { error: "已离开页面" };
 }
 
 function efficiencyForm() {
@@ -309,29 +1050,43 @@ function efficiencyForm() {
 
 function renderPage() {
   const page = currentPage;
+  pageTitle.textContent = page.title;
   blurb.textContent = page.blurb || "";
-  subnav.replaceChildren();
-  page.sections.forEach((section, index) => {
-    const node = button(section.title, () => {
-      currentSection = index;
-      renderPage();
-    });
-    if (index === currentSection) {
-      node.classList.add("active");
-    }
-    subnav.appendChild(node);
-  });
-  pageNode.replaceChildren(renderSection(page.sections[currentSection]));
+  toolLabels.clear();
+  pageNode.replaceChildren(...page.sections.map((section) => renderSection(section)));
   refreshParams();
+  paintFirmware();
 }
 
 function selectPage(page) {
   currentPage = page;
-  currentSection = 0;
-  for (const node of nav.children) {
+  cloudPoll += 1;
+  cloudView += 1;
+  for (const node of nav.querySelectorAll("button")) {
     node.classList.toggle("active", node.dataset.id === page.id);
   }
   renderPage();
+}
+
+function renderNav() {
+  nav.replaceChildren();
+  for (const group of groups) {
+    const box = document.createElement("div");
+    box.className = "nav-group";
+    const title = document.createElement("h2");
+    title.textContent = group.title;
+    box.appendChild(title);
+    for (const id of group.ids) {
+      const page = pages.find((item) => item.id === id);
+      if (!page) {
+        continue;
+      }
+      const node = button(page.title, () => selectPage(page));
+      node.dataset.id = page.id;
+      box.appendChild(node);
+    }
+    nav.appendChild(box);
+  }
 }
 
 document.querySelector("#link").addEventListener("submit", async (event) => {
@@ -372,6 +1127,11 @@ document.querySelector("#unlock").addEventListener("click", () => {
   sendCommand("$X").catch(showErr);
 });
 
+document.querySelector("#log-toggle").addEventListener("click", () => {
+  logPanel.classList.toggle("collapsed");
+  document.querySelector("#log-toggle").textContent = logPanel.classList.contains("collapsed") ? "展开日志" : "收起日志";
+});
+
 function openSocket() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${protocol}://${location.host}/ws?token=${encodeURIComponent(token())}`);
@@ -394,12 +1154,10 @@ function openSocket() {
 
 const meta = await fetch("/api/meta").then((response) => response.json());
 tokenField.hidden = !meta.needToken;
-pages = (await fetch("/api/pages").then((response) => response.json())).pages;
-for (const page of pages) {
-  const node = button(page.title, () => selectPage(page));
-  node.dataset.id = page.id;
-  nav.appendChild(node);
-}
+const catalog = await fetch("/api/pages").then((response) => response.json());
+pages = catalog.pages;
+groups = catalog.groups || [{ title: "页面", ids: pages.map((page) => page.id) }];
+renderNav();
 selectPage(pages[0]);
 fetch("/api/session", { headers: headers() }).then(async (response) => {
   if (response.ok) {

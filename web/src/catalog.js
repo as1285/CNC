@@ -133,6 +133,11 @@ export const PAGES = [
         ],
       },
       {
+        title: "进给倍率自动测试",
+        kind: "feedauto",
+        note: "按当前机械坐标 X 选向，运动中把实时进给倍率从 10% 打到 150%，每档保持 1 秒。会移动 X 轴。",
+      },
+      {
         title: "主轴倍率",
         groups: [
           {
@@ -156,12 +161,9 @@ export const PAGES = [
         ],
       },
       {
-        title: "对刀",
-        buttons: [
-          { label: "读 $T", command: "$T" },
-          { label: "探针上移 M121", command: "M121" },
-          { label: "探针下移 M122", command: "M122" },
-        ],
+        title: "对刀设置",
+        kind: "toolsetting",
+        note: "读取 $T 刷新坐标。回零先开门，先抬 Z 到机械零位，再走 XY，最后降 Z（刀位 Z 为零位 +30）。",
       },
       {
         title: "虎钳",
@@ -209,7 +211,7 @@ export const PAGES = [
   {
     id: "machine",
     title: "机器",
-    blurb: "小屏模式下机器信息用 ? 刷新状态。机器参数查询 $$，只把和当前值不同的项再写回去。",
+    blurb: "小屏模式下机器信息用 ? 刷新状态。机器参数可核对海外重点项，一键写回时只下发不一致的值；$27 变化会同步刀库和对刀仪的 X/Y。",
     sections: [
       {
         title: "机器信息",
@@ -228,6 +230,27 @@ export const PAGES = [
         ],
       },
     ],
+  },
+  {
+    id: "firmware",
+    title: "固件版本",
+    blurb: "发 $V 读各板固件和硬件版本，发 REQUEST_SN_HWVERSION 读小屏硬件版本和 SN。",
+    sections: [
+      {
+        title: "版本",
+        kind: "firmware",
+        buttons: [
+          { label: "获取固件版本", command: "$V" },
+          { label: "获取sn和小屏固件版本", command: "REQUEST_SN_HWVERSION" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "cloud",
+    title: "云端版本",
+    blurb: "按 SN 查询 AWS IoT 影子里最近上报的软件和硬件版本，或按 SN 前缀一次核对。凭证用本机 AWS profile，不在页面里填写。",
+    sections: [{ title: "查询", kind: "cloud" }],
   },
   {
     id: "console",
@@ -456,6 +479,14 @@ export const PAGES = [
       },
     ],
   },
+];
+
+export const NAV_GROUPS = [
+  { title: "联调", ids: ["log", "realtime", "console"] },
+  { title: "设备", ids: ["machine", "firmware", "cloud", "ota"] },
+  { title: "外设", ids: ["peripheral"] },
+  { title: "测试", ids: ["production", "special", "checklist"] },
+  { title: "其他", ids: ["chips", "efficiency", "board"] },
 ];
 
 export function walkButtons(pages = PAGES) {

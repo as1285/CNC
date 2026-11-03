@@ -5,16 +5,24 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { WebSocketServer } from "ws";
 
-import { PAGES } from "./catalog.js";
+import { NAV_GROUPS, PAGES } from "./catalog.js";
+import { createCloudJobs } from "./cloud.js";
 import { ScreenLink } from "./screen-link.js";
 import { convertTool } from "./tools.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC = path.join(ROOT, "public");
+const CLIENT_MODULES = new Set([
+  "params.js",
+  "versions.js",
+  "tool-setting.js",
+  "feed-override.js",
+]);
 
 export function loadConfig() {
   const example = JSON.parse(fs.readFileSync(path.join(ROOT, "config.example.json"), "utf8"));
@@ -72,6 +80,31 @@ function readJson(req) {
   });
 }
 
+function openFolder(folder) {
+  const target = String(folder || "").trim();
+  if (!target) {
+    throw new Error("设备列表路径为空");
+  }
+  if (process.platform === "win32") {
+    spawn("explorer", [target], { windowsHide: true, detached: true, stdio: "ignore" }).unref();
+    return;
+  }
+  const command = process.platform === "darwin" ? "open" : "xdg-open";
+  spawn(command, [target], { detached: true, stdio: "ignore" }).unref();
+}
+
+function serveModule(req, res) {
+  const url = new URL(req.url, "http://127.0.0.1");
+  const name = path.basename(url.pathname);
+  const file = path.join(ROOT, "src", name);
+  if (!CLIENT_MODULES.has(name) || !fs.existsSync(file)) {
+    sendJson(res, 404, { ok: false, message: "模块不存在" });
+    return;
+  }
+  res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+  fs.createReadStream(file).pipe(res);
+}
+
 function serveStatic(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   const name = url.pathname === "/" ? "index.html" : path.basename(url.pathname);
@@ -96,7 +129,7 @@ async function handleApi(req, res, ctx) {
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/pages") {
-    sendJson(res, 200, { pages: PAGES });
+    sendJson(res, 200, { pages: PAGES, groups: NAV_GROUPS });
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/tools") {
@@ -110,6 +143,66 @@ async function handleApi(req, res, ctx) {
   }
   if (!ctx.authorized(req)) {
     sendJson(res, 401, { ok: false, message: "访问口令不正确" });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/cloud/meta") {
+    try {
+      sendJson(res, 200, { ok: true, ...(await ctx.cloud.meta()) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "云端配置读取失败" });
+    }
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/cloud/expected") {
+    const body = await readJson(req);
+    try {
+      await ctx.cloud.saveExpected(body.prefix, body.expected);
+      sendJson(res, 200, { ok: true, message: "对比版本已保存" });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "保存失败" });
+    }
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/cloud/query") {
+    const body = await readJson(req);
+    try {
+      sendJson(res, 200, { ok: true, ...(await ctx.cloud.query(body.sn)) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "查询失败" });
+    }
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/cloud/job") {
+    const body = await readJson(req);
+    try {
+      sendJson(res, 200, { ok: true, ...(await ctx.cloud.start(body.op, body)) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "任务启动失败" });
+    }
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/cloud/job") {
+    const job = ctx.cloud.get(url.searchParams.get("id") || "");
+    if (!job) {
+      sendJson(res, 404, { ok: false, message: "任务不存在" });
+      return;
+    }
+    sendJson(res, 200, { ok: true, ...job });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/cloud/cancel") {
+    ctx.cloud.cancel();
+    sendJson(res, 200, { ok: true, message: "已停止" });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/cloud/open-folder") {
+    try {
+      const meta = await ctx.cloud.meta();
+      openFolder(path.dirname(meta.csv_path || ""));
+      sendJson(res, 200, { ok: true, message: "已打开设备列表所在文件夹" });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "无法打开文件夹" });
+    }
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/session") {
@@ -213,10 +306,23 @@ export function createApp(config) {
     broadcastState();
   };
 
-  const ctx = { config, link, enqueue, broadcast, broadcastState, authorized, publicState };
+  const ctx = {
+    config,
+    link,
+    enqueue,
+    broadcast,
+    broadcastState,
+    authorized,
+    publicState,
+    cloud: createCloudJobs(),
+  };
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname.startsWith("/mod/")) {
+        serveModule(req, res);
+        return;
+      }
       if (url.pathname.startsWith("/api/")) {
         await handleApi(req, res, ctx);
         return;
