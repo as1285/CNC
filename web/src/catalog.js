@@ -249,14 +249,11 @@ export const PAGES = [
   {
     id: "cloud",
     title: "云端版本",
-    blurb: "按 SN 查询 AWS IoT 影子里最近上报的软件和硬件版本，或按 SN 前缀一次核对。凭证用本机 AWS profile，不在页面里填写。",
-    sections: [{ title: "查询", kind: "cloud" }],
-  },
-  {
-    id: "push-ota",
-    title: "推送 OTA",
-    blurb: "选择已发布分组，核对版本后推送到指定 SN。会在 AWS 上创建 IoT 作业，凭证与云端版本相同。",
-    sections: [{ title: "推送", kind: "push-ota" }],
+    blurb: "按 SN 查询 AWS IoT 影子，或选择已发布分组把 OTA 推到指定设备。凭证用本机 AWS profile，不在页面里填写。",
+    sections: [
+      { title: "查询", kind: "cloud" },
+      { title: "推送 OTA", kind: "push-ota" },
+    ],
   },
   {
     id: "console",
@@ -501,7 +498,7 @@ export const PAGES = [
 
 export const NAV_GROUPS = [
   { title: "联调", ids: ["log", "realtime", "console"] },
-  { title: "设备", ids: ["machine", "firmware", "cloud", "push-ota", "ota"] },
+  { title: "设备", ids: ["machine", "firmware", "cloud", "ota"] },
   { title: "外设", ids: ["peripheral"] },
   { title: "测试", ids: ["production", "special", "checklist"] },
   { title: "其他", ids: ["archive", "chips", "efficiency", "board"] },

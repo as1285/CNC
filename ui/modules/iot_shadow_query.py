@@ -1,6 +1,6 @@
 """云端版本：按 SN 查询 AWS IoT 默认影子里最近一次上报的版本。
 
-挂在主窗口顶层「云端版本」。不占用串口。查询、批量对比与刷新都在后台线程执行，
+挂在主窗口顶层「云端版本」，和推送 OTA 共用这一页。不占用串口。查询、批量对比与刷新都在后台线程执行，
 结果经 ``parent.run_on_ui`` 回到主线程。
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -136,10 +137,17 @@ class IotShadowQueryModule:
         return self._service
 
     def create_tab(self) -> None:
-        """创建云端版本页。"""
+        """创建云端版本页。查询和推送 OTA 放在同一顶层标签下。"""
+        shell = QWidget()
+        self._tab = shell
+        self.notebook.addTab(shell, "云端版本")
+        shell_layout = QVBoxLayout(shell)
+        apply_compact_layout(shell_layout, margins=(0, 0, 0, 0), spacing=0)
+        self.sub_notebook = QTabWidget()
+        shell_layout.addWidget(self.sub_notebook, 1)
+
         tab = QWidget()
-        self._tab = tab
-        self.notebook.addTab(tab, "云端版本")
+        self.sub_notebook.addTab(tab, "查询")
         layout = QVBoxLayout(tab)
         apply_compact_layout(layout, margins=(PAD_PAGE[0], 2, PAD_PAGE[0], 2), spacing=4)
 

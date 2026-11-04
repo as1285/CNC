@@ -1,7 +1,7 @@
 """推送 OTA：选择已发布分组，核对版本后推到指定 SN。
 
-挂在主窗口顶层「推送 OTA」。不占用串口。查询和创建作业都在后台线程，
-结果经 ``parent.run_on_ui`` 回到主线程。凭证与「云端版本」相同。
+挂在「云端版本」里的「推送 OTA」子页。不占用串口。查询和创建作业都在后台线程，
+结果经 ``parent.run_on_ui`` 回到主线程。凭证与查询页相同。
 """
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ class IotOtaPushModule:
         return self._service
 
     def create_tab(self) -> None:
-        """创建推送 OTA 页。分组在主窗口调用 ``start`` 后再向服务器要。"""
+        """创建推送 OTA 子页。分组在主窗口调用 ``start`` 后再向服务器要。"""
         tab = QWidget()
         self._tab = tab
         self.notebook.addTab(tab, "推送 OTA")
