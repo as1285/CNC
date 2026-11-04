@@ -372,6 +372,8 @@ function renderSection(section) {
     box.appendChild(firmwarePanel());
   } else if (section.kind === "cloud") {
     box.appendChild(cloudPanel());
+  } else if (section.kind === "push-ota") {
+    box.appendChild(pushOtaPanel());
   } else if (section.kind === "toolsetting") {
     box.appendChild(toolSettingPanel(section.note));
   } else if (section.kind === "feedauto") {
@@ -829,6 +831,195 @@ function hint(text) {
   node.className = "hint";
   node.textContent = text;
   return node;
+}
+
+function pushOtaPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "cloud";
+  const groupMessage = document.createElement("p");
+  groupMessage.className = "hint";
+  groupMessage.textContent = "正在查询服务器分组，请稍候…";
+  const groupSelect = document.createElement("select");
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "请选择分组";
+  groupSelect.appendChild(placeholder);
+  const versions = document.createElement("textarea");
+  versions.readOnly = true;
+  versions.placeholder = "选择分组后显示软件、固件和配件版本";
+  const sns = document.createElement("textarea");
+  sns.placeholder = "每行一个 SN，也可以用逗号或空格分隔";
+  const message = document.createElement("textarea");
+  message.readOnly = true;
+  let release = null;
+  let checked = null;
+
+  function setBusy(busy) {
+    for (const node of wrap.querySelectorAll("button, select, textarea")) {
+      if (node !== message && node !== versions) {
+        node.disabled = busy;
+      }
+    }
+    sns.readOnly = busy;
+  }
+
+  async function loadGroups(force) {
+    setBusy(true);
+    groupMessage.textContent = "正在查询服务器分组，请稍候…";
+    try {
+      const data = await post("/api/ota-push", { op: "groups", force });
+      const selected = groupSelect.value;
+      groupSelect.replaceChildren(placeholder);
+      for (const name of data.groups || []) {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        groupSelect.appendChild(option);
+      }
+      if ([...groupSelect.options].some((option) => option.value === selected)) {
+        groupSelect.value = selected;
+      }
+      groupMessage.textContent = data.message || `已加载 ${(data.groups || []).length} 个分组`;
+    } catch (err) {
+      groupMessage.textContent = "分组查询失败：" + (err.message || "失败");
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadRelease(force) {
+    const group = groupSelect.value;
+    release = null;
+    checked = null;
+    versions.value = "";
+    if (!group) {
+      return;
+    }
+    setBusy(true);
+    message.value = "正在加载该分组的软件、固件与配件版本…";
+    try {
+      const data = await post("/api/ota-push", { op: "release", group, force });
+      release = data;
+      const lines = [];
+      for (const section of data.sections || []) {
+        lines.push(section.title);
+        for (const row of section.rows || []) {
+          lines.push(`${row.label}：${row.value}`);
+        }
+        lines.push("");
+      }
+      versions.value = lines.join("\n").trim();
+      message.value = `分组版本加载成功：${data.group}`;
+    } catch (err) {
+      message.value = "分组版本加载失败：" + (err.message || "失败");
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkDevices() {
+    if (!release) {
+      return;
+    }
+    setBusy(true);
+    checked = null;
+    message.value = "正在核对发布内容及所有设备的任务状态…";
+    try {
+      const data = await post("/api/ota-push", {
+        op: "check",
+        group: release.group,
+        revision: release.revision,
+        sns: sns.value,
+      });
+      checked = data;
+      const lines = [data.message];
+      for (const thing of data.things || []) {
+        lines.push(`${thing.thing_name}  ·  SN ${(thing.sns || []).join("、")}`);
+      }
+      message.value = lines.join("\n");
+    } catch (err) {
+      message.value = err.message || "设备检查失败";
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pushOta() {
+    if (!checked) {
+      return;
+    }
+    const count = (checked.things || []).length;
+    const agreed = window.confirm(`将所选发布版本推送至 ${count} 台设备。\n${checked.group}\n提交前将再次核对发布内容与设备任务状态。`);
+    if (!agreed) {
+      return;
+    }
+    setBusy(true);
+    message.value = "正在复核并创建 OTA 任务，请稍候…";
+    try {
+      const data = await post("/api/ota-push", {
+        op: "push",
+        group: checked.group,
+        revision: checked.revision,
+        sns: checked.sns,
+        things: (checked.things || []).map((thing) => thing.thing_name),
+      });
+      checked = null;
+      message.value = `${data.message || "任务已创建。"}\n任务编号：${data.job_id || ""}`;
+    } catch (err) {
+      checked = null;
+      message.value = err.message || "推送失败";
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const groupRow = document.createElement("div");
+  groupRow.className = "row";
+  groupRow.append(
+    groupSelect,
+    button("复制名称", () => {
+      const prefix = groupMessage.dataset.prefix || "";
+      const name = groupSelect.value.startsWith(prefix) ? groupSelect.value.slice(prefix.length) : groupSelect.value;
+      if (!name) {
+        return;
+      }
+      navigator.clipboard.writeText(name).catch(showErr);
+    }),
+    button("刷新分组", () => loadGroups(true).catch(showErr)),
+  );
+  sns.addEventListener("input", () => {
+    checked = null;
+  });
+  groupSelect.addEventListener("change", () => loadRelease(false).catch(showErr));
+  const actions = document.createElement("div");
+  actions.className = "row";
+  actions.append(
+    button("检查设备", () => checkDevices().catch(showErr)),
+    button("推送 OTA", () => pushOta().catch(showErr)),
+    button("重新加载版本", () => loadRelease(true).catch(showErr)),
+  );
+  wrap.append(
+    hint("选择已发布分组，核对版本并推送至指定 SN 对应的全部设备。"),
+    groupRow,
+    groupMessage,
+    versions,
+    sns,
+    message,
+    actions,
+  );
+  post("/api/ota-push", { op: "meta" })
+    .then((data) => {
+      groupMessage.dataset.prefix = data.prefix || "";
+      return loadGroups(false);
+    })
+    .catch((err) => {
+      groupMessage.textContent = err.message || "分组查询失败";
+    });
+  return wrap;
 }
 
 function cloudPanel() {

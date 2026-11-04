@@ -4,5 +4,11 @@
   "profile_name": "nestpad-ota",
   "sn_attribute": "SN",
   "csv_path": "",
-  "version_fields": {}
+  "version_fields": {},
+  "s3_region": "us-east-1",
+  "s3_bucket": "cnc-lab",
+  "release_prefix": "cnc-lab/",
+  "download_base_url": "https://test-platform.worksbase.com",
+  "job_id_prefix": "nestpad-manager",
+  "job_retry_times": 5
 }

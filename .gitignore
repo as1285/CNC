@@ -153,6 +153,7 @@ config/tool_coords.db
 gui_diagnostics.db
 config/ota_ui_prefs.json
 config/iot_expected_versions.json
+config/ota_group_refresh.json
 config/stability_ui_prefs.json
 config/tool_setting_snapshot.json
 *.bak

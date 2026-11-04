@@ -12,6 +12,7 @@ import { WebSocketServer } from "ws";
 
 import { NAV_GROUPS, PAGES } from "./catalog.js";
 import { createCloudJobs } from "./cloud.js";
+import { createOtaPush } from "./ota-push.js";
 import { ScreenLink } from "./screen-link.js";
 import { openStore, shouldStoreRx } from "./store.js";
 import { convertTool } from "./tools.js";
@@ -198,6 +199,16 @@ async function handleApi(req, res, ctx) {
   if (req.method === "POST" && url.pathname === "/api/cloud/cancel") {
     ctx.cloud.cancel();
     sendJson(res, 200, { ok: true, message: "已停止" });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/ota-push") {
+    const body = await readJson(req);
+    try {
+      const result = await ctx.otaPush.call(String(body.op || ""), body);
+      sendJson(res, 200, { ok: true, ...(result || {}) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "推送失败" });
+    }
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/cloud/open-folder") {
@@ -437,6 +448,7 @@ export function createApp(config) {
     authorized,
     publicState,
     cloud: createCloudJobs(),
+    otaPush: createOtaPush(),
     store,
   };
   const server = http.createServer(async (req, res) => {

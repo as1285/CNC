@@ -40,13 +40,13 @@ export function pythonInvocation() {
   return null;
 }
 
-export function runBridge(payload, onEvent, hooks = {}) {
+export function runBridge(payload, onEvent, hooks = {}, bridgeModule = "core.iot_shadow_bridge") {
   const args = pythonInvocation();
   if (!args) {
     return Promise.reject(new Error("本机没有 Python 3.11，云端版本无法查询"));
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(args[0], [...args.slice(1), "-m", "core.iot_shadow_bridge"], {
+    const child = spawn(args[0], [...args.slice(1), "-m", bridgeModule], {
       cwd: REPO,
       windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
