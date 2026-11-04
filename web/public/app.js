@@ -322,9 +322,11 @@ function renderSection(section) {
   if (WIDE.has(section.kind) || (section.groups || []).some((group) => (group.buttons || []).length > 6)) {
     box.classList.add("wide");
   }
-  const title = document.createElement("h2");
-  title.textContent = section.title;
-  box.appendChild(title);
+  if (section.title && section.kind !== "cloud") {
+    const title = document.createElement("h2");
+    title.textContent = section.title;
+    box.appendChild(title);
+  }
   if (section.kind === "note") {
     box.appendChild(note(section.note));
   } else if (section.kind === "log") {
@@ -784,31 +786,54 @@ async function startFeedAuto(distance, feed, status) {
   }
 }
 
+function heading(text) {
+  const node = document.createElement("h3");
+  node.textContent = text;
+  return node;
+}
+
+function hint(text) {
+  const node = document.createElement("p");
+  node.className = "hint";
+  node.textContent = text;
+  return node;
+}
+
 function cloudPanel() {
   const wrap = document.createElement("div");
   wrap.className = "cloud";
   const message = document.createElement("p");
-  message.className = "note";
+  message.className = "hint";
   message.textContent = "正在读取本机配置…";
-  const sn = field("设备 SN", "", 220);
+  const sn = field("设备 SN", "", 280);
   sn.input.placeholder = "例如 PA2610000010207";
   const queryRow = document.createElement("div");
   queryRow.className = "row";
   const queryButton = button("查询设备", () => queryCloud(sn.input, queryButton, message, resultHost).catch(showErr));
   queryRow.append(sn.label, queryButton);
   const resultHost = document.createElement("div");
-  const prefix = field("SN 前缀", "PA", 80);
+  const querySection = document.createElement("section");
+  querySection.className = "cloud-section";
+  querySection.append(
+    heading("按 SN 查询"),
+    hint("查找这台设备最近上报的软件和固件版本。版本来自 AWS IoT 默认影子。"),
+    queryRow,
+    message,
+    resultHost,
+  );
+
+  const prefix = field("SN 前缀", "PA", 120);
   const batchMessage = document.createElement("p");
-  batchMessage.className = "note";
+  batchMessage.className = "status-line";
   const progress = document.createElement("progress");
   progress.max = 100;
   progress.value = 0;
   const mismatch = document.createElement("textarea");
   mismatch.readOnly = true;
-  mismatch.placeholder = "版本不同的 SN 会显示在这里，每行一个。";
+  mismatch.placeholder = "版本不同的 SN，每行一个。";
   const detail = document.createElement("textarea");
   detail.readOnly = true;
-  detail.placeholder = "这里说明每个 SN 哪个版本不同，以及读取失败、无影子的设备。";
+  detail.placeholder = "每个 SN 哪个版本不同，以及读取失败、无影子的设备。";
   const batchRow = document.createElement("div");
   batchRow.className = "row";
   batchRow.append(
@@ -821,8 +846,7 @@ function cloudPanel() {
   const includeHw = document.createElement("input");
   includeHw.type = "checkbox";
   const includeLabel = document.createElement("label");
-  includeLabel.style.flexDirection = "row";
-  includeLabel.style.alignItems = "center";
+  includeLabel.className = "inline";
   includeLabel.append(includeHw, document.createTextNode("设为对比版本时包含硬件版本"));
   actionRow.append(
     button("设为对比版本", () => useCurrentExpected(includeHw.checked, batchMessage).catch(showErr)),
@@ -832,46 +856,46 @@ function cloudPanel() {
   software.className = "ver-grid";
   const hardware = document.createElement("div");
   hardware.className = "ver-grid";
-  const listMessage = document.createElement("p");
-  listMessage.className = "note";
-  const pathLine = document.createElement("p");
-  pathLine.className = "note";
-  const listRow = document.createElement("div");
-  listRow.className = "row";
-  listRow.append(
-    button("刷新设备列表", () => startRefresh(listMessage, progress, pathLine).catch(showErr)),
-    button("打开文件夹", () => post("/api/cloud/open-folder", {}).then((data) => appendLog(data.message)).catch(showErr)),
-  );
   const copyRow = document.createElement("div");
   copyRow.className = "row";
   copyRow.appendChild(button("复制不一致 SN", async () => {
     await navigator.clipboard.writeText(mismatch.value);
     appendLog("已复制不一致 SN");
   }));
-  wrap.append(
-    note("通过 SN 查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。"),
-    queryRow,
-    message,
-    resultHost,
-    document.createElement("h3"),
-    note("只查询 SN 以前缀开头的设备，并与下面填写的版本逐项对比。留空的版本不参与对比。"),
+  const batchSection = document.createElement("section");
+  batchSection.className = "cloud-section";
+  batchSection.append(
+    heading("批量核对"),
+    hint("只查 SN 以前缀开头的设备。留空的版本不参与对比。"),
     batchRow,
     actionRow,
+    heading("软件版本"),
+    software,
+    heading("硬件版本"),
+    hardware,
     batchMessage,
     progress,
+    heading("版本不同的 SN"),
+    copyRow,
+    mismatch,
+    heading("差异明细"),
+    detail,
   );
-  wrap.querySelector("h3").textContent = "批量核对";
-  const softwareTitle = document.createElement("h3");
-  softwareTitle.textContent = "软件版本";
-  const hardwareTitle = document.createElement("h3");
-  hardwareTitle.textContent = "硬件版本";
-  const mismatchTitle = document.createElement("h3");
-  mismatchTitle.textContent = "版本不同的 SN";
-  const detailTitle = document.createElement("h3");
-  detailTitle.textContent = "差异明细";
-  const listTitle = document.createElement("h3");
-  listTitle.textContent = "设备列表";
-  wrap.append(softwareTitle, software, hardwareTitle, hardware, mismatchTitle, copyRow, mismatch, detailTitle, detail, listTitle, listMessage, listRow, pathLine);
+
+  const listMessage = document.createElement("p");
+  listMessage.className = "hint";
+  const pathLine = document.createElement("p");
+  pathLine.className = "hint";
+  const listRow = document.createElement("div");
+  listRow.className = "row";
+  listRow.append(
+    button("刷新设备列表", () => startRefresh(listMessage, progress, pathLine).catch(showErr)),
+    button("打开文件夹", () => post("/api/cloud/open-folder", {}).then((data) => appendLog(data.message)).catch(showErr)),
+  );
+  const listSection = document.createElement("section");
+  listSection.className = "cloud-section";
+  listSection.append(heading("设备列表"), listMessage, listRow, pathLine);
+  wrap.append(querySection, batchSection, listSection);
   loadCloudMeta(prefix.input, message, batchMessage, listMessage, pathLine, software, hardware).catch(showErr);
   return wrap;
 }
