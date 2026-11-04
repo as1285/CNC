@@ -228,6 +228,18 @@ def copy_group_name(group: str, release_prefix: str) -> str:
     return group
 
 
+GROUP_PAGE_SIZE = 8
+
+
+def group_page(groups: list[str], page: int, page_size: int = GROUP_PAGE_SIZE) -> tuple[list[str], int, int]:
+    """切出一页分组。页码从 1 开始，空列表也算 1 页。"""
+    size = page_size if page_size > 0 else GROUP_PAGE_SIZE
+    total_pages = max(1, (len(groups) + size - 1) // size)
+    current = min(max(int(page), 1), total_pages)
+    start = (current - 1) * size
+    return groups[start : start + size], current, total_pages
+
+
 def validate_url(url: Any) -> str:
     """清单里的地址只能是 HTTP、HTTPS 或 S3，不能带账号。"""
     if not isinstance(url, str) or not url or any(ord(char) < 33 for char in url):

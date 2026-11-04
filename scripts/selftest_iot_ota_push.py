@@ -129,6 +129,22 @@ def _service(tmp: Path, gateway: _Gateway | None = None):
     return service, clock
 
 
+def test_group_page_slices_long_lists() -> None:
+    from core.iot_ota_push import group_page
+
+    groups = [f"cnc-lab/g{index}" for index in range(20)]
+    rows, page, total = group_page(groups, 1)
+    assert rows == groups[:8], rows
+    assert (page, total) == (1, 3)
+    rows, page, total = group_page(groups, 9)
+    assert page == 3
+    assert rows == groups[16:]
+    empty, page, total = group_page([], 4)
+    assert empty == []
+    assert (page, total) == (1, 1)
+    _ok("group page")
+
+
 def test_parse_sns_and_group_name() -> None:
     from core.iot_ota_push import OtaPushError, copy_group_name, parse_sns, validate_group
 
@@ -276,6 +292,15 @@ def test_page_builds() -> None:
     assert "检查设备" in labels, labels
     assert "推送 OTA" in labels, labels
     assert "刷新分组" in labels, labels
+    assert "上一页" in labels and "下一页" in labels, labels
+    module._groups = [f"cnc-lab/g{index}" for index in range(20)]
+    module._show_page(2)
+    assert module.page_label.text().startswith("第 2 / 3 页"), module.page_label.text()
+    shown = [module.group_list.item(row).text() for row in range(module.group_list.count())]
+    assert shown[0] == "cnc-lab/g8", shown
+    assert module.next_button.isEnabled() is True
+    module._show_page(3)
+    assert module.next_button.isEnabled() is False
     assert module.push_button.isEnabled() is False
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_init_iot_ota_push_module" in source
@@ -284,6 +309,7 @@ def test_page_builds() -> None:
 
 
 def main() -> int:
+    test_group_page_slices_long_lists()
     test_parse_sns_and_group_name()
     test_release_versions_and_mismatch()
     test_groups_cache_and_cooldown()

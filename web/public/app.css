@@ -95,6 +95,17 @@ tr.diff td { background: #f8e6e2; }
 .ver-grid { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); gap: 14px 32px; margin: 4px 0 8px; }
 .ver-grid label { font-size: 13px; }
 .ver-grid input { width: 100%; max-width: none; }
+.group-page { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.group-page button {
+  text-align: left;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.group-page button.picked { background: var(--accent); color: #fff; border-color: var(--accent); }
 .cloud progress { height: 10px; margin: 4px 0 8px; }
 .status-line { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
 label.inline { flex-direction: row; align-items: center; gap: 8px; font-weight: 500; min-height: 36px; }

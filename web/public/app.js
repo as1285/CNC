@@ -839,11 +839,18 @@ function pushOtaPanel() {
   const groupMessage = document.createElement("p");
   groupMessage.className = "hint";
   groupMessage.textContent = "正在查询服务器分组，请稍候…";
-  const groupSelect = document.createElement("select");
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = "请选择分组";
-  groupSelect.appendChild(placeholder);
+  const GROUPS_PER_PAGE = 8;
+  const groups = [];
+  let groupPage = 1;
+  let selectedGroup = "";
+  const selectedLabel = document.createElement("p");
+  selectedLabel.className = "status-line";
+  selectedLabel.textContent = "当前分组：请选择分组";
+  const groupList = document.createElement("div");
+  groupList.className = "group-page";
+  const pageLabel = document.createElement("span");
+  pageLabel.className = "hint";
+  pageLabel.textContent = "第 1 / 1 页";
   const versions = document.createElement("textarea");
   versions.readOnly = true;
   versions.placeholder = "选择分组后显示软件、固件和配件版本";
@@ -854,13 +861,47 @@ function pushOtaPanel() {
   let release = null;
   let checked = null;
 
+  function pageCount() {
+    return Math.max(1, Math.ceil(groups.length / GROUPS_PER_PAGE));
+  }
+
+  function renderGroups() {
+    const total = pageCount();
+    groupPage = Math.min(Math.max(groupPage, 1), total);
+    const start = (groupPage - 1) * GROUPS_PER_PAGE;
+    const busy = wrap.dataset.busy === "1";
+    groupList.replaceChildren();
+    for (const name of groups.slice(start, start + GROUPS_PER_PAGE)) {
+      const item = button(name, () => chooseGroup(name));
+      item.className = name === selectedGroup ? "picked" : "";
+      item.disabled = busy;
+      item.title = name;
+      groupList.appendChild(item);
+    }
+    pageLabel.textContent = `第 ${groupPage} / ${total} 页，共 ${groups.length} 个`;
+    prevButton.disabled = busy || groupPage <= 1;
+    nextButton.disabled = busy || groupPage >= total;
+    selectedLabel.textContent = "当前分组：" + (selectedGroup || "请选择分组");
+  }
+
+  function chooseGroup(name) {
+    if (!name || name === selectedGroup || wrap.dataset.busy === "1") {
+      return;
+    }
+    selectedGroup = name;
+    renderGroups();
+    loadRelease(false).catch(showErr);
+  }
+
   function setBusy(busy) {
-    for (const node of wrap.querySelectorAll("button, select, textarea")) {
-      if (node !== message && node !== versions) {
+    wrap.dataset.busy = busy ? "1" : "";
+    for (const node of wrap.querySelectorAll("button, textarea")) {
+      if (node !== message && node !== versions && !node.classList.contains("page-nav") && node.parentElement !== groupList) {
         node.disabled = busy;
       }
     }
     sns.readOnly = busy;
+    renderGroups();
   }
 
   async function loadGroups(force) {
@@ -868,18 +909,15 @@ function pushOtaPanel() {
     groupMessage.textContent = "正在查询服务器分组，请稍候…";
     try {
       const data = await post("/api/ota-push", { op: "groups", force });
-      const selected = groupSelect.value;
-      groupSelect.replaceChildren(placeholder);
-      for (const name of data.groups || []) {
-        const option = document.createElement("option");
-        option.value = name;
-        option.textContent = name;
-        groupSelect.appendChild(option);
+      groups.splice(0, groups.length, ...(data.groups || []));
+      if (!groups.includes(selectedGroup)) {
+        selectedGroup = "";
+        release = null;
+        versions.value = "";
       }
-      if ([...groupSelect.options].some((option) => option.value === selected)) {
-        groupSelect.value = selected;
-      }
-      groupMessage.textContent = data.message || `已加载 ${(data.groups || []).length} 个分组`;
+      const selectedIndex = groups.indexOf(selectedGroup);
+      groupPage = selectedIndex >= 0 ? Math.floor(selectedIndex / GROUPS_PER_PAGE) + 1 : 1;
+      groupMessage.textContent = data.message || `已加载 ${groups.length} 个分组`;
     } catch (err) {
       groupMessage.textContent = "分组查询失败：" + (err.message || "失败");
       throw err;
@@ -889,7 +927,7 @@ function pushOtaPanel() {
   }
 
   async function loadRelease(force) {
-    const group = groupSelect.value;
+    const group = selectedGroup;
     release = null;
     checked = null;
     versions.value = "";
@@ -977,13 +1015,23 @@ function pushOtaPanel() {
     }
   }
 
+  const prevButton = button("上一页", () => {
+    groupPage -= 1;
+    renderGroups();
+  }, "page-nav");
+  const nextButton = button("下一页", () => {
+    groupPage += 1;
+    renderGroups();
+  }, "page-nav");
   const groupRow = document.createElement("div");
   groupRow.className = "row";
   groupRow.append(
-    groupSelect,
+    prevButton,
+    pageLabel,
+    nextButton,
     button("复制名称", () => {
       const prefix = groupMessage.dataset.prefix || "";
-      const name = groupSelect.value.startsWith(prefix) ? groupSelect.value.slice(prefix.length) : groupSelect.value;
+      const name = selectedGroup.startsWith(prefix) ? selectedGroup.slice(prefix.length) : selectedGroup;
       if (!name) {
         return;
       }
@@ -994,7 +1042,7 @@ function pushOtaPanel() {
   sns.addEventListener("input", () => {
     checked = null;
   });
-  groupSelect.addEventListener("change", () => loadRelease(false).catch(showErr));
+  renderGroups();
   const actions = document.createElement("div");
   actions.className = "row";
   actions.append(
@@ -1004,6 +1052,8 @@ function pushOtaPanel() {
   );
   wrap.append(
     hint("选择已发布分组，核对版本并推送至指定 SN 对应的全部设备。"),
+    selectedLabel,
+    groupList,
     groupRow,
     groupMessage,
     versions,
