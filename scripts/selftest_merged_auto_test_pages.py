@@ -177,14 +177,6 @@ def test_ui_wiring_merged_tabs() -> None:
         "show_centering_result",
         "导出Excel",
         "_export_centering_excel",
-        "风扇吹渣喷雾",
-        "照明灯/状态灯",
-        "主轴灯开",
-        "主轴风道",
-        "真空吸盘",
-        "主轴喷雾",
-        "吹渣",
-        "净风器风扇",
     ):
         assert needle in cm, f"missing complete-machine wiring: {needle}"
     fw = (ROOT / "ui" / "modules" / "production_test_firmware_version.py").read_text(
@@ -673,17 +665,14 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     panel = CompleteMachinePanel(Host())
     root = QWidget()
     tabs = panel.build(root)
-    assert tabs.count() >= 7
+    assert tabs.count() == 4
     titles = [tabs.tabText(i) for i in range(tabs.count())]
     assert "固件版本" not in titles, titles
     for need in (
         "XYZ轴触发运行",
         "主轴运行",
         "探针/激光",
-        "风扇吹渣喷雾",
         "摄像头",
-        "照明灯/状态灯",
-        "排渣系统",
     ):
         assert need in titles, titles
     for i in range(tabs.count()):

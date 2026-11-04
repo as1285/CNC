@@ -1,4 +1,4 @@
-"""生产测试 → 整机：整机级功能点检（轴运行、主轴、探针/激光、排渣、摄像头等）。
+"""生产测试 → 整机：整机级功能点检（轴运行、主轴、探针/激光、摄像头）。
 
 由 ``ProductionTestModule`` 注入发送与日志。子页首次点开才构建。
 
@@ -6,7 +6,6 @@
 
 - XYZ 触发运行 / 主轴运行：点动或循环，看状态是否跟上
 - 探针/激光：实时字节 0xB4/0xB5 开关测距激光，对照 LD
-- 风扇吹渣喷雾、照明/状态灯、排渣螺杆：对照 MS 位
 - 摄像头：仅小屏 gRPC，预览 TOPVIEW / OVERALL JPEG
 
 本页是产线整机点检，不是原理回归套件。
@@ -21,7 +20,6 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -56,7 +54,6 @@ class CompleteMachinePanel:
         self.host = host
         self._tab_builders: dict[int, Callable[[QWidget], None]] = {}
         self._tabs: QTabWidget | None = None
-        self._screw_timers: dict[str, QTimer] = {}
         self._camera_hub = _CameraFrameHub()
         self._camera_hub.frame.connect(
             self._on_camera_frame,
@@ -71,7 +68,6 @@ class CompleteMachinePanel:
         self._overall_label: QLabel | None = None
         self._camera_status: dict[str, QLabel] = {}
         self._camera_busy: set[str] = set()
-        self._fan_timer: QTimer | None = None
         self._platform_height: float | None = None
         self._ensure_camera_callback()
 
@@ -85,10 +81,7 @@ class CompleteMachinePanel:
             ("XYZ轴触发运行", self._build_xyz_run),
             ("主轴运行", self._build_spindle_run),
             ("探针/激光", self._build_spindle_probe),
-            ("风扇吹渣喷雾", self._build_fan_slag),
             ("摄像头", self._build_cameras),
-            ("照明灯/状态灯", self._build_spindle_light),
-            ("排渣系统", self._build_slag_discharge),
         ):
             page = QWidget()
             idx = tabs.addTab(page, title)
@@ -98,12 +91,8 @@ class CompleteMachinePanel:
         return tabs
 
     def halt(self) -> None:
-        """停止风扇/螺杆定时器。"""
-        if self._fan_timer is not None and self._fan_timer.isActive():
-            self._fan_timer.stop()
-        for timer in self._screw_timers.values():
-            if timer.isActive():
-                timer.stop()
+        """整机页当前没有需要停下的定时动作。"""
+        return
 
     def _ensure_built(self, index: int) -> None:
         """首次切换到子页时再构建控件。"""
@@ -561,21 +550,6 @@ class CompleteMachinePanel:
 
         self._refresh_laser_then(on_value)
 
-    def _build_fan_slag(self, page: QWidget) -> None:
-        """创建风扇、吸盘、喷雾与吹渣组合页。"""
-        lay = QVBoxLayout(page)
-        for title, builder in (
-            ("主轴风道", self._build_spindle_fan),
-            ("真空吸盘", self._build_vacuum),
-            ("主轴喷雾", self._build_spindle_spray),
-            ("吹渣", self._build_slag_blow),
-            ("净风器风扇", self._build_clean_air),
-        ):
-            box = QGroupBox(title)
-            builder(box)
-            lay.addWidget(box)
-        lay.addStretch(1)
-
     def _build_cameras(self, page: QWidget) -> None:
         """创建分中与监控摄像头预览页。"""
         lay = QHBoxLayout(page)
@@ -585,105 +559,6 @@ class CompleteMachinePanel:
         self._build_monitor_camera(right)
         lay.addWidget(left, 1)
         lay.addWidget(right, 1)
-
-    def _build_spindle_fan(self, page: QWidget) -> None:
-        """创建主轴风扇 30 秒点检区。"""
-        lay = QVBoxLayout(page)
-        lay.addWidget(self._tip(page, "主轴风扇开后维持 30s 自动关闭（M108.100 / M110）。"))
-        row = QHBoxLayout()
-        row.addWidget(
-            QPushButton(page, text="主轴风扇开（最大转速）维持30s", command=self._fan_on, compact=True)
-        )
-        row.addWidget(
-            QPushButton(page, text="主轴风扇关", command=self._fan_off, compact=True)
-        )
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addStretch(1)
-
-    def _fan_on(self) -> None:
-        """开主轴风扇并在 30 秒后自动关闭。"""
-        self._send("M108.100")
-        if self._fan_timer is None:
-            self._fan_timer = QTimer(self.host._timer_parent())
-            self._fan_timer.setSingleShot(True)
-            self._fan_timer.timeout.connect(self._fan_off)
-        self._fan_timer.start(30_000)
-
-    def _fan_off(self) -> None:
-        """停止风扇定时并发送关闭指令。"""
-        if self._fan_timer is not None and self._fan_timer.isActive():
-            self._fan_timer.stop()
-        self._send("M110")
-
-    def _build_vacuum(self, page: QWidget) -> None:
-        """创建真空吸盘开关区。"""
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(page, [("开真空吸盘", "M125"), ("关真空吸盘", "M126")])
-        )
-        lay.addStretch(1)
-
-    def _build_spindle_light(self, page: QWidget) -> None:
-        """创建照明灯与状态灯点检页。"""
-        lay = QVBoxLayout(page)
-        lay.addWidget(self._tip(page, "通过人工观察照明灯是否和上位机按键一致，由人工判定 OK/NG。"))
-        lay.addWidget(
-            self._tip(
-                page,
-                "状态指示灯判断：回零（绿）；单轴回零；空闲状态；报警（红，可以撞限位来触发）；"
-                "软硬急停（红）；加工状态（绿）。",
-            )
-        )
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [
-                    ("照明灯开", "M138"),
-                    ("照明灯关", "M139"),
-                    ("主轴灯开", "M247"),
-                    ("主轴灯关", "M248"),
-                ],
-            )
-        )
-        lay.addStretch(1)
-
-    def _build_spindle_spray(self, page: QWidget) -> None:
-        """创建主轴喷淋开关区。"""
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [("左喷淋开", "M7"), ("右喷淋开", "M8"), ("喷淋关闭", "M9")],
-            )
-        )
-        lay.addStretch(1)
-
-    def _build_slag_blow(self, page: QWidget) -> None:
-        """创建各路吹渣开关区。"""
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [
-                    ("左后吹渣开", "M101"),
-                    ("右后吹渣开", "M104"),
-                    ("左中吹渣开", "M105"),
-                    ("右中吹渣开", "M106"),
-                    ("摄像头吹渣开", "M109"),
-                    ("吹渣关", "M107"),
-                ],
-            )
-        )
-        lay.addStretch(1)
-
-    def _build_clean_air(self, page: QWidget) -> None:
-        """创建净风器风扇开关区。"""
-        lay = QVBoxLayout(page)
-        lay.addLayout(
-            self._btn_row(page, [("净风器风扇开", "M102"), ("净风器风扇关", "M103")])
-        )
-        lay.addStretch(1)
 
     def _build_spindle_camera(self, page: QWidget) -> None:
         """创建分中摄像头预览区。"""
@@ -906,60 +781,3 @@ class CompleteMachinePanel:
         )
         label.setPixmap(scaled)
         self._set_camera_status(kind, f"状态：预览中（{kind}）")
-
-    def _build_slag_discharge(self, page: QWidget) -> None:
-        """创建排渣螺杆正反转点检页。"""
-        lay = QVBoxLayout(page)
-        lay.addWidget(self._tip(page, "排渣螺杆：先选方向再开；切换正反转前请先停止。", danger=True))
-
-        def add_screw(title: str, key: str, pos_m: str, neg_m: str, stop_m: str, start_m: str) -> None:
-            """添加一组螺杆方向与启停控件。"""
-            box = QGroupBox(title)
-            bl = QVBoxLayout(box)
-            dir_row = QHBoxLayout()
-            pos = QRadioButton("正转", box)
-            neg = QRadioButton("反转", box)
-            pos.setChecked(True)
-            g = QButtonGroup(box)
-            g.addButton(pos)
-            g.addButton(neg)
-            dir_row.addWidget(pos)
-            dir_row.addWidget(neg)
-            dir_row.addStretch(1)
-            bl.addLayout(dir_row)
-            act = QHBoxLayout()
-
-            def run_dir() -> None:
-                """按所选方向启动并 60 秒后自动停止。"""
-                self._send(pos_m if pos.isChecked() else neg_m)
-                timer = self._screw_timers.get(key)
-                if timer is None:
-                    timer = QTimer(self.host._timer_parent())
-                    timer.setSingleShot(True)
-                    timer.timeout.connect(lambda m=stop_m: self._send(m))
-                    self._screw_timers[key] = timer
-                timer.start(60_000)
-
-            def run_on() -> None:
-                """按所选方向发送启停码启动。"""
-                self._send(pos_m if pos.isChecked() else neg_m)
-                self._send(start_m)
-
-            def stop() -> None:
-                """停止该螺杆并取消自动停定时器。"""
-                t = self._screw_timers.get(key)
-                if t is not None and t.isActive():
-                    t.stop()
-                self._send(stop_m)
-
-            act.addWidget(QPushButton(box, text="开(方向+60s停)", command=run_dir, compact=True))
-            act.addWidget(QPushButton(box, text="开(方向+启停码)", command=run_on, compact=True))
-            act.addWidget(QPushButton(box, text="停", command=stop, compact=True))
-            act.addStretch(1)
-            bl.addLayout(act)
-            lay.addWidget(box)
-
-        add_screw("前螺杆", "front", "M235", "M236", "M129", "M128.100")
-        add_screw("左螺杆", "left", "M237", "M238", "M131", "M130.100")
-        add_screw("右螺杆", "right", "M239", "M240", "M133", "M132.100")
-        lay.addStretch(1)
