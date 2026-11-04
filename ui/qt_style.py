@@ -814,8 +814,27 @@ def build_qss(p: Palette) -> str:
     QLabel#statusOk {{
         color: {p.success};
     }}
+    QFrame#panelCard {{
+        background-color: {p.surface};
+        border: 1px solid {p.border_soft};
+        border-radius: 8px;
+    }}
+    QLabel#panelCardTitle {{
+        font-weight: 700;
+        color: {p.base_fg};
+        background: transparent;
+        border: none;
+        padding: 0;
+    }}
+    QLabel#panelHint {{
+        color: {p.muted_fg};
+        background: transparent;
+        border: none;
+        padding: 0;
+    }}
     QLabel#statusDanger {{
         color: {p.danger};
+        background: transparent;
     }}
     QLabel#statusWarn {{
         color: {p.warning};

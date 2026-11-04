@@ -20,10 +20,13 @@ from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QRadioButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -74,6 +77,7 @@ class CompleteMachinePanel:
     def build(self, parent: QWidget) -> QTabWidget:
         """创建整机子 Tab 并延迟构建各页。"""
         tabs = QTabWidget(parent)
+        tabs.setDocumentMode(True)
         tabs.setUsesScrollButtons(True)
         tabs.setElideMode(Qt.TextElideMode.ElideNone)
         self._tabs = tabs
@@ -103,6 +107,11 @@ class CompleteMachinePanel:
         if page is None or page.layout() is not None:
             return
         builder(page)
+        lay = page.layout()
+        if lay is not None:
+            lay.setContentsMargins(8, 8, 8, 8)
+            lay.setSpacing(8)
+            lay.setAlignment(Qt.AlignmentFlag.AlignTop)
 
     # ----- helpers -----
 
@@ -139,61 +148,89 @@ class CompleteMachinePanel:
         """创建可换行提示标签，可选标红。"""
         lab = QLabel(page, text=text)
         lab.setWordWrap(True)
-        if danger:
-            lab.setObjectName("statusDanger")
+        lab.setObjectName("statusDanger" if danger else "panelHint")
         return lab
+
+    def _card(self, parent: QWidget, title: str) -> tuple[QFrame, QVBoxLayout]:
+        """一块贴着内容高度的分区，避免整页被空框撑开。"""
+        card = QFrame(parent)
+        card.setObjectName("panelCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(8)
+        caption = QLabel(title, card)
+        caption.setObjectName("panelCardTitle")
+        lay.addWidget(caption)
+        return card, lay
+
+    def _button_grid(
+        self,
+        parent: QWidget,
+        items: list[tuple[str, Callable[[], None]]],
+        *,
+        columns: int = 3,
+    ) -> QGridLayout:
+        """按钮按格子排，不拉成一条横跨整页的空行。"""
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        for index, (text, command) in enumerate(items):
+            grid.addWidget(
+                QPushButton(parent, text=text, command=command, compact=True),
+                index // columns,
+                index % columns,
+            )
+        return grid
 
     # ----- pages -----
 
     def _build_xyz_run(self, page: QWidget) -> None:
         """创建 XYZ 回零与撞限位运行页。"""
         lay = QVBoxLayout(page)
-        lay.addWidget(
-            self._tip(
-                page,
-                "上电后 X/Y/Z 原点归附，前后限位各触发一个来回；按固件逻辑与最大加速度运行。",
-            )
+        home, home_lay = self._card(page, "回零")
+        home_lay.addWidget(
+            self._tip(home, "上电后分别做 X/Y/Z 原点归附，按固件逻辑与最大加速度运行。")
         )
-        lay.addLayout(
-            self._btn_row(
-                page,
+        home_lay.addLayout(
+            self._button_grid(
+                home,
                 [
-                    ("X轴原点复归", "$HX"),
-                    ("Y轴原点复归", "$HY"),
-                    ("Z轴原点复归", "$HZ"),
+                    ("X轴原点复归", lambda: self._send("$HX")),
+                    ("Y轴原点复归", lambda: self._send("$HY")),
+                    ("Z轴原点复归", lambda: self._send("$HZ")),
                 ],
             )
         )
+        lay.addWidget(home)
 
         def limit_move(x: float = 0, y: float = 0, z: float = 0) -> None:
             """按机台坐标发 G53 限位撞击移动。"""
             self._send(f"G53 G90 G1 X{x:g} Y{y:g} Z{z:g} F5000")
 
-        lim = QHBoxLayout()
-        for text, kwargs in (
-            ("X撞左限位(X-300)", {"x": -300}),
-            ("X撞右限位(X50)", {"x": 50}),
-            ("Y撞前限位(Y50)", {"y": 50}),
-            ("Y撞后限位(Y-300)", {"y": -300}),
-            ("Z撞上限位(Z50)", {"x": -200, "z": 50}),
-            ("Z撞下限位(Z-200)", {"x": -200, "z": -200}),
-        ):
-            lim.addWidget(
-                QPushButton(
-                    page,
-                    text=text,
-                    command=lambda k=kwargs: limit_move(**k),
-                    compact=True,
-                )
+        limits, limit_lay = self._card(page, "撞限位")
+        limit_lay.addWidget(self._tip(limits, "前后限位各走一个来回，确认触发后能停下。"))
+        limit_lay.addLayout(
+            self._button_grid(
+                limits,
+                [
+                    ("X撞左限位", lambda: limit_move(x=-300)),
+                    ("X撞右限位", lambda: limit_move(x=50)),
+                    ("Y撞前限位", lambda: limit_move(y=50)),
+                    ("Y撞后限位", lambda: limit_move(y=-300)),
+                    ("Z撞上限位", lambda: limit_move(x=-200, z=50)),
+                    ("Z撞下限位", lambda: limit_move(x=-200, z=-200)),
+                ],
             )
-        lim.addStretch(1)
-        lay.addLayout(lim)
+        )
+        lay.addWidget(limits)
         lay.addStretch(1)
 
     def _build_spindle_run(self, page: QWidget) -> None:
         """创建主轴正反转与调速页。"""
         lay = QVBoxLayout(page)
-        lay.addWidget(self._tip(page, "开始前请用手拨动主轴，确认能正常转动。", danger=True))
+        card, card_lay = self._card(page, "主轴转动")
+        card_lay.addWidget(self._tip(card, "开始前请用手拨动主轴，确认能正常转动。", danger=True))
         speed_row = QHBoxLayout()
         speed_row.addWidget(QLabel(page, text="主轴速度"))
         self.spindle_speed_slider = QSlider(Qt.Orientation.Horizontal)
@@ -207,7 +244,7 @@ class CompleteMachinePanel:
         )
         speed_row.addWidget(self.spindle_speed_slider, 1)
         speed_row.addWidget(self.spindle_speed_label)
-        lay.addLayout(speed_row)
+        card_lay.addLayout(speed_row)
 
         self.spindle_fwd = QRadioButton("正转", page)
         self.spindle_rev = QRadioButton("反转", page)
@@ -226,7 +263,8 @@ class CompleteMachinePanel:
             QPushButton(page, text="停止转动", command=lambda: self._send("M05"), compact=True)
         )
         btn_row.addStretch(1)
-        lay.addLayout(btn_row)
+        card_lay.addLayout(btn_row)
+        lay.addWidget(card)
         lay.addStretch(1)
 
     def _spindle_start(self) -> None:
@@ -240,27 +278,25 @@ class CompleteMachinePanel:
     def _build_spindle_probe(self, page: QWidget) -> None:
         """创建探针分中与激光测距页。"""
         lay = QVBoxLayout(page)
-        lay.addWidget(
+        center, center_lay = self._card(page, "分中")
+        center_lay.addWidget(
             self._tip(
-                page,
-                "使用定制测试块自动分中。结束后在探针表面上方移到主轴几何中心，"
-                "XY = 探针中心 + $33/$34；再用 G10 L20 把工件 Z0 写在表面 + $35，"
-                "主轴停在表面上方 10mm，不再快速降到表面以下。"
-                "固定位置分中极差标准 < 0.005mm；随机位置分中极差标准 < 0.05mm。"
-                "「分中次数」>1 时会重复整轮分中，并统计 Z 轴误差（均值/极差/标准差/3σ/逐次偏差）。",
+                center,
+                "固定位置极差 < 0.005mm，随机位置极差 < 0.05mm。"
+                "次数大于 1 时会重复整轮，并统计 Z 轴误差。",
             )
         )
-        lay.addWidget(
-            self._tip(
-                page,
-                "前置：探针下移后移到物体正上方；长/宽须接近实际值。",
-                danger=True,
-            )
+        center_lay.addWidget(
+            self._tip(center, "先把探针移到物体正上方，长和宽填接近实际的值。", danger=True)
         )
-        lay.addLayout(
-            self._btn_row(
-                page,
-                [("探针下移", "M122"), ("探针上移", "M121")],
+        center_lay.addLayout(
+            self._button_grid(
+                center,
+                [
+                    ("探针下移", lambda: self._send("M122")),
+                    ("探针上移", lambda: self._send("M121")),
+                ],
+                columns=2,
             )
         )
         dim = QHBoxLayout()
@@ -276,7 +312,7 @@ class CompleteMachinePanel:
         self.probe_repeat.setValue(5)
         dim.addWidget(self.probe_repeat)
         dim.addStretch(1)
-        lay.addLayout(dim)
+        center_lay.addLayout(dim)
         act = QHBoxLayout()
         act.addWidget(
             QPushButton(
@@ -308,14 +344,19 @@ class CompleteMachinePanel:
         self.centering_export_btn.setEnabled(False)
         act.addWidget(self.centering_export_btn)
         act.addStretch(1)
-        lay.addLayout(act)
+        center_lay.addLayout(act)
         self._last_centering_result: dict = {}
-        self.centering_status_label = QLabel(page, text="分中状态：尚未开始")
+        self.centering_status_label = QLabel(center, text="分中状态：尚未开始")
         self.centering_status_label.setWordWrap(True)
-        lay.addWidget(self.centering_status_label)
-        self.centering_z_stats_label = QLabel(page, text="Z轴误差统计：—")
+        self.centering_status_label.setObjectName("panelHint")
+        center_lay.addWidget(self.centering_status_label)
+        self.centering_z_stats_label = QLabel(center, text="Z轴误差统计：—")
         self.centering_z_stats_label.setWordWrap(True)
-        lay.addWidget(self.centering_z_stats_label)
+        self.centering_z_stats_label.setObjectName("panelHint")
+        center_lay.addWidget(self.centering_z_stats_label)
+        lay.addWidget(center)
+
+        laser_card, laser_lay = self._card(page, "激光测距")
         laser = QHBoxLayout()
         laser.addWidget(
             QPushButton(
@@ -344,7 +385,8 @@ class CompleteMachinePanel:
         self.object_height_label = QLabel(page, text="—")
         laser.addWidget(self.object_height_label)
         laser.addStretch(1)
-        lay.addLayout(laser)
+        laser_lay.addLayout(laser)
+        lay.addWidget(laser_card)
         lay.addStretch(1)
 
     def _start_centering(self, mode: str = "fixed") -> None:
