@@ -1,12 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { openStore, shouldStoreRx } from "./store.js";
+import { openStore, shouldStoreRx, slimCloudDevices } from "./store.js";
 
 test("周期状态不入库，报警保留", () => {
   assert.equal(shouldStoreRx("<Ready|MPos:1,2,3>"), false);
   assert.equal(shouldStoreRx("<Alarm:1|MPos:0,0,0>"), true);
   assert.equal(shouldStoreRx("$130=200"), true);
+});
+
+test("云端查询只保留版本，不保留影子原文", () => {
+  const slim = slimCloudDevices([{
+    sn: "PA1",
+    thing_name: "thing-a",
+    shadow_status: "ok",
+    shadow_text: "{\"state\":{}}",
+    software_rows: [{ name: "mainFirmwareVersion", label: "主控版本", value: "1.0.63" }],
+    hardware_rows: [],
+  }]);
+  assert.equal(slim[0].versions[0].value, "1.0.63");
+  assert.equal(JSON.stringify(slim).includes("shadow_text"), false);
 });
 
 test("设备、收发、记录和快照写入 MySQL", async (t) => {

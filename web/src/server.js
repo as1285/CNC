@@ -341,6 +341,29 @@ async function handleStore(req, res, url, ctx) {
       sendJson(res, 200, { ok: true, ...(await store.saveSnapshot(body)) });
       return;
     }
+    if (req.method === "POST" && url.pathname === "/api/store/screen-sn") {
+      const body = await readJson(req);
+      sendJson(res, 200, { ok: true, device: await store.bindScreenSn(body) });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/store/cloud-queries") {
+      const body = await readJson(req, 262144);
+      sendJson(res, 200, { ok: true, id: await store.addCloudQuery(body) });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/store/cloud-queries") {
+      sendJson(res, 200, { ok: true, queries: await store.listCloudQueries(url.searchParams.get("limit")) });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/store/cloud-compares") {
+      const body = await readJson(req, 262144);
+      sendJson(res, 200, { ok: true, id: await store.addCloudCompare(body) });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/store/cloud-compares") {
+      sendJson(res, 200, { ok: true, compares: await store.listCloudCompares(url.searchParams.get("limit")) });
+      return;
+    }
     sendJson(res, 404, { ok: false, message: "接口不存在" });
   } catch (err) {
     if (!res.headersSent) {

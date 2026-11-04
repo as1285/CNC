@@ -58,7 +58,7 @@ let cloudView = 0;
 
 tokenInput.value = sessionStorage.getItem("screen-web-token") || "";
 
-const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events"]);
+const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares"]);
 const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
 function token() {
@@ -162,6 +162,7 @@ function rememberVersions(text) {
       waitingSn = false;
       paintFirmware();
       saveSnapshot("firmware", { versions: { ...versionParts }, screenHw, screenSn }).catch(() => {});
+      bindScreenSn(parsed.sn).catch(() => {});
     }
   }
 }
@@ -202,6 +203,19 @@ async function sendCommand(command) {
 
 function currentHost() {
   return hostInput.value.trim();
+}
+
+async function bindScreenSn(sn) {
+  const host = currentHost();
+  const value = String(sn || "").trim();
+  if (!host || !value) {
+    return;
+  }
+  await post("/api/store/screen-sn", {
+    host,
+    port: Number(portInput.value || 65002),
+    sn: value,
+  });
 }
 
 async function saveRecord(input) {
@@ -368,6 +382,10 @@ function renderSection(section) {
     box.appendChild(archiveRecords());
   } else if (section.kind === "archive-events") {
     box.appendChild(archiveEvents());
+  } else if (section.kind === "archive-cloud-queries") {
+    box.appendChild(archiveCloudQueries());
+  } else if (section.kind === "archive-cloud-compares") {
+    box.appendChild(archiveCloudCompares());
   }
   if (section.buttons && !SKIP_BUTTONS.has(section.kind)) {
     box.appendChild(buttonRow(section.buttons));
@@ -529,11 +547,25 @@ function runOverseasCheck() {
   if (!diffs.length) {
     notify("海外参数正常", `${OVERSEAS.length} 项重点参数均与产测初始化一致。`);
     appendLog(`海外重点参数核对：${OVERSEAS.length} 项一致`);
+    saveRecord({
+      title: "海外重点参数核对",
+      page: "machine",
+      result: "ok",
+      detail: `${OVERSEAS.length} 项重点参数均与产测初始化一致`,
+      payload: { diffs: [] },
+    }).catch(() => {});
     return;
   }
   const lines = diffs.map((row) => `$${row.num}  当前 ${row.actual}  产测 ${row.prod}  ${row.summary}`).join("\n");
   notify("海外重点参数不一致", `以下 ${diffs.length} 项与产测初始化不同：\n\n${lines}`);
   appendLog(`海外重点参数核对：不一致 ${diffs.length} 项`, "warning");
+  saveRecord({
+    title: "海外重点参数核对",
+    page: "machine",
+    result: "ng",
+    detail: lines,
+    payload: { diffs },
+  }).catch(() => {});
 }
 
 async function restoreOverseas() {
@@ -956,6 +988,7 @@ async function queryCloud(input, queryButton, message, resultHost) {
     cloudDevices = data.devices || [];
     message.textContent = data.message || "查询完成";
     paintCloudDevices(resultHost, cloudDevices);
+    saveCloudQuery(data).catch(() => {});
   } finally {
     queryButton.disabled = false;
     queryButton.textContent = "查询设备";
@@ -1055,6 +1088,7 @@ async function startCompare(prefixInput, batchMessage, progress, mismatch, detai
   detail.value = result.detail_text || "";
   progress.max = 100;
   progress.value = 100;
+  saveCloudCompare(prefix, expectedFromForm(), result).catch(() => {});
 }
 
 async function startRefresh(listMessage, progress, pathLine) {
@@ -1093,6 +1127,35 @@ async function pollCloud(id, onTick) {
     await sleep(800);
   }
   return { error: "已离开页面" };
+}
+
+async function saveCloudQuery(data) {
+  const sn = String(data.sn || "").trim();
+  if (!sn) {
+    return;
+  }
+  await post("/api/store/cloud-queries", {
+    sn,
+    status: data.status || "",
+    message: data.message || "",
+    devices: data.devices || [],
+  });
+}
+
+async function saveCloudCompare(prefix, expected, result) {
+  await post("/api/store/cloud-compares", {
+    prefix,
+    expected,
+    status: result.status || "",
+    total: result.total || 0,
+    checked: result.checked || 0,
+    matched: result.matched || 0,
+    failed_count: result.failed_count || 0,
+    not_found_count: result.not_found_count || 0,
+    message: result.message || "",
+    mismatched_sns: result.mismatched_sns || [],
+    detail_text: result.detail_text || "",
+  });
 }
 
 async function saveToolCoords() {
@@ -1135,10 +1198,11 @@ function archiveDevices() {
   wrap.appendChild(host);
   fetch("/api/store/devices", { headers: headers() }).then((response) => response.json()).then((data) => {
     host.appendChild(simpleTable(
-      ["设备", "端口", "最近连接", ""],
+      ["设备", "端口", "SN", "最近连接", ""],
       (data.devices || []).map((device) => [
         `${device.label ? `${device.label} ` : ""}${device.host}`,
         String(device.port),
+        device.sn || "",
         device.last_seen_at,
         button("删除", () => removeSavedDevice(device.id).catch(showErr)),
       ]),
@@ -1157,6 +1221,37 @@ function archiveEvents() {
   return remoteTable("/api/store/events?limit=80", "events", ["时间", "设备", "页面", "类型", "内容"], (row) => [
     row.created_at, row.host, row.page_id, row.kind, row.text,
   ]);
+}
+
+function archiveCloudQueries() {
+  return remoteTable("/api/store/cloud-queries?limit=30", "queries", ["时间", "SN", "状态", "版本"], (row) => [
+    row.created_at,
+    row.sn,
+    row.message || row.status,
+    versionSummary(row.devices),
+  ]);
+}
+
+function archiveCloudCompares() {
+  return remoteTable("/api/store/cloud-compares?limit=30", "compares", ["时间", "前缀", "核对", "不一致 SN", "差异"], (row) => [
+    row.created_at,
+    row.prefix,
+    `${row.matched}/${row.checked || row.total}`,
+    (row.mismatched_sns || []).join(" "),
+    row.detail_text || row.message,
+  ]);
+}
+
+function versionSummary(devices) {
+  const rows = [];
+  for (const device of devices || []) {
+    for (const item of device.versions || []) {
+      if (item.value) {
+        rows.push(`${item.label || item.name} ${item.value}`);
+      }
+    }
+  }
+  return rows.join("；");
 }
 
 function remoteTable(url, key, heads, cells) {

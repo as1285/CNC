@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS devices (
   port INT NOT NULL,
   label VARCHAR(80) NOT NULL DEFAULT '',
   password VARCHAR(200) NOT NULL DEFAULT '',
+  sn VARCHAR(64) NOT NULL DEFAULT '',
   last_seen_at CHAR(19) NOT NULL,
   UNIQUE KEY uk_devices_host_port (host, port)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -59,6 +60,32 @@ CREATE TABLE IF NOT EXISTS snapshots (
   body_json MEDIUMTEXT NOT NULL,
   saved_at CHAR(19) NOT NULL,
   PRIMARY KEY (host, kind)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cloud_queries (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  sn VARCHAR(64) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT '',
+  message VARCHAR(500) NOT NULL DEFAULT '',
+  versions_json MEDIUMTEXT NOT NULL,
+  created_at CHAR(19) NOT NULL,
+  KEY idx_cloud_queries_sn (sn, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cloud_compares (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  prefix VARCHAR(32) NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT '',
+  total INT NOT NULL DEFAULT 0,
+  checked INT NOT NULL DEFAULT 0,
+  matched INT NOT NULL DEFAULT 0,
+  failed_count INT NOT NULL DEFAULT 0,
+  not_found_count INT NOT NULL DEFAULT 0,
+  message VARCHAR(500) NOT NULL DEFAULT '',
+  mismatched_sns MEDIUMTEXT NOT NULL,
+  detail_text MEDIUMTEXT NOT NULL,
+  expected_json TEXT NOT NULL,
+  created_at CHAR(19) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 `;
 
@@ -127,6 +154,7 @@ export function openStore(options = {}) {
     for (const statement of SCHEMA.split(";").map((item) => item.trim()).filter(Boolean)) {
       await pool.query(statement);
     }
+    await ensureColumn(pool, "devices", "sn", "ALTER TABLE devices ADD COLUMN sn VARCHAR(64) NOT NULL DEFAULT ''");
   }
 
   async function query(sql, params = []) {
@@ -179,18 +207,118 @@ export function openStore(options = {}) {
     },
     async listDevices() {
       const rows = await query(
-        "SELECT id, host, port, label, password, last_seen_at FROM devices ORDER BY last_seen_at DESC, id DESC",
+        "SELECT id, host, port, label, password, sn, last_seen_at FROM devices ORDER BY last_seen_at DESC, id DESC",
       );
       return rows.map((row) => ({
         ...row,
         id: Number(row.id),
         port: Number(row.port),
+        sn: row.sn || "",
         last_seen_at: formatTime(row.last_seen_at),
       }));
     },
     async deleteDevice(id) {
       const info = await query("DELETE FROM devices WHERE id = ?", [Number(id)]);
       return info.affectedRows > 0;
+    },
+    async bindScreenSn(input) {
+      const host = cleanHost(input.host);
+      const port = cleanPort(input.port);
+      const sn = clip(input.sn, 64).trim();
+      if (!sn) {
+        throw new Error("SN 为空");
+      }
+      const seen = nowText();
+      await query(
+        `INSERT INTO devices (host, port, label, password, sn, last_seen_at)
+         VALUES (?, ?, '', '', ?, ?)
+         ON DUPLICATE KEY UPDATE sn = VALUES(sn), last_seen_at = VALUES(last_seen_at)`,
+        [host, port, sn, seen],
+      );
+      return deviceByHost(query, host, port);
+    },
+    async addCloudQuery(input) {
+      const sn = clip(input.sn, 64).trim();
+      if (!sn) {
+        throw new Error("SN 为空");
+      }
+      const devices = slimCloudDevices(input.devices);
+      const info = await query(
+        `INSERT INTO cloud_queries (sn, status, message, versions_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [
+          sn,
+          clip(input.status, 32),
+          clip(input.message, 500),
+          clip(JSON.stringify(devices), JSON_LIMIT),
+          nowText(),
+        ],
+      );
+      return Number(info.insertId);
+    },
+    async listCloudQueries(limit = 30) {
+      const rows = await query(
+        "SELECT id, sn, status, message, versions_json, created_at FROM cloud_queries ORDER BY id DESC LIMIT ?",
+        [clampLimit(limit, 100)],
+      );
+      return rows.map((row) => ({
+        id: Number(row.id),
+        sn: row.sn,
+        status: row.status,
+        message: row.message,
+        devices: asList(parseJson(row.versions_json)),
+        created_at: formatTime(row.created_at),
+      }));
+    },
+    async addCloudCompare(input) {
+      const prefix = clip(input.prefix, 32).trim();
+      if (!prefix) {
+        throw new Error("SN 前缀为空");
+      }
+      const sns = Array.isArray(input.mismatched_sns) ? input.mismatched_sns.map((item) => String(item).trim()).filter(Boolean) : [];
+      const info = await query(
+        `INSERT INTO cloud_compares (
+           prefix, status, total, checked, matched, failed_count, not_found_count,
+           message, mismatched_sns, detail_text, expected_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          prefix,
+          clip(input.status, 32),
+          intOf(input.total),
+          intOf(input.checked),
+          intOf(input.matched),
+          intOf(input.failed_count),
+          intOf(input.not_found_count),
+          clip(input.message, 500),
+          clip(sns.join("\n"), JSON_LIMIT),
+          clip(input.detail_text, JSON_LIMIT),
+          clip(JSON.stringify(cleanExpected(input.expected)), 8000),
+          nowText(),
+        ],
+      );
+      return Number(info.insertId);
+    },
+    async listCloudCompares(limit = 30) {
+      const rows = await query(
+        `SELECT id, prefix, status, total, checked, matched, failed_count, not_found_count,
+                message, mismatched_sns, detail_text, created_at
+         FROM cloud_compares ORDER BY id DESC LIMIT ?`,
+        [clampLimit(limit, 100)],
+      );
+      return rows.map((row) => ({
+        id: Number(row.id),
+        prefix: row.prefix,
+        status: row.status,
+        total: Number(row.total),
+        checked: Number(row.checked),
+        matched: Number(row.matched),
+        failed_count: Number(row.failed_count),
+        not_found_count: Number(row.not_found_count),
+        message: row.message,
+        mismatched_sns: String(row.mismatched_sns || "").split("\n").filter(Boolean),
+        detail_text: row.detail_text || "",
+        created_at: formatTime(row.created_at),
+      }));
     },
     async beginSession(host, port) {
       const keyHost = cleanHost(host);
@@ -314,14 +442,14 @@ export function openStore(options = {}) {
 
 async function deviceByHost(query, host, port) {
   const rows = await query(
-    "SELECT id, host, port, label, password, last_seen_at FROM devices WHERE host = ? AND port = ?",
+    "SELECT id, host, port, label, password, sn, last_seen_at FROM devices WHERE host = ? AND port = ?",
     [host, port],
   );
   const row = rows[0];
   if (!row) {
     return null;
   }
-  return { ...row, id: Number(row.id), port: Number(row.port), last_seen_at: formatTime(row.last_seen_at) };
+  return { ...row, id: Number(row.id), port: Number(row.port), sn: row.sn || "", last_seen_at: formatTime(row.last_seen_at) };
 }
 
 function recordRow(row) {
@@ -381,6 +509,72 @@ function formatTime(value) {
     return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())} ${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`;
   }
   return String(value ?? "");
+}
+
+function asList(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+export function slimCloudDevices(devices) {
+  return asList(devices).slice(0, 20).map((device) => ({
+    sn: clip(device.sn, 64),
+    thing_name: clip(device.thing_name, 128),
+    status: clip(device.shadow_status || device.status, 32),
+    status_text: clip(device.status_text, 80),
+    reported_at: clip(device.reported_at_text || device.reported_at, 64),
+    error_text: clip(device.error_text, 300),
+    versions: versionRows(device),
+  }));
+}
+
+function versionRows(device) {
+  const listed = asList(device.versions);
+  const source = listed.length
+    ? listed
+    : [
+      ...asList(device.software_rows).map((row) => ({ ...row, hardware: false })),
+      ...asList(device.hardware_rows).map((row) => ({ ...row, hardware: true })),
+    ];
+  return source.slice(0, 40).map((row) => ({
+    name: clip(row.name, 64),
+    label: clip(row.label, 40),
+    value: clip(row.value, 80),
+    hardware: Boolean(row.hardware || row.is_hardware),
+  }));
+}
+
+function cleanExpected(expected) {
+  const out = {};
+  if (!expected || typeof expected !== "object" || Array.isArray(expected)) {
+    return out;
+  }
+  for (const [key, value] of Object.entries(expected)) {
+    const text = String(value || "").trim();
+    if (text) {
+      out[clip(key, 64)] = clip(text, 80);
+    }
+  }
+  return out;
+}
+
+function intOf(value) {
+  const number = Number(value || 0);
+  if (!Number.isFinite(number) || number < 0) {
+    return 0;
+  }
+  return Math.floor(number);
+}
+
+async function ensureColumn(pool, table, column, alterSql) {
+  const [rows] = await pool.query(
+    `SELECT COUNT(*) AS n FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+    [table, column],
+  );
+  const count = Number(rows[0]?.n ?? 0);
+  if (!count) {
+    await pool.query(alterSql);
+  }
 }
 
 function cleanHost(host) {

@@ -486,6 +486,8 @@ export const PAGES = [
     sections: [
       { title: "已存设备", kind: "archive-devices" },
       { title: "测试记录", kind: "archive-records" },
+      { title: "云端查询", kind: "archive-cloud-queries" },
+      { title: "批量核对", kind: "archive-cloud-compares" },
       { title: "收发", kind: "archive-events" },
     ],
   },
