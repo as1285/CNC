@@ -170,6 +170,14 @@ class IotShadowQueryModule:
         tune_push_button(self.query_button, role="primary", min_width=88)
         self.query_button.clicked.connect(lambda checked=False: self.query())
         row.addWidget(self.query_button)
+        self.refresh_button = QPushButton("刷新设备列表")
+        tune_push_button(self.refresh_button, role="compact", min_width=112)
+        self.refresh_button.clicked.connect(self.refresh_csv)
+        row.addWidget(self.refresh_button)
+        self.open_folder_button = QPushButton("打开文件夹")
+        tune_push_button(self.open_folder_button, role="compact", min_width=88)
+        self.open_folder_button.clicked.connect(self._open_csv_folder)
+        row.addWidget(self.open_folder_button)
         row.addStretch(1)
         page.addLayout(row)
 
@@ -181,7 +189,6 @@ class IotShadowQueryModule:
         self.result_layout.setContentsMargins(0, 0, 0, 0)
         self.result_layout.setSpacing(4)
         page.addWidget(self.result_host)
-        self._add_batch_section(page)
 
         header = QHBoxLayout()
         title = QLabel("设备列表")
@@ -217,24 +224,13 @@ class IotShadowQueryModule:
 
         self.missing_label = QLabel("")
         page.addWidget(self.missing_label)
-
-        self.refresh_button = QPushButton("刷新设备列表")
-        tune_push_button(self.refresh_button, role="wide", min_width=160)
-        self.refresh_button.clicked.connect(self.refresh_csv)
-        page.addWidget(self.refresh_button)
-
         self.refresh_label = WrappingLabel(_INVENTORY_HINT)
         page.addWidget(self.refresh_label)
-
-        path_row = QHBoxLayout()
         self.path_label = WrappingLabel("")
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        path_row.addWidget(self.path_label, 1)
-        self.open_folder_button = QPushButton("打开文件夹")
-        tune_push_button(self.open_folder_button, role="compact", min_width=88)
-        self.open_folder_button.clicked.connect(self._open_csv_folder)
-        path_row.addWidget(self.open_folder_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        page.addLayout(path_row)
+        page.addWidget(self.path_label)
+
+        self._add_batch_section(page)
         page.addStretch(1)
 
         self._cooldown_timer = QTimer(tab)

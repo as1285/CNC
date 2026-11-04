@@ -12,6 +12,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -37,8 +38,7 @@ from ui.modules.iot_shadow_query import WrappingLabel
 from ui.qt_style import (
     PAD_PAGE,
     apply_compact_layout,
-    make_scroll_page,
-    make_scroll_text,
+    mono_font,
     tune_push_button,
 )
 
@@ -53,6 +53,7 @@ class IotOtaPushModule:
         self._busy = False
         self._groups: list[str] = []
         self._selected = ""
+        self._filter = ""
         self._page = 1
         self._revision = ""
         self._preflight: OtaPreflight | None = None
@@ -77,63 +78,89 @@ class IotOtaPushModule:
         self._timer.timeout.connect(self._tick)
         layout = QVBoxLayout(tab)
         apply_compact_layout(layout, margins=(PAD_PAGE[0], 2, PAD_PAGE[0], 2), spacing=4)
-        scroll, _inner, page = make_scroll_page(tab)
-        layout.addWidget(scroll, 1)
 
-        page.addWidget(WrappingLabel("选择已发布分组，核对版本并推送至指定 SN 对应的全部设备。凭证与云端版本相同。"))
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        layout.addLayout(body, 1)
 
-        page.addWidget(self._title("发布分组"))
-        self.selected_label = WrappingLabel("当前分组：请选择分组")
-        page.addWidget(self.selected_label)
+        left = QVBoxLayout()
+        left.setSpacing(4)
+        left.addWidget(self._title("发布分组"))
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("筛选分组，例如 alpha8")
+        self.filter_edit.textChanged.connect(self._filter_changed)
+        left.addWidget(self.filter_edit)
         self.group_list = QListWidget()
         self.group_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.group_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.group_list.setFixedHeight(GROUP_PAGE_SIZE * 24 + 8)
         self.group_list.itemClicked.connect(self._group_clicked)
-        page.addWidget(self.group_list)
+        left.addWidget(self.group_list, 1)
         pager = QHBoxLayout()
         self.prev_button = QPushButton("上一页")
-        tune_push_button(self.prev_button, min_width=72)
+        tune_push_button(self.prev_button, min_width=64)
         self.prev_button.clicked.connect(lambda checked=False: self._show_page(self._page - 1))
         pager.addWidget(self.prev_button)
         self.page_label = QLabel("第 1 / 1 页")
-        pager.addWidget(self.page_label)
+        pager.addWidget(self.page_label, 1)
         self.next_button = QPushButton("下一页")
-        tune_push_button(self.next_button, min_width=72)
+        tune_push_button(self.next_button, min_width=64)
         self.next_button.clicked.connect(lambda checked=False: self._show_page(self._page + 1))
         pager.addWidget(self.next_button)
-        pager.addStretch(1)
+        left.addLayout(pager)
+        self.groups_message = WrappingLabel("正在准备分组列表。")
+        left.addWidget(self.groups_message)
+        body.addLayout(left, 2)
+
+        right = QVBoxLayout()
+        right.setSpacing(4)
+        head = QHBoxLayout()
+        self.selected_label = WrappingLabel("当前分组：请选择分组")
+        head.addWidget(self.selected_label, 1)
         self.copy_button = QPushButton("复制名称")
         tune_push_button(self.copy_button, min_width=72)
         self.copy_button.clicked.connect(self.copy_group_name)
-        pager.addWidget(self.copy_button)
-        self.refresh_button = QPushButton("刷新分组")
-        tune_push_button(self.refresh_button, min_width=88)
-        self.refresh_button.clicked.connect(lambda checked=False: self.load_groups(True))
-        pager.addWidget(self.refresh_button)
-        page.addLayout(pager)
-
-        self.groups_message = WrappingLabel("点击刷新分组，或等待页面加载已发布分组。")
-        page.addWidget(self.groups_message)
-        self.detail_message = WrappingLabel("")
-        page.addWidget(self.detail_message)
-        _version_wrap, self.version_text = make_scroll_text(tab, height_lines=8, read_only=True, fixed=True)
-        page.addWidget(_version_wrap)
+        head.addWidget(self.copy_button)
         self.reload_button = QPushButton("重新加载版本")
         tune_push_button(self.reload_button, min_width=96)
         self.reload_button.clicked.connect(lambda checked=False: self.load_release(True))
-        page.addWidget(self.reload_button)
+        head.addWidget(self.reload_button)
+        self.refresh_button = QPushButton("刷新分组")
+        tune_push_button(self.refresh_button, min_width=88)
+        self.refresh_button.clicked.connect(lambda checked=False: self.load_groups(True))
+        head.addWidget(self.refresh_button)
+        right.addLayout(head)
+        self.detail_message = WrappingLabel("选择左侧分组后，这里显示软件、固件和配件版本。")
+        right.addWidget(self.detail_message)
+        self.version_text = QPlainTextEdit()
+        self.version_text.setReadOnly(True)
+        self.version_text.setFont(mono_font())
+        self.version_text.setPlaceholderText("版本信息")
+        right.addWidget(self.version_text, 1)
+        body.addLayout(right, 3)
 
-        page.addWidget(self._title("目标设备 SN"))
-        _sn_wrap, self.sn_edit = make_scroll_text(tab, height_lines=5, read_only=False, fixed=True)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(6)
+        sn_col = QVBoxLayout()
+        sn_col.setSpacing(2)
+        sn_col.addWidget(QLabel("目标设备 SN"))
+        self.sn_edit = QPlainTextEdit()
+        self.sn_edit.setFont(mono_font())
         self.sn_edit.setPlaceholderText("每行一个 SN，也可以用逗号或空格分隔")
+        self.sn_edit.setFixedHeight(64)
         self.sn_edit.textChanged.connect(self._sns_changed)
-        page.addWidget(_sn_wrap)
-
-        _message_wrap, self.message_text = make_scroll_text(tab, height_lines=5, read_only=True, fixed=True)
-        page.addWidget(_message_wrap)
-
-        actions = QHBoxLayout()
+        sn_col.addWidget(self.sn_edit)
+        bottom.addLayout(sn_col, 2)
+        msg_col = QVBoxLayout()
+        msg_col.setSpacing(2)
+        msg_col.addWidget(QLabel("结果"))
+        self.message_text = QPlainTextEdit()
+        self.message_text.setReadOnly(True)
+        self.message_text.setFont(mono_font())
+        self.message_text.setFixedHeight(64)
+        msg_col.addWidget(self.message_text)
+        bottom.addLayout(msg_col, 3)
+        actions = QVBoxLayout()
+        actions.setSpacing(4)
         actions.addStretch(1)
         self.check_button = QPushButton("检查设备")
         tune_push_button(self.check_button, min_width=88)
@@ -143,7 +170,8 @@ class IotOtaPushModule:
         tune_push_button(self.push_button, role="primary", min_width=88)
         self.push_button.clicked.connect(lambda checked=False: self.push())
         actions.addWidget(self.push_button)
-        page.addLayout(actions)
+        bottom.addLayout(actions)
+        layout.addLayout(bottom)
         self._sync_buttons()
 
     def start(self) -> None:
@@ -261,8 +289,9 @@ class IotOtaPushModule:
             self._revision = ""
             self.version_text.clear()
             self.detail_message.setText("")
-        if self._selected:
-            self._page = self._groups.index(self._selected) // GROUP_PAGE_SIZE + 1
+        visible = self._visible_groups()
+        if self._selected in visible:
+            self._page = visible.index(self._selected) // GROUP_PAGE_SIZE + 1
         else:
             self._page = 1
         self._render_groups()
@@ -270,14 +299,28 @@ class IotOtaPushModule:
         self._arm_timer()
         self._sync_buttons()
 
+    def _visible_groups(self) -> list[str]:
+        needle = self._filter.strip().casefold()
+        if not needle:
+            return list(self._groups)
+        return [name for name in self._groups if needle in name.casefold()]
+
+    def _filter_changed(self, text: str) -> None:
+        self._filter = text
+        self._page = 1
+        if hasattr(self, "group_list"):
+            self._render_groups()
+            self._sync_buttons()
+
     def _show_page(self, page: int) -> None:
-        _rows, current, _total = group_page(self._groups, page)
+        _rows, current, _total = group_page(self._visible_groups(), page)
         self._page = current
         self._render_groups()
         self._sync_buttons()
 
     def _render_groups(self) -> None:
-        rows, current, total = group_page(self._groups, self._page)
+        visible = self._visible_groups()
+        rows, current, total = group_page(visible, self._page)
         self._page = current
         self.group_list.blockSignals(True)
         self.group_list.clear()
@@ -289,7 +332,7 @@ class IotOtaPushModule:
             if name == self._selected:
                 self.group_list.setCurrentItem(item)
         self.group_list.blockSignals(False)
-        self.page_label.setText(f"第 {current} / {total} 页，共 {len(self._groups)} 个")
+        self.page_label.setText(f"第 {current} / {total} 页，共 {len(visible)} 个")
         shown = self._selected or "请选择分组"
         self.selected_label.setText("当前分组：" + shown)
 
@@ -402,7 +445,8 @@ class IotOtaPushModule:
         self.refresh_button.setText(f"{self._remaining} 秒后可刷新" if self._remaining > 0 else "刷新分组")
         self.reload_button.setEnabled(has_group and not self._busy)
         self.group_list.setEnabled(not self._busy)
-        _rows, current, total = group_page(self._groups, self._page)
+        self.filter_edit.setReadOnly(self._busy)
+        _rows, current, total = group_page(self._visible_groups(), self._page)
         self.prev_button.setEnabled(not self._busy and current > 1)
         self.next_button.setEnabled(not self._busy and current < total)
         self.sn_edit.setReadOnly(self._busy)

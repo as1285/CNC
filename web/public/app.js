@@ -842,6 +842,7 @@ function pushOtaPanel() {
   const GROUPS_PER_PAGE = 8;
   const groups = [];
   let groupPage = 1;
+  let groupFilter = "";
   let selectedGroup = "";
   const selectedLabel = document.createElement("p");
   selectedLabel.className = "status-line";
@@ -861,24 +862,33 @@ function pushOtaPanel() {
   let release = null;
   let checked = null;
 
+  function visibleGroups() {
+    const needle = groupFilter.trim().toLowerCase();
+    if (!needle) {
+      return groups;
+    }
+    return groups.filter((name) => name.toLowerCase().includes(needle));
+  }
+
   function pageCount() {
-    return Math.max(1, Math.ceil(groups.length / GROUPS_PER_PAGE));
+    return Math.max(1, Math.ceil(visibleGroups().length / GROUPS_PER_PAGE));
   }
 
   function renderGroups() {
+    const visible = visibleGroups();
     const total = pageCount();
     groupPage = Math.min(Math.max(groupPage, 1), total);
     const start = (groupPage - 1) * GROUPS_PER_PAGE;
     const busy = wrap.dataset.busy === "1";
     groupList.replaceChildren();
-    for (const name of groups.slice(start, start + GROUPS_PER_PAGE)) {
+    for (const name of visible.slice(start, start + GROUPS_PER_PAGE)) {
       const item = button(name, () => chooseGroup(name));
       item.className = name === selectedGroup ? "picked" : "";
       item.disabled = busy;
       item.title = name;
       groupList.appendChild(item);
     }
-    pageLabel.textContent = `第 ${groupPage} / ${total} 页，共 ${groups.length} 个`;
+    pageLabel.textContent = `第 ${groupPage} / ${total} 页，共 ${visible.length} 个`;
     prevButton.disabled = busy || groupPage <= 1;
     nextButton.disabled = busy || groupPage >= total;
     selectedLabel.textContent = "当前分组：" + (selectedGroup || "请选择分组");
@@ -1050,17 +1060,22 @@ function pushOtaPanel() {
     button("推送 OTA", () => pushOta().catch(showErr)),
     button("重新加载版本", () => loadRelease(true).catch(showErr)),
   );
-  wrap.append(
-    hint("选择已发布分组，核对版本并推送至指定 SN 对应的全部设备。"),
-    selectedLabel,
-    groupList,
-    groupRow,
-    groupMessage,
-    versions,
-    sns,
-    message,
-    actions,
-  );
+  const filter = document.createElement("input");
+  filter.placeholder = "筛选分组，例如 alpha8";
+  filter.addEventListener("input", () => {
+    groupFilter = filter.value;
+    groupPage = 1;
+    renderGroups();
+  });
+  const columns = document.createElement("div");
+  columns.className = "push-split";
+  const left = document.createElement("div");
+  left.append(filter, groupList, groupRow, groupMessage);
+  const right = document.createElement("div");
+  right.className = "push-detail";
+  right.append(selectedLabel, versions);
+  columns.append(left, right);
+  wrap.append(columns, sns, message, actions);
   post("/api/ota-push", { op: "meta" })
     .then((data) => {
       groupMessage.dataset.prefix = data.prefix || "";

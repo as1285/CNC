@@ -95,6 +95,10 @@ tr.diff td { background: #f8e6e2; }
 .ver-grid { display: grid; grid-template-columns: repeat(3, max-content); gap: 2px 12px; margin: 2px 0 6px; justify-content: start; }
 .ver-grid label { display: grid; grid-template-columns: max-content 7em; gap: 4px; align-items: center; justify-items: end; font-size: 13px; font-weight: 500; }
 .ver-grid input { width: 7em; max-width: 7em; padding: 3px 6px; }
+.push-split { display: grid; grid-template-columns: minmax(240px, 2fr) minmax(280px, 3fr); gap: 12px; align-items: stretch; }
+.push-detail { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.push-detail textarea { flex: 1; min-height: 220px; }
+.push-split > div > input { width: 100%; margin-bottom: 6px; }
 .group-page { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .group-page button {
   text-align: left;
@@ -137,6 +141,7 @@ dialog pre { white-space: pre-wrap; max-height: 360px; overflow: auto; backgroun
   .shell { flex-direction: column; }
   aside { width: auto; max-height: 180px; }
   .ver-grid { grid-template-columns: 1fr; }
+  .push-split { grid-template-columns: 1fr; }
   .ver-grid label { grid-template-columns: max-content minmax(7em, 1fr); }
   .ver-grid input { width: 100%; max-width: none; }
 }
