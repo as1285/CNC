@@ -1151,7 +1151,7 @@ function cloudPanel() {
     appendLog("已复制不一致 SN");
   }));
   const batchSection = document.createElement("section");
-  batchSection.className = "cloud-section";
+  batchSection.className = "cloud-section span";
   batchSection.append(
     heading("批量核对"),
     hint("只查 SN 以前缀开头的设备。留空的版本不参与对比。"),
