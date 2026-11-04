@@ -92,9 +92,9 @@ tr.diff td { background: #f8e6e2; }
 .cloud-section:last-child { border-bottom: 0; padding-bottom: 0; }
 .cloud-section h3 { margin-top: 16px; }
 .cloud-section h3:first-child { margin-top: 0; }
-.ver-grid { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); gap: 14px 32px; margin: 4px 0 8px; }
-.ver-grid label { font-size: 13px; }
-.ver-grid input { width: 100%; max-width: none; }
+.ver-grid { display: grid; grid-template-columns: repeat(3, max-content); gap: 2px 12px; margin: 2px 0 6px; justify-content: start; }
+.ver-grid label { display: grid; grid-template-columns: max-content 7em; gap: 4px; align-items: center; justify-items: end; font-size: 13px; font-weight: 500; }
+.ver-grid input { width: 7em; max-width: 7em; padding: 3px 6px; }
 .group-page { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .group-page button {
   text-align: left;
@@ -137,4 +137,6 @@ dialog pre { white-space: pre-wrap; max-height: 360px; overflow: auto; backgroun
   .shell { flex-direction: column; }
   aside { width: auto; max-height: 180px; }
   .ver-grid { grid-template-columns: 1fr; }
+  .ver-grid label { grid-template-columns: max-content minmax(7em, 1fr); }
+  .ver-grid input { width: 100%; max-width: none; }
 }

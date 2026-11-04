@@ -324,24 +324,28 @@ class IotShadowQueryModule:
         page.addWidget(self.detail_edit)
 
     def _add_version_fields(self, page: QVBoxLayout, title: str, labels: dict[str, str]) -> None:
-        """两列版本输入。留空表示这一项不参与对比。"""
-        page.addWidget(QLabel(title))
+        """三列版本输入，标签贴着短输入框。留空表示这一项不参与对比。"""
+        heading = QLabel(title)
+        heading.setStyleSheet("font-weight: 700;")
+        page.addWidget(heading)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(4)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(2)
+        columns = 3
         for index, (name, label) in enumerate(labels.items()):
             caption = QLabel(label)
-            caption.setMinimumWidth(0)
+            caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            caption.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             edit = QLineEdit()
             edit.setPlaceholderText("不对比")
-            tune_form_control(edit, chars=14, max_chars=24)
-            row = index // 2
-            col = (index % 2) * 2
+            tune_form_control(edit, chars=10, fixed=True)
+            row = index // columns
+            col = (index % columns) * 2
             grid.addWidget(caption, row, col)
             grid.addWidget(edit, row, col + 1)
             self._expected_edits[name] = edit
+        grid.setColumnStretch(columns * 2, 1)
         page.addLayout(grid)
 
     def _versions_path(self) -> Path:
