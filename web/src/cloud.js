@@ -73,7 +73,7 @@ export function runBridge(payload, onEvent, hooks = {}, bridgeModule = "core.iot
         }
         if (event.event === "progress") {
           onEvent?.(event);
-        } else if (event.event === "result") {
+        } else if (event.event === "result" || typeof event.ok === "boolean") {
           result = event;
         }
       }

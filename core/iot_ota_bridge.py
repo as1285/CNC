@@ -18,7 +18,9 @@ from core.iot_ota_push import (
 
 
 def emit(payload: dict) -> None:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    """网页端只把带 ``event`` 的一行当成结果，和云端版本入口一致。"""
+    body = {"event": "result", **payload}
+    sys.stdout.write(json.dumps(body, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 
