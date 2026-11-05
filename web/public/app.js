@@ -59,6 +59,37 @@ let cloudView = 0;
 
 tokenInput.value = sessionStorage.getItem("screen-web-token") || "";
 
+const LAST_LINK_KEY = "screen-web-link";
+
+function rememberLink() {
+  const host = hostInput.value.trim();
+  if (!host) {
+    return;
+  }
+  localStorage.setItem(LAST_LINK_KEY, JSON.stringify({
+    host,
+    port: portInput.value || "65002",
+    password: passwordInput.value,
+  }));
+}
+
+function restoreLink() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAST_LINK_KEY) || "");
+    if (!saved?.host) {
+      return false;
+    }
+    hostInput.value = saved.host;
+    portInput.value = saved.port || "65002";
+    passwordInput.value = saved.password || "";
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+restoreLink();
+
 const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares"]);
 const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
@@ -1658,8 +1689,23 @@ async function loadSavedDevices() {
     option.dataset.password = device.password || "";
     savedHost.append(option);
   }
-  if ([...savedHost.options].some((option) => option.value === current)) {
+  if (current && [...savedHost.options].some((option) => option.value === current)) {
     savedHost.value = current;
+    return;
+  }
+  const host = hostInput.value.trim();
+  const matched = [...savedHost.options].find((option) => option.dataset.host === host);
+  if (matched) {
+    savedHost.value = matched.value;
+    return;
+  }
+  const latest = savedHost.options[1];
+  if (!host && latest?.dataset.host) {
+    savedHost.value = latest.value;
+    hostInput.value = latest.dataset.host;
+    portInput.value = latest.dataset.port || "65002";
+    passwordInput.value = latest.dataset.password || "";
+    rememberLink();
   }
 }
 
@@ -1792,6 +1838,7 @@ function renderNav() {
 
 document.querySelector("#link").addEventListener("submit", async (event) => {
   event.preventDefault();
+  rememberLink();
   try {
     const data = await post("/api/connect", {
       host: hostInput.value.trim(),
@@ -1873,13 +1920,25 @@ savedHost.addEventListener("change", () => {
   }
   hostInput.value = option.dataset.host;
   portInput.value = option.dataset.port || "65002";
-  if (option.dataset.password) {
-    passwordInput.value = option.dataset.password;
-  }
+  passwordInput.value = option.dataset.password || "";
+  rememberLink();
 });
+for (const input of [hostInput, portInput, passwordInput]) {
+  input.addEventListener("change", rememberLink);
+}
+
 fetch("/api/session", { headers: headers() }).then(async (response) => {
-  if (response.ok) {
-    renderState(await response.json());
+  if (!response.ok) {
+    return;
+  }
+  const state = await response.json();
+  renderState(state);
+  if (!hostInput.value.trim() && state.host) {
+    hostInput.value = state.host;
+    if (state.port) {
+      portInput.value = String(state.port);
+    }
+    rememberLink();
   }
 }).catch(() => {});
 openSocket();
