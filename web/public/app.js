@@ -112,12 +112,18 @@ function appendLog(text, level) {
     line.className = "warn";
   }
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  line.textContent = `${stamp}  ${text}`;
+  const shown = `${stamp}  ${text}`;
+  line.textContent = shown;
   logNode.appendChild(line);
   while (logNode.childNodes.length > 500) {
     logNode.removeChild(logNode.firstChild);
   }
   logNode.scrollTop = logNode.scrollHeight;
+  fetch("/api/log", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ line: shown.slice(0, 8000) }),
+  }).catch(() => {});
 }
 
 function notify(title, body) {
@@ -389,7 +395,7 @@ function renderSection(section, options = {}) {
   } else if (section.kind === "chips") {
     box.appendChild(chipTable(section.rows));
   } else if (section.kind === "jog") {
-    box.appendChild(section.layout === "pad" ? jogPad(section) : jogRow());
+    box.appendChild(section.layout === "pad" ? jogPad(section) : section.layout === "xyz" ? xyzPad(section) : jogRow());
   } else if (section.kind === "spindle") {
     box.appendChild(spindleRow());
   } else if (section.kind === "astep") {
@@ -421,7 +427,7 @@ function renderSection(section, options = {}) {
   } else if (section.kind === "archive-cloud-compares") {
     box.appendChild(archiveCloudCompares());
   }
-  if (section.buttons && section.layout !== "pad" && !SKIP_BUTTONS.has(section.kind)) {
+  if (section.buttons && section.layout !== "pad" && section.layout !== "xyz" && !SKIP_BUTTONS.has(section.kind)) {
     box.appendChild(buttonRow(section.buttons));
   }
   for (const group of section.groups || []) {
@@ -465,6 +471,40 @@ function chipTable(rows) {
     table.appendChild(tr);
   }
   return table;
+}
+
+function xyzPad(section) {
+  const distance = field("距离 mm", "10");
+  const feed = field("速度", "1000");
+  const params = document.createElement("div");
+  params.className = "axis-params";
+  params.append(distance.label, feed.label);
+  const pad = document.createElement("div");
+  pad.className = "axis-pad";
+  const go = (axis, sign) => () => jog(axis, sign, distance.input.value, feed.input.value);
+  const cells = [
+    null, ["Y+", go("Y", 1)], ["Z+", go("Z", 1)],
+    ["X-", go("X", -1)], null, ["X+", go("X", 1)],
+    null, ["Y-", go("Y", -1)], ["Z-", go("Z", -1)],
+  ];
+  for (const cell of cells) {
+    if (!cell) {
+      pad.appendChild(document.createElement("span"));
+      continue;
+    }
+    pad.appendChild(jogKey(cell[0], cell[1]));
+  }
+  const home = document.createElement("div");
+  home.className = "axis-home";
+  for (const item of section.buttons || []) {
+    const node = button(item.label, () => sendCommand(item.command).catch(showErr));
+    node.title = item.command;
+    home.appendChild(node);
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "axis-board";
+  wrap.append(params, pad, home);
+  return wrap;
 }
 
 function jogRow() {
@@ -1876,8 +1916,56 @@ document.querySelector("#unlock").addEventListener("click", () => {
   sendCommand("$X").catch(showErr);
 });
 
+const LOG_HEIGHT_KEY = "screen-web-log-height";
+const savedLogHeight = Number(localStorage.getItem(LOG_HEIGHT_KEY));
+if (savedLogHeight >= 120) {
+  logPanel.style.height = `${savedLogHeight}px`;
+}
+
+document.querySelector("#log-resize").addEventListener("pointerdown", (event) => {
+  if (logPanel.classList.contains("collapsed")) {
+    return;
+  }
+  event.preventDefault();
+  const startY = event.clientY;
+  const startHeight = logPanel.getBoundingClientRect().height;
+  const handle = event.currentTarget;
+  function move(ev) {
+    const next = Math.min(window.innerHeight * 0.72, Math.max(120, startHeight - (ev.clientY - startY)));
+    logPanel.style.height = `${Math.round(next)}px`;
+  }
+  function up() {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", up);
+    localStorage.setItem(LOG_HEIGHT_KEY, String(Math.round(logPanel.getBoundingClientRect().height)));
+  }
+  handle.setPointerCapture(event.pointerId);
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", up);
+});
+
 document.querySelector("#log-clear").addEventListener("click", () => {
   logNode.replaceChildren();
+});
+
+document.querySelector("#log-export").addEventListener("click", async () => {
+  try {
+    const response = await fetch("/api/log/export", { headers: headers() });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.message || "导出失败");
+    }
+    const blob = await response.blob();
+    const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "")?.[1] || "web-log.txt";
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    appendLog(err.message, "warning");
+  }
 });
 
 document.querySelector("#log-toggle").addEventListener("click", () => {
@@ -1907,6 +1995,11 @@ function openSocket() {
 
 const meta = await fetch("/api/meta").then((response) => response.json());
 tokenField.hidden = !meta.needToken;
+fetch("/api/log", { headers: headers() }).then((response) => response.json()).then((data) => {
+  if (data.ok && data.hint) {
+    document.querySelector("#log-file").textContent = `实时保存 ${data.hint}`;
+  }
+}).catch(() => {});
 const catalog = await fetch("/api/pages").then((response) => response.json());
 pages = catalog.pages;
 groups = catalog.groups || [{ title: "页面", ids: pages.map((page) => page.id) }];

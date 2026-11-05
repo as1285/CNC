@@ -66,6 +66,7 @@ test("控制台点动和运动指令分开排", () => {
 test("生产测试子页用标签分开", () => {
   const page = PAGES.find((item) => item.id === "production");
   assert.equal(page.layout, "tabs");
+  assert.equal(page.sections.find((item) => item.title === "三轴").layout, "xyz");
   assert.deepEqual(page.sections.map((item) => item.title), [
     "整机",
     "三轴",

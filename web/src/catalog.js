@@ -320,6 +320,7 @@ export const PAGES = [
       {
         title: "三轴",
         kind: "jog",
+        layout: "xyz",
         buttons: [
           { label: "X回零", command: "$HX" },
           { label: "Y回零", command: "$HY" },
