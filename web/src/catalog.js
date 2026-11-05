@@ -69,6 +69,7 @@ const REALTIME = [
       { label: "松刀", command: "0xD9" },
       { label: "虎钳松开", command: "0xE4" },
       { label: "虎钳加紧", command: "0xE5" },
+      { label: "虎钳停止", command: "0xE6" },
     ],
   },
   {
@@ -121,6 +122,12 @@ export const PAGES = [
               { label: "风扇关 M110", command: "M110" },
               { label: "喷气开 M113", command: "M113" },
               { label: "喷气关 M114", command: "M114" },
+              { label: "紧刀 M233", command: "M233" },
+              { label: "松刀 M234", command: "M234" },
+              { label: "紧刀实时", command: "0xD8" },
+              { label: "松刀实时", command: "0xD9" },
+              { label: "探针上移 M121", command: "M121" },
+              { label: "探针下移 M122", command: "M122" },
             ],
           },
           {
@@ -178,10 +185,23 @@ export const PAGES = [
       },
       {
         title: "虎钳",
-        buttons: [
-          { label: "松开 M241", command: "M241" },
-          { label: "夹紧 M242", command: "M242" },
-          { label: "停止 M243", command: "M243" },
+        groups: [
+          {
+            title: "队列",
+            buttons: [
+              { label: "松开 M241", command: "M241" },
+              { label: "夹紧 M242", command: "M242" },
+              { label: "停止 M243", command: "M243" },
+            ],
+          },
+          {
+            title: "实时",
+            buttons: [
+              { label: "松开", command: "0xE4" },
+              { label: "加紧", command: "0xE5" },
+              { label: "停止", command: "0xE6" },
+            ],
+          },
         ],
       },
       {
@@ -191,16 +211,43 @@ export const PAGES = [
       },
       {
         title: "副控制器",
-        buttons: [
-          { label: "前正转 M235", command: "M235" },
-          { label: "前反转 M236", command: "M236" },
-          { label: "前停 M129", command: "M129" },
-          { label: "左正转 M237", command: "M237" },
-          { label: "左反转 M238", command: "M238" },
-          { label: "左停 M131", command: "M131" },
-          { label: "右正转 M239", command: "M239" },
-          { label: "右反转 M240", command: "M240" },
-          { label: "右停 M133", command: "M133" },
+        groups: [
+          {
+            title: "现有方向",
+            buttons: [
+              { label: "前正转 M235", command: "M235" },
+              { label: "前反转 M236", command: "M236" },
+              { label: "前停 M129", command: "M129" },
+              { label: "左正转 M237", command: "M237" },
+              { label: "左反转 M238", command: "M238" },
+              { label: "左停 M131", command: "M131" },
+              { label: "右正转 M239", command: "M239" },
+              { label: "右反转 M240", command: "M240" },
+              { label: "右停 M133", command: "M133" },
+            ],
+          },
+          {
+            title: "桌面队列开停",
+            buttons: [
+              { label: "前开 M128.100", command: "M128.100" },
+              { label: "前关 M129", command: "M129" },
+              { label: "左开 M130.100", command: "M130.100" },
+              { label: "左关 M131", command: "M131" },
+              { label: "右开 M132.100", command: "M132.100" },
+              { label: "右关 M133", command: "M133" },
+            ],
+          },
+          {
+            title: "桌面实时",
+            buttons: [
+              { label: "前开", command: "0xBB" },
+              { label: "前关", command: "0xBC" },
+              { label: "左开", command: "0xBD" },
+              { label: "左关", command: "0xBE" },
+              { label: "右开", command: "0xBF" },
+              { label: "右关", command: "0xA0" },
+            ],
+          },
         ],
       },
       {
@@ -374,37 +421,14 @@ export const PAGES = [
   {
     id: "special",
     title: "专项测试",
-    blurb: "回零、换刀、分中和回归可以在这里发指令。",
+    layout: "tabs",
+    blurb: "回零、换刀场景、WiFi 连断、分中 Z 压测和原理回归。步骤与桌面专项测试一致。",
     sections: [
-      {
-        title: "回零",
-        buttons: [
-          { label: "全轴 $H", command: "$H" },
-          { label: "X", command: "$HX" },
-          { label: "Y", command: "$HY" },
-          { label: "Z", command: "$HZ" },
-          { label: "A", command: "$HA" },
-        ],
-      },
-      { title: "换刀", buttons: TOOLS },
-      {
-        title: "分中Z",
-        buttons: [
-          { label: "探针下移", command: "M122" },
-          { label: "探针上移", command: "M121" },
-          { label: "状态 ?", command: "?" },
-        ],
-      },
-      {
-        title: "回归",
-        buttons: [
-          { label: "版本 $V", command: "$V" },
-          { label: "丢包 $PL", command: "$PL" },
-          { label: "读刀号 $T", command: "$T" },
-          { label: "A回零", command: "$HA" },
-          { label: "虎钳停止", command: "M243" },
-        ],
-      },
+      { title: "回零测试", kind: "homing" },
+      { title: "换刀专项测试", kind: "toolchange" },
+      { title: "WiFi连断稳定性", kind: "wifi" },
+      { title: "分中Z压测", kind: "zstress" },
+      { title: "回归", kind: "regression" },
     ],
   },
   {
@@ -451,6 +475,7 @@ export const PAGES = [
       { title: "云端查询", kind: "archive-cloud-queries" },
       { title: "批量核对", kind: "archive-cloud-compares" },
       { title: "收发", kind: "archive-events" },
+      { title: "分页数据", kind: "archive-page-data" },
     ],
   },
 ];

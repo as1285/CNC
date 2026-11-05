@@ -8,6 +8,11 @@ import {
   runSuite,
   summarizeResults,
 } from "/mod/checklist-suite.js";
+import { runHomeOnce, runHomeRepeat, runSoftLimit, runTravelSurvey } from "/mod/homing.js";
+import { regressionView, runRegressionItem } from "/mod/regression.js";
+import { TOOL_CATEGORIES, VERDICTS, formatToolReport, parseTriggerCommands, triggerLabel } from "/mod/tool-scenarios.js";
+import { DEFAULT_PROBES, runWifiStability } from "/mod/wifi-stability.js";
+import { parseToolCycle, runZStress } from "/mod/z-stress.js";
 import { runFeedOverrideAuto, mergeStatus } from "/mod/feed-override.js";
 import {
   OVERSEAS,
@@ -74,6 +79,7 @@ const suiteState = {
 let suiteUi = null;
 let suiteRows = new Map();
 let suiteTick = 0;
+const specialRun = { name: "" };
 let cloudDevices = [];
 let cloudPoll = 0;
 let cloudView = 0;
@@ -108,7 +114,7 @@ function restoreLink() {
 
 restoreLink();
 
-const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "suite"]);
+const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
 const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
 function headers() {
@@ -427,6 +433,16 @@ function renderSection(section, options = {}) {
     box.appendChild(feedPanel(section.note));
   } else if (section.kind === "suite") {
     box.appendChild(suitePanel());
+  } else if (section.kind === "homing") {
+    box.appendChild(homingPanel());
+  } else if (section.kind === "toolchange") {
+    box.appendChild(toolChangePanel());
+  } else if (section.kind === "wifi") {
+    box.appendChild(wifiPanel());
+  } else if (section.kind === "zstress") {
+    box.appendChild(zStressPanel());
+  } else if (section.kind === "regression") {
+    box.appendChild(regressionPanel());
   } else if (section.kind === "archive-devices") {
     box.appendChild(archiveDevices());
   } else if (section.kind === "archive-records") {
@@ -437,6 +453,8 @@ function renderSection(section, options = {}) {
     box.appendChild(archiveCloudQueries());
   } else if (section.kind === "archive-cloud-compares") {
     box.appendChild(archiveCloudCompares());
+  } else if (section.kind === "archive-page-data") {
+    box.appendChild(archivePageData());
   }
   if (section.buttons && section.layout !== "pad" && section.layout !== "xyz" && section.kind !== "astep" && !SKIP_BUTTONS.has(section.kind)) {
     box.appendChild(buttonRow(section.buttons));
@@ -937,8 +955,8 @@ function feedPanel(text) {
 }
 
 async function startFeedAuto(distance, feed, status) {
-  if (suiteState.running) {
-    appendLog("点检测试还在运行", "warning");
+  if (suiteState.running || specialRun.name) {
+    appendLog(suiteState.running ? "点检测试还在运行" : `${specialRun.name}还在运行`, "warning");
     return;
   }
   if (feedRunning) {
@@ -1194,10 +1212,35 @@ function machineReady() {
     notify("提示", "进给倍率自动测试还在运行");
     return false;
   }
+  if (specialRun.name) {
+    notify("提示", `${specialRun.name}还在运行`);
+    return false;
+  }
   if (!linkState.classList.contains("ok")) {
     notify("提示", "请先连接设备");
     return false;
   }
+  return true;
+}
+
+function beginSpecial(name) {
+  if (suiteState.running) {
+    notify("提示", "点检测试还在运行");
+    return false;
+  }
+  if (specialRun.name) {
+    notify("提示", `${specialRun.name}还在运行`);
+    return false;
+  }
+  if (feedRunning) {
+    notify("提示", "进给倍率自动测试还在运行");
+    return false;
+  }
+  if (!linkState.classList.contains("ok")) {
+    notify("提示", "请先连接设备");
+    return false;
+  }
+  specialRun.name = name;
   return true;
 }
 
@@ -1611,6 +1654,540 @@ function suitePanel() {
   }
 
   return wrap;
+}
+
+function specialIo(stop) {
+  const gate = stop || { requested: false, skip: false, itemAbort: false };
+  return {
+    stop: gate,
+    async send(command) {
+      if (command === "$T" || command === "$PL" || command === "$$") {
+        const until = command === "$PL"
+          ? (text) => text.includes("[")
+          : (text) => /\$\d+\s*=/.test(text);
+        return collectSpecial(command, until, 8000, gate);
+      }
+      await sendCommand(command);
+      return "";
+    },
+    query() {
+      return collectSpecial("?", (text) => /MS:\d|MPos:|\|M:|\|S:|PROBE:|Alarm/i.test(text), 1200, gate);
+    },
+    sleep: (ms) => sleep(ms),
+    mark: () => rxRecent.length,
+    since: (mark) => rxRecent.slice(mark).join("\n"),
+  };
+}
+
+async function collectSpecial(command, until, timeoutMs, stop) {
+  const mark = rxRecent.length;
+  await sendCommand(command);
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (stop?.requested || stop?.skip || stop?.itemAbort) {
+      break;
+    }
+    const chunk = rxRecent.slice(mark).join("\n");
+    if (until(chunk)) {
+      return chunk;
+    }
+    await sleep(40);
+  }
+  return rxRecent.slice(mark).join("\n");
+}
+
+function specialLog(node, line) {
+  const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  node.textContent += `${node.textContent ? "\n" : ""}${stamp}  ${line}`;
+  node.scrollTop = node.scrollHeight;
+  appendLog(line);
+}
+
+function homingPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "suite";
+  const stop = { requested: false };
+  const log = document.createElement("pre");
+  log.className = "suite-log";
+  const distances = { X: suiteNumber(5, 0, 500), Y: suiteNumber(5, 0, 500), Z: suiteNumber(5, 0, 500) };
+  const feed = suiteNumber(1000, 50, 8000);
+  const reverse = document.createElement("input");
+  reverse.type = "checkbox";
+  reverse.checked = true;
+  const mode = document.createElement("select");
+  mode.append(new Option("短距", "short"), new Option("最远行程", "far"));
+  const sign = document.createElement("select");
+  sign.append(new Option("负向(-)", "-"), new Option("正向(+)", "+"));
+  const repeatMode = document.createElement("select");
+  repeatMode.append(new Option("全轴反复($H)", "all"), new Option("分轴轮流", "axes"), new Option("分轴+全轴", "both"));
+  const interval = suiteNumber(2000, 0, 60000);
+  const count = suiteNumber(10, 1, 999);
+  const travelRounds = suiteNumber(1, 1, 20);
+  const margin = suiteNumber(5, 0, 50);
+  const overshoot = suiteNumber(2, 0.1, 50);
+  const slFeed = suiteNumber(1000, 50, 8000);
+  const axes = {};
+  const slAxes = {};
+  const prep = document.createElement("div");
+  prep.className = "suite-bar";
+  const reverseLabel = document.createElement("label");
+  reverseLabel.className = "suite-check";
+  reverseLabel.append(reverse, document.createTextNode("回零前反向移动"));
+  prep.append(reverseLabel, mode, sign, document.createTextNode("X"), distances.X, document.createTextNode("Y"), distances.Y, document.createTextNode("Z"), distances.Z, document.createTextNode("F"), feed);
+  const once = document.createElement("div");
+  once.className = "suite-bar";
+  for (const [label, axis] of [["X轴回零", "X"], ["Y轴回零", "Y"], ["Z轴回零", "Z"], ["A轴回零", "A"], ["全轴回零", "ALL"]]) {
+    once.append(button(label, () => runSpecial("回零测试", (io) => runHomeOnce({
+      io, axis, reverse: reverse.checked, mode: mode.value, sign: sign.value, feed: feed.value,
+      distances: { X: distances.X.value, Y: distances.Y.value, Z: distances.Z.value },
+      log: (line) => specialLog(log, line),
+    }))));
+  }
+  const repeat = document.createElement("div");
+  repeat.className = "suite-bar";
+  repeat.append(repeatMode, document.createTextNode("间隔ms"), interval, document.createTextNode("次数"), count, button("开始反复", () => runSpecial("回零测试", (io) => runHomeRepeat({
+    io, mode: repeatMode.value, count: count.value, intervalMs: interval.value,
+    reverse: reverse.checked, sign: sign.value, feed: feed.value,
+    distances: { X: distances.X.value, Y: distances.Y.value, Z: distances.Z.value },
+    log: (line) => specialLog(log, line),
+  }))), button("停止", () => { stop.requested = true; }, "stop"));
+  const travel = document.createElement("div");
+  travel.className = "suite-bar";
+  for (const axis of ["X", "Y", "Z"]) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    axes[axis] = box;
+    const label = document.createElement("label");
+    label.className = "suite-check";
+    label.append(box, document.createTextNode(axis));
+    travel.append(label);
+  }
+  travel.append(document.createTextNode("次数"), travelRounds, button("开始摸底", () => runSpecial("回零测试", (io) => runTravelSurvey({
+    io, rounds: travelRounds.value, axes: ["X", "Y", "Z"].filter((axis) => axes[axis].checked),
+    log: (line) => specialLog(log, line),
+  }))), button("停止", () => { stop.requested = true; }, "stop"));
+  const soft = document.createElement("div");
+  soft.className = "suite-bar";
+  for (const axis of ["X", "Y", "Z"]) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    slAxes[axis] = box;
+    const label = document.createElement("label");
+    label.className = "suite-check";
+    label.append(box, document.createTextNode(`软限位${axis}`));
+    soft.append(label);
+  }
+  soft.append(document.createTextNode("F"), slFeed, document.createTextNode("留边"), margin, document.createTextNode("超程"), overshoot, button("开始软限位测", () => runSpecial("回零测试", (io) => runSoftLimit({
+    io, feed: slFeed.value, margin: margin.value, overshoot: overshoot.value,
+    axes: ["X", "Y", "Z"].filter((axis) => slAxes[axis].checked),
+    dollars: dollarObject(),
+    log: (line) => specialLog(log, line),
+  }))));
+  wrap.append(hintText("单轴或全轴回零。可先反向预移再回零，完成后要求机械坐标接近 0。行程摸底会回零后以 F50 撞两侧硬限位。软限位测开启 $20，行程内应走到，超程应报 Alarm 2。"), prep, once, repeat, travel, soft, log);
+  return wrap;
+
+  function runSpecial(name, task) {
+    if (!beginSpecial(name)) {
+      return;
+    }
+    stop.requested = false;
+    const io = specialIo(stop);
+    task(io).then((report) => {
+      specialLog(log, report?.detail || report?.result || "完成");
+      saveRecord({ title: name, result: report?.result === "OK" ? "ok" : "ng", detail: report?.detail || "" }).catch(() => {});
+    }).catch((err) => specialLog(log, err.message)).finally(() => {
+      specialRun.name = "";
+    });
+  }
+}
+
+function toolChangePanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "suite";
+  const key = "screen-web-tool-scenarios";
+  let verdicts = {};
+  try {
+    verdicts = JSON.parse(localStorage.getItem(key) || "{}");
+  } catch {
+    verdicts = {};
+  }
+  const summary = document.createElement("p");
+  summary.className = "hint";
+  const list = document.createElement("div");
+  function save() {
+    localStorage.setItem(key, JSON.stringify(verdicts));
+    const counts = { 未测: 0, 通过: 0, 失败: 0, 跳过: 0 };
+    for (const [, items] of TOOL_CATEGORIES) {
+      for (const item of items) {
+        counts[verdicts[item.id] || "未测"] += 1;
+      }
+    }
+    summary.textContent = `通过 ${counts.通过}　失败 ${counts.失败}　跳过 ${counts.跳过}　未测 ${counts.未测}`;
+  }
+  for (const [title, items] of TOOL_CATEGORIES) {
+    const head = document.createElement("h3");
+    head.textContent = title;
+    list.append(head);
+    for (const item of items) {
+      const card = document.createElement("article");
+      card.className = "suite-item";
+      const name = document.createElement("strong");
+      name.textContent = `${item.id} ${item.title}`;
+      const body = document.createElement("p");
+      body.className = "hint";
+      body.textContent = `前置：${item.setup}。操作：${item.action}。预期：${item.expect}${item.notes ? `。${item.notes}` : ""}`;
+      const actions = document.createElement("div");
+      actions.className = "suite-bar";
+      for (const command of parseTriggerCommands(item.trigger)) {
+        actions.append(button(triggerLabel(command), () => {
+          if (!linkState.classList.contains("ok")) {
+            notify("提示", "请先连接设备");
+            return;
+          }
+          sendCommand(command).catch(showErr);
+        }));
+      }
+      const select = document.createElement("select");
+      for (const verdict of VERDICTS) {
+        select.append(new Option(verdict, verdict));
+      }
+      select.value = verdicts[item.id] || "未测";
+      select.addEventListener("change", () => {
+        verdicts[item.id] = select.value;
+        save();
+      });
+      actions.append(select);
+      card.append(name, body, actions);
+      list.append(card);
+    }
+  }
+  const bar = document.createElement("div");
+  bar.className = "suite-bar";
+  bar.append(button("导出记录", () => {
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "_");
+    downloadText(`换刀专项_${stamp}.txt`, formatToolReport(verdicts));
+  }));
+  save();
+  wrap.append(hintText("按前置条件摆好机床，点触发指令，对照预期后登记通过或失败。多数场景需要人工配合。"), summary, bar, list);
+  return wrap;
+}
+
+function wifiPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "suite";
+  const stop = { requested: false };
+  const cycles = suiteNumber(20, 1, 10000);
+  const hold = suiteNumber(2, 0, 60);
+  const settle = suiteNumber(0.5, 0, 30);
+  const gap = suiteNumber(1, 0, 60);
+  const probes = document.createElement("input");
+  probes.value = DEFAULT_PROBES;
+  const failFast = document.createElement("input");
+  failFast.type = "checkbox";
+  const log = document.createElement("pre");
+  log.className = "suite-log";
+  const stats = document.createElement("p");
+  stats.className = "hint";
+  const bar = document.createElement("div");
+  bar.className = "suite-bar";
+  const failLabel = document.createElement("label");
+  failLabel.className = "suite-check";
+  failLabel.append(failFast, document.createTextNode("失败即停"));
+  bar.append(
+    document.createTextNode("轮次"), cycles,
+    document.createTextNode("断开保持"), hold,
+    document.createTextNode("稳定"), settle,
+    document.createTextNode("间隔"), gap,
+    probes, failLabel,
+    button("开始", () => startWifi()),
+    button("停止", () => { stop.requested = true; }, "stop"),
+  );
+  wrap.append(hintText("反复断开并重连小屏 gRPC，连通后发探测指令核对有回包。测试期间会占用连接，不要同时跑别的自动项。"), bar, stats, log);
+  return wrap;
+
+  async function startWifi() {
+    if (!beginSpecial("WiFi连断稳定性")) {
+      return;
+    }
+    stop.requested = false;
+    const host = hostInput.value.trim();
+    const password = passwordInput.value;
+    try {
+      const report = await runWifiStability({
+        cycles: cycles.value,
+        holdSec: hold.value,
+        settleSec: settle.value,
+        intervalSec: gap.value,
+        probes: probes.value,
+        failFast: failFast.checked,
+        keepConnected: true,
+        isConnected: () => linkState.classList.contains("ok"),
+        disconnect: async () => {
+          const data = await post("/api/disconnect");
+          renderState({ connected: false });
+          return { ok: true, message: data.message || "已断开" };
+        },
+        connect: async () => {
+          const data = await post("/api/connect", { host, password, port: SCREEN_PORT });
+          renderState({ connected: true, host, port: SCREEN_PORT });
+          return { ok: true, message: data.message || "已连接" };
+        },
+        send: (command) => collectSpecial(command, (text) => text.trim().length > 0, 1500, stop),
+        sleep,
+        stop,
+        log: (line) => {
+          specialLog(log, line);
+          stats.textContent = line;
+        },
+      });
+      saveRecord({ title: "WiFi连断稳定性", result: report.result === "OK" ? "ok" : "ng", detail: report.detail }).catch(() => {});
+    } catch (err) {
+      specialLog(log, err.message);
+    } finally {
+      specialRun.name = "";
+    }
+  }
+}
+
+function zStressPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "suite";
+  const stop = { requested: false };
+  const checks = {};
+  const length = suiteNumber(50, 1, 300);
+  const width = suiteNumber(50, 1, 300);
+  const l1Times = suiteNumber(50, 1, 2000);
+  const l1Limit = suiteNumber(0.005, 0.001, 1);
+  const l2Times = suiteNumber(10, 1, 50);
+  const l3Times = suiteNumber(50, 1, 500);
+  const l3Limit = suiteNumber(0.02, 0.001, 1);
+  const tools = document.createElement("input");
+  tools.value = "1,0";
+  const rows = document.createElement("div");
+  const log = document.createElement("pre");
+  log.className = "suite-log";
+  const bar = document.createElement("div");
+  bar.className = "suite-bar";
+  for (const [id, label] of [[1, "层1 Z重复性"], [2, "层2 整机分中"], [3, "层3 换刀复探"]]) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = true;
+    checks[id] = box;
+    const node = document.createElement("label");
+    node.className = "suite-check";
+    node.append(box, document.createTextNode(label));
+    bar.append(node);
+  }
+  const params = document.createElement("div");
+  params.className = "suite-bar";
+  params.append(document.createTextNode("长度Y"), length, document.createTextNode("宽度X"), width, document.createTextNode("层1次数"), l1Times, document.createTextNode("极差"), l1Limit, document.createTextNode("层2次数"), l2Times, document.createTextNode("层3轮次"), l3Times, document.createTextNode("ΔZ"), l3Limit, document.createTextNode("刀号"), tools);
+  const actions = document.createElement("div");
+  actions.className = "suite-bar";
+  actions.append(button("开始", () => startZ()), button("停止", () => { stop.requested = true; ioSendStop(); }, "stop"));
+  wrap.append(hintText("层1 在当前位置反复快探+慢探，看 Z 极差。层2 按工件长宽做五面分中，用 Z 中位数写 G54。层3 换刀后先抬离刀库，再还刀下探针复探。探针应已在工件正上方。停止会发点动停止。"), bar, params, actions, rows, log);
+  return wrap;
+
+  function ioSendStop() {
+    sendCommand("0x85").catch(() => {});
+  }
+
+  async function startZ() {
+    if (!beginSpecial("分中Z压测")) {
+      return;
+    }
+    stop.requested = false;
+    rows.replaceChildren();
+    try {
+      const report = await runZStress({
+        io: specialIo(stop),
+        enabled: { 1: checks[1].checked, 2: checks[2].checked, 3: checks[3].checked },
+        times: l1Times.value,
+        limit: l1Limit.value,
+        length: length.value,
+        width: width.value,
+        cycles: l3Times.value,
+        tools: parseToolCycle(tools.value),
+        log: (line) => specialLog(log, line),
+        onSample: (sample) => appendZRow(`层1 第${sample.round}次 Z=${sample.z.toFixed(4)}`),
+        onRow: (row) => appendZRow(`层3 第${row.round}轮 T${row.tool} ΔZ=${row.delta.toFixed(4)} ${row.verdict}`),
+      });
+      specialLog(log, report.detail || report.result);
+      saveRecord({ title: "分中Z压测", result: report.result === "OK" ? "ok" : "ng", detail: report.detail || "" }).catch(() => {});
+    } catch (err) {
+      specialLog(log, err.message);
+    } finally {
+      specialRun.name = "";
+    }
+  }
+
+  function appendZRow(text) {
+    const line = document.createElement("p");
+    line.className = "hint";
+    line.textContent = text;
+    rows.append(line);
+  }
+}
+
+function regressionPanel() {
+  const view = regressionView();
+  const items = view.groups[0].items;
+  const key = "screen-web-regression";
+  let prefs = {};
+  try {
+    prefs = JSON.parse(localStorage.getItem(key) || "{}");
+  } catch {
+    prefs = {};
+  }
+  const selected = new Set(prefs.selected || []);
+  const wrap = document.createElement("div");
+  wrap.className = "suite";
+  const stop = { requested: false, skip: false, itemAbort: false };
+  const rows = new Map();
+  const log = document.createElement("pre");
+  log.className = "suite-log";
+  const preset = document.createElement("select");
+  preset.append(new Option("（场景预设）", ""));
+  for (const item of view.presets) {
+    preset.append(new Option(item.label, item.name));
+  }
+  const failFast = document.createElement("input");
+  failFast.type = "checkbox";
+  failFast.checked = prefs.failFast !== false;
+  const rounds = suiteNumber(prefs.rounds || 1, 1, 99);
+  const bar = document.createElement("div");
+  bar.className = "suite-bar";
+  const failLabel = document.createElement("label");
+  failLabel.className = "suite-check";
+  failLabel.append(failFast, document.createTextNode("失败即停"));
+  bar.append(
+    button("全选", () => setChecks(true)),
+    button("全不选", () => setChecks(false)),
+    preset,
+    failLabel,
+    document.createTextNode("次数"), rounds,
+    button("开始测试", () => startRegression()),
+    button("跳过当前", () => { stop.skip = true; }),
+    button("停止", () => { stop.requested = true; }, "stop"),
+  );
+  const list = document.createElement("div");
+  for (const spec of items) {
+    const values = { ...defaultParams(spec), ...(prefs.params?.[spec.name] || {}) };
+    const root = document.createElement("div");
+    root.className = "suite-item";
+    const enabled = document.createElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = selected.has(spec.name);
+    const name = document.createElement("label");
+    name.className = "suite-name";
+    name.title = spec.tooltip;
+    name.append(enabled, document.createTextNode(` ${spec.name}`));
+    const params = document.createElement("div");
+    params.className = "suite-params";
+    const readers = [];
+    for (const one of spec.params) {
+      const input = suiteNumber(values[one.key], one.minimum, one.maximum);
+      const label = document.createElement("label");
+      label.append(document.createTextNode(one.label), input);
+      params.append(label);
+      readers.push(() => {
+        values[one.key] = Number(input.value);
+      });
+    }
+    const detail = document.createElement("p");
+    detail.className = "hint";
+    detail.textContent = spec.detail;
+    root.append(name, params, detail);
+    list.append(root);
+    rows.set(spec.name, {
+      enabled,
+      readParams() {
+        for (const read of readers) {
+          read();
+        }
+        return { ...values };
+      },
+    });
+  }
+  wrap.append(hintText("勾选原理回归项后串行执行。松刀后转主轴、换刀互锁和排渣都会动到机床。"), bar, list, log);
+  preset.addEventListener("change", () => {
+    const found = view.presets.find((item) => item.name === preset.value);
+    if (!found) {
+      return;
+    }
+    const wanted = new Set(found.items);
+    for (const [name, row] of rows) {
+      row.enabled.checked = wanted.has(name);
+    }
+    preset.value = "";
+    persist();
+  });
+  return wrap;
+
+  function setChecks(checked) {
+    for (const [, row] of rows) {
+      row.enabled.checked = checked;
+    }
+    persist();
+  }
+
+  function persist() {
+    const params = {};
+    const names = [];
+    for (const [name, row] of rows) {
+      if (row.enabled.checked) {
+        names.push(name);
+      }
+      params[name] = row.readParams();
+    }
+    localStorage.setItem(key, JSON.stringify({ selected: names, params, failFast: failFast.checked, rounds: Number(rounds.value) || 1 }));
+  }
+
+  async function startRegression() {
+    if (!beginSpecial("回归")) {
+      return;
+    }
+    persist();
+    stop.requested = false;
+    stop.skip = false;
+    const names = [...rows].filter(([, row]) => row.enabled.checked).map(([name]) => name);
+    if (!names.length) {
+      specialRun.name = "";
+      notify("提示", "请先勾选测试项");
+      return;
+    }
+    try {
+      const outcome = await runSuite({
+        names,
+        rounds: rounds.value,
+        failFast: failFast.checked,
+        stop,
+        paramsFor: (name) => rows.get(name).readParams(),
+        io: specialIo(stop),
+        log: (line) => specialLog(log, line),
+        runItem: runRegressionItem,
+        timeoutMsFor: (name) => (items.find((item) => item.name === name)?.timeoutSec || 600) * 1000,
+      });
+      saveRecord({
+        title: "原理回归",
+        result: outcome.summary.fail ? "ng" : outcome.summary.pass ? "ok" : "stopped",
+        detail: `成功 ${outcome.summary.pass}，失败 ${outcome.summary.fail}，跳过 ${outcome.summary.skip}`,
+        payload: { results: outcome.results },
+      }).catch(() => {});
+    } catch (err) {
+      specialLog(log, err.message);
+    } finally {
+      specialRun.name = "";
+    }
+  }
+}
+
+function hintText(text) {
+  const node = document.createElement("p");
+  node.className = "hint";
+  node.textContent = text;
+  return node;
 }
 
 function heading(text) {
@@ -2284,6 +2861,64 @@ function archiveCloudQueries() {
   ]);
 }
 
+function archivePageData() {
+  return pagedTable("/api/store/page-data", "rows", ["时间", "页面", "类型", "标题", "内容"], (row) => [
+    row.created_at,
+    row.page,
+    row.kind,
+    row.title,
+    typeof row.body === "object" ? JSON.stringify(row.body) : String(row.body ?? ""),
+  ]);
+}
+
+function pageDataPanel(pageId) {
+  const box = document.createElement("section");
+  box.className = "group wide page-data";
+  const title = document.createElement("h2");
+  title.textContent = "本页记录";
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = "这一页发出的指令会自动写入数据库。下面可以再存一条备注。";
+  const name = field("标题", "");
+  const area = document.createElement("textarea");
+  area.placeholder = "备注";
+  const list = document.createElement("div");
+  async function load() {
+    const response = await fetch(`/api/store/page-data?page=${encodeURIComponent(pageId)}&limit=8`, { headers: headers() });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok === false) {
+      list.replaceChildren(note(data.message || "本页记录读取失败"));
+      return;
+    }
+    const rows = data.rows || [];
+    list.replaceChildren(rows.length
+      ? simpleTable(["时间", "类型", "标题", "内容"], rows.map((row) => [
+        row.created_at,
+        row.kind,
+        row.title,
+        typeof row.body === "object" ? JSON.stringify(row.body) : String(row.body ?? ""),
+      ]))
+      : note("这一页还没有保存过数据"));
+  }
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(name.label, button("保存备注", async () => {
+    await post("/api/store/page-data", {
+      page: pageId,
+      host: currentHost(),
+      kind: "note",
+      title: name.input.value.trim() || "备注",
+      body: { text: area.value },
+    });
+    area.value = "";
+    appendLog(`${pageId} 备注已写入数据库`);
+    await load();
+  }));
+  box.append(title, hint, row, area, list);
+  load().catch(showErr);
+  return box;
+}
+
 function archiveCloudCompares() {
   return pagedTable("/api/store/cloud-compares", "compares", ["时间", "前缀", "核对", "不一致 SN", "差异"], (row) => [
     row.created_at,
@@ -2522,6 +3157,7 @@ function renderPage() {
   } else {
     pageNode.replaceChildren(...page.sections.map((section) => renderSection(section)));
   }
+  pageNode.appendChild(pageDataPanel(page.id));
   refreshParams();
   paintFirmware();
 }

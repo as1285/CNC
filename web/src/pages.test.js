@@ -316,6 +316,28 @@ test("连接成功记录可列出并删除", async () => {
   }
 });
 
+test("每个页面都能把数据写入后端", async () => {
+  const app = await listen({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "" });
+  try {
+    for (const page of PAGES) {
+      const saved = await request(app.base, "/api/store/page-data", {
+        method: "POST",
+        body: { page: page.id, host: "selftest.local", kind: "note", title: page.title, body: { ready: true } },
+      });
+      assert.equal(saved.json.ok, true, page.id);
+      assert.ok(saved.json.id > 0, page.id);
+    }
+    const listed = await request(app.base, "/api/store/page-data?page=peripheral&limit=5");
+    assert.equal(listed.json.ok, true, listed.text);
+    assert.equal(listed.json.rows[0].page, "peripheral");
+    assert.equal(listed.json.rows[0].body.ready, true);
+    const all = await request(app.base, "/api/store/page-data?limit=50");
+    assert.ok(all.json.total >= PAGES.length);
+  } finally {
+    await closeApp(app);
+  }
+});
+
 test("错误口令不能下发指令或订阅状态", async () => {
   const app = await listen({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "shop-token", mysql: { database: "cnc_screen_test" } });
   try {

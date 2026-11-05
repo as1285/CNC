@@ -72,6 +72,17 @@ CREATE TABLE IF NOT EXISTS cloud_queries (
   KEY idx_cloud_queries_sn (sn, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS page_data (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  page_id VARCHAR(40) NOT NULL,
+  host VARCHAR(128) NOT NULL DEFAULT '',
+  kind VARCHAR(40) NOT NULL DEFAULT 'note',
+  title VARCHAR(120) NOT NULL DEFAULT '',
+  body_json MEDIUMTEXT NOT NULL,
+  created_at CHAR(19) NOT NULL,
+  KEY idx_page_data_page (page_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS cloud_compares (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   prefix VARCHAR(32) NOT NULL,
@@ -446,6 +457,49 @@ export function openStore(options = {}) {
         [...args, size, skip],
       );
       return { rows: rows.map(recordRow), total };
+    },
+    async savePageData(input) {
+      const page = clip(input.page, 40).trim();
+      if (!page) {
+        throw new Error("页面为空");
+      }
+      const info = await query(
+        `INSERT INTO page_data (page_id, host, kind, title, body_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          page,
+          clip(input.host, 128),
+          clip(input.kind || "note", 40) || "note",
+          clip(input.title, 120),
+          clip(JSON.stringify(input.body ?? {}), JSON_LIMIT),
+          nowText(),
+        ],
+      );
+      return Number(info.insertId);
+    },
+    async listPageData({ page = "", limit = 20, offset = 0 } = {}) {
+      const size = clampLimit(limit, 100);
+      const skip = clampOffset(offset);
+      const filtered = String(page || "").trim();
+      const where = filtered ? "WHERE page_id = ?" : "";
+      const args = filtered ? [clip(filtered, 40)] : [];
+      const total = await countOf(`SELECT COUNT(*) AS total FROM page_data ${where}`, args);
+      const rows = await query(
+        `SELECT id, page_id, host, kind, title, body_json, created_at FROM page_data ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+        [...args, size, skip],
+      );
+      return {
+        total,
+        rows: rows.map((row) => ({
+          id: Number(row.id),
+          page: row.page_id,
+          host: row.host,
+          kind: row.kind,
+          title: row.title,
+          body: parseJson(row.body_json),
+          created_at: formatTime(row.created_at),
+        })),
+      };
     },
     async saveSnapshot(input) {
       const host = cleanHost(input.host);

@@ -26,6 +26,12 @@ const CLIENT_MODULES = new Set([
   "tool-setting.js",
   "feed-override.js",
   "checklist-suite.js",
+  "motion.js",
+  "tool-scenarios.js",
+  "wifi-stability.js",
+  "homing.js",
+  "z-stress.js",
+  "regression.js",
 ]);
 
 export function loadConfig() {
@@ -350,6 +356,13 @@ async function handleApi(req, res, ctx) {
       const host = ctx.link.snapshot().host;
       for (const line of lines) {
         await ctx.store.addEvent({ host, page: body.page, kind: "tx", text: line });
+        await ctx.store.savePageData({
+          page: body.page || "command",
+          host,
+          kind: "command",
+          title: line.slice(0, 120),
+          body: { command: line },
+        });
       }
     } catch {
       /* 指令已经发出，记账失败不再改回包 */
@@ -465,6 +478,20 @@ async function handleStore(req, res, url, ctx) {
         offset: url.searchParams.get("offset"),
       });
       sendJson(res, 200, { ok: true, compares: page.rows, total: page.total });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/store/page-data") {
+      const page = await store.listPageData({
+        page: url.searchParams.get("page") || "",
+        limit: url.searchParams.get("limit"),
+        offset: url.searchParams.get("offset"),
+      });
+      sendJson(res, 200, { ok: true, rows: page.rows, total: page.total });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/store/page-data") {
+      const body = await readJson(req, 262144);
+      sendJson(res, 200, { ok: true, id: await store.savePageData(body) });
       return;
     }
     sendJson(res, 404, { ok: false, message: "接口不存在" });
