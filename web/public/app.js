@@ -18,9 +18,6 @@ import { MCU_ROWS, mcuLine, parseReportSn, parseVersionReport } from "/mod/versi
 const hostInput = document.querySelector("#host");
 const savedHost = document.querySelector("#saved-host");
 const passwordInput = document.querySelector("#password");
-const portInput = document.querySelector("#port");
-const tokenInput = document.querySelector("#token");
-const tokenField = document.querySelector("#token-field");
 const linkState = document.querySelector("#link-state");
 const nav = document.querySelector("#nav");
 const blurb = document.querySelector("#blurb");
@@ -56,8 +53,7 @@ let feedStop = { requested: false };
 let cloudDevices = [];
 let cloudPoll = 0;
 let cloudView = 0;
-
-tokenInput.value = sessionStorage.getItem("screen-web-token") || "";
+const SCREEN_PORT = 65002;
 
 const LAST_LINK_KEY = "screen-web-link";
 
@@ -68,7 +64,6 @@ function rememberLink() {
   }
   localStorage.setItem(LAST_LINK_KEY, JSON.stringify({
     host,
-    port: portInput.value || "65002",
     password: passwordInput.value,
   }));
 }
@@ -80,7 +75,6 @@ function restoreLink() {
       return false;
     }
     hostInput.value = saved.host;
-    portInput.value = saved.port || "65002";
     passwordInput.value = saved.password || "";
     return true;
   } catch {
@@ -93,17 +87,8 @@ restoreLink();
 const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares"]);
 const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
-function token() {
-  return tokenInput.value.trim();
-}
-
 function headers() {
-  const value = token();
-  sessionStorage.setItem("screen-web-token", value);
-  return {
-    "Content-Type": "application/json",
-    ...(value ? { Authorization: `Bearer ${value}` } : {}),
-  };
+  return { "Content-Type": "application/json" };
 }
 
 function appendLog(text, level) {
@@ -251,7 +236,7 @@ async function bindScreenSn(sn) {
   }
   await post("/api/store/screen-sn", {
     host,
-    port: Number(portInput.value || 65002),
+    port: SCREEN_PORT,
     sn: value,
   });
 }
@@ -1760,7 +1745,6 @@ async function loadSavedDevices() {
   if (!host && latest?.dataset.host) {
     savedHost.value = latest.value;
     hostInput.value = latest.dataset.host;
-    portInput.value = latest.dataset.port || "65002";
     passwordInput.value = latest.dataset.password || "";
     rememberLink();
   }
@@ -1901,13 +1885,13 @@ document.querySelector("#link").addEventListener("submit", async (event) => {
     const data = await post("/api/connect", {
       host: hostInput.value.trim(),
       password: passwordInput.value,
-      port: Number(portInput.value || 65002),
+      port: SCREEN_PORT,
     });
     appendLog(data.message, "info");
     if (data.saveError) {
       appendLog(`连接已成功，但未写入数据库: ${data.saveError}`, "warning");
     }
-    renderState({ connected: true, host: hostInput.value.trim(), port: Number(portInput.value || 65002) });
+    renderState({ connected: true, host: hostInput.value.trim(), port: SCREEN_PORT });
     loadSavedDevices().catch(() => {});
   } catch (err) {
     appendLog(err.message, "warning");
@@ -1996,7 +1980,7 @@ document.querySelector("#log-toggle").addEventListener("click", () => {
 
 function openSocket() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${protocol}://${location.host}/ws?token=${encodeURIComponent(token())}`);
+  const socket = new WebSocket(`${protocol}://${location.host}/ws`);
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (message.type === "state") {
@@ -2014,8 +1998,6 @@ function openSocket() {
   socket.addEventListener("close", () => setTimeout(openSocket, 1500));
 }
 
-const meta = await fetch("/api/meta").then((response) => response.json());
-tokenField.hidden = !meta.needToken;
 fetch("/api/log", { headers: headers() }).then((response) => response.json()).then((data) => {
   if (data.ok && data.hint) {
     document.querySelector("#log-file").textContent = `实时保存 ${data.hint}`;
@@ -2033,11 +2015,10 @@ savedHost.addEventListener("change", () => {
     return;
   }
   hostInput.value = option.dataset.host;
-  portInput.value = option.dataset.port || "65002";
   passwordInput.value = option.dataset.password || "";
   rememberLink();
 });
-for (const input of [hostInput, portInput, passwordInput]) {
+for (const input of [hostInput, passwordInput]) {
   input.addEventListener("change", rememberLink);
 }
 
@@ -2049,9 +2030,6 @@ fetch("/api/session", { headers: headers() }).then(async (response) => {
   renderState(state);
   if (!hostInput.value.trim() && state.host) {
     hostInput.value = state.host;
-    if (state.port) {
-      portInput.value = String(state.port);
-    }
     rememberLink();
   }
 }).catch(() => {});
