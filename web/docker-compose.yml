@@ -1,0 +1,64 @@
+# 本机 / 服务器同一套：网页 + MySQL
+# 用法（在仓库根目录）：
+#   docker compose -f web/docker-compose.yml --env-file web/.env up -d --build
+# 浏览器：http://127.0.0.1:8787
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cnc_root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-cnc_screen}
+      MYSQL_USER: ${MYSQL_USER:-cnc}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-cnc_pass}
+    volumes:
+      - cnc_screen_mysql:/var/lib/mysql
+    ports:
+      - "${MYSQL_PUBLISH_PORT:-3307}:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-cnc_root}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+
+  web:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    image: cnc-screen-web:latest
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      LISTEN_HOST: "0.0.0.0"
+      LISTEN_PORT: "8787"
+      ACCESS_TOKEN: ${ACCESS_TOKEN:-}
+      LOG_DIR: /data/log
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: ${MYSQL_USER:-cnc}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-cnc_pass}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-cnc_screen}
+      CNC_REPO_ROOT: /app
+      CNC_PYTHON: python3
+      AWS_PROFILE: ${AWS_PROFILE:-nestpad-ota}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+      AWS_SHARED_CREDENTIALS_FILE: /root/.aws/credentials
+      AWS_CONFIG_FILE: /root/.aws/config
+    ports:
+      - "${WEB_PUBLISH_PORT:-8787}:8787"
+    volumes:
+      - cnc_screen_web_log:/data/log
+      # 需要云端版本 / 推送 OTA 时取消下一行注释，并把 web/.env 里 AWS_DIR 指到本机 .aws
+      # - ${AWS_DIR:-~/.aws}:/root/.aws:ro
+
+volumes:
+  cnc_screen_mysql:
+  cnc_screen_web_log:

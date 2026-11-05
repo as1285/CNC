@@ -30,15 +30,35 @@ const CLIENT_MODULES = new Set([
 export function loadConfig() {
   const example = JSON.parse(fs.readFileSync(path.join(ROOT, "config.example.json"), "utf8"));
   const localPath = path.join(ROOT, "config.json");
-  if (!fs.existsSync(localPath)) {
-    return example;
-  }
-  const local = JSON.parse(fs.readFileSync(localPath, "utf8"));
-  return {
+  const local = fs.existsSync(localPath)
+    ? JSON.parse(fs.readFileSync(localPath, "utf8"))
+    : {};
+  const config = {
     ...example,
     ...local,
     mysql: { ...(example.mysql || {}), ...(local.mysql || {}) },
   };
+  if (process.env.LISTEN_HOST) {
+    config.listenHost = process.env.LISTEN_HOST;
+  }
+  if (process.env.LISTEN_PORT) {
+    config.listenPort = Number(process.env.LISTEN_PORT);
+  }
+  if (process.env.ACCESS_TOKEN != null && process.env.ACCESS_TOKEN !== "") {
+    config.accessToken = process.env.ACCESS_TOKEN;
+  }
+  if (process.env.LOG_DIR) {
+    config.logDir = process.env.LOG_DIR;
+  }
+  config.mysql = {
+    ...config.mysql,
+    ...(process.env.MYSQL_HOST ? { host: process.env.MYSQL_HOST } : {}),
+    ...(process.env.MYSQL_PORT ? { port: Number(process.env.MYSQL_PORT) } : {}),
+    ...(process.env.MYSQL_USER ? { user: process.env.MYSQL_USER } : {}),
+    ...(process.env.MYSQL_PASSWORD != null ? { password: process.env.MYSQL_PASSWORD } : {}),
+    ...(process.env.MYSQL_DATABASE ? { database: process.env.MYSQL_DATABASE } : {}),
+  };
+  return config;
 }
 
 function tokenOf(req) {

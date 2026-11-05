@@ -2,6 +2,30 @@
 
 独立于桌面 EXE。页面在浏览器里操作，本目录的 Node 服务去连小屏 gRPC，记录写入 MySQL。不要和桌面程序同时连接同一台小屏。
 
+本机开发和服务器部署都推荐 **Docker Compose**（网页 + MySQL）。开发调试也可以继续用本机 `npm start`。
+
+### 容器（本机 / 服务器同一套）
+
+先安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（Windows）或 Docker Engine + Compose（Linux）。
+
+```powershell
+# 在仓库根目录
+copy web\.env.example web\.env
+docker compose -f web/docker-compose.yml --env-file web/.env up -d --build
+```
+
+浏览器打开 `http://127.0.0.1:8787`。停掉：
+
+```powershell
+docker compose -f web/docker-compose.yml --env-file web/.env down
+```
+
+迁到服务器时：把仓库（或至少能构建的 `web/` + `core/iot_*.py`）拷上去，同样执行上面的 `up -d --build`。车间外网访问时在 `web/.env` 填 `ACCESS_TOKEN`，浏览器顶栏「访问口令」填同一个值。容器已监听 `0.0.0.0:8787`。
+
+云端版本 / 推送 OTA 需要 AWS 凭证：在 `docker-compose.yml` 里取消 AWS 卷注释，并把 `AWS_DIR` 指到宿主机的 `.aws` 目录。
+
+### 本机直接跑 Node（可选）
+
 ```powershell
 cd web
 npm install
@@ -63,4 +87,6 @@ npm start
 
 ## 车间访问
 
-把 `listenHost` 改成 `0.0.0.0`，并填写 `accessToken`。浏览器访问时在「访问口令」填同一个值。SSH 同步时只传 `web/`，不要覆盖服务器上的 `config.json`。
+容器部署时已默认 `LISTEN_HOST=0.0.0.0`，在 `web/.env` 设 `ACCESS_TOKEN` 即可。本机直接跑 Node 时，把 `config.json` 的 `listenHost` 改成 `0.0.0.0` 并填写 `accessToken`。不要把含密码的 `config.json` / `.env` 提交进仓库。
+
+配置也可用环境变量覆盖（容器优先）：`LISTEN_HOST`、`LISTEN_PORT`、`ACCESS_TOKEN`、`LOG_DIR`、`MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`、`CNC_REPO_ROOT`、`CNC_PYTHON`。

@@ -1,0 +1,22 @@
+# 网页镜像构建上下文是仓库根；只需要 web/ 与 core/ 云端桥接
+.git
+.cursor
+auto_test4
+dist
+hex
+samples
+scripts
+ui
+utils
+common
+config
+**/*.xlsx
+**/*.csv
+**/__pycache__
+**/node_modules
+web/node_modules
+web/config.json
+web/log
+web/.env
+*.md
+!web/README.md

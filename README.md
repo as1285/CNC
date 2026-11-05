@@ -9,7 +9,7 @@ python main.py
 
 根目录 `config.json` 填串口 / 小屏 IP 与密码（**勿提交**）。产测现场参数可复制 `config/auto_test.template.json` → `config/auto_test.json`。
 
-浏览器联调同一台小屏时用 `web/`，说明见 [web/README.md](web/README.md)。网页和桌面程序不要同时连同一台小屏。
+浏览器联调同一台小屏时用 `web/`（推荐 Docker Compose，见 [web/README.md](web/README.md)）。网页和桌面程序不要同时连同一台小屏。
 
 ---
 
@@ -99,9 +99,9 @@ python scripts/run_all_selftests.py --list     # 只列出脚本
 浏览器里联调小屏，不参与桌面 EXE 打包。不要和桌面程序同时连接同一台小屏。
 
 ```powershell
-cd web
-npm install
-npm start
+# 仓库根目录，容器（本机 / 服务器同一套）
+copy web\.env.example web\.env
+docker compose -f web/docker-compose.yml --env-file web/.env up -d --build
 ```
 
-打开 `http://127.0.0.1:8787`。页面、MySQL 和车间访问见 [web/README.md](web/README.md)。
+打开 `http://127.0.0.1:8787`。也可用本机 `cd web && npm start`。页面、MySQL、环境变量和车间访问见 [web/README.md](web/README.md)。

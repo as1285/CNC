@@ -1,0 +1,11 @@
+node_modules
+npm-debug.log*
+config.json
+log
+*.md
+src/*.test.js
+.dockerignore
+Dockerfile
+docker-compose*.yml
+.env
+.env.*

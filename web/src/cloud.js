@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const DEFAULT_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CANDIDATES = [
   ["py", "-3"],
   ["python3.11"],
@@ -16,7 +16,8 @@ const CANDIDATES = [
 let pythonArgs = undefined;
 
 export function repoRoot() {
-  return REPO;
+  const custom = String(process.env.CNC_REPO_ROOT || "").trim();
+  return custom || DEFAULT_REPO;
 }
 
 export function pythonInvocation() {
@@ -47,7 +48,7 @@ export function runBridge(payload, onEvent, hooks = {}, bridgeModule = "core.iot
   }
   return new Promise((resolve, reject) => {
     const child = spawn(args[0], [...args.slice(1), "-m", bridgeModule], {
-      cwd: REPO,
+      cwd: repoRoot(),
       windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
     });
