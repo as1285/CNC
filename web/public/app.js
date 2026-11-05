@@ -2457,9 +2457,24 @@ function efficiencyForm() {
   return wrap;
 }
 
+function renderTabBody(section) {
+  if (section.panels?.length) {
+    const stack = document.createElement("div");
+    stack.className = "tab-stack";
+    stack.setAttribute("role", "tabpanel");
+    for (const item of section.panels) {
+      stack.appendChild(renderSection(item));
+    }
+    return stack;
+  }
+  const node = renderSection(section, { hideTitle: true });
+  node.setAttribute("role", "tabpanel");
+  return node;
+}
+
 function usesTabs(page) {
   // 正在跑的旧进程还没带 layout 字段时，生产测试仍按子页分栏。
-  return page.layout === "tabs" || page.id === "production";
+  return page.layout === "tabs" || page.id === "production" || page.id === "peripheral";
 }
 
 function renderTabbedPage(page) {
@@ -2488,9 +2503,7 @@ function renderTabbedPage(page) {
       tab.tabIndex = selected ? 0 : -1;
     });
     const section = sections[itemIndex];
-    const node = renderSection(section, { hideTitle: true });
-    node.setAttribute("role", "tabpanel");
-    panel.replaceChildren(node);
+    panel.replaceChildren(renderTabBody(section));
   }
   showTab(index);
   pageNode.replaceChildren(tabs, panel);

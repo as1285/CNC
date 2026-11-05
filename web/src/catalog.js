@@ -106,64 +106,75 @@ export const PAGES = [
   {
     id: "peripheral",
     title: "外设测试",
-    blurb: "手动按钮与桌面外设页一致。多步自动套件在点检测试页勾选后串行执行。",
+    layout: "tabs",
+    blurb: "按部件分页，和桌面外设测试一致。多步自动套件在点检测试页勾选后串行执行。",
     sections: [
       {
-        title: "主轴",
-        kind: "spindle",
-        buttons: [
-          { label: "停止 M05", command: "M05" },
-          { label: "风扇开 M108.100", command: "M108.100" },
-          { label: "风扇关 M110", command: "M110" },
-          { label: "喷气开 M113", command: "M113" },
-          { label: "喷气关 M114", command: "M114" },
+        title: "主轴末端板",
+        panels: [
+          {
+            title: "主轴",
+            kind: "spindle",
+            buttons: [
+              { label: "停止 M05", command: "M05" },
+              { label: "风扇开 M108.100", command: "M108.100" },
+              { label: "风扇关 M110", command: "M110" },
+              { label: "喷气开 M113", command: "M113" },
+              { label: "喷气关 M114", command: "M114" },
+            ],
+          },
+          {
+            title: "进给倍率",
+            groups: [
+              {
+                title: "队列 M200–M215",
+                buttons: percentButtons(0, 150, 10, (pct) => `M${200 + pct / 10}`),
+              },
+              {
+                title: "实时 0xC0–0xCF",
+                buttons: percentButtons(0, 150, 10, (pct) => hexByte(0xc0 + pct / 10)),
+              },
+            ],
+          },
+          {
+            title: "进给倍率自动测试",
+            kind: "feedauto",
+            note: "按当前机械坐标 X 选向，运动中把实时进给倍率从 10% 打到 150%，每档保持 1 秒。会移动 X 轴。",
+          },
+          {
+            title: "主轴倍率",
+            groups: [
+              {
+                title: "队列 M225–M232",
+                buttons: percentButtons(50, 120, 10, (pct) => `M${225 + (pct - 50) / 10}`),
+              },
+              {
+                title: "实时 0xD0–0xD7",
+                buttons: percentButtons(50, 120, 10, (pct) => hexByte(0xd0 + (pct - 50) / 10)),
+              },
+            ],
+          },
         ],
       },
       {
-        title: "进给倍率",
-        groups: [
+        title: "刀库测试",
+        panels: [
           {
-            title: "队列 M200–M215",
-            buttons: percentButtons(0, 150, 10, (pct) => `M${200 + pct / 10}`),
+            title: "刀库控制",
+            buttons: [
+              { label: "读刀参 $A", command: "$A" },
+              { label: "读刀号 $T", command: "$T" },
+              { label: "开门 M117", command: "M117" },
+              { label: "关门 M118", command: "M118" },
+              ...TOOLS,
+            ],
           },
           {
-            title: "实时 0xC0–0xCF",
-            buttons: percentButtons(0, 150, 10, (pct) => hexByte(0xc0 + pct / 10)),
-          },
-        ],
-      },
-      {
-        title: "进给倍率自动测试",
-        kind: "feedauto",
-        note: "按当前机械坐标 X 选向，运动中把实时进给倍率从 10% 打到 150%，每档保持 1 秒。会移动 X 轴。",
-      },
-      {
-        title: "主轴倍率",
-        groups: [
-          {
-            title: "队列 M225–M232",
-            buttons: percentButtons(50, 120, 10, (pct) => `M${225 + (pct - 50) / 10}`),
-          },
-          {
-            title: "实时 0xD0–0xD7",
-            buttons: percentButtons(50, 120, 10, (pct) => hexByte(0xd0 + (pct - 50) / 10)),
+            title: "对刀设置",
+            kind: "toolsetting",
+            note: "读取 $T 刷新坐标。回零先开门，先抬 Z 到机械零位，再走 XY，最后降 Z（刀位 Z 为零位 +30）。",
           },
         ],
-      },
-      {
-        title: "刀库",
-        buttons: [
-          { label: "读刀参 $A", command: "$A" },
-          { label: "读刀号 $T", command: "$T" },
-          { label: "开门 M117", command: "M117" },
-          { label: "关门 M118", command: "M118" },
-          ...TOOLS,
-        ],
-      },
-      {
-        title: "对刀设置",
-        kind: "toolsetting",
-        note: "读取 $T 刷新坐标。回零先开门，先抬 Z 到机械零位，再走 XY，最后降 Z（刀位 Z 为零位 +30）。",
       },
       {
         title: "虎钳",
@@ -179,7 +190,7 @@ export const PAGES = [
         buttons: [{ label: "A轴回零 $HA", command: "$HA" }],
       },
       {
-        title: "排渣",
+        title: "副控制器",
         buttons: [
           { label: "前正转 M235", command: "M235" },
           { label: "前反转 M236", command: "M236" },
@@ -193,7 +204,7 @@ export const PAGES = [
         ],
       },
       {
-        title: "辅助",
+        title: "辅助设备",
         buttons: [
           { label: "左喷淋 M7", command: "M7" },
           { label: "右喷淋 M8", command: "M8" },
@@ -454,19 +465,25 @@ export const NAV_GROUPS = [
 
 export function walkButtons(pages = PAGES) {
   const found = [];
-  for (const page of pages) {
-    for (const section of page.sections) {
-      if (section.center) {
-        found.push(section.center);
-      }
-      for (const button of section.buttons || []) {
+  function walk(section) {
+    if (section.center) {
+      found.push(section.center);
+    }
+    for (const button of section.buttons || []) {
+      found.push(button);
+    }
+    for (const group of section.groups || []) {
+      for (const button of group.buttons || []) {
         found.push(button);
       }
-      for (const group of section.groups || []) {
-        for (const button of group.buttons || []) {
-          found.push(button);
-        }
-      }
+    }
+    for (const panel of section.panels || []) {
+      walk(panel);
+    }
+  }
+  for (const page of pages) {
+    for (const section of page.sections) {
+      walk(section);
     }
   }
   return found;

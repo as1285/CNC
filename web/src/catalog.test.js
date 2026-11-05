@@ -43,8 +43,19 @@ test("点检页跑外设套件，外设页保留手动项", () => {
   const page = PAGES.find((item) => item.id === "checklist");
   assert.equal(page.sections.some((item) => item.kind === "suite"), true);
   assert.equal(page.sections.some((item) => item.buttons), false);
-  assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "feedauto"), true);
-  assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "toolsetting"), true);
+  const peripheral = PAGES.find((item) => item.id === "peripheral");
+  const panels = peripheral.sections.flatMap((item) => item.panels || []);
+  assert.equal(peripheral.layout, "tabs");
+  assert.deepEqual(peripheral.sections.map((item) => item.title), [
+    "主轴末端板",
+    "刀库测试",
+    "虎钳",
+    "第四轴",
+    "副控制器",
+    "辅助设备",
+  ]);
+  assert.equal(panels.some((item) => item.kind === "feedauto"), true);
+  assert.equal(panels.some((item) => item.kind === "toolsetting"), true);
   assert.equal(PAGES.some((item) => item.id === "board" || item.id === "ota"), false);
 });
 
