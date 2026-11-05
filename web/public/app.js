@@ -304,14 +304,11 @@ function buttonRow(buttons) {
   return row;
 }
 
-function field(labelText, value, width) {
+function field(labelText, value) {
   const label = document.createElement("label");
   label.textContent = labelText;
   const input = document.createElement("input");
   input.value = value;
-  if (width) {
-    input.style.width = `${width}px`;
-  }
   label.appendChild(input);
   return { label, input };
 }
@@ -1159,6 +1156,7 @@ function cloudPanel() {
   const queryButton = button("查询设备", () => queryCloud(sn.input, queryButton, message, resultHost).catch(showErr));
   queryRow.append(sn.label, queryButton);
   const resultHost = document.createElement("div");
+  resultHost.className = "cloud-results";
   const querySection = document.createElement("section");
   querySection.className = "cloud-section";
   querySection.append(
@@ -1679,6 +1677,7 @@ async function removeSavedDevice(id) {
 
 function efficiencyForm() {
   const wrap = document.createElement("div");
+  wrap.className = "calc";
   const ops = [
     ["hex-ascii", "16进制转ASCII"],
     ["ascii-hex", "ASCII转16进制"],
@@ -1691,7 +1690,6 @@ function efficiencyForm() {
     row.className = "row";
     const input = document.createElement("input");
     input.placeholder = label;
-    input.style.width = "280px";
     const out = document.createElement("span");
     row.append(input, button(label, async () => {
       try {
