@@ -336,6 +336,9 @@ function renderSection(section) {
   if (WIDE.has(section.kind) || (section.groups || []).some((group) => (group.buttons || []).length > 6)) {
     box.classList.add("wide");
   }
+  if (section.layout === "stack") {
+    box.classList.add("stack");
+  }
   if (section.title && section.kind !== "cloud") {
     const title = document.createElement("h2");
     title.textContent = section.title;
@@ -357,7 +360,7 @@ function renderSection(section) {
   } else if (section.kind === "chips") {
     box.appendChild(chipTable(section.rows));
   } else if (section.kind === "jog") {
-    box.appendChild(jogRow());
+    box.appendChild(section.layout === "pad" ? jogPad(section) : jogRow());
   } else if (section.kind === "spindle") {
     box.appendChild(spindleRow());
   } else if (section.kind === "astep") {
@@ -389,13 +392,20 @@ function renderSection(section) {
   } else if (section.kind === "archive-cloud-compares") {
     box.appendChild(archiveCloudCompares());
   }
-  if (section.buttons && !SKIP_BUTTONS.has(section.kind)) {
+  if (section.buttons && section.layout !== "pad" && !SKIP_BUTTONS.has(section.kind)) {
     box.appendChild(buttonRow(section.buttons));
   }
   for (const group of section.groups || []) {
     const sub = document.createElement("h3");
     sub.textContent = group.title;
-    box.append(sub, buttonRow(group.buttons));
+    box.appendChild(sub);
+    if (group.note) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = group.note;
+      box.appendChild(hint);
+    }
+    box.appendChild(buttonRow(group.buttons));
   }
   return box;
 }
@@ -439,6 +449,54 @@ function jogRow() {
     row.appendChild(button(`${axis}-`, () => jog(axis, -1, distance.input.value, feed.input.value)));
   }
   return row;
+}
+
+function jogKey(label, onClick, className) {
+  const node = button(label, onClick, className);
+  node.title = label;
+  return node;
+}
+
+function jogPad(section) {
+  const distance = field("距离 mm", "10", 72);
+  const feed = field("速度", "1000", 80);
+  const params = document.createElement("div");
+  params.className = "row";
+  params.append(distance.label, feed.label);
+  for (const item of section.buttons || []) {
+    const node = button(item.label, () => sendCommand(item.command).catch(showErr), item.command === "0x85" ? "stop" : "");
+    node.title = item.command === "0x85" ? "点动停止" : item.command;
+    params.appendChild(node);
+  }
+
+  const pad = document.createElement("div");
+  pad.className = "jog-pad";
+  const go = (axis, sign) => () => jog(axis, sign, distance.input.value, feed.input.value);
+  const cells = [
+    ["A+", go("A", 1), ""],
+    ["Y-", go("Y", -1), ""],
+    ["Z+", go("Z", 1), ""],
+    ["X-", go("X", -1), ""],
+    null,
+    ["X+", go("X", 1), ""],
+    ["A-", go("A", -1), ""],
+    ["Y+", go("Y", 1), ""],
+    ["Z-", go("Z", -1), ""],
+  ];
+  for (const cell of cells) {
+    if (!cell) {
+      const center = section.center || { label: "回零", command: "$H" };
+      const node = button(center.label, () => sendCommand(center.command).catch(showErr), "jog-home");
+      node.title = "回零";
+      pad.appendChild(node);
+      continue;
+    }
+    pad.appendChild(jogKey(cell[0], cell[1], cell[2]));
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "jog-board";
+  wrap.append(params, pad);
+  return wrap;
 }
 
 function spindleRow() {
@@ -1609,6 +1667,7 @@ function renderPage() {
   const page = currentPage;
   pageTitle.textContent = page.title;
   blurb.textContent = page.blurb || "";
+  pageNode.classList.toggle("console-page", page.id === "console");
   toolLabels.clear();
   pageNode.replaceChildren(...page.sections.map((section) => renderSection(section)));
   refreshParams();

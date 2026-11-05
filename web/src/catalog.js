@@ -263,17 +263,39 @@ export const PAGES = [
       {
         title: "点动",
         kind: "jog",
-        buttons: [
-          { label: "回零 $H", command: "$H" },
-          { label: "检查工件零位", command: "G54 G90 G0 X0 Y0 Z10" },
-          { label: "分中", command: "G53 G90 G0 X-115 Y-70" },
-          { label: "设置零点", command: "G92 X0 Y0 Z0" },
-          { label: "X工件零点", command: "G10 L20 P1 X0" },
-          { label: "Y工件零点", command: "G10 L20 P1 Y0" },
-          { label: "Z工件零点", command: "G10 L20 P1 Z0" },
-          { label: "工件回零抬刀", command: "G53 G90 G0 Z-10" },
-          { label: "工件回零 XY", command: "G54 G90 G0 X0 Y0" },
-          { label: "工件回零落下", command: "G54 G90 G0 Z10" },
+        layout: "pad",
+        center: { label: "回零", command: "$H" },
+        buttons: [{ label: "停止", command: "0x85" }],
+      },
+      {
+        title: "运动",
+        layout: "stack",
+        groups: [
+          {
+            title: "零点",
+            buttons: [
+              { label: "设置零点", command: "G92 X0 Y0 Z0" },
+              { label: "X工件零点", command: "G10 L20 P1 X0" },
+              { label: "Y工件零点", command: "G10 L20 P1 Y0" },
+              { label: "Z工件零点", command: "G10 L20 P1 Z0" },
+            ],
+          },
+          {
+            title: "到位",
+            buttons: [
+              { label: "检查工件零位", command: "G54 G90 G0 X0 Y0 Z10" },
+              { label: "分中", command: "G53 G90 G0 X-115 Y-70" },
+            ],
+          },
+          {
+            title: "工件回零",
+            note: "按顺序发：先抬刀，再走到 XY，最后落下。",
+            buttons: [
+              { label: "1 抬刀", command: "G53 G90 G0 Z-10" },
+              { label: "2 走到 XY", command: "G54 G90 G0 X0 Y0" },
+              { label: "3 落下", command: "G54 G90 G0 Z10" },
+            ],
+          },
         ],
       },
       { title: "Gcode", kind: "gcode" },
@@ -508,6 +530,9 @@ export function walkButtons(pages = PAGES) {
   const found = [];
   for (const page of pages) {
     for (const section of page.sections) {
+      if (section.center) {
+        found.push(section.center);
+      }
       for (const button of section.buttons || []) {
         found.push(button);
       }

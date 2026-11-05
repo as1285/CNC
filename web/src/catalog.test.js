@@ -51,6 +51,18 @@ test("点检套件项都列在页面上", () => {
   assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "toolsetting"), true);
 });
 
+test("控制台点动和运动指令分开排", () => {
+  const page = PAGES.find((item) => item.id === "console");
+  const jog = page.sections.find((item) => item.kind === "jog");
+  assert.equal(jog.layout, "pad");
+  assert.equal(jog.center.command, "$H");
+  assert.deepEqual(jog.buttons.map((item) => item.command), ["0x85"]);
+  const motion = page.sections.find((item) => item.layout === "stack");
+  assert.deepEqual(motion.groups.map((group) => group.title), ["零点", "到位", "工件回零"]);
+  const labels = motion.groups.flatMap((group) => group.buttons.map((item) => item.label));
+  assert.deepEqual(labels, ["设置零点", "X工件零点", "Y工件零点", "Z工件零点", "检查工件零位", "分中", "1 抬刀", "2 走到 XY", "3 落下"]);
+});
+
 test("实时指令含点动停止和急停", () => {
   const commands = walkButtons(PAGES.filter((page) => page.id === "realtime")).map((button) => button.command);
   assert.ok(commands.includes("0x85"));
