@@ -304,6 +304,7 @@ export const PAGES = [
   {
     id: "production",
     title: "生产测试",
+    layout: "tabs",
     blurb: "整机、轴、刀库、探针、虎钳和散热的手动项。自动烧录使用本机 J-Link，留在桌面程序。",
     sections: [
       {
@@ -330,7 +331,7 @@ export const PAGES = [
         buttons: [{ label: "读刀参 $A", command: "$A" }, ...TOOLS],
       },
       {
-        title: "探针",
+        title: "Z轴探针",
         buttons: [
           { label: "探针上移", command: "M121" },
           { label: "探针下移", command: "M122" },
@@ -342,7 +343,7 @@ export const PAGES = [
         buttons: [{ label: "A回零", command: "$HA" }],
       },
       {
-        title: "虎钳",
+        title: "电动虎钳",
         buttons: [
           { label: "松开", command: "M241" },
           { label: "夹紧", command: "M242" },
@@ -350,14 +351,14 @@ export const PAGES = [
         ],
       },
       {
-        title: "散热",
+        title: "主轴散热",
         buttons: [
           { label: "风扇开", command: "M108.100" },
           { label: "风扇关", command: "M110" },
         ],
       },
       {
-        title: "烧录",
+        title: "自动烧录",
         kind: "note",
         note: "主控和各模组烧录走本机 J-Link 或 Type-C 串口，网页发不了这些 USB 设备。请继续用桌面程序的自动烧录页。",
       },

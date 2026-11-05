@@ -63,6 +63,21 @@ test("控制台点动和运动指令分开排", () => {
   assert.deepEqual(labels, ["设置零点", "X工件零点", "Y工件零点", "Z工件零点", "检查工件零位", "分中", "1 抬刀", "2 走到 XY", "3 落下"]);
 });
 
+test("生产测试子页用标签分开", () => {
+  const page = PAGES.find((item) => item.id === "production");
+  assert.equal(page.layout, "tabs");
+  assert.deepEqual(page.sections.map((item) => item.title), [
+    "整机",
+    "三轴",
+    "刀库",
+    "Z轴探针",
+    "第四轴",
+    "电动虎钳",
+    "主轴散热",
+    "自动烧录",
+  ]);
+});
+
 test("实时指令含点动停止和急停", () => {
   const commands = walkButtons(PAGES.filter((page) => page.id === "realtime")).map((button) => button.command);
   assert.ok(commands.includes("0x85"));

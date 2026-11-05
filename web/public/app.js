@@ -36,6 +36,7 @@ const dollars = new Map();
 const rxRecent = [];
 const toolPositions = {};
 const toolLabels = new Map();
+const openTabs = new Map();
 const versionParts = {};
 const verInputs = new Map();
 let pages = [];
@@ -330,7 +331,7 @@ function jog(axis, sign, distance, feed) {
   sendCommand(`$J=G21G91${axis}${signed}F${rate}`).catch(showErr);
 }
 
-function renderSection(section) {
+function renderSection(section, options = {}) {
   const box = document.createElement("section");
   box.className = "group";
   if (WIDE.has(section.kind) || (section.groups || []).some((group) => (group.buttons || []).length > 6)) {
@@ -339,7 +340,7 @@ function renderSection(section) {
   if (section.layout === "stack") {
     box.classList.add("stack");
   }
-  if (section.title && section.kind !== "cloud") {
+  if (section.title && section.kind !== "cloud" && !options.hideTitle) {
     const title = document.createElement("h2");
     title.textContent = section.title;
     box.appendChild(title);
@@ -1663,13 +1664,57 @@ function efficiencyForm() {
   return wrap;
 }
 
+function usesTabs(page) {
+  // 正在跑的旧进程还没带 layout 字段时，生产测试仍按子页分栏。
+  return page.layout === "tabs" || page.id === "production";
+}
+
+function renderTabbedPage(page) {
+  const sections = page.sections || [];
+  const tabs = document.createElement("div");
+  tabs.className = "page-tabs";
+  tabs.setAttribute("role", "tablist");
+  const panel = document.createElement("div");
+  panel.className = "tab-panel";
+  let index = openTabs.get(page.id) ?? 0;
+  if (index < 0 || index >= sections.length) {
+    index = 0;
+  }
+  const tabButtons = sections.map((section, itemIndex) => {
+    const tab = button(section.title || `子页 ${itemIndex + 1}`, () => showTab(itemIndex), "tab");
+    tab.setAttribute("role", "tab");
+    tab.dataset.index = String(itemIndex);
+    tabs.appendChild(tab);
+    return tab;
+  });
+  function showTab(itemIndex) {
+    openTabs.set(page.id, itemIndex);
+    tabButtons.forEach((tab, tabIndex) => {
+      const selected = tabIndex === itemIndex;
+      tab.setAttribute("aria-selected", selected ? "true" : "false");
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    const section = sections[itemIndex];
+    const node = renderSection(section, { hideTitle: true });
+    node.setAttribute("role", "tabpanel");
+    panel.replaceChildren(node);
+  }
+  showTab(index);
+  pageNode.replaceChildren(tabs, panel);
+}
+
 function renderPage() {
   const page = currentPage;
   pageTitle.textContent = page.title;
   blurb.textContent = page.blurb || "";
   pageNode.classList.toggle("console-page", page.id === "console");
+  pageNode.classList.toggle("tabbed", usesTabs(page));
   toolLabels.clear();
-  pageNode.replaceChildren(...page.sections.map((section) => renderSection(section)));
+  if (usesTabs(page)) {
+    renderTabbedPage(page);
+  } else {
+    pageNode.replaceChildren(...page.sections.map((section) => renderSection(section)));
+  }
   refreshParams();
   paintFirmware();
 }
