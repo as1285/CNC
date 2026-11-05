@@ -1829,6 +1829,10 @@ document.querySelector("#unlock").addEventListener("click", () => {
   sendCommand("$X").catch(showErr);
 });
 
+document.querySelector("#log-clear").addEventListener("click", () => {
+  logNode.replaceChildren();
+});
+
 document.querySelector("#log-toggle").addEventListener("click", () => {
   logPanel.classList.toggle("collapsed");
   document.querySelector("#log-toggle").textContent = logPanel.classList.contains("collapsed") ? "展开日志" : "收起日志";
