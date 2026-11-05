@@ -305,7 +305,7 @@ export const PAGES = [
     id: "production",
     title: "生产测试",
     layout: "tabs",
-    blurb: "整机、轴、刀库、探针、虎钳和散热的手动项。自动烧录使用本机 J-Link，留在桌面程序。",
+    blurb: "整机、轴、刀库、探针、虎钳和散热的手动项。",
     sections: [
       {
         title: "整机",
@@ -358,17 +358,12 @@ export const PAGES = [
           { label: "风扇关", command: "M110" },
         ],
       },
-      {
-        title: "自动烧录",
-        kind: "note",
-        note: "主控和各模组烧录走本机 J-Link 或 Type-C 串口，网页发不了这些 USB 设备。请继续用桌面程序的自动烧录页。",
-      },
     ],
   },
   {
     id: "special",
     title: "专项测试",
-    blurb: "回零和换刀可以在这里发指令。WiFi 连断会拆掉当前这条 gRPC，请用桌面程序做该专项。",
+    blurb: "回零、换刀、分中和回归可以在这里发指令。",
     sections: [
       {
         title: "回零",
@@ -381,11 +376,6 @@ export const PAGES = [
         ],
       },
       { title: "换刀", buttons: TOOLS },
-      {
-        title: "WiFi连断",
-        kind: "note",
-        note: "这项要反复断开小屏连接。网页正在占用这条 gRPC，断开后页面自己也会掉线。连断稳定性请用桌面程序。",
-      },
       {
         title: "分中Z",
         buttons: [
@@ -409,7 +399,7 @@ export const PAGES = [
   {
     id: "checklist",
     title: "点检测试",
-    blurb: "下面是桌面点检套件的项。单条指令可以直接发。需要对照 MS、计时和多步判定的套件，仍由桌面状态机执行。",
+    blurb: "单条指令可以直接发。需要对照 MS、计时和多步判定的套件，仍由桌面程序执行。",
     sections: [
       {
         title: "可直接发",
@@ -421,29 +411,6 @@ export const PAGES = [
           { label: "主轴停 M05", command: "M05" },
           { label: "刀库门 M117", command: "M117" },
           { label: "虎钳停止 M243", command: "M243" },
-        ],
-      },
-      {
-        title: "套件项",
-        kind: "checklist",
-        items: [
-          "获取sn和小屏固件版本",
-          "RFID读写测试",
-          "主轴刀柄自动测试",
-          "主轴转速自动测试",
-          "探针自动测试",
-          "刀库门自动测试",
-          "辅助设备自动测试",
-          "排渣螺杆自动测试",
-          "主轴原理回归",
-          "刀库原理回归",
-          "5.3换刀过程互锁",
-          "对刀原理回归",
-          "第四轴原理回归",
-          "虎钳原理回归",
-          "辅助设备原理回归",
-          "排渣螺杆原理回归",
-          "子模块通信丢包率",
         ],
       },
     ],
@@ -469,42 +436,10 @@ export const PAGES = [
     ],
   },
   {
-    id: "ota",
-    title: "OTA升级",
-    blurb: "Ymodem 升级文件仍走桌面程序。这里可以先读版本和状态。",
-    sections: [
-      {
-        title: "版本",
-        kind: "note",
-        note: "固件文件的 Ymodem 传输绑定桌面程序的串口时序。网页不代发升级包。",
-      },
-      {
-        title: "查询",
-        buttons: [
-          { label: "版本 $V", command: "$V" },
-          { label: "状态 ?", command: "?" },
-          { label: "参数 $$", command: "$$" },
-        ],
-      },
-    ],
-  },
-  {
     id: "efficiency",
     title: "效率",
     blurb: "进制换算和主控 CRC-16，不访问设备。算法与桌面效率页相同，初值 0xFFFF。",
     sections: [{ title: "换算", kind: "efficiency" }],
-  },
-  {
-    id: "board",
-    title: "单板测试",
-    blurb: "单板是另一套协议和串口，不经小屏 gRPC。",
-    sections: [
-      {
-        title: "单板",
-        kind: "note",
-        note: "单板 CRC 与主控不同，调试器也在本机串口上。请用桌面程序的单板测试页。",
-      },
-    ],
   },
   {
     id: "archive",
@@ -522,10 +457,10 @@ export const PAGES = [
 
 export const NAV_GROUPS = [
   { title: "联调", ids: ["log", "realtime", "console"] },
-  { title: "设备", ids: ["machine", "firmware", "cloud", "ota"] },
+  { title: "设备", ids: ["machine", "firmware", "cloud"] },
   { title: "外设", ids: ["peripheral"] },
   { title: "测试", ids: ["production", "special", "checklist"] },
-  { title: "其他", ids: ["archive", "chips", "efficiency", "board"] },
+  { title: "其他", ids: ["archive", "chips", "efficiency"] },
 ];
 
 export function walkButtons(pages = PAGES) {

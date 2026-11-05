@@ -96,7 +96,7 @@ test("每个分页的区块都能渲染，按钮都能下发", () => {
   const script = fs.readFileSync(path.join(ROOT, "public", "app.js"), "utf8");
   const rendered = new Set([...script.matchAll(/section\.kind === "([^"]+)"/g)].map((match) => match[1]));
   const grouped = new Set(NAV_GROUPS.flatMap((group) => group.ids));
-  assert.ok(PAGES.length >= 14);
+  assert.ok(PAGES.length >= 12);
   for (const page of PAGES) {
     assert.ok(grouped.has(page.id), `${page.title} 不在导航里`);
     assert.ok(page.sections.length > 0, `${page.title} 没有区块`);
@@ -109,7 +109,7 @@ test("每个分页的区块都能渲染，按钮都能下发", () => {
   }
   const production = PAGES.find((page) => page.id === "production");
   assert.equal(production.layout, "tabs");
-  assert.ok(production.sections.length >= 8);
+  assert.ok(production.sections.length >= 7);
   let buttons = 0;
   for (const button of walkButtons()) {
     buttons += 1;

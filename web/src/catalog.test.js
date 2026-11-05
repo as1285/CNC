@@ -16,9 +16,7 @@ const REQUIRED = [
   "芯片类型",
   "固件版本",
   "云端版本",
-  "OTA升级",
   "效率",
-  "单板测试",
   "记录",
 ];
 
@@ -41,14 +39,14 @@ test("每个按钮指令都能编成小屏线上格式", () => {
   }
 });
 
-test("点检套件项都列在页面上", () => {
+test("点检页只保留能直接下发的指令", () => {
   const page = PAGES.find((item) => item.id === "checklist");
-  const section = page.sections.find((item) => item.kind === "checklist");
-  assert.equal(section.items.length, 17);
-  assert.ok(section.items.includes("5.3换刀过程互锁"));
-  assert.ok(section.items.includes("子模块通信丢包率"));
+  assert.equal(page.sections.some((item) => item.kind === "checklist"), false);
+  const labels = page.sections.flatMap((item) => (item.buttons || []).map((button) => button.label));
+  assert.ok(labels.includes("刀库门 M117"));
   assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "feedauto"), true);
   assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "toolsetting"), true);
+  assert.equal(PAGES.some((item) => item.id === "board" || item.id === "ota"), false);
 });
 
 test("控制台点动和运动指令分开排", () => {
@@ -75,7 +73,6 @@ test("生产测试子页用标签分开", () => {
     "第四轴",
     "电动虎钳",
     "主轴散热",
-    "自动烧录",
   ]);
 });
 
