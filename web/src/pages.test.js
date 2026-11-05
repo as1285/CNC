@@ -32,6 +32,9 @@ const HOME_IDS = [
   "statusline",
   "show-status",
   "log",
+  "log-resize",
+  "log-file",
+  "log-export",
   "log-clear",
   "log-toggle",
   "notice",
@@ -40,7 +43,8 @@ const HOME_IDS = [
 ];
 
 function listen(config) {
-  const app = createApp(config);
+  const logDir = config.logDir || fs.mkdtempSync(path.join(os.tmpdir(), "cnc-web-log-"));
+  const app = createApp({ ...config, logDir });
   return new Promise((resolve) => {
     app.server.listen(0, "127.0.0.1", () => {
       resolve({ ...app, base: `http://127.0.0.1:${app.server.address().port}` });
@@ -272,6 +276,26 @@ test("服务能打开全部分页并走通页面接口", async () => {
   }
 });
 
+test("日志实时写入并可导出 txt", async () => {
+  const app = await listen({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "" });
+  try {
+    const info = await request(app.base, "/api/log");
+    assert.equal(info.json.ok, true);
+    assert.match(info.json.name, /^web_\d{8}_\d{6}_\d+\.txt$/);
+    const empty = await request(app.base, "/api/log", { method: "POST", body: { line: "   " } });
+    assert.equal(empty.status, 400);
+    const saved = await request(app.base, "/api/log", { method: "POST", body: { line: "14:10:00  自测一行" } });
+    assert.equal(saved.json.ok, true);
+    const exported = await request(app.base, "/api/log/export");
+    assert.equal(exported.status, 200);
+    assert.match(exported.text, /小屏网页日志/);
+    assert.match(exported.text, /自测一行/);
+    assert.match(fs.readFileSync(app.webLog.file, "utf8"), /自测一行/);
+  } finally {
+    await closeApp(app);
+  }
+});
+
 test("错误口令不能下发指令或订阅状态", async () => {
   const app = await listen({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "shop-token", mysql: { database: "cnc_screen_test" } });
   try {
@@ -283,6 +307,8 @@ test("错误口令不能下发指令或订阅状态", async () => {
     assert.equal(denied.status, 401);
     const command = await request(app.base, "/api/command", { method: "POST", body: { command: "?" } });
     assert.equal(command.status, 401);
+    const logDenied = await request(app.base, "/api/log", { method: "POST", body: { line: "不应写入" } });
+    assert.equal(logDenied.status, 401);
     const allowed = await request(app.base, "/api/session", { token: "shop-token" });
     assert.equal(allowed.json.ok, true);
     const state = await new Promise((resolve, reject) => {

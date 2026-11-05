@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { PAGES } from "./catalog.js";
 import { createApp } from "./server.js";
 
 test("页面接口和首页能打开全部分页", async () => {
-  const { server, link } = createApp({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "" });
+  const { server, link } = createApp({
+    listenHost: "127.0.0.1",
+    listenPort: 0,
+    accessToken: "",
+    logDir: fs.mkdtempSync(path.join(os.tmpdir(), "cnc-web-log-")),
+  });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   try {

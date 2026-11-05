@@ -35,11 +35,14 @@
         <div id="page" class="cards"></div>
       </main>
       <section class="log-panel">
+        <div id="log-resize" title="拖动调整高度"></div>
         <div class="log-bar">
           <strong id="statusline">状态：—</strong>
+          <span id="log-file" class="hint"></span>
           <span class="log-actions">
             <label><input id="show-status" type="checkbox">记录周期状态</label>
-            <button type="button" id="log-clear">清理日志</button>
+            <button type="button" id="log-export">导出TXT</button>
+            <button type="button" id="log-clear" title="只清空屏幕，已保存的文本还在">清理日志</button>
             <button type="button" id="log-toggle">收起日志</button>
           </span>
         </div>

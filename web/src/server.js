@@ -16,6 +16,7 @@ import { createOtaPush } from "./ota-push.js";
 import { ScreenLink } from "./screen-link.js";
 import { openStore, shouldStoreRx } from "./store.js";
 import { convertTool } from "./tools.js";
+import { openWebLog } from "./web-log.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC = path.join(ROOT, "public");
@@ -149,6 +150,33 @@ async function handleApi(req, res, ctx) {
   }
   if (!ctx.authorized(req)) {
     sendJson(res, 401, { ok: false, message: "访问口令不正确" });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/log") {
+    sendJson(res, 200, { ok: true, name: ctx.webLog.name, hint: ctx.webLog.hint });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/log") {
+    const body = await readJson(req);
+    const line = String(body.line || "").replace(/\s+/g, " ").trim();
+    if (!line) {
+      sendJson(res, 400, { ok: false, message: "日志为空" });
+      return;
+    }
+    if (line.length > 8000) {
+      sendJson(res, 400, { ok: false, message: "日志过长" });
+      return;
+    }
+    ctx.webLog.append(line);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/log/export") {
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${ctx.webLog.name}"`,
+    });
+    fs.createReadStream(ctx.webLog.file).pipe(res);
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/cloud/meta") {
@@ -407,6 +435,7 @@ async function handleStore(req, res, url, ctx) {
 export function createApp(config) {
   const link = new ScreenLink();
   const store = openStore(config.mysql || {});
+  const webLog = openWebLog(config.logDir || path.resolve(ROOT, "..", "log"));
   const sockets = new Set();
   let chain = Promise.resolve();
 
@@ -471,6 +500,7 @@ export function createApp(config) {
     cloud: createCloudJobs(),
     otaPush: createOtaPush(),
     store,
+    webLog,
   };
   const server = http.createServer(async (req, res) => {
     try {
@@ -512,7 +542,7 @@ export function createApp(config) {
       ws.on("close", () => sockets.delete(ws));
     });
   });
-  return { server, link, store };
+  return { server, link, store, webLog };
 }
 
 function isMainModule() {
