@@ -1203,12 +1203,26 @@ function cloudPanel() {
   software.className = "ver-grid";
   const hardware = document.createElement("div");
   hardware.className = "ver-grid";
+  const versions = document.createElement("div");
+  versions.className = "ver-columns";
+  const softwareBox = document.createElement("div");
+  softwareBox.append(heading("软件版本"), software);
+  const hardwareBox = document.createElement("div");
+  hardwareBox.append(heading("硬件版本"), hardware);
+  versions.append(softwareBox, hardwareBox);
   const copyRow = document.createElement("div");
   copyRow.className = "row";
   copyRow.appendChild(button("复制不一致 SN", async () => {
     await navigator.clipboard.writeText(mismatch.value);
     appendLog("已复制不一致 SN");
   }));
+  const results = document.createElement("div");
+  results.className = "compare-split";
+  const mismatchBox = document.createElement("div");
+  mismatchBox.append(heading("版本不同的 SN"), copyRow, mismatch);
+  const detailBox = document.createElement("div");
+  detailBox.append(heading("差异明细"), detail);
+  results.append(mismatchBox, detailBox);
   const batchSection = document.createElement("section");
   batchSection.className = "cloud-section span";
   batchSection.append(
@@ -1216,17 +1230,10 @@ function cloudPanel() {
     hint("只查 SN 以前缀开头的设备。留空的版本不参与对比。"),
     batchRow,
     actionRow,
-    heading("软件版本"),
-    software,
-    heading("硬件版本"),
-    hardware,
+    versions,
     batchMessage,
     progress,
-    heading("版本不同的 SN"),
-    copyRow,
-    mismatch,
-    heading("差异明细"),
-    detail,
+    results,
   );
 
   const listMessage = document.createElement("p");
@@ -1242,7 +1249,7 @@ function cloudPanel() {
   const listSection = document.createElement("section");
   listSection.className = "cloud-section";
   listSection.append(heading("设备列表"), listMessage, listRow, pathLine);
-  wrap.append(querySection, batchSection, listSection);
+  wrap.append(querySection, listSection, batchSection);
   loadCloudMeta(prefix.input, message, batchMessage, listMessage, pathLine, software, hardware).catch(showErr);
   return wrap;
 }
@@ -1506,40 +1513,35 @@ async function restoreToolCoords() {
   appendLog(`已按 MySQL 恢复刀库坐标 ${data.saved_at}`);
 }
 
+const ARCHIVE_PAGE_SIZE = 10;
+
 function archiveDevices() {
   const wrap = document.createElement("div");
   wrap.appendChild(note("连接成功后会记住 IP、端口和密码，写在 MySQL，不放进网页仓库。"));
-  const host = document.createElement("div");
-  wrap.appendChild(host);
-  fetch("/api/store/devices", { headers: headers() }).then((response) => response.json()).then((data) => {
-    host.appendChild(simpleTable(
-      ["设备", "端口", "SN", "最近连接", ""],
-      (data.devices || []).map((device) => [
-        `${device.label ? `${device.label} ` : ""}${device.host}`,
-        String(device.port),
-        device.sn || "",
-        device.last_seen_at,
-        button("删除", () => removeSavedDevice(device.id).catch(showErr)),
-      ]),
-    ));
-  }).catch(showErr);
+  wrap.appendChild(pagedTable("/api/store/devices", "devices", ["设备", "端口", "SN", "最近连接", ""], (device) => [
+    `${device.label ? `${device.label} ` : ""}${device.host}`,
+    String(device.port),
+    device.sn || "",
+    device.last_seen_at,
+    button("删除", () => removeSavedDevice(device.id).catch(showErr)),
+  ]));
   return wrap;
 }
 
 function archiveRecords() {
-  return remoteTable("/api/store/records?limit=50", "records", ["时间", "设备", "SN", "项目", "结果", "说明"], (row) => [
+  return pagedTable("/api/store/records", "records", ["时间", "设备", "SN", "项目", "结果", "说明"], (row) => [
     row.created_at, row.host, row.sn, row.title, row.result, row.detail,
   ]);
 }
 
 function archiveEvents() {
-  return remoteTable("/api/store/events?limit=80", "events", ["时间", "设备", "页面", "类型", "内容"], (row) => [
+  return pagedTable("/api/store/events", "events", ["时间", "设备", "页面", "类型", "内容"], (row) => [
     row.created_at, row.host, row.page_id, row.kind, row.text,
   ]);
 }
 
 function archiveCloudQueries() {
-  return remoteTable("/api/store/cloud-queries?limit=30", "queries", ["时间", "SN", "状态", "版本"], (row) => [
+  return pagedTable("/api/store/cloud-queries", "queries", ["时间", "SN", "状态", "版本"], (row) => [
     row.created_at,
     row.sn,
     row.message || row.status,
@@ -1548,7 +1550,7 @@ function archiveCloudQueries() {
 }
 
 function archiveCloudCompares() {
-  return remoteTable("/api/store/cloud-compares?limit=30", "compares", ["时间", "前缀", "核对", "不一致 SN", "差异"], (row) => [
+  return pagedTable("/api/store/cloud-compares", "compares", ["时间", "前缀", "核对", "不一致 SN", "差异"], (row) => [
     row.created_at,
     row.prefix,
     `${row.matched}/${row.checked || row.total}`,
@@ -1569,12 +1571,52 @@ function versionSummary(devices) {
   return rows.join("；");
 }
 
-function remoteTable(url, key, heads, cells) {
+function pagedTable(url, key, heads, cells) {
   const wrap = document.createElement("div");
-  fetch(url, { headers: headers() }).then((response) => response.json()).then((data) => {
+  const body = document.createElement("div");
+  const bar = document.createElement("div");
+  bar.className = "pager";
+  let page = 1;
+  let ticket = 0;
+  wrap.append(body, bar);
+
+  async function load() {
+    const mine = ++ticket;
+    const offset = (page - 1) * ARCHIVE_PAGE_SIZE;
+    const joiner = url.includes("?") ? "&" : "?";
+    const response = await fetch(`${url}${joiner}limit=${ARCHIVE_PAGE_SIZE}&offset=${offset}`, { headers: headers() });
+    const data = await response.json();
+    if (mine !== ticket) {
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(data.message || "读取失败");
+    }
     const rows = data[key] || [];
-    wrap.appendChild(rows.length ? simpleTable(heads, rows.map(cells)) : note("还没有记录"));
-  }).catch(showErr);
+    const total = Number(data.total ?? rows.length);
+    const pages = Math.max(1, Math.ceil(total / ARCHIVE_PAGE_SIZE));
+    if (page > pages) {
+      page = pages;
+      return load();
+    }
+    body.replaceChildren(rows.length ? simpleTable(heads, rows.map(cells)) : note("还没有记录"));
+    const prev = button("上一页", () => {
+      page -= 1;
+      load().catch(showErr);
+    });
+    const next = button("下一页", () => {
+      page += 1;
+      load().catch(showErr);
+    });
+    prev.disabled = page <= 1;
+    next.disabled = page >= pages;
+    const label = document.createElement("span");
+    label.className = "hint";
+    label.textContent = total ? `第 ${page} / ${pages} 页，共 ${total} 条` : "共 0 条";
+    bar.replaceChildren(prev, label, next);
+  }
+
+  load().catch(showErr);
   return wrap;
 }
 

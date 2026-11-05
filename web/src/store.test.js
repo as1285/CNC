@@ -61,8 +61,11 @@ test("设备、收发、记录和快照写入 MySQL", async (t) => {
     await store.endSession();
 
     const events = await store.listEvents({ host });
-    assert.equal(events.some((row) => row.text === "M05"), true);
-    assert.equal((await store.listRecords({ host }))[0].payload.checksOk, 15);
+    assert.equal(events.rows.some((row) => row.text === "M05"), true);
+    assert.equal(events.total >= 1, true);
+    const records = await store.listRecords({ host, limit: 10, offset: 0 });
+    assert.equal(records.rows[0].payload.checksOk, 15);
+    assert.equal(records.total, 1);
     assert.equal((await store.readSnapshot(host, "tool_coords")).body["210"], "1.5");
     assert.equal(await store.deleteDevice(saved.id), true);
     assert.equal((await store.listDevices()).some((row) => row.host === host), false);

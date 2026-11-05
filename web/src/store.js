@@ -163,6 +163,11 @@ export function openStore(options = {}) {
     return rows;
   }
 
+  async function countOf(sql, args = []) {
+    const rows = await query(sql, args);
+    return Number(rows[0]?.total || 0);
+  }
+
   function touch() {
     writes += 1;
     if (writes % 100 !== 0) {
@@ -205,17 +210,23 @@ export function openStore(options = {}) {
       );
       return deviceByHost(query, host, port);
     },
-    async listDevices() {
+    async listDevices({ limit, offset } = {}) {
+      const paging = limit != null || offset != null;
+      const order = "ORDER BY last_seen_at DESC, id DESC";
+      if (!paging) {
+        const rows = await query(
+          `SELECT id, host, port, label, password, sn, last_seen_at FROM devices ${order}`,
+        );
+        return rows.map(deviceRow);
+      }
+      const size = clampLimit(limit, 100);
+      const skip = clampOffset(offset);
+      const total = await countOf("SELECT COUNT(*) AS total FROM devices");
       const rows = await query(
-        "SELECT id, host, port, label, password, sn, last_seen_at FROM devices ORDER BY last_seen_at DESC, id DESC",
+        `SELECT id, host, port, label, password, sn, last_seen_at FROM devices ${order} LIMIT ? OFFSET ?`,
+        [size, skip],
       );
-      return rows.map((row) => ({
-        ...row,
-        id: Number(row.id),
-        port: Number(row.port),
-        sn: row.sn || "",
-        last_seen_at: formatTime(row.last_seen_at),
-      }));
+      return { rows: rows.map(deviceRow), total };
     },
     async deleteDevice(id) {
       const info = await query("DELETE FROM devices WHERE id = ?", [Number(id)]);
@@ -256,19 +267,25 @@ export function openStore(options = {}) {
       );
       return Number(info.insertId);
     },
-    async listCloudQueries(limit = 30) {
+    async listCloudQueries({ limit = 30, offset = 0 } = {}) {
+      const size = clampLimit(limit, 100);
+      const skip = clampOffset(offset);
+      const total = await countOf("SELECT COUNT(*) AS total FROM cloud_queries");
       const rows = await query(
-        "SELECT id, sn, status, message, versions_json, created_at FROM cloud_queries ORDER BY id DESC LIMIT ?",
-        [clampLimit(limit, 100)],
+        "SELECT id, sn, status, message, versions_json, created_at FROM cloud_queries ORDER BY id DESC LIMIT ? OFFSET ?",
+        [size, skip],
       );
-      return rows.map((row) => ({
-        id: Number(row.id),
-        sn: row.sn,
-        status: row.status,
-        message: row.message,
-        devices: asList(parseJson(row.versions_json)),
-        created_at: formatTime(row.created_at),
-      }));
+      return {
+        total,
+        rows: rows.map((row) => ({
+          id: Number(row.id),
+          sn: row.sn,
+          status: row.status,
+          message: row.message,
+          devices: asList(parseJson(row.versions_json)),
+          created_at: formatTime(row.created_at),
+        })),
+      };
     },
     async addCloudCompare(input) {
       const prefix = clip(input.prefix, 32).trim();
@@ -298,27 +315,33 @@ export function openStore(options = {}) {
       );
       return Number(info.insertId);
     },
-    async listCloudCompares(limit = 30) {
+    async listCloudCompares({ limit = 30, offset = 0 } = {}) {
+      const size = clampLimit(limit, 100);
+      const skip = clampOffset(offset);
+      const total = await countOf("SELECT COUNT(*) AS total FROM cloud_compares");
       const rows = await query(
         `SELECT id, prefix, status, total, checked, matched, failed_count, not_found_count,
                 message, mismatched_sns, detail_text, created_at
-         FROM cloud_compares ORDER BY id DESC LIMIT ?`,
-        [clampLimit(limit, 100)],
+         FROM cloud_compares ORDER BY id DESC LIMIT ? OFFSET ?`,
+        [size, skip],
       );
-      return rows.map((row) => ({
-        id: Number(row.id),
-        prefix: row.prefix,
-        status: row.status,
-        total: Number(row.total),
-        checked: Number(row.checked),
-        matched: Number(row.matched),
-        failed_count: Number(row.failed_count),
-        not_found_count: Number(row.not_found_count),
-        message: row.message,
-        mismatched_sns: String(row.mismatched_sns || "").split("\n").filter(Boolean),
-        detail_text: row.detail_text || "",
-        created_at: formatTime(row.created_at),
-      }));
+      return {
+        total,
+        rows: rows.map((row) => ({
+          id: Number(row.id),
+          prefix: row.prefix,
+          status: row.status,
+          total: Number(row.total),
+          checked: Number(row.checked),
+          matched: Number(row.matched),
+          failed_count: Number(row.failed_count),
+          not_found_count: Number(row.not_found_count),
+          message: row.message,
+          mismatched_sns: String(row.mismatched_sns || "").split("\n").filter(Boolean),
+          detail_text: row.detail_text || "",
+          created_at: formatTime(row.created_at),
+        })),
+      };
     },
     async beginSession(host, port) {
       const keyHost = cleanHost(host);
@@ -367,18 +390,18 @@ export function openStore(options = {}) {
       touch();
       return Number(info.insertId);
     },
-    async listEvents({ host = "", limit = 80 } = {}) {
+    async listEvents({ host = "", limit = 80, offset = 0 } = {}) {
       const size = clampLimit(limit, 200);
-      if (String(host || "").trim()) {
-        return query(
-          "SELECT id, host, page_id, kind, level, text, created_at FROM events WHERE host = ? ORDER BY id DESC LIMIT ?",
-          [cleanHost(host), size],
-        );
-      }
-      return query(
-        "SELECT id, host, page_id, kind, level, text, created_at FROM events ORDER BY id DESC LIMIT ?",
-        [size],
+      const skip = clampOffset(offset);
+      const filtered = String(host || "").trim();
+      const where = filtered ? "WHERE host = ?" : "";
+      const args = filtered ? [cleanHost(host)] : [];
+      const total = await countOf(`SELECT COUNT(*) AS total FROM events ${where}`, args);
+      const rows = await query(
+        `SELECT id, host, page_id, kind, level, text, created_at FROM events ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+        [...args, size, skip],
       );
+      return { rows, total };
     },
     async addRecord(input) {
       const title = clip(input.title, 120);
@@ -402,12 +425,18 @@ export function openStore(options = {}) {
       touch();
       return Number(info.insertId);
     },
-    async listRecords({ host = "", limit = 50 } = {}) {
+    async listRecords({ host = "", limit = 50, offset = 0 } = {}) {
       const size = clampLimit(limit, 200);
-      const rows = String(host || "").trim()
-        ? await query("SELECT * FROM records WHERE host = ? ORDER BY id DESC LIMIT ?", [cleanHost(host), size])
-        : await query("SELECT * FROM records ORDER BY id DESC LIMIT ?", [size]);
-      return rows.map(recordRow);
+      const skip = clampOffset(offset);
+      const filtered = String(host || "").trim();
+      const where = filtered ? "WHERE host = ?" : "";
+      const args = filtered ? [cleanHost(host)] : [];
+      const total = await countOf(`SELECT COUNT(*) AS total FROM records ${where}`, args);
+      const rows = await query(
+        `SELECT * FROM records ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+        [...args, size, skip],
+      );
+      return { rows: rows.map(recordRow), total };
     },
     async saveSnapshot(input) {
       const host = cleanHost(input.host);
@@ -605,12 +634,30 @@ function clip(value, max) {
   return String(value ?? "").slice(0, max);
 }
 
+function deviceRow(row) {
+  return {
+    ...row,
+    id: Number(row.id),
+    port: Number(row.port),
+    sn: row.sn || "",
+    last_seen_at: formatTime(row.last_seen_at),
+  };
+}
+
 function clampLimit(limit, max) {
   const value = Number(limit || 50);
   if (!Number.isFinite(value)) {
     return 50;
   }
   return Math.min(max, Math.max(1, Math.floor(value)));
+}
+
+function clampOffset(offset) {
+  const value = Number(offset || 0);
+  if (!Number.isFinite(value) || value < 0) {
+    return 0;
+  }
+  return Math.min(100000, Math.floor(value));
 }
 
 function nowText() {

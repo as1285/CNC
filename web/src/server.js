@@ -311,7 +311,16 @@ async function handleStore(req, res, url, ctx) {
   const store = ctx.store;
   try {
     if (req.method === "GET" && url.pathname === "/api/store/devices") {
-      sendJson(res, 200, { ok: true, devices: await store.listDevices() });
+      const paging = url.searchParams.has("limit") || url.searchParams.has("offset");
+      if (!paging) {
+        sendJson(res, 200, { ok: true, devices: await store.listDevices() });
+        return;
+      }
+      const page = await store.listDevices({
+        limit: url.searchParams.get("limit"),
+        offset: url.searchParams.get("offset"),
+      });
+      sendJson(res, 200, { ok: true, devices: page.rows, total: page.total });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/store/devices") {
@@ -324,17 +333,21 @@ async function handleStore(req, res, url, ctx) {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/events") {
-      sendJson(res, 200, {
-        ok: true,
-        events: await store.listEvents({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
+      const page = await store.listEvents({
+        host: url.searchParams.get("host") || "",
+        limit: url.searchParams.get("limit"),
+        offset: url.searchParams.get("offset"),
       });
+      sendJson(res, 200, { ok: true, events: page.rows, total: page.total });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/records") {
-      sendJson(res, 200, {
-        ok: true,
-        records: await store.listRecords({ host: url.searchParams.get("host") || "", limit: url.searchParams.get("limit") }),
+      const page = await store.listRecords({
+        host: url.searchParams.get("host") || "",
+        limit: url.searchParams.get("limit"),
+        offset: url.searchParams.get("offset"),
       });
+      sendJson(res, 200, { ok: true, records: page.rows, total: page.total });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/store/records") {
@@ -363,7 +376,11 @@ async function handleStore(req, res, url, ctx) {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/cloud-queries") {
-      sendJson(res, 200, { ok: true, queries: await store.listCloudQueries(url.searchParams.get("limit")) });
+      const page = await store.listCloudQueries({
+        limit: url.searchParams.get("limit"),
+        offset: url.searchParams.get("offset"),
+      });
+      sendJson(res, 200, { ok: true, queries: page.rows, total: page.total });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/store/cloud-compares") {
@@ -372,7 +389,11 @@ async function handleStore(req, res, url, ctx) {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/store/cloud-compares") {
-      sendJson(res, 200, { ok: true, compares: await store.listCloudCompares(url.searchParams.get("limit")) });
+      const page = await store.listCloudCompares({
+        limit: url.searchParams.get("limit"),
+        offset: url.searchParams.get("offset"),
+      });
+      sendJson(res, 200, { ok: true, compares: page.rows, total: page.total });
       return;
     }
     sendJson(res, 404, { ok: false, message: "接口不存在" });
