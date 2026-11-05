@@ -296,6 +296,29 @@ test("日志实时写入并可导出 txt", async () => {
   }
 });
 
+test("连接成功记录可列出并删除", async () => {
+  const app = await listen({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "" });
+  const host = `conn-${process.pid}.local`;
+  try {
+    const saved = await app.store.recordConnection({ host, port: 65002, password: "abc", label: "顶栏" });
+    assert.equal(saved.host, host);
+    assert.equal(saved.password, "abc");
+    assert.ok(saved.sessionId > 0);
+    const listed = await request(app.base, "/api/connections");
+    assert.equal(listed.json.ok, true, listed.text);
+    const row = listed.json.connections.find((item) => item.host === host);
+    assert.equal(row.port, 65002);
+    assert.equal(row.label, "顶栏");
+    assert.equal(row.lastSeenAt.length > 0, true);
+    const removed = await request(app.base, `/api/connections?id=${saved.id}`, { method: "DELETE" });
+    assert.equal(removed.json.ok, true);
+    const again = await request(app.base, "/api/connections");
+    assert.equal(again.json.connections.some((item) => item.host === host), false);
+  } finally {
+    await closeApp(app);
+  }
+});
+
 test("错误口令不能下发指令或订阅状态", async () => {
   const app = await listen({ listenHost: "127.0.0.1", listenPort: 0, accessToken: "shop-token", mysql: { database: "cnc_screen_test" } });
   try {
@@ -309,6 +332,8 @@ test("错误口令不能下发指令或订阅状态", async () => {
     assert.equal(command.status, 401);
     const logDenied = await request(app.base, "/api/log", { method: "POST", body: { line: "不应写入" } });
     assert.equal(logDenied.status, 401);
+    const connectionsDenied = await request(app.base, "/api/connections");
+    assert.equal(connectionsDenied.status, 401);
     const allowed = await request(app.base, "/api/session", { token: "shop-token" });
     assert.equal(allowed.json.ok, true);
     const state = await new Promise((resolve, reject) => {

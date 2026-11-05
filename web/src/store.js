@@ -210,6 +210,15 @@ export function openStore(options = {}) {
       );
       return deviceByHost(query, host, port);
     },
+    async recordConnection(input) {
+      const device = await this.saveDevice(input);
+      const sessionId = await this.beginSession(device.host, device.port);
+      return connectionView(device, sessionId);
+    },
+    async listConnections() {
+      const rows = await this.listDevices();
+      return rows.map((device) => connectionView(device));
+    },
     async listDevices({ limit, offset } = {}) {
       const paging = limit != null || offset != null;
       const order = "ORDER BY last_seen_at DESC, id DESC";
@@ -632,6 +641,19 @@ function cleanKind(kind) {
 
 function clip(value, max) {
   return String(value ?? "").slice(0, max);
+}
+
+function connectionView(device, sessionId = null) {
+  return {
+    id: device.id,
+    host: device.host,
+    port: device.port,
+    password: device.password || "",
+    sn: device.sn || "",
+    label: device.label || "",
+    lastSeenAt: device.last_seen_at,
+    sessionId,
+  };
 }
 
 function deviceRow(row) {

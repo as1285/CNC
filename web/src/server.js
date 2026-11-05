@@ -257,6 +257,22 @@ async function handleApi(req, res, ctx) {
     sendJson(res, 200, { ok: true, ...ctx.publicState() });
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/connections") {
+    try {
+      sendJson(res, 200, { ok: true, connections: await ctx.store.listConnections() });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "连接记录读取失败" });
+    }
+    return;
+  }
+  if (req.method === "DELETE" && url.pathname === "/api/connections") {
+    try {
+      sendJson(res, 200, { ok: await ctx.store.deleteDevice(url.searchParams.get("id")) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "连接记录删除失败" });
+    }
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/connect") {
     const body = await readJson(req);
     const result = await ctx.enqueue(() => ctx.link.connect({
@@ -267,10 +283,16 @@ async function handleApi(req, res, ctx) {
     ctx.broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
     if (result.ok) {
       try {
-        await ctx.store.saveDevice({ host: body.host, port: body.port || 65002, password: body.password, label: body.label });
-        await ctx.store.beginSession(body.host, body.port || 65002);
+        result.connection = await ctx.store.recordConnection({
+          host: body.host,
+          port: body.port || 65002,
+          password: body.password,
+          label: body.label,
+        });
       } catch (err) {
-        ctx.broadcast({ type: "log", level: "warning", text: `设备未写入本机库: ${err.message}` });
+        result.saved = false;
+        result.saveError = err.message || "连接记录写入失败";
+        ctx.broadcast({ type: "log", level: "warning", text: `连接已成功，但未写入数据库: ${result.saveError}` });
       }
     }
     ctx.broadcastState();

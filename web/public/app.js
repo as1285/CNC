@@ -1730,15 +1730,17 @@ function simpleTable(heads, rows) {
 }
 
 async function loadSavedDevices() {
-  const response = await fetch("/api/store/devices", { headers: headers() });
-  const data = await response.json();
-  if (!response.ok) {
+  const response = await fetch("/api/connections", { headers: headers() });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.ok === false) {
+    appendLog(data.message || "已存连接读取失败", "warning");
     return;
   }
   const current = savedHost.value;
   savedHost.replaceChildren(new Option("未选择", ""));
-  for (const device of data.devices || []) {
-    const option = new Option(`${device.label ? `${device.label} ` : ""}${device.host}:${device.port}`, String(device.id));
+  for (const device of data.connections || []) {
+    const name = device.sn ? `${device.host}:${device.port} ${device.sn}` : `${device.host}:${device.port}`;
+    const option = new Option(device.label ? `${device.label} ${name}` : name, String(device.id));
     option.dataset.host = device.host;
     option.dataset.port = String(device.port);
     option.dataset.password = device.password || "";
@@ -1765,7 +1767,7 @@ async function loadSavedDevices() {
 }
 
 async function removeSavedDevice(id) {
-  const response = await fetch(`/api/store/devices?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: headers() });
+  const response = await fetch(`/api/connections?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: headers() });
   const data = await response.json();
   if (!response.ok) {
     throw new Error(data.message || "删除失败");
@@ -1902,6 +1904,9 @@ document.querySelector("#link").addEventListener("submit", async (event) => {
       port: Number(portInput.value || 65002),
     });
     appendLog(data.message, "info");
+    if (data.saveError) {
+      appendLog(`连接已成功，但未写入数据库: ${data.saveError}`, "warning");
+    }
     renderState({ connected: true, host: hostInput.value.trim(), port: Number(portInput.value || 65002) });
     loadSavedDevices().catch(() => {});
   } catch (err) {
