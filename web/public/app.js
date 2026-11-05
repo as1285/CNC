@@ -399,7 +399,7 @@ function renderSection(section, options = {}) {
   } else if (section.kind === "spindle") {
     box.appendChild(spindleRow());
   } else if (section.kind === "astep") {
-    box.appendChild(aStepRow());
+    box.appendChild(aStepRow(section));
   } else if (section.kind === "gcode") {
     box.appendChild(gcodeBox());
   } else if (section.kind === "params") {
@@ -427,7 +427,7 @@ function renderSection(section, options = {}) {
   } else if (section.kind === "archive-cloud-compares") {
     box.appendChild(archiveCloudCompares());
   }
-  if (section.buttons && section.layout !== "pad" && section.layout !== "xyz" && !SKIP_BUTTONS.has(section.kind)) {
+  if (section.buttons && section.layout !== "pad" && section.layout !== "xyz" && section.kind !== "astep" && !SKIP_BUTTONS.has(section.kind)) {
     box.appendChild(buttonRow(section.buttons));
   }
   for (const group of section.groups || []) {
@@ -578,15 +578,30 @@ function spindleRow() {
   return row;
 }
 
-function aStepRow() {
-  const step = field("步长", "5", 72);
-  const feed = field("速度", "20000", 80);
-  const row = document.createElement("div");
-  row.className = "row";
-  row.append(step.label, feed.label);
-  row.appendChild(button("正转一步", () => sendCommand(`G91 G1 A${step.input.value} F${feed.input.value}`).catch(showErr)));
-  row.appendChild(button("反转一步", () => sendCommand(`G91 G1 A-${step.input.value} F${feed.input.value}`).catch(showErr)));
-  return row;
+function aStepRow(section) {
+  const step = field("步长", "5");
+  const feed = field("速度", "20000");
+  const params = document.createElement("div");
+  params.className = "axis-params";
+  params.append(step.label, feed.label);
+  const moves = document.createElement("div");
+  moves.className = "axis-pair";
+  const turn = (sign) => () => {
+    const delta = sign < 0 ? `-${step.input.value}` : step.input.value;
+    sendCommand(`G91 G1 A${delta} F${feed.input.value}`).catch(showErr);
+  };
+  moves.append(button("正转一步", turn(1)), button("反转一步", turn(-1)));
+  const home = document.createElement("div");
+  home.className = "axis-actions";
+  for (const item of section.buttons || []) {
+    const node = button(item.label, () => sendCommand(item.command).catch(showErr));
+    node.title = item.command;
+    home.appendChild(node);
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "axis-board";
+  wrap.append(params, moves, home);
+  return wrap;
 }
 
 function gcodeBox() {
@@ -1834,6 +1849,7 @@ function renderPage() {
   pageTitle.textContent = page.title;
   blurb.textContent = page.blurb || "";
   pageNode.classList.toggle("console-page", page.id === "console");
+  pageNode.classList.toggle("special-page", page.id === "special");
   pageNode.classList.toggle("tabbed", usesTabs(page));
   toolLabels.clear();
   if (usesTabs(page)) {
