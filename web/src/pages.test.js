@@ -470,7 +470,9 @@ test("无头浏览器能画出全部分页", async (t) => {
             tabbed: page.classList.contains("tabbed"),
             tabs: page.querySelectorAll(".page-tabs [role=tab]").length,
             jog: Boolean(page.querySelector(".jog-pad")),
-            text: page.innerText.replace(/\\s+/g, " ").trim().slice(0, 120),
+            suite: page.querySelector("[data-suite-start]")?.textContent || "",
+            items: [...page.querySelectorAll(".suite-name")].map((node) => node.textContent.trim()).join("|"),
+            text: page.innerText.replace(/\\s+/g, " ").trim().slice(0, 180),
           });
         }
         return out;
@@ -492,6 +494,13 @@ test("无头浏览器能画出全部分页", async (t) => {
       }
       if (page.id === "console") {
         assert.equal(drawn.jog, true);
+      }
+      if (page.id === "checklist") {
+        assert.equal(drawn.suite, "开始测试");
+        assert.match(drawn.items, /获取sn和小屏固件版本/);
+        assert.match(drawn.items, /主轴刀柄自动测试/);
+        assert.match(drawn.items, /RFID读写测试/);
+        assert.match(drawn.items, /排渣螺杆自动测试/);
       }
     }
   } catch (err) {

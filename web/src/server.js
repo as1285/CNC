@@ -25,6 +25,7 @@ const CLIENT_MODULES = new Set([
   "versions.js",
   "tool-setting.js",
   "feed-override.js",
+  "checklist-suite.js",
 ]);
 
 export function loadConfig() {

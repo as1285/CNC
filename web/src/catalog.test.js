@@ -39,11 +39,10 @@ test("每个按钮指令都能编成小屏线上格式", () => {
   }
 });
 
-test("点检页只保留能直接下发的指令", () => {
+test("点检页跑外设套件，外设页保留手动项", () => {
   const page = PAGES.find((item) => item.id === "checklist");
-  assert.equal(page.sections.some((item) => item.kind === "checklist"), false);
-  const labels = page.sections.flatMap((item) => (item.buttons || []).map((button) => button.label));
-  assert.ok(labels.includes("刀库门 M117"));
+  assert.equal(page.sections.some((item) => item.kind === "suite"), true);
+  assert.equal(page.sections.some((item) => item.buttons), false);
   assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "feedauto"), true);
   assert.equal(PAGES.find((item) => item.id === "peripheral").sections.some((item) => item.kind === "toolsetting"), true);
   assert.equal(PAGES.some((item) => item.id === "board" || item.id === "ota"), false);

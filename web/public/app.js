@@ -1,3 +1,13 @@
+import {
+  checklistView,
+  defaultParams,
+  estimateTotalSec,
+  formatDurationCn,
+  resultIsPass,
+  runScreenSn,
+  runSuite,
+  summarizeResults,
+} from "/mod/checklist-suite.js";
 import { runFeedOverrideAuto, mergeStatus } from "/mod/feed-override.js";
 import {
   OVERSEAS,
@@ -50,6 +60,20 @@ let checkTimer = 0;
 let checkShownForBurst = false;
 let feedRunning = false;
 let feedStop = { requested: false };
+const suiteState = {
+  running: false,
+  stop: { requested: false, skip: false, itemAbort: false },
+  lines: [],
+  badges: {},
+  results: [],
+  progress: 0,
+  progressText: "待命",
+  elapsedSec: 0,
+  startedAt: 0,
+};
+let suiteUi = null;
+let suiteRows = new Map();
+let suiteTick = 0;
 let cloudDevices = [];
 let cloudPoll = 0;
 let cloudView = 0;
@@ -84,7 +108,7 @@ function restoreLink() {
 
 restoreLink();
 
-const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares"]);
+const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "suite"]);
 const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
 function headers() {
@@ -401,6 +425,8 @@ function renderSection(section, options = {}) {
     box.appendChild(toolSettingPanel(section.note));
   } else if (section.kind === "feedauto") {
     box.appendChild(feedPanel(section.note));
+  } else if (section.kind === "suite") {
+    box.appendChild(suitePanel());
   } else if (section.kind === "archive-devices") {
     box.appendChild(archiveDevices());
   } else if (section.kind === "archive-records") {
@@ -911,6 +937,10 @@ function feedPanel(text) {
 }
 
 async function startFeedAuto(distance, feed, status) {
+  if (suiteState.running) {
+    appendLog("点检测试还在运行", "warning");
+    return;
+  }
   if (feedRunning) {
     appendLog("进给倍率自动测试已在运行中", "warning");
     return;
@@ -945,6 +975,642 @@ async function startFeedAuto(distance, feed, status) {
   } finally {
     feedRunning = false;
   }
+}
+
+const SUITE_PREFS_KEY = "screen-web-checklist";
+
+function loadSuitePrefs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SUITE_PREFS_KEY) || "");
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSuitePrefs(prefs) {
+  localStorage.setItem(SUITE_PREFS_KEY, JSON.stringify(prefs));
+}
+
+function suitePrefsFromUi() {
+  const prefs = loadSuitePrefs();
+  const selected = [];
+  const params = { ...(prefs.params || {}) };
+  for (const [name, row] of suiteRows) {
+    if (row.enabled.checked) {
+      selected.push(name);
+    }
+    params[name] = row.readParams();
+  }
+  return {
+    failFast: suiteUi?.failFast?.checked !== false,
+    rounds: Math.min(9999, Math.max(1, Number(suiteUi?.rounds?.value) || 1)),
+    selected,
+    params,
+  };
+}
+
+function persistSuitePrefs() {
+  if (!suiteUi?.root?.isConnected) {
+    return;
+  }
+  saveSuitePrefs(suitePrefsFromUi());
+}
+
+function failedSuiteNames() {
+  const latest = new Map();
+  for (const row of suiteState.results) {
+    latest.set(row.name, row.result);
+  }
+  return [...latest].filter(([, result]) => !resultIsPass(result)).map(([name]) => name);
+}
+
+function badgeLabel(text) {
+  const value = String(text || "");
+  if (!value || value === "—") {
+    return "—";
+  }
+  if (value === "运行中") {
+    return "运行中";
+  }
+  if (resultIsPass(value)) {
+    return "通过";
+  }
+  if (value.toUpperCase().startsWith("SKIP")) {
+    return "跳过";
+  }
+  if (value.includes("TIMEOUT")) {
+    return "超时";
+  }
+  if (value.includes("STOPPED")) {
+    return "停止";
+  }
+  return "失败";
+}
+
+function badgeClass(text) {
+  const label = badgeLabel(text);
+  if (label === "通过") {
+    return "ok";
+  }
+  if (label === "运行中") {
+    return "run";
+  }
+  if (label === "—" || label === "跳过") {
+    return "skip";
+  }
+  return "bad";
+}
+
+function suiteLog(line, mirror = false) {
+  const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  const shown = `${stamp}  ${line}`;
+  suiteState.lines.push(shown);
+  if (suiteState.lines.length > 2000) {
+    suiteState.lines.shift();
+  }
+  paintSuite();
+  if (mirror) {
+    appendLog(`点检 ${line}`);
+  }
+}
+
+function paintSuite() {
+  const ui = suiteUi;
+  if (!ui?.root) {
+    return;
+  }
+  ui.hw.textContent = `小屏硬件版本：${screenHw || "未读取"}`;
+  ui.sn.textContent = `SN：${screenSn || "未读取"}`;
+  const selected = [...suiteRows].filter(([, row]) => row.enabled.checked);
+  ui.count.textContent = `已选 ${selected.length}/${suiteRows.size} 项`;
+  const rounds = Math.min(9999, Math.max(1, Number(ui.rounds.value) || 1));
+  ui.estimate.textContent = selected.length
+    ? `预估: 约 ${formatDurationCn(estimateTotalSec(selected.map(([name]) => name), rounds))}${rounds > 1 ? ` × ${rounds} 次` : ""}`
+    : "预估: —";
+  ui.progress.value = Math.round(suiteState.progress * 100);
+  ui.progressText.textContent = suiteState.progressText;
+  const elapsed = suiteState.running ? (Date.now() - suiteState.startedAt) / 1000 : suiteState.elapsedSec;
+  const summary = summarizeResults(suiteState.results);
+  const judged = summary.pass + summary.fail;
+  ui.stats.textContent = `已执行 ${summary.total}　成功 ${summary.pass}　失败 ${summary.fail}　成功率 ${judged ? Math.round(summary.rate * 100) : 0}%　总耗时 ${elapsed.toFixed(1)}s`;
+  for (const [name, row] of suiteRows) {
+    const text = suiteState.badges[name] || "—";
+    row.badge.textContent = badgeLabel(text);
+    row.badge.className = `badge ${badgeClass(text)}`;
+    row.setDisabled(suiteState.running);
+  }
+  const visibleGroup = [...suiteRows].filter(([, row]) => row.group && !row.root.hidden);
+  const groupOn = visibleGroup.filter(([, row]) => row.enabled.checked).length;
+  ui.groupTitle.textContent = `外设（${[...suiteRows].filter(([, row]) => row.group && row.enabled.checked).length}/${[...suiteRows].filter(([, row]) => row.group).length}）`;
+  ui.groupCheck.checked = visibleGroup.length > 0 && groupOn === visibleGroup.length;
+  ui.groupCheck.indeterminate = groupOn > 0 && groupOn < visibleGroup.length;
+  ui.groupCheck.disabled = suiteState.running;
+  ui.start.disabled = suiteState.running;
+  ui.stop.disabled = !suiteState.running;
+  ui.skip.disabled = !suiteState.running;
+  ui.rerun.disabled = suiteState.running || failedSuiteNames().length === 0;
+  ui.readSn.disabled = suiteState.running;
+  if (ui.log.dataset.len !== String(suiteState.lines.length)) {
+    ui.log.textContent = suiteState.lines.join("\n");
+    ui.log.dataset.len = String(suiteState.lines.length);
+    ui.log.scrollTop = ui.log.scrollHeight;
+  }
+}
+
+function rememberSuiteSn(report) {
+  if (!report?.hw && !report?.sn) {
+    return;
+  }
+  if (report.hw) {
+    screenHw = report.hw;
+  }
+  if (report.sn) {
+    screenSn = report.sn;
+    bindScreenSn(report.sn).catch(() => {});
+  }
+  saveSnapshot("firmware", { versions: { ...versionParts }, screenHw, screenSn }).catch(() => {});
+  paintFirmware();
+  paintSuite();
+}
+
+async function collectAfterSend(command, until, timeoutMs) {
+  const mark = rxRecent.length;
+  await sendCommand(command);
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (suiteState.running && (suiteState.stop.requested || suiteState.stop.skip || suiteState.stop.itemAbort)) {
+      break;
+    }
+    const chunk = rxRecent.slice(mark).join("\n");
+    if (until(chunk)) {
+      return chunk;
+    }
+    await sleep(40);
+  }
+  return rxRecent.slice(mark).join("\n");
+}
+
+function suiteIo() {
+  return {
+    async send(command) {
+      if (command === "REQUEST_SN_HWVERSION") {
+        return collectAfterSend(command, (text) => text.includes("REPORT_SN_HWVERSION"), 8000);
+      }
+      if (command === "$A") {
+        return collectAfterSend(command, (text) => text.includes("toolData"), 10000);
+      }
+      await sendCommand(command);
+      return "";
+    },
+    query() {
+      return collectAfterSend("?", (text) => /MS:\d/.test(text) || /\|[MS]:/.test(text) || /MPos:/.test(text), 1200);
+    },
+    sleep(ms) {
+      return sleep(ms);
+    },
+    mark: () => rxRecent.length,
+    cachedStatus() {
+      for (let index = rxRecent.length - 1; index >= 0; index -= 1) {
+        if (/MS:\d/.test(rxRecent[index]) || /MPos:/.test(rxRecent[index])) {
+          return rxRecent[index];
+        }
+      }
+      return "";
+    },
+    cachedStatusSince(mark) {
+      for (let index = rxRecent.length - 1; index >= mark; index -= 1) {
+        if (/MS:\d/.test(rxRecent[index])) {
+          return rxRecent[index];
+        }
+      }
+      return "";
+    },
+  };
+}
+
+function machineReady() {
+  if (feedRunning) {
+    notify("提示", "进给倍率自动测试还在运行");
+    return false;
+  }
+  if (!linkState.classList.contains("ok")) {
+    notify("提示", "请先连接设备");
+    return false;
+  }
+  return true;
+}
+
+async function readSuiteSn() {
+  if (suiteState.running) {
+    notify("提示", "点检正在运行，请结束后再单独读取");
+    return;
+  }
+  if (!machineReady()) {
+    return;
+  }
+  suiteState.running = true;
+  suiteState.stop = { requested: false, skip: false, itemAbort: false };
+  paintSuite();
+  suiteLog("开始读取 SN 和小屏硬件版本", true);
+  try {
+    const report = await runScreenSn({ io: suiteIo(), log: (line) => suiteLog(line) });
+    rememberSuiteSn(report);
+    suiteLog(report.result, true);
+  } finally {
+    suiteState.running = false;
+    paintSuite();
+  }
+}
+
+async function startSuite() {
+  if (suiteState.running) {
+    return;
+  }
+  if (!machineReady()) {
+    return;
+  }
+  const names = [...suiteRows].filter(([, row]) => row.enabled.checked).map(([name]) => name);
+  if (!names.length) {
+    notify("提示", "请先勾选测试项");
+    return;
+  }
+  const rounds = Math.min(9999, Math.max(1, Number(suiteUi?.rounds?.value) || 1));
+  const failFast = suiteUi?.failFast?.checked !== false;
+  suiteState.running = true;
+  suiteState.stop = { requested: false, skip: false, itemAbort: false };
+  suiteState.results = [];
+  suiteState.badges = {};
+  suiteState.progress = 0;
+  suiteState.progressText = "运行中";
+  suiteState.startedAt = Date.now();
+  suiteState.elapsedSec = 0;
+  window.clearInterval(suiteTick);
+  suiteTick = window.setInterval(paintSuite, 1000);
+  paintSuite();
+  suiteLog(`开始点检：${names.length} 项 × ${rounds} 次，失败即停=${failFast ? "开" : "关"}`, true);
+  try {
+    await runSuite({
+      names,
+      rounds,
+      failFast,
+      stop: suiteState.stop,
+      paramsFor: (name) => suiteRows.get(name)?.readParams() || {},
+      io: suiteIo(),
+      log: (line) => suiteLog(line),
+      onStep(step) {
+        if (step.phase === "start") {
+          suiteState.badges[step.name] = "运行中";
+          suiteState.progressText = `${step.index}/${step.total} ${step.name}`;
+          suiteState.progress = (step.index - 1) / step.total;
+        } else {
+          suiteState.badges[step.name] = step.report.result;
+          suiteState.results.push({ name: step.name, round: step.round, result: step.report.result });
+          suiteState.progress = step.index / step.total;
+          suiteState.progressText = `${step.index}/${step.total} ${step.name}`;
+          rememberSuiteSn(step.report);
+          appendLog(`点检 ${step.name}: ${step.report.result}`);
+        }
+        paintSuite();
+      },
+    });
+  } catch (err) {
+    suiteLog(err.message || "点检失败", true);
+  } finally {
+    suiteState.running = false;
+    suiteState.elapsedSec = (Date.now() - suiteState.startedAt) / 1000;
+    suiteState.progressText = "待命";
+    window.clearInterval(suiteTick);
+    paintSuite();
+    const summary = summarizeResults(suiteState.results);
+    saveRecord({
+      title: "点检测试",
+      result: summary.fail ? "ng" : summary.pass ? "ok" : "stopped",
+      detail: `成功 ${summary.pass}，失败 ${summary.fail}，跳过 ${summary.skip}`,
+      payload: { results: suiteState.results },
+    }).catch(() => {});
+  }
+}
+
+function downloadText(name, text) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function suiteNumber(value, minimum, maximum) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.className = "suite-num";
+  input.min = String(minimum);
+  input.max = String(maximum);
+  input.value = String(value);
+  return input;
+}
+
+function suitePanel() {
+  const view = checklistView();
+  const prefs = loadSuitePrefs();
+  const savedParams = prefs.params || {};
+  const selected = new Set(prefs.selected || []);
+  const rows = new Map();
+  const wrap = document.createElement("div");
+  wrap.className = "suite";
+  const hw = document.createElement("p");
+  hw.className = "hint";
+  const sn = document.createElement("p");
+  sn.className = "hint";
+  const readSn = button("获取sn和小屏固件版本", () => {
+    readSuiteSn().catch(showErr);
+  });
+  const bar = document.createElement("div");
+  bar.className = "suite-bar";
+  const count = document.createElement("span");
+  count.className = "hint";
+  const preset = document.createElement("select");
+  preset.append(new Option("（场景预设）", ""));
+  for (const item of view.presets) {
+    const option = new Option(item.label, item.name);
+    option.title = item.items.join("、");
+    preset.append(option);
+  }
+  const failFast = document.createElement("input");
+  failFast.type = "checkbox";
+  failFast.checked = prefs.failFast !== false;
+  const failLabel = document.createElement("label");
+  failLabel.className = "suite-check";
+  failLabel.append(failFast, document.createTextNode("失败即停"));
+  const roundsLabel = document.createElement("label");
+  roundsLabel.className = "suite-check";
+  const rounds = suiteNumber(prefs.rounds || 1, 1, 9999);
+  roundsLabel.append(document.createTextNode("次数"), rounds);
+  const filter = document.createElement("input");
+  filter.className = "suite-filter";
+  filter.placeholder = "筛选名称";
+  const estimate = document.createElement("span");
+  estimate.className = "hint";
+  const start = button("开始测试", () => {
+    startSuite().catch(showErr);
+  });
+  start.dataset.suiteStart = "1";
+  const skip = button("跳过当前", () => {
+    if (suiteState.running) {
+      suiteState.stop.skip = true;
+      suiteLog("用户跳过当前项", true);
+    }
+  });
+  const stop = button("停止", () => {
+    if (suiteState.running) {
+      suiteState.stop.requested = true;
+      suiteLog("用户停止点检", true);
+    }
+  }, "stop");
+  const rerun = button("重跑失败项", () => {
+    const names = failedSuiteNames();
+    if (!names.length || suiteState.running) {
+      notify("提示", "上次运行没有未通过项");
+      return;
+    }
+    const wanted = new Set(names);
+    for (const [name, row] of rows) {
+      row.enabled.checked = wanted.has(name);
+    }
+    suiteLog(`已勾选上次未通过的 ${names.length} 项`, true);
+    persistSuitePrefs();
+    paintSuite();
+  });
+  bar.append(
+    button("全选", () => setVisibleChecks(true)),
+    button("全不选", () => setVisibleChecks(false)),
+    count,
+    preset,
+    rerun,
+    failLabel,
+    roundsLabel,
+    filter,
+    estimate,
+    start,
+    skip,
+    stop,
+  );
+  const progress = document.createElement("progress");
+  progress.max = 100;
+  progress.value = 0;
+  const progressText = document.createElement("p");
+  progressText.className = "hint";
+  const list = document.createElement("div");
+  list.className = "suite-list";
+  for (const spec of view.header) {
+    list.append(suiteRow(spec, false));
+  }
+  const groupHead = document.createElement("div");
+  groupHead.className = "suite-group-head";
+  const groupCheck = document.createElement("input");
+  groupCheck.type = "checkbox";
+  const groupTitle = document.createElement("h3");
+  groupTitle.textContent = "外设";
+  groupHead.append(groupCheck, groupTitle);
+  list.append(groupHead);
+  for (const spec of view.groups[0].items) {
+    list.append(suiteRow(spec, true));
+  }
+  const log = document.createElement("pre");
+  log.className = "suite-log";
+  const foot = document.createElement("div");
+  foot.className = "suite-bar";
+  const stats = document.createElement("span");
+  stats.className = "hint";
+  foot.append(
+    stats,
+    button("导出记录", () => {
+      if (!suiteState.lines.length) {
+        notify("提示", "还没有点检记录");
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "_");
+      downloadText(`点检测试_${stamp}.txt`, suiteState.lines.join("\n"));
+    }),
+    button("清空记录", () => {
+      suiteState.lines = [];
+      paintSuite();
+    }),
+  );
+  wrap.append(hw, sn, readSn, bar, progress, progressText, list, log, foot);
+  suiteRows = rows;
+  suiteUi = {
+    root: wrap,
+    hw,
+    sn,
+    readSn,
+    count,
+    failFast,
+    rounds,
+    estimate,
+    start,
+    skip,
+    stop,
+    rerun,
+    progress,
+    progressText,
+    groupCheck,
+    groupTitle,
+    stats,
+    log,
+  };
+  groupCheck.addEventListener("change", () => {
+    if (suiteState.running) {
+      return;
+    }
+    for (const [, row] of rows) {
+      if (row.group && !row.root.hidden) {
+        row.enabled.checked = groupCheck.checked;
+      }
+    }
+    persistSuitePrefs();
+    paintSuite();
+  });
+  preset.addEventListener("change", () => {
+    if (suiteState.running || !preset.value) {
+      return;
+    }
+    const found = checklistView().presets.find((item) => item.name === preset.value);
+    const wanted = new Set(found?.items || []);
+    for (const [name, row] of rows) {
+      row.enabled.checked = wanted.has(name);
+    }
+    suiteLog(`已应用预设「${preset.value}」：勾选 ${wanted.size} 项`, true);
+    preset.value = "";
+    persistSuitePrefs();
+    paintSuite();
+  });
+  failFast.addEventListener("change", persistSuitePrefs);
+  rounds.addEventListener("change", () => {
+    persistSuitePrefs();
+    paintSuite();
+  });
+  filter.addEventListener("input", () => {
+    const key = filter.value.trim().toLowerCase();
+    for (const [, row] of rows) {
+      const hay = `${row.spec.name} ${row.spec.tags.join(" ")} ${row.spec.tooltip}`.toLowerCase();
+      row.root.hidden = Boolean(key) && !hay.includes(key);
+    }
+    paintSuite();
+  });
+  paintSuite();
+
+  function setVisibleChecks(checked) {
+    if (suiteState.running) {
+      return;
+    }
+    for (const [, row] of rows) {
+      if (!row.root.hidden) {
+        row.enabled.checked = checked;
+      }
+    }
+    persistSuitePrefs();
+    paintSuite();
+  }
+
+  function suiteRow(spec, group) {
+    const values = { ...defaultParams(spec), ...(savedParams[spec.name] || {}) };
+    const root = document.createElement("div");
+    root.className = "suite-item";
+    const enabled = document.createElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = selected.has(spec.name);
+    const nameLabel = document.createElement("label");
+    nameLabel.className = "suite-name";
+    nameLabel.title = spec.tooltip;
+    nameLabel.append(enabled, document.createTextNode(` ${spec.name}`));
+    const params = document.createElement("div");
+    params.className = "suite-params";
+    const inputs = [];
+    for (const one of spec.params) {
+      const input = suiteNumber(values[one.key], one.minimum, one.maximum);
+      const label = document.createElement("label");
+      label.append(document.createTextNode(one.label), input);
+      params.append(label);
+      inputs.push(() => {
+        values[one.key] = Math.min(one.maximum, Math.max(one.minimum, Number(input.value) || one.value));
+      });
+      input.addEventListener("change", () => {
+        persistSuitePrefs();
+      });
+    }
+    for (const one of spec.choices) {
+      const select = document.createElement("select");
+      for (const option of one.options) {
+        select.append(new Option(option.title, option.id));
+      }
+      select.value = String(values[one.key] || one.value);
+      const label = document.createElement("label");
+      label.append(document.createTextNode(one.label), select);
+      params.append(label);
+      inputs.push(() => {
+        values[one.key] = select.value;
+      });
+      select.addEventListener("change", persistSuitePrefs);
+    }
+    for (const one of spec.checks) {
+      const picked = new Set((values[one.key] || []).map(Number));
+      const boxes = [];
+      for (const option of one.options) {
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = picked.has(option.id);
+        box.addEventListener("change", persistSuitePrefs);
+        const label = document.createElement("label");
+        label.className = "suite-check";
+        label.append(box, document.createTextNode(option.title));
+        params.append(label);
+        boxes.push([option.id, box]);
+      }
+      inputs.push(() => {
+        values[one.key] = boxes.filter(([, box]) => box.checked).map(([id]) => id);
+      });
+    }
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = "—";
+    const detail = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "说明";
+    const text = document.createElement("p");
+    text.textContent = `${spec.tooltip}。${spec.detail}`;
+    detail.append(summary, text);
+    root.append(nameLabel, params, badge, detail);
+    enabled.addEventListener("change", () => {
+      persistSuitePrefs();
+      paintSuite();
+    });
+    const row = {
+      spec,
+      root,
+      enabled,
+      badge,
+      group,
+      readParams() {
+        for (const read of inputs) {
+          read();
+        }
+        return { ...values };
+      },
+      setDisabled(disabled) {
+        enabled.disabled = disabled;
+        for (const node of params.querySelectorAll("input, select")) {
+          node.disabled = disabled;
+        }
+      },
+    };
+    rows.set(spec.name, row);
+    return root;
+  }
+
+  return wrap;
 }
 
 function heading(text) {

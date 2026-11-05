@@ -106,7 +106,7 @@ export const PAGES = [
   {
     id: "peripheral",
     title: "外设测试",
-    blurb: "手动按钮与桌面外设页一致。自动套件的多步判定在点检测试里说明。",
+    blurb: "手动按钮与桌面外设页一致。多步自动套件在点检测试页勾选后串行执行。",
     sections: [
       {
         title: "主轴",
@@ -399,20 +399,9 @@ export const PAGES = [
   {
     id: "checklist",
     title: "点检测试",
-    blurb: "单条指令可以直接发。需要对照 MS、计时和多步判定的套件，仍由桌面程序执行。",
+    blurb: "勾选外设套件后按顺序执行。判定对照 MS 位、计时和读回，与桌面点检测试一致。",
     sections: [
-      {
-        title: "可直接发",
-        buttons: [
-          { label: "获取 SN 和硬件版本", command: "REQUEST_SN_HWVERSION" },
-          { label: "读刀参 $A", command: "$A" },
-          { label: "回零回归 $H", command: "$H" },
-          { label: "丢包率 $PL", command: "$PL" },
-          { label: "主轴停 M05", command: "M05" },
-          { label: "刀库门 M117", command: "M117" },
-          { label: "虎钳停止 M243", command: "M243" },
-        ],
-      },
+      { title: "点检套件", kind: "suite" },
     ],
   },
   {
