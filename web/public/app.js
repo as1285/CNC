@@ -2466,7 +2466,7 @@ function cloudPanel() {
   const sn = field("设备 SN", "", 280);
   sn.input.placeholder = "例如 PA2610000010207";
   const queryRow = document.createElement("div");
-  queryRow.className = "row";
+  queryRow.className = "actions";
   const queryButton = button("查询设备", () => queryCloud(sn.input, queryButton, message, resultHost).catch(showErr));
   queryRow.append(sn.label, queryButton);
   const resultHost = document.createElement("div");
@@ -2494,14 +2494,14 @@ function cloudPanel() {
   detail.readOnly = true;
   detail.placeholder = "每个 SN 哪个版本不同，以及读取失败、无影子的设备。";
   const batchRow = document.createElement("div");
-  batchRow.className = "row";
+  batchRow.className = "actions";
   batchRow.append(
     prefix.label,
     button("一键查询并对比", () => startCompare(prefix.input, batchMessage, progress, mismatch, detail).catch(showErr)),
     button("停止", () => post("/api/cloud/cancel", {}).catch(showErr), "stop"),
   );
   const actionRow = document.createElement("div");
-  actionRow.className = "row";
+  actionRow.className = "actions";
   const includeHw = document.createElement("input");
   includeHw.type = "checkbox";
   const includeLabel = document.createElement("label");
@@ -2523,7 +2523,7 @@ function cloudPanel() {
   hardwareBox.append(heading("硬件版本"), hardware);
   versions.append(softwareBox, hardwareBox);
   const copyRow = document.createElement("div");
-  copyRow.className = "row";
+  copyRow.className = "actions";
   copyRow.appendChild(button("复制不一致 SN", async () => {
     await navigator.clipboard.writeText(mismatch.value);
     appendLog("已复制不一致 SN");
@@ -2553,7 +2553,7 @@ function cloudPanel() {
   const pathLine = document.createElement("p");
   pathLine.className = "hint";
   const listRow = document.createElement("div");
-  listRow.className = "row";
+  listRow.className = "actions";
   listRow.append(
     button("刷新设备列表", () => startRefresh(listMessage, progress, pathLine).catch(showErr)),
     button("打开文件夹", () => post("/api/cloud/open-folder", {}).then((data) => appendLog(data.message)).catch(showErr)),
