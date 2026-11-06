@@ -97,6 +97,9 @@ export const MS_SPEC = [
 
 export const PL_NAMES = ["刀库", "预留", "主轴末端板", "第四轴", "电动虎钳", "副控制器", "变频器"];
 
+/** 固件 packet_record_obj 固定 7 路；与桌面 PL_EXPECTED_MODULES 对齐。 */
+export const PL_EXPECTED_MODULES = PL_NAMES.length;
+
 export function extractStatusLine(text) {
   const matched = String(text || "").match(/<([^>\r\n]+)>/);
   return matched ? matched[1].trim() : "";
@@ -197,6 +200,20 @@ export function parsePacketLoss(text) {
       percent: Number.isFinite(rate) ? `${(rate * 100).toFixed(2)}%` : "—",
     };
   });
+}
+
+/**
+ * $PL 回包是否收齐。固件先打外层 `[` 再逐行 `[t,s,l,p]`，
+ * 不能仅凭出现 `[` 就结束采集，否则表格会空、日志里却能看到后续行。
+ */
+export function isPacketLossComplete(text) {
+  const raw = String(text || "");
+  const rows = parsePacketLoss(raw);
+  if (rows.length >= PL_EXPECTED_MODULES) {
+    return true;
+  }
+  // 已有完整行且外层 ] 闭合（兼容不足 7 路的旧回包）
+  return rows.length > 0 && /\]\s*\]\s*$/.test(raw.trim());
 }
 
 export function packetLossNote(rows) {

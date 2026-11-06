@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   decodeMsBits,
+  isPacketLossComplete,
   packetLossNote,
   parsePacketLoss,
   parseStatusFields,
@@ -32,4 +33,12 @@ test("丢包行按模块顺序填表", () => {
   assert.equal(rows[0].percent, "1.00%");
   assert.equal(rows[2].name, "主轴末端板");
   assert.match(packetLossNote(rows), /刀库/);
+});
+
+test("$PL 外层 [ 不算收齐，要等完整数据行", () => {
+  assert.equal(isPacketLossComplete("["), false);
+  assert.equal(isPacketLossComplete("[[1022343, 803, 803, 1.000000]"), false);
+  const seven = Array.from({ length: 7 }, (_, i) => `[${i},10,0,0.000000]`).join("\n");
+  assert.equal(isPacketLossComplete(`[\n${seven}\n]`), true);
+  assert.equal(isPacketLossComplete("[[1,2,0,0.000000]\n]"), true);
 });
