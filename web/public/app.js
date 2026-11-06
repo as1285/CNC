@@ -29,6 +29,12 @@ import {
   toolSlotWriteParams,
 } from "/mod/tool-setting.js";
 import { MCU_ROWS, mcuLine, parseReportSn, parseVersionReport } from "/mod/versions.js";
+import {
+  decodeMsBits,
+  packetLossNote,
+  parsePacketLoss,
+  parseStatusFields,
+} from "/mod/machine-info.js";
 
 const hostInput = document.querySelector("#host");
 const savedHost = document.querySelector("#saved-host");
@@ -114,8 +120,8 @@ function restoreLink() {
 
 restoreLink();
 
-const WIDE = new Set(["params", "cloud", "firmware", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
-const SKIP_BUTTONS = new Set(["firmware", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
+const WIDE = new Set(["params", "cloud", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
+const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
 
 function headers() {
   return { "Content-Type": "application/json" };
@@ -423,6 +429,8 @@ function renderSection(section, options = {}) {
     box.appendChild(efficiencyForm());
   } else if (section.kind === "firmware") {
     box.appendChild(firmwarePanel());
+  } else if (section.kind === "machine-info") {
+    box.appendChild(machineInfoPanel());
   } else if (section.kind === "cloud") {
     box.appendChild(cloudPanel());
   } else if (section.kind === "push-ota") {
@@ -799,6 +807,153 @@ function refreshParams() {
       row.appendChild(cell);
     }
     table.appendChild(row);
+  }
+}
+
+function machineInfoPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "machine-info";
+  const rate = document.createElement("p");
+  rate.className = "machine-rate";
+  rate.textContent = "进给倍率 — · 主轴倍率 — · 实际进给 — · 主轴速度 —";
+  const statusHost = document.createElement("div");
+  statusHost.className = "machine-pane";
+  statusHost.append(heading("状态行字段"), rate, emptyTable(["字段", "含义", "当前值"], "status-fields"));
+  const msRaw = document.createElement("p");
+  msRaw.className = "hint";
+  msRaw.textContent = "原始 MS: —";
+  const msNote = document.createElement("p");
+  msNote.className = "hint";
+  const msHost = document.createElement("div");
+  msHost.className = "machine-pane";
+  msHost.append(heading("机器状态位 (MS)"), msRaw, emptyTable(["位", "名称", "值", "含义"], "ms-bits"), msNote);
+  const plNote = document.createElement("p");
+  plNote.className = "hint";
+  plNote.textContent = "字段：[统计时长, 发送, 丢失, 丢包率]。点「丢包率 $PL」后填表。";
+  const plHost = document.createElement("div");
+  plHost.className = "machine-pane";
+  plHost.append(heading("子模块通信丢包率 ($PL)"), emptyTable(["索引", "名称", "统计时长", "发送", "丢失", "丢包率"], "pl-rows"), plNote);
+  const grid = document.createElement("div");
+  grid.className = "machine-grid";
+  grid.append(statusHost, msHost, plHost);
+  const statusTable = statusHost.querySelector("table");
+  const msTable = msHost.querySelector("table");
+  const plTable = plHost.querySelector("table");
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const infoBtn = button("获取机器信息 ?", () => readMachineInfo(infoBtn, {
+    rate,
+    statusTable,
+    msTable,
+    msRaw,
+    msNote,
+  }).catch(showErr));
+  const plBtn = button("丢包率 $PL", () => readPacketLoss(plBtn, plTable, plNote).catch(showErr));
+  const clearBtn = button("清空结果", () => {
+    rate.textContent = "进给倍率 — · 主轴倍率 — · 实际进给 — · 主轴速度 —";
+    fillSimpleTable(statusTable, ["字段", "含义", "当前值"], []);
+    msRaw.textContent = "原始 MS: —";
+    msNote.textContent = "";
+    fillSimpleTable(msTable, ["位", "名称", "值", "含义"], []);
+    fillSimpleTable(plTable, ["索引", "名称", "统计时长", "发送", "丢失", "丢包率"], []);
+    plNote.textContent = "字段：[统计时长, 发送, 丢失, 丢包率]。点「丢包率 $PL」后填表。";
+  });
+  const versionBtn = button("版本 $V", () => {
+    waitingVersion = true;
+    for (const key of Object.keys(versionParts)) {
+      delete versionParts[key];
+    }
+    appendLog("开始读取固件版本，等待返回");
+    sendCommand("$V").catch(showErr);
+  });
+  actions.append(infoBtn, plBtn, versionBtn, clearBtn);
+  wrap.append(actions, grid);
+  return wrap;
+}
+
+function emptyTable(headers, id) {
+  const table = document.createElement("table");
+  if (id) {
+    table.id = id;
+  }
+  fillSimpleTable(table, headers, []);
+  return table;
+}
+
+function fillSimpleTable(table, headers, rows) {
+  table.replaceChildren();
+  const head = document.createElement("tr");
+  for (const name of headers) {
+    const cell = document.createElement("th");
+    cell.textContent = name;
+    head.appendChild(cell);
+  }
+  table.appendChild(head);
+  if (!rows.length) {
+    const empty = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = headers.length;
+    cell.textContent = "—";
+    empty.appendChild(cell);
+    table.appendChild(empty);
+    return;
+  }
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    for (const value of row) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      tr.appendChild(cell);
+    }
+    table.appendChild(tr);
+  }
+}
+
+async function readMachineInfo(buttonNode, views) {
+  buttonNode.disabled = true;
+  try {
+    const text = await collectSpecial("?", (chunk) => /MS:\d|MPos:|\|M:|\|S:|Alarm/i.test(chunk), 2500);
+    const parsed = parseStatusFields(text);
+    if (!parsed.fields.length) {
+      appendLog("未收到状态行", "warning");
+      return;
+    }
+    if (parsed.rate) {
+      views.rate.textContent = `进给倍率 ${parsed.rate.feedPct} · 主轴倍率 ${parsed.rate.spindlePct} · 实际进给 ${parsed.rate.feedActual} · 主轴速度 ${parsed.rate.spindleActual}`;
+    }
+    fillSimpleTable(
+      views.statusTable,
+      ["字段", "含义", "当前值"],
+      parsed.fields.filter((row) => row.key !== "MS").map((row) => [row.key, row.label, row.value]),
+    );
+    const ms = decodeMsBits(parsed.ms);
+    views.msRaw.textContent = `原始 MS: ${parsed.ms || "—"}`;
+    views.msNote.textContent = ms.note || "";
+    fillSimpleTable(
+      views.msTable,
+      ["位", "名称", "值", "含义"],
+      ms.rows.map((row) => [String(row.bit), row.name, String(row.value), row.meaning]),
+    );
+    appendLog(`机器信息已更新：${parsed.fields.length} 个字段，MS ${ms.rows.length} 位`);
+  } finally {
+    buttonNode.disabled = false;
+  }
+}
+
+async function readPacketLoss(buttonNode, plTable, plNote) {
+  buttonNode.disabled = true;
+  try {
+    const text = await collectSpecial("$PL", (chunk) => chunk.includes("["), 8000);
+    const rows = parsePacketLoss(text);
+    fillSimpleTable(
+      plTable,
+      ["索引", "名称", "统计时长", "发送", "丢失", "丢包率"],
+      rows.map((row) => [String(row.index), row.name, String(row.lossTime), String(row.send), String(row.loss), row.percent]),
+    );
+    plNote.textContent = packetLossNote(rows);
+    appendLog(rows.length ? `丢包率已更新：${rows.length} 路` : "未解析到 $PL 数据行", rows.length ? undefined : "warning");
+  } finally {
+    buttonNode.disabled = false;
   }
 }
 

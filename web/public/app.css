@@ -289,6 +289,27 @@ tr.diff td { background: #f8e6e2; }
 .check-list li { margin: 2px 0; }
 .status-line { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
 label.inline { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; min-height: 0; }
+.machine-info { display: flex; flex-direction: column; gap: 8px; }
+.machine-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+.machine-pane {
+  background: #faf8f5;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.machine-pane table { font-size: 12px; }
+.machine-pane td, .machine-pane th { padding: 3px 6px; }
+.machine-rate {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
 .version-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

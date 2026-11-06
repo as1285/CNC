@@ -32,6 +32,7 @@ const CLIENT_MODULES = new Set([
   "homing.js",
   "z-stress.js",
   "regression.js",
+  "machine-info.js",
 ]);
 
 export function loadConfig() {

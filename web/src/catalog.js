@@ -273,6 +273,7 @@ export const PAGES = [
     sections: [
       {
         title: "机器信息",
+        kind: "machine-info",
         buttons: [
           { label: "获取机器信息 ?", command: "?" },
           { label: "丢包率 $PL", command: "$PL" },
