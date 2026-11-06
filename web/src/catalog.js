@@ -364,7 +364,7 @@ export const PAGES = [
     id: "production",
     title: "生产测试",
     layout: "tabs",
-    blurb: "整机、轴、刀库、探针、虎钳和散热的手动项。",
+    blurb: "整机、三轴、刀库、探针、第四轴和主轴散热的手动项。",
     sections: [
       {
         title: "整机",
@@ -455,7 +455,7 @@ export const PAGES = [
   {
     id: "efficiency",
     title: "效率",
-    blurb: "进制换算和主控 CRC-16，不访问设备。算法与桌面效率页相同，初值 0xFFFF。",
+    blurb: "进制换算、主控 CRC-16，以及变频器频率与主轴转速换算，不访问设备。算法与桌面效率页相同。",
     sections: [{ title: "换算", kind: "efficiency" }],
   },
   {

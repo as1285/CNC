@@ -51,7 +51,59 @@ export function parseHexBytes(text) {
   return Buffer.from(compact, "hex");
 }
 
-export function convertTool(op, input) {
+export const MOTOR_LABELS = {
+  jst_hxl: "JST/HXL（2极）",
+  dc: "德磁DC（4极）",
+};
+
+const DC_HZ_CLAMP = 599.0;
+const DC_RPM_CLAMP_FROM = 17970.0;
+
+export function rpmPerHz(motor = "jst_hxl") {
+  return motor === "dc" ? 30.0 : 60.0;
+}
+
+export function rpmToHz(rpm, motor = "jst_hxl") {
+  const value = Number(rpm);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("转速不能为负");
+  }
+  const hz = value / rpmPerHz(motor);
+  if (motor === "dc" && value >= DC_RPM_CLAMP_FROM && hz > 0) {
+    return DC_HZ_CLAMP;
+  }
+  return hz;
+}
+
+export function hzToRpm(hz, motor = "jst_hxl") {
+  const value = Number(hz);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("频率不能为负");
+  }
+  return value * rpmPerHz(motor);
+}
+
+export function hzToRegister(hz) {
+  const value = Number(hz);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("频率不能为负");
+  }
+  return Math.round(value * 100);
+}
+
+export function formatHz(hz) {
+  return Number(hz).toFixed(2);
+}
+
+export function formatRpm(rpm) {
+  const value = Number(rpm);
+  if (Math.abs(value - Math.round(value)) < 1e-6) {
+    return String(Math.round(value));
+  }
+  return value.toFixed(2);
+}
+
+export function convertTool(op, input, options = {}) {
   const text = String(input ?? "").trim();
   if (op === "crc") {
     const bytes = parseHexBytes(text);
@@ -75,6 +127,18 @@ export function convertTool(op, input) {
       throw new Error("不是十进制数字");
     }
     return Math.trunc(value).toString(16).toUpperCase();
+  }
+  if (op === "vfd-rpm-hz" || op === "vfd-hz-rpm") {
+    const motor = options.motor === "dc" ? "dc" : "jst_hxl";
+    const number = Number(String(text).replace("，", "."));
+    if (!Number.isFinite(number)) {
+      throw new Error(op === "vfd-rpm-hz" ? "转速格式错误" : "频率格式错误");
+    }
+    if (op === "vfd-rpm-hz") {
+      const hz = rpmToHz(number, motor);
+      return `${formatHz(hz)} Hz（寄存器 ${hzToRegister(hz)}）`;
+    }
+    return `${formatRpm(hzToRpm(number, motor))} rpm`;
   }
   throw new Error("未知换算");
 }

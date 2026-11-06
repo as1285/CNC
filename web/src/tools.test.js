@@ -25,6 +25,14 @@ test("进制换算", () => {
   assert.equal(convertTool("dec-hex", "255"), "FF");
 });
 
+test("变频器频率与主轴转速换算", () => {
+  assert.equal(convertTool("vfd-rpm-hz", "18000"), "300.00 Hz（寄存器 30000）");
+  assert.equal(convertTool("vfd-hz-rpm", "300"), "18000 rpm");
+  assert.equal(convertTool("vfd-rpm-hz", "12000", { motor: "dc" }), "400.00 Hz（寄存器 40000）");
+  assert.equal(convertTool("vfd-rpm-hz", "18000", { motor: "dc" }), "599.00 Hz（寄存器 59900）");
+  assert.equal(convertTool("vfd-hz-rpm", "599", { motor: "dc" }), "17970 rpm");
+});
+
 test("点动和第四轴指令", () => {
   assert.equal(buildJog("X", 1, 10, 1000), "$J=G21G91X10F1000");
   assert.equal(buildJog("Y", -1, 2.5, 800), "$J=G21G91Y-2.5F800");
