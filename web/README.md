@@ -6,7 +6,7 @@
 
 ### 容器（本机 / 服务器同一套）
 
-先安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（Windows）或 Docker Engine + Compose（Linux）。
+先安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（Windows）或 Docker Engine + Compose（Linux）。访问不了 Docker Hub 时，在 `web/.env` 里按 `.env.example` 填写 `MYSQL_IMAGE` 和 `NODE_IMAGE`。
 
 ```powershell
 # 在仓库根目录

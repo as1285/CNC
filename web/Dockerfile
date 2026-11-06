@@ -1,6 +1,7 @@
 # 小屏网页：Node 联调 + 同镜像内 Python 调 AWS IoT（云端版本 / 推送 OTA）
 # 构建上下文须是仓库根目录：docker compose -f web/docker-compose.yml build
-FROM node:20-bookworm-slim
+ARG NODE_IMAGE=node:20-bookworm-slim
+FROM ${NODE_IMAGE}
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates \

@@ -5,7 +5,7 @@
 
 services:
   mysql:
-    image: mysql:8.0
+    image: ${MYSQL_IMAGE:-mysql:8.0}
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cnc_root}
@@ -30,6 +30,8 @@ services:
     build:
       context: ..
       dockerfile: web/Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}
     image: cnc-screen-web:latest
     restart: unless-stopped
     depends_on:
