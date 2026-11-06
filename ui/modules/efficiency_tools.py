@@ -5,6 +5,7 @@
 - 16 进制 ↔ ASCII、10 进制 ↔ 16 进制，方便对照串口日志
 - CRC：对输入字节做与主控相同的查表 CRC-16（``utils.crc_utils.calculate_crc``，
   初值 0xFFFF），用于手组 ``FE FE … FA`` 时核对校验
+- 变频器屏显频率 ↔ 主轴转速（对齐固件 ``spindle_rpm_to_hz``）
 
 不发串口、不改配置。单板 MODBUS CRC 请用单板测试页或协议模块，勿用本页结果。
 """
@@ -13,11 +14,20 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from ui.qt_style import PAD_PAGE, apply_compact_layout, compact_group_grid, make_scroll_text
-from ui.qt_widget_shims import QGroupBox, QLabel, QPushButton, QtStringVar
+from ui.qt_widget_shims import QGroupBox, QLabel, QLineEdit, QPushButton, QtStringVar
 from utils.crc_utils import calculate_crc
+from utils.vfd_freq_rpm import (
+    MOTOR_LABELS,
+    MotorKind,
+    format_hz,
+    format_rpm,
+    hz_to_register,
+    hz_to_rpm,
+    rpm_to_hz,
+)
 
 
 class EfficiencyToolsModule:
@@ -96,6 +106,131 @@ class EfficiencyToolsModule:
             crc_body,
             button_text="计算CRC",
         )
+
+        self._build_vfd_freq_rpm_group(tool_tab, tab_layout)
+
+    def _build_vfd_freq_rpm_group(self, tool_tab: QWidget, tab_layout: QVBoxLayout) -> None:
+        """创建变频器屏显频率与主轴转速双向换算区。"""
+        vfd_frame = QGroupBox(tool_tab, text="变频器频率 ↔ 主轴转速（对照显示屏）")
+        vfd_frame.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        tab_layout.addWidget(vfd_frame, 0, Qt.AlignmentFlag.AlignTop)
+        outer = QVBoxLayout(vfd_frame)
+        apply_compact_layout(outer, margins=(8, 10, 8, 8), spacing=4)
+
+        hint = QLabel(
+            vfd_frame,
+            text=(
+                "屏显为实际 Hz。JST/HXL：n=f×60；德磁DC：n=f×30"
+                "（rpm≥17970 时频率钳位 599.00 Hz）。与固件 0.5.4 英威腾一致。"
+            ),
+        )
+        hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        outer.addWidget(hint)
+
+        motor_row = QHBoxLayout()
+        apply_compact_layout(motor_row, margins=(0, 0, 0, 0), spacing=6)
+        motor_row.addWidget(QLabel(vfd_frame, text="电机类型:"))
+        self.vfd_motor_combo = QComboBox(vfd_frame)
+        for key, label in MOTOR_LABELS.items():
+            self.vfd_motor_combo.addItem(label, key)
+        self.vfd_motor_combo.setMinimumWidth(160)
+        motor_row.addWidget(self.vfd_motor_combo)
+        motor_row.addStretch(1)
+        outer.addLayout(motor_row)
+
+        body = QWidget(vfd_frame)
+        outer.addWidget(body)
+        vg = compact_group_grid(QGridLayout(body))
+        body._qt_grid = vg
+        vg.setVerticalSpacing(6)
+        vg.setContentsMargins(0, 0, 0, 0)
+        vg.setColumnStretch(1, 1)
+
+        QLabel(body, text="转速(rpm):").grid(row=0, column=0, padx=2, pady=2, sticky="nw")
+        self.vfd_rpm_var = QtStringVar("18000")
+        rpm_edit = QLineEdit(body)
+        self.vfd_rpm_var._bind_widget(rpm_edit)
+        rpm_edit.setMinimumWidth(200)
+        rpm_edit.grid(row=0, column=1, padx=2, pady=2, sticky="ew")
+        QPushButton(body, text="→ 频率", command=self.vfd_rpm_to_hz, compact=True).grid(
+            row=0, column=2, padx=4, pady=2, sticky="nw"
+        )
+        QLabel(body, text="结果:").grid(row=1, column=0, padx=2, pady=2, sticky="nw")
+        self.vfd_rpm_to_hz_result_var = QtStringVar()
+        rpm_out = QLineEdit(body)
+        rpm_out.setReadOnly(True)
+        self.vfd_rpm_to_hz_result_var._bind_widget(rpm_out)
+        rpm_out.grid(row=1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
+
+        QLabel(body, text="频率(Hz):").grid(row=2, column=0, padx=2, pady=2, sticky="nw")
+        self.vfd_hz_var = QtStringVar("300")
+        hz_edit = QLineEdit(body)
+        self.vfd_hz_var._bind_widget(hz_edit)
+        hz_edit.setMinimumWidth(200)
+        hz_edit.grid(row=2, column=1, padx=2, pady=2, sticky="ew")
+        QPushButton(body, text="→ 转速", command=self.vfd_hz_to_rpm, compact=True).grid(
+            row=2, column=2, padx=4, pady=2, sticky="nw"
+        )
+        QLabel(body, text="结果:").grid(row=3, column=0, padx=2, pady=2, sticky="nw")
+        self.vfd_hz_to_rpm_result_var = QtStringVar()
+        hz_out = QLineEdit(body)
+        hz_out.setReadOnly(True)
+        self.vfd_hz_to_rpm_result_var._bind_widget(hz_out)
+        hz_out.grid(row=3, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
+
+    def _vfd_motor_kind(self) -> MotorKind:
+        """读取当前电机类型下拉选项。"""
+        data = self.vfd_motor_combo.currentData()
+        if data in MOTOR_LABELS:
+            return data  # type: ignore[return-value]
+        return "jst_hxl"
+
+    @staticmethod
+    def _parse_positive_float(raw: str, label: str) -> float:
+        """解析非负浮点数；空或非法时抛 ValueError。"""
+        text = (raw or "").strip().replace("，", ".")
+        if not text:
+            raise ValueError(f"请输入{label}")
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise ValueError(f"{label}格式错误: {raw!r}") from exc
+        if value < 0:
+            raise ValueError(f"{label}不能为负")
+        return value
+
+    def vfd_rpm_to_hz(self) -> None:
+        """转速 → 屏显频率，并附带 0.01 Hz 寄存器值。"""
+        try:
+            rpm = self._parse_positive_float(self.vfd_rpm_var.get(), "转速")
+            motor = self._vfd_motor_kind()
+            hz = rpm_to_hz(rpm, motor)
+            reg = hz_to_register(hz)
+            out = f"{format_hz(hz)} Hz  |  寄存器(0.01Hz)={reg}  |  {MOTOR_LABELS[motor]}"
+            self.vfd_rpm_to_hz_result_var.set(out)
+            self.vfd_hz_var.set(format_hz(hz))
+            self.log(f"变频器换算 转速→频率: {rpm} rpm → {format_hz(hz)} Hz ({MOTOR_LABELS[motor]})")
+        except Exception as e:
+            self.vfd_rpm_to_hz_result_var.set(f"换算失败: {e}")
+            self.log(f"变频器换算 转速→频率失败: {e}")
+
+    def vfd_hz_to_rpm(self) -> None:
+        """屏显频率 → 转速。"""
+        try:
+            hz = self._parse_positive_float(self.vfd_hz_var.get(), "频率")
+            motor = self._vfd_motor_kind()
+            rpm = hz_to_rpm(hz, motor)
+            out = f"{format_rpm(rpm)} rpm  |  {MOTOR_LABELS[motor]}"
+            self.vfd_hz_to_rpm_result_var.set(out)
+            self.vfd_rpm_var.set(format_rpm(rpm))
+            self.log(f"变频器换算 频率→转速: {format_hz(hz)} Hz → {format_rpm(rpm)} rpm ({MOTOR_LABELS[motor]})")
+        except Exception as e:
+            self.vfd_hz_to_rpm_result_var.set(f"换算失败: {e}")
+            self.log(f"变频器换算 频率→转速失败: {e}")
 
     def _conv_row(
         self,
