@@ -344,7 +344,7 @@ function button(label, onClick, className) {
 
 function buttonRow(buttons) {
   const row = document.createElement("div");
-  row.className = "row";
+  row.className = "btn-grid";
   for (const item of buttons || []) {
     row.appendChild(button(item.label, () => {
       if (item.command === "$$") {
@@ -804,33 +804,39 @@ function refreshParams() {
 
 function firmwarePanel() {
   const wrap = document.createElement("div");
-  wrap.className = "version-list";
-  wrap.id = "firmware-list";
+  const list = document.createElement("div");
+  list.className = "version-list";
+  list.id = "firmware-list";
   for (const [title, fw, hw] of MCU_ROWS) {
     const line = document.createElement("p");
     line.dataset.fw = fw;
     line.dataset.hw = hw;
-    wrap.appendChild(line);
+    list.appendChild(line);
   }
   const hw = document.createElement("p");
   hw.id = "screen-hw";
   const sn = document.createElement("p");
   sn.id = "screen-sn";
-  wrap.append(hw, sn);
-  wrap.appendChild(button("获取固件版本", () => {
-    waitingVersion = true;
-    for (const key of Object.keys(versionParts)) {
-      delete versionParts[key];
-    }
-    paintFirmware();
-    appendLog("开始读取固件版本，等待返回");
-    sendCommand("$V").catch(showErr);
-  }, "block"));
-  wrap.appendChild(button("获取sn和小屏固件版本", () => {
-    waitingSn = true;
-    appendLog("开始读取小屏硬件版本和 SN");
-    sendCommand("REQUEST_SN_HWVERSION").catch(showErr);
-  }, "block"));
+  list.append(hw, sn);
+  const actions = document.createElement("div");
+  actions.className = "actions version-actions";
+  actions.append(
+    button("获取固件版本", () => {
+      waitingVersion = true;
+      for (const key of Object.keys(versionParts)) {
+        delete versionParts[key];
+      }
+      paintFirmware();
+      appendLog("开始读取固件版本，等待返回");
+      sendCommand("$V").catch(showErr);
+    }),
+    button("获取sn和小屏固件版本", () => {
+      waitingSn = true;
+      appendLog("开始读取小屏硬件版本和 SN");
+      sendCommand("REQUEST_SN_HWVERSION").catch(showErr);
+    }),
+  );
+  wrap.append(list, actions);
   paintFirmware(wrap);
   return wrap;
 }
@@ -2404,7 +2410,7 @@ function pushOtaPanel() {
     renderGroups();
   }, "page-nav");
   const groupRow = document.createElement("div");
-  groupRow.className = "row";
+  groupRow.className = "actions";
   groupRow.append(
     prevButton,
     pageLabel,
@@ -2424,7 +2430,7 @@ function pushOtaPanel() {
   });
   renderGroups();
   const actions = document.createElement("div");
-  actions.className = "row";
+  actions.className = "actions";
   actions.append(
     button("检查设备", () => checkDevices().catch(showErr)),
     button("推送 OTA", () => pushOta().catch(showErr)),
@@ -2901,7 +2907,7 @@ function pageDataPanel(pageId) {
       : note("这一页还没有保存过数据"));
   }
   const row = document.createElement("div");
-  row.className = "row";
+  row.className = "actions";
   row.append(name.label, button("保存备注", async () => {
     await post("/api/store/page-data", {
       page: pageId,
