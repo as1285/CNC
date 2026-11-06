@@ -20,7 +20,9 @@ docker compose -f web/docker-compose.yml --env-file web/.env up -d --build
 docker compose -f web/docker-compose.yml --env-file web/.env down
 ```
 
-迁到服务器时：把仓库（或至少能构建的 `web/` + `core/iot_*.py`）拷上去，同样执行上面的 `up -d --build`。车间外网访问时在 `web/.env` 填 `ACCESS_TOKEN`，浏览器顶栏「访问口令」填同一个值。容器已监听 `0.0.0.0:8787`。
+迁到服务器时：把仓库（或至少能构建的 `web/` + `core/__init__.py` 与 `core/iot_*.py`）拷上去，同样执行上面的 `up -d --build`。车间外网访问时在 `web/.env` 填 `ACCESS_TOKEN`，浏览器顶栏「访问口令」填同一个值。容器已监听 `0.0.0.0:8787`。
+
+网页账号只使用 `MYSQL_DATABASE` 里已建好的库。云端版本的 SN 表和对比版本写在卷 `cnc_screen_web_config`，重建容器后还在。
 
 云端版本 / 推送 OTA 需要 AWS 凭证：在 `docker-compose.yml` 里取消 AWS 卷注释，并把 `AWS_DIR` 指到宿主机的 `.aws` 目录。
 

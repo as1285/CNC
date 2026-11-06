@@ -17,7 +17,7 @@ services:
     ports:
       - "${MYSQL_PUBLISH_PORT:-3307}:3306"
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-cnc_root}"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -25,7 +25,6 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
-      - --default-authentication-plugin=mysql_native_password
 
   web:
     build:
@@ -56,9 +55,11 @@ services:
       - "${WEB_PUBLISH_PORT:-8787}:8787"
     volumes:
       - cnc_screen_web_log:/data/log
+      - cnc_screen_web_config:/app/config
       # 需要云端版本 / 推送 OTA 时取消下一行注释，并把 web/.env 里 AWS_DIR 指到本机 .aws
       # - ${AWS_DIR:-~/.aws}:/root/.aws:ro
 
 volumes:
   cnc_screen_mysql:
   cnc_screen_web_log:
+  cnc_screen_web_config:

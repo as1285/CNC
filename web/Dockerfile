@@ -14,9 +14,9 @@ WORKDIR /app/web
 RUN npm ci --omit=dev
 
 COPY web/ ./
-COPY core/iot_shadow_bridge.py core/iot_shadow_query.py core/iot_ota_bridge.py core/iot_ota_push.py /app/core/
-RUN printf '' > /app/core/__init__.py \
-  && mkdir -p /app/web/log /data/log
+COPY core/__init__.py core/iot_shadow_bridge.py core/iot_shadow_query.py core/iot_ota_bridge.py core/iot_ota_push.py /app/core/
+RUN python3 -c "import sys,boto3; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" \
+  && mkdir -p /app/web/log /app/config /data/log
 
 ENV NODE_ENV=production \
   CNC_REPO_ROOT=/app \
@@ -31,6 +31,9 @@ ENV NODE_ENV=production \
   MYSQL_DATABASE=cnc_screen
 
 EXPOSE 8787
-VOLUME ["/data/log"]
+VOLUME ["/data/log", "/app/config"]
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=15s --retries=5 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.LISTEN_PORT||8787)+'/api/meta').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "src/server.js"]

@@ -132,35 +132,7 @@ export function openStore(options = {}) {
   }
 
   async function init() {
-    let admin;
-    try {
-      admin = await mysql.createConnection({
-        host: settings.host,
-        port: settings.port,
-        user: settings.user,
-        password: settings.password,
-      });
-      await admin.query(
-        `CREATE DATABASE IF NOT EXISTS \`${settings.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
-      );
-    } catch (err) {
-      throw new Error(mysqlMessage(err, settings));
-    } finally {
-      if (admin) {
-        await admin.end().catch(() => {});
-      }
-    }
-    pool = mysql.createPool({
-      host: settings.host,
-      port: settings.port,
-      user: settings.user,
-      password: settings.password,
-      database: settings.database,
-      waitForConnections: true,
-      connectionLimit: 8,
-      charset: "utf8mb4",
-      dateStrings: true,
-    });
+    pool = await openMysqlPool(settings);
     await pool.query("SET NAMES utf8mb4");
     for (const statement of SCHEMA.split(";").map((item) => item.trim()).filter(Boolean)) {
       await pool.query(statement);
@@ -584,7 +556,66 @@ function mysqlMessage(err, settings) {
   if (code === "ER_ACCESS_DENIED_ERROR") {
     return `MySQL 拒绝了 ${settings.user}@${settings.host}。请检查 web/config.json 里的 mysql 密码`;
   }
+  if (code === "ER_DBACCESS_DENIED_ERROR") {
+    return `MySQL 账号 ${settings.user} 没有库 ${settings.database} 的权限`;
+  }
+  if (code === "ER_BAD_DB_ERROR") {
+    return `MySQL 里没有库 ${settings.database}，当前账号也没有建库权限`;
+  }
   return err?.message || "MySQL 连接失败";
+}
+
+function mysqlPool(settings) {
+  return mysql.createPool({
+    host: settings.host,
+    port: settings.port,
+    user: settings.user,
+    password: settings.password,
+    database: settings.database,
+    waitForConnections: true,
+    connectionLimit: 8,
+    charset: "utf8mb4",
+    dateStrings: true,
+  });
+}
+
+async function openMysqlPool(settings) {
+  const existing = mysqlPool(settings);
+  try {
+    await existing.query("SELECT 1");
+    return existing;
+  } catch (err) {
+    await existing.end().catch(() => {});
+    if (err?.code !== "ER_BAD_DB_ERROR") {
+      throw new Error(mysqlMessage(err, settings));
+    }
+  }
+  let admin;
+  try {
+    admin = await mysql.createConnection({
+      host: settings.host,
+      port: settings.port,
+      user: settings.user,
+      password: settings.password,
+    });
+    await admin.query(
+      `CREATE DATABASE IF NOT EXISTS \`${settings.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+    );
+  } catch (err) {
+    throw new Error(mysqlMessage(err, settings));
+  } finally {
+    if (admin) {
+      await admin.end().catch(() => {});
+    }
+  }
+  const created = mysqlPool(settings);
+  try {
+    await created.query("SELECT 1");
+    return created;
+  } catch (err) {
+    await created.end().catch(() => {});
+    throw new Error(mysqlMessage(err, settings));
+  }
 }
 
 function parseJson(value) {
