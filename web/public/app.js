@@ -31,15 +31,25 @@ import {
 import { MCU_ROWS, mcuLine, parseReportSn, parseVersionReport } from "/mod/versions.js";
 import {
   decodeMsBits,
+  isPacketLossComplete,
   packetLossNote,
   parsePacketLoss,
   parseStatusFields,
 } from "/mod/machine-info.js";
+import {
+  dollarValueAsOn,
+  shouldAutoUnlockOnStatus,
+  toggleLabel,
+} from "/mod/toolbar.js";
 
 const hostInput = document.querySelector("#host");
 const savedHost = document.querySelector("#saved-host");
 const passwordInput = document.querySelector("#password");
 const linkState = document.querySelector("#link-state");
+const softLimitBtn = document.querySelector("#soft-limit");
+const safetyModeBtn = document.querySelector("#safety-mode");
+const packetLossBtn = document.querySelector("#packet-loss");
+const autoUnlockBtn = document.querySelector("#auto-unlock");
 const nav = document.querySelector("#nav");
 const blurb = document.querySelector("#blurb");
 const pageTitle = document.querySelector("#page-title");
@@ -49,6 +59,21 @@ const showStatus = document.querySelector("#show-status");
 const logNode = document.querySelector("#log");
 const logPanel = document.querySelector(".log-panel");
 const notice = document.querySelector("#notice");
+
+const AUTO_UNLOCK_KEY = "screen-web-auto-unlock";
+const toolbarState = {
+  connected: false,
+  softLimit: null,
+  safetyMode: null,
+  packetLossOn: false,
+  autoUnlock: localStorage.getItem(AUTO_UNLOCK_KEY) === "1",
+  prevStatus: "",
+  prevAlarmCode: null,
+  lastUnlockAt: 0,
+  unlockBusy: false,
+  packetLossTimer: 0,
+  settingsTimer: 0,
+};
 
 const dollars = new Map();
 const rxRecent = [];
@@ -153,9 +178,170 @@ function notify(title, body) {
   notice.showModal();
 }
 
+function paintToggle(button, name, on) {
+  if (!button) {
+    return;
+  }
+  button.textContent = toggleLabel(name, on);
+  button.classList.toggle("on", on === true);
+  button.classList.toggle("off", on === false);
+}
+
+function paintToolbar() {
+  paintToggle(softLimitBtn, "软限位", toolbarState.softLimit);
+  paintToggle(safetyModeBtn, "安全模式", toolbarState.safetyMode);
+  paintToggle(packetLossBtn, "丢包率", toolbarState.packetLossOn);
+  paintToggle(autoUnlockBtn, "自动解锁", toolbarState.autoUnlock);
+}
+
 function renderState(state) {
-  linkState.textContent = state.connected ? `已连接 ${state.host}:${state.port}` : "未连接";
-  linkState.classList.toggle("ok", Boolean(state.connected));
+  const connected = Boolean(state.connected);
+  linkState.textContent = connected ? `已连接 ${state.host}:${state.port}` : "未连接";
+  linkState.classList.toggle("ok", connected);
+  const wasConnected = toolbarState.connected;
+  toolbarState.connected = connected;
+  if (!connected) {
+    stopPacketLossMonitor(false);
+    toolbarState.softLimit = null;
+    toolbarState.safetyMode = null;
+    toolbarState.prevStatus = "";
+    toolbarState.prevAlarmCode = null;
+    paintToolbar();
+    return;
+  }
+  paintToolbar();
+  if (!wasConnected) {
+    refreshToolbarSettings();
+  }
+}
+
+function refreshToolbarSettings() {
+  if (!toolbarState.connected) {
+    return;
+  }
+  window.clearTimeout(toolbarState.settingsTimer);
+  toolbarState.settingsTimer = window.setTimeout(() => {
+    sendCommand("$$").catch(() => {});
+  }, 200);
+}
+
+function applySoftLimit(on) {
+  toolbarState.softLimit = Boolean(on);
+  paintToggle(softLimitBtn, "软限位", toolbarState.softLimit);
+}
+
+function applySafetyMode(on) {
+  toolbarState.safetyMode = Boolean(on);
+  paintToggle(safetyModeBtn, "安全模式", toolbarState.safetyMode);
+}
+
+function syncToolbarFromDollars() {
+  const soft = dollarValueAsOn(dollars.get(20));
+  if (soft != null) {
+    applySoftLimit(soft);
+  }
+  const safety = dollarValueAsOn(dollars.get(49));
+  if (safety != null) {
+    applySafetyMode(safety);
+  }
+}
+
+function statusHead(text) {
+  const matched = String(text || "").match(/<([^|>\r\n]+)/);
+  return matched ? matched[1].trim() : "";
+}
+
+function maybeAutoUnlock(statusText) {
+  const data = mergeStatus(statusText);
+  const status = statusHead(statusText) || data.status;
+  if (!status) {
+    return;
+  }
+  const code = alarmCodeFromStatusText(status);
+  const now = Date.now() / 1000;
+  if (shouldAutoUnlockOnStatus({
+    enabled: toolbarState.autoUnlock,
+    prevStatus: toolbarState.prevStatus,
+    status,
+    code,
+    prevCode: toolbarState.prevAlarmCode,
+    nowMono: now,
+    lastUnlockMono: toolbarState.lastUnlockAt,
+    unlockBusy: toolbarState.unlockBusy,
+    connected: toolbarState.connected,
+  })) {
+    toolbarState.lastUnlockAt = now;
+    appendLog(`自动解锁：检测到软急停 ${status}`, "warning");
+    doUnlock().catch(showErr);
+  }
+  toolbarState.prevStatus = status;
+  toolbarState.prevAlarmCode = code;
+  if (data.SA != null && String(data.SA).trim() !== "") {
+    const sa = Number(data.SA);
+    if (Number.isFinite(sa)) {
+      applySafetyMode(sa !== 0);
+    }
+  }
+}
+
+function alarmCodeFromStatusText(status) {
+  const matched = String(status || "").match(/^Alarm:(\d+)/i);
+  return matched ? Number(matched[1]) : null;
+}
+
+async function doUnlock() {
+  if (toolbarState.unlockBusy) {
+    return;
+  }
+  toolbarState.unlockBusy = true;
+  try {
+    await sendCommand("$X");
+  } finally {
+    toolbarState.unlockBusy = false;
+  }
+}
+
+function stopPacketLossMonitor(announce = true) {
+  if (toolbarState.packetLossTimer) {
+    window.clearInterval(toolbarState.packetLossTimer);
+    toolbarState.packetLossTimer = 0;
+  }
+  const wasOn = toolbarState.packetLossOn;
+  toolbarState.packetLossOn = false;
+  paintToggle(packetLossBtn, "丢包率", false);
+  if (announce && wasOn) {
+    appendLog("丢包率监控已关闭", "info");
+  }
+}
+
+function startPacketLossMonitor() {
+  if (!toolbarState.connected) {
+    notify("提示", "请先连接设备再开启丢包率监控");
+    return;
+  }
+  stopPacketLossMonitor(false);
+  toolbarState.packetLossOn = true;
+  paintToggle(packetLossBtn, "丢包率", true);
+  appendLog("丢包率监控已开启：每 30s 查询 $PL", "info");
+  const tick = () => {
+    if (!toolbarState.connected || !toolbarState.packetLossOn) {
+      return;
+    }
+    sendCommand("$PL").catch((err) => appendLog(`丢包率查询失败: ${err.message}`, "warning"));
+  };
+  tick();
+  toolbarState.packetLossTimer = window.setInterval(tick, 30000);
+}
+
+function notePacketLoss(text) {
+  if (!toolbarState.packetLossOn) {
+    return;
+  }
+  const rows = parsePacketLoss(text);
+  if (!rows.length) {
+    return;
+  }
+  appendLog(`丢包率采样：${packetLossNote(rows)}`, rows.some((row) => row.loss > 0) ? "warning" : "info");
 }
 
 function dollarObject() {
@@ -172,6 +358,7 @@ function rememberDollars(text) {
     }
   }
   if (found) {
+    syncToolbarFromDollars();
     syncToolCoords();
     scheduleParamSnapshot();
     if (overseasCheck) {
@@ -200,6 +387,7 @@ function rememberMotion(text) {
     if (status) {
       statusline.textContent = `状态：<${status[1]}>`;
     }
+    maybeAutoUnlock(text);
   }
 }
 
@@ -234,6 +422,7 @@ function noteRx(text) {
   rememberDollars(text);
   rememberMotion(text);
   rememberVersions(text);
+  notePacketLoss(text);
   const periodic = text.includes("MPos:") || /<(Ready|Idle|Moving|Homing|Alarm|Run|Hold)/i.test(text);
   if (periodic && !showStatus.checked) {
     refreshParams();
@@ -943,7 +1132,8 @@ async function readMachineInfo(buttonNode, views) {
 async function readPacketLoss(buttonNode, plTable, plNote) {
   buttonNode.disabled = true;
   try {
-    const text = await collectSpecial("$PL", (chunk) => chunk.includes("["), 8000);
+    // 固件先输出外层 "["，必须等完整 [t,s,l,p] 行收齐再填表
+    const text = await collectSpecial("$PL", isPacketLossComplete, 8000);
     const rows = parsePacketLoss(text);
     fillSimpleTable(
       plTable,
@@ -1824,7 +2014,7 @@ function specialIo(stop) {
     async send(command) {
       if (command === "$T" || command === "$PL" || command === "$$") {
         const until = command === "$PL"
-          ? (text) => text.includes("[")
+          ? isPacketLossComplete
           : (text) => /\$\d+\s*=/.test(text);
         return collectSpecial(command, until, 8000, gate);
       }
@@ -2366,7 +2556,7 @@ function hint(text) {
 
 function pushOtaPanel() {
   const wrap = document.createElement("div");
-  wrap.className = "cloud";
+  wrap.className = "push-ota";
   const groupMessage = document.createElement("p");
   groupMessage.className = "hint";
   groupMessage.textContent = "正在查询服务器分组，请稍候…";
@@ -2384,11 +2574,14 @@ function pushOtaPanel() {
   pageLabel.className = "hint";
   pageLabel.textContent = "第 1 / 1 页";
   const versions = document.createElement("textarea");
+  versions.className = "push-versions";
   versions.readOnly = true;
   versions.placeholder = "选择分组后显示软件、固件和配件版本";
   const sns = document.createElement("textarea");
+  sns.className = "push-sns";
   sns.placeholder = "每行一个 SN，也可以用逗号或空格分隔";
   const message = document.createElement("textarea");
+  message.className = "push-status";
   message.readOnly = true;
   let release = null;
   let checked = null;
@@ -2564,12 +2757,12 @@ function pushOtaPanel() {
     groupPage += 1;
     renderGroups();
   }, "page-nav");
-  const groupRow = document.createElement("div");
-  groupRow.className = "actions";
-  groupRow.append(
-    prevButton,
-    pageLabel,
-    nextButton,
+  const pageRow = document.createElement("div");
+  pageRow.className = "pager";
+  pageRow.append(prevButton, pageLabel, nextButton);
+  const toolRow = document.createElement("div");
+  toolRow.className = "actions";
+  toolRow.append(
     button("复制名称", () => {
       const prefix = groupMessage.dataset.prefix || "";
       const name = selectedGroup.startsWith(prefix) ? selectedGroup.slice(prefix.length) : selectedGroup;
@@ -2585,7 +2778,7 @@ function pushOtaPanel() {
   });
   renderGroups();
   const actions = document.createElement("div");
-  actions.className = "actions";
+  actions.className = "actions push-actions";
   actions.append(
     button("检查设备", () => checkDevices().catch(showErr)),
     button("推送 OTA", () => pushOta().catch(showErr)),
@@ -2601,12 +2794,33 @@ function pushOtaPanel() {
   const columns = document.createElement("div");
   columns.className = "push-split";
   const left = document.createElement("div");
-  left.append(filter, groupList, groupRow, groupMessage);
+  left.className = "push-groups";
+  const leftTitle = document.createElement("h3");
+  leftTitle.textContent = "发布分组";
+  left.append(leftTitle, filter, groupList, pageRow, toolRow, groupMessage);
   const right = document.createElement("div");
   right.className = "push-detail";
-  right.append(selectedLabel, versions);
+  const rightTitle = document.createElement("h3");
+  rightTitle.textContent = "版本内容";
+  right.append(rightTitle, selectedLabel, versions);
   columns.append(left, right);
-  wrap.append(columns, sns, message, actions);
+
+  const snBlock = document.createElement("div");
+  snBlock.className = "push-sn-block";
+  const snTitle = document.createElement("h3");
+  snTitle.textContent = "目标设备 SN";
+  const snHint = document.createElement("p");
+  snHint.className = "hint";
+  snHint.textContent = "每行一个 SN，也可以用逗号或空格分隔。";
+  snBlock.append(snTitle, snHint, sns);
+
+  const statusBlock = document.createElement("div");
+  statusBlock.className = "push-status-block";
+  const statusTitle = document.createElement("h3");
+  statusTitle.textContent = "执行结果";
+  statusBlock.append(statusTitle, message, actions);
+
+  wrap.append(columns, snBlock, statusBlock);
   post("/api/ota-push", { op: "meta" })
     .then((data) => {
       groupMessage.dataset.prefix = data.prefix || "";
@@ -3250,7 +3464,78 @@ function efficiencyForm() {
     }), out);
     wrap.appendChild(row);
   }
+  wrap.appendChild(vfdConvertPanel());
   return wrap;
+}
+
+function vfdConvertPanel() {
+  const box = document.createElement("div");
+  box.className = "vfd-calc";
+  box.appendChild(heading("变频器频率 ↔ 主轴转速"));
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = "JST/HXL：n=f×60；德磁DC：n=f×30（rpm≥17970 钳位 599.00 Hz）。对照显示屏核对。";
+  const motorRow = document.createElement("div");
+  motorRow.className = "actions";
+  const motorLabel = document.createElement("label");
+  motorLabel.textContent = "电机类型";
+  const motor = document.createElement("select");
+  motor.append(
+    new Option("JST/HXL（2极）", "jst_hxl"),
+    new Option("德磁DC（4极）", "dc"),
+  );
+  motorLabel.appendChild(motor);
+  motorRow.appendChild(motorLabel);
+  const rpm = field("转速(rpm)", "18000");
+  const hz = field("频率(Hz)", "300");
+  const rpmOut = document.createElement("span");
+  rpmOut.className = "vfd-result";
+  rpmOut.textContent = "—";
+  const hzOut = document.createElement("span");
+  hzOut.className = "vfd-result";
+  hzOut.textContent = "—";
+  const rpmRow = document.createElement("div");
+  rpmRow.className = "actions";
+  rpmRow.append(
+    rpm.label,
+    button("→ 频率", async () => {
+      try {
+        const data = await post("/api/tools", { op: "vfd-rpm-hz", input: rpm.input.value, motor: motor.value });
+        rpmOut.textContent = data.result;
+        const matched = String(data.result).match(/^([\d.]+)\s*Hz/);
+        if (matched) {
+          hz.input.value = matched[1];
+        }
+        appendLog(`变频器换算 转速→频率: ${rpm.input.value} → ${data.result}`);
+      } catch (err) {
+        rpmOut.textContent = err.message;
+        showErr(err);
+      }
+    }),
+    rpmOut,
+  );
+  const hzRow = document.createElement("div");
+  hzRow.className = "actions";
+  hzRow.append(
+    hz.label,
+    button("→ 转速", async () => {
+      try {
+        const data = await post("/api/tools", { op: "vfd-hz-rpm", input: hz.input.value, motor: motor.value });
+        hzOut.textContent = data.result;
+        const matched = String(data.result).match(/^([\d.]+)\s*rpm/);
+        if (matched) {
+          rpm.input.value = matched[1];
+        }
+        appendLog(`变频器换算 频率→转速: ${hz.input.value} → ${data.result}`);
+      } catch (err) {
+        hzOut.textContent = err.message;
+        showErr(err);
+      }
+    }),
+    hzOut,
+  );
+  box.append(hint, motorRow, rpmRow, hzRow);
+  return box;
 }
 
 function renderTabBody(section) {
@@ -3393,9 +3678,66 @@ document.querySelector("#estop").addEventListener("click", async () => {
   }
 });
 
-document.querySelector("#unlock").addEventListener("click", () => {
-  sendCommand("$X").catch(showErr);
+document.querySelector("#soft-stop").addEventListener("click", async () => {
+  try {
+    const data = await post("/api/soft-stop");
+    appendLog(data.message, "warning");
+  } catch (err) {
+    appendLog(err.message, "warning");
+  }
 });
+
+document.querySelector("#unlock").addEventListener("click", () => {
+  doUnlock().catch(showErr);
+});
+
+document.querySelector("#home").addEventListener("click", () => {
+  sendCommand("$H").catch(showErr);
+});
+
+softLimitBtn.addEventListener("click", () => {
+  if (!toolbarState.connected) {
+    notify("提示", "请先连接设备后再切换软限位");
+    return;
+  }
+  const next = !(toolbarState.softLimit === true);
+  applySoftLimit(next);
+  sendCommand(`$20=${next ? "1" : "0"}`)
+    .then(() => refreshToolbarSettings())
+    .catch(showErr);
+});
+
+safetyModeBtn.addEventListener("click", () => {
+  if (!toolbarState.connected) {
+    notify("提示", "请先连接设备后再切换安全模式");
+    return;
+  }
+  const next = !(toolbarState.safetyMode === true);
+  applySafetyMode(next);
+  sendCommand(`$49=${next ? "1" : "0"}`)
+    .then(() => refreshToolbarSettings())
+    .catch(showErr);
+});
+
+packetLossBtn.addEventListener("click", () => {
+  if (toolbarState.packetLossOn) {
+    stopPacketLossMonitor(true);
+    return;
+  }
+  startPacketLossMonitor();
+});
+
+autoUnlockBtn.addEventListener("click", () => {
+  toolbarState.autoUnlock = !toolbarState.autoUnlock;
+  localStorage.setItem(AUTO_UNLOCK_KEY, toolbarState.autoUnlock ? "1" : "0");
+  paintToggle(autoUnlockBtn, "自动解锁", toolbarState.autoUnlock);
+  appendLog(`自动解锁已${toolbarState.autoUnlock ? "开启" : "关闭"}`, "info");
+  if (toolbarState.autoUnlock && toolbarState.prevStatus) {
+    maybeAutoUnlock(`<${toolbarState.prevStatus}>`);
+  }
+});
+
+paintToolbar();
 
 const LOG_HEIGHT_KEY = "screen-web-log-height";
 const savedLogHeight = Number(localStorage.getItem(LOG_HEIGHT_KEY));

@@ -33,6 +33,7 @@ const CLIENT_MODULES = new Set([
   "z-stress.js",
   "regression.js",
   "machine-info.js",
+  "toolbar.js",
 ]);
 
 export function loadConfig() {
@@ -170,7 +171,7 @@ async function handleApi(req, res, ctx) {
   if (req.method === "POST" && url.pathname === "/api/tools") {
     const body = await readJson(req);
     try {
-      sendJson(res, 200, { ok: true, result: convertTool(body.op, body.input) });
+      sendJson(res, 200, { ok: true, result: convertTool(body.op, body.input, { motor: body.motor }) });
     } catch (err) {
       sendJson(res, 400, { ok: false, message: err.message || "换算失败" });
     }
@@ -386,6 +387,21 @@ async function handleApi(req, res, ctx) {
       sendJson(res, 200, { ok: true, message: "已发送急停" });
     } catch (err) {
       sendJson(res, 400, { ok: false, message: err.message || "急停发送失败" });
+    }
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/soft-stop") {
+    try {
+      const wire = await ctx.enqueue(() => ctx.link.sendText("0x19"));
+      try {
+        await ctx.store.addEvent({ host: ctx.link.snapshot().host, page: "header", kind: "tx", level: "warning", text: "0x19" });
+      } catch {
+        /* 缓停已发出 */
+      }
+      ctx.broadcast({ type: "log", level: "warning", text: `已发送缓停 ${wire.replace(/\n/g, "\\n")}` });
+      sendJson(res, 200, { ok: true, message: "已发送缓停" });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, message: err.message || "缓停发送失败" });
     }
     return;
   }

@@ -19,8 +19,15 @@ const HOME_IDS = [
   "password",
   "connect",
   "disconnect",
+  "toolbar",
+  "soft-limit",
+  "safety-mode",
+  "packet-loss",
+  "auto-unlock",
   "estop",
   "unlock",
+  "soft-stop",
+  "home",
   "link-state",
   "nav",
   "page-title",
@@ -106,7 +113,7 @@ test("每个分页的区块都能渲染，按钮都能下发", () => {
   }
   const production = PAGES.find((page) => page.id === "production");
   assert.equal(production.layout, "tabs");
-  assert.ok(production.sections.length >= 7);
+  assert.ok(production.sections.length >= 6);
   let buttons = 0;
   for (const button of walkButtons()) {
     buttons += 1;
@@ -145,7 +152,7 @@ test("服务能打开全部分页并走通页面接口", async () => {
 
     const script = await request(app.base, "/app.js");
     assert.equal(script.status, 200);
-    for (const name of ["params.js", "versions.js", "tool-setting.js", "feed-override.js"]) {
+    for (const name of ["params.js", "versions.js", "tool-setting.js", "feed-override.js", "toolbar.js"]) {
       const mod = await request(app.base, `/mod/${name}`);
       assert.equal(mod.status, 200, name);
       assert.match(mod.text, /export /);

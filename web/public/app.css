@@ -24,11 +24,48 @@ body {
 header {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 6px 12px;
   align-items: end;
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--paper);
+}
+.toolbar {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 2px;
+}
+.toolbar-toggles,
+.toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.toolbar button {
+  width: auto;
+  min-height: 24px;
+  padding: 2px 8px;
+  flex: 0 0 auto;
+}
+.toolbar button.toggle {
+  background: #ece7df;
+  color: var(--ink);
+  border: 1px solid #d4cdc2;
+  font-weight: 600;
+}
+.toolbar button.toggle.on {
+  background: #dfece4;
+  border-color: #9bbda8;
+  color: #1f6b45;
+}
+.toolbar button.toggle.off {
+  background: #ece7df;
+  color: var(--muted);
 }
 h1 { font-size: 15px; margin: 0; }
 h2 { font-size: 13px; margin: 0 0 8px; font-weight: 650; }
@@ -270,11 +307,103 @@ tr.diff td { background: #f8e6e2; }
   background: #faf8f5;
   word-break: break-all;
 }
-.push-split { display: grid; grid-template-columns: minmax(240px, 2fr) minmax(280px, 3fr); gap: 12px; align-items: stretch; }
-.push-detail { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.push-detail textarea { flex: 1; min-height: 140px; }
-.push-split > div > input { width: 100%; margin-bottom: 6px; }
-.group-page { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.vfd-calc {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vfd-calc h3 { margin: 0; }
+.vfd-calc .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.vfd-calc label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 400;
+}
+.vfd-calc input,
+.vfd-calc select {
+  width: 120px;
+  min-height: 26px;
+  padding: 2px 6px;
+}
+.vfd-result {
+  flex: 1 1 160px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #faf8f5;
+  word-break: break-all;
+  font-size: 12px;
+}
+.push-ota {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.push-split {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(280px, 1.2fr);
+  gap: 12px;
+  align-items: stretch;
+  min-width: 0;
+}
+.push-groups,
+.push-detail,
+.push-sn-block,
+.push-status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  background: #faf8f5;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+}
+.push-groups h3,
+.push-detail h3,
+.push-sn-block h3,
+.push-status-block h3 {
+  margin: 0;
+}
+.push-groups > input { width: 100%; }
+.push-detail .status-line { margin: 0; }
+.push-versions {
+  flex: 1;
+  min-height: 180px;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.push-sns {
+  min-height: 88px;
+  resize: vertical;
+}
+.push-status {
+  min-height: 96px;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.push-actions { margin: 0; }
+.group-page {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  padding-right: 2px;
+}
 .group-page button {
   text-align: left;
   background: var(--paper);
@@ -285,6 +414,8 @@ tr.diff td { background: #f8e6e2; }
   text-overflow: ellipsis;
 }
 .group-page button.picked { background: var(--accent); color: #fff; border-color: var(--accent); }
+.push-groups .pager { margin: 0; }
+.push-groups .hint { margin: 0; }
 .cloud progress { width: 100%; height: 6px; margin: 2px 0 6px; }
 .check-list li { margin: 2px 0; }
 .status-line { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
@@ -418,6 +549,7 @@ dialog pre { white-space: pre-wrap; max-height: 360px; overflow: auto; backgroun
   .cloud-section.span { border-top: 0; padding-top: 0; }
   .cards.console-page { grid-template-columns: 1fr; }
   .push-split { grid-template-columns: 1fr; }
+  .group-page { max-height: 220px; }
   .ver-columns, .compare-split, .calc .row { grid-template-columns: 1fr; }
   .ver-grid label { grid-template-columns: max-content minmax(7em, 1fr); }
 }

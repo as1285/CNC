@@ -20,6 +20,8 @@ test("页面接口和首页能打开全部分页", async () => {
     const base = `http://127.0.0.1:${port}`;
     const html = await fetch(`${base}/`).then((response) => response.text());
     assert.match(html, /id="nav"/);
+    assert.match(html, /id="toolbar"/);
+    assert.match(html, /id="soft-limit"/);
     assert.match(html, /app\.js/);
     const listed = await fetch(`${base}/api/pages`).then((response) => response.json());
     assert.deepEqual(listed.pages.map((page) => page.id), PAGES.map((page) => page.id));
