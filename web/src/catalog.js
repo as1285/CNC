@@ -402,14 +402,6 @@ export const PAGES = [
         buttons: [{ label: "A回零", command: "$HA" }],
       },
       {
-        title: "电动虎钳",
-        buttons: [
-          { label: "松开", command: "M241" },
-          { label: "夹紧", command: "M242" },
-          { label: "停止", command: "M243" },
-        ],
-      },
-      {
         title: "主轴散热",
         buttons: [
           { label: "风扇开", command: "M108.100" },

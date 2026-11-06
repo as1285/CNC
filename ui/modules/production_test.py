@@ -68,7 +68,6 @@ class ProductionTestModule:
         self._spindle_cooling = None
         self._z_probe = None
         self._fourth_axis = None
-        self._electric_vise = None
         self._root_tab: QWidget | None = None
         self._shutdown = False
         self._sub_tab_builders: dict[int, Callable[[QWidget], None]] = {}
@@ -107,7 +106,6 @@ class ProductionTestModule:
         if self._xyz is not None:
             return
         from ui.modules.production_test_complete_machine import CompleteMachinePanel
-        from ui.modules.production_test_electric_vise import ElectricVisePanel
         from ui.modules.production_test_fourth_axis import FourthAxisPanel
         from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
         from ui.modules.production_test_tool_library import ToolLibraryPanel
@@ -120,7 +118,6 @@ class ProductionTestModule:
         self._spindle_cooling = SpindleCoolingPanel(self)
         self._z_probe = ZProbePanel(self)
         self._fourth_axis = FourthAxisPanel(self)
-        self._electric_vise = ElectricVisePanel(self)
 
     def create_tab(self) -> None:
         """创建生产测试顶层页及各子标签占位。"""
@@ -163,7 +160,6 @@ class ProductionTestModule:
             ("刀库", self._build_tool_tab),
             ("Z轴探针", self._build_z_probe_tab),
             ("第四轴", self._build_fourth_axis_tab),
-            ("电动虎钳", self._build_electric_vise_tab),
             ("主轴散热", self._build_spindle_cooling_tab),
             ("自动烧录", self._build_auto_burn_tab),
         ):
@@ -665,13 +661,6 @@ class ProductionTestModule:
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._fourth_axis.build(page), 1)
-
-    def _build_electric_vise_tab(self, page: QWidget) -> None:
-        """构建电动虎钳子页。"""
-        self._ensure_panels()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self._electric_vise.build(page), 1)
 
     def _build_spindle_cooling_tab(self, page: QWidget) -> None:
         """构建主轴散热子页。"""
