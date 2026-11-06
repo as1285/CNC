@@ -137,7 +137,9 @@ test("服务能打开全部分页并走通页面接口", async () => {
     const css = await request(app.base, "/app.css");
     assert.equal(css.status, 200);
     assert.match(css.text, /\.page-tabs\s*\{[^}]*grid-template-columns/);
-    assert.match(css.text, /\.row\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit/);
+    assert.match(css.text, /\.row,\s*\.actions\s*\{[^}]*display:\s*flex/);
+    assert.match(css.text, /\.btn-grid\s*\{[^}]*display:\s*flex/);
+    assert.match(css.text, /button\s*\{[^}]*min-height:\s*24px/);
     assert.match(css.text, /\.jog-pad\s*\{[^}]*minmax\(0,\s*1fr\)/);
     assert.doesNotMatch(css.text, /max-width:\s*760px/);
 
