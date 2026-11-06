@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QMessageBox,
+    QSizePolicy,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -33,6 +34,7 @@ from controllers import (
     build_rfid_write_command,
 )
 from rf200 import RF200Client
+from ui.qt_style import apply_compact_layout, compact_group_grid, make_scroll_page
 from ui.qt_widget_shims import QLabel, QLineEdit, QPushButton, QtStringVar
 
 
@@ -119,138 +121,218 @@ class ToolLibraryPanel:
         lay.addStretch()
 
     def _build_rfid_write_page(self, page: QWidget) -> None:
-        """创建 RFID 写入、擦除与 RF200 对照页。"""
-        lay = QVBoxLayout(page)
-        lay.addWidget(
-            QLabel(
-                "RFID写入格式：$|N刀号|T刀具类型|C涂层|A角度|BD刀刃直径|HD刀柄直径|"
-                "SD刀肩直径|P螺距|BL刃长|SL刀肩长度|O总长|F刀刃数|U使用时间|"
-            )
-        )
-        grid = QGridLayout()
+        """创建 RFID 写入、擦除与 RF200 对照页（可滚动，参数三列排布）。"""
+        outer = QVBoxLayout(page)
+        apply_compact_layout(outer, margins=(0, 0, 0, 0), spacing=0)
+        scroll, _inner, lay = make_scroll_page(page)
+        outer.addWidget(scroll, 1)
+
         specs = [
             ("刀号 N", "number", ["1", "2", "3", "4", "5"], "1"),
             (
                 "刀具类型 T",
                 "type",
-                ["1 平铣刀", "2 圆鼻铣刀", "3 球刀", "4 圆角倒角刀", "5 倒角刀", "6 锥形刀", "7 T型刀", "8 钻孔刀", "9 螺纹铣刀"],
+                [
+                    "1 平铣刀",
+                    "2 圆鼻铣刀",
+                    "3 球刀",
+                    "4 圆角倒角刀",
+                    "5 倒角刀",
+                    "6 锥形刀",
+                    "7 T型刀",
+                    "8 钻孔刀",
+                    "9 螺纹铣刀",
+                ],
                 "1 平铣刀",
             ),
             ("是否有涂层 C", "coating", ["0 无涂层", "1 有涂层"], "1 有涂层"),
             ("角度 A", "angle", ["0", "15", "20", "30", "45", "60", "90"], "90"),
-            ("刀刃直径 BD", "blade_diameter", ["0.1", "0.2", "0.5", "1", "1.6", "2", "3", "3.175", "4", "6", "6.35"], "3.175"),
+            (
+                "刀刃直径 BD",
+                "blade_diameter",
+                ["0.1", "0.2", "0.5", "1", "1.6", "2", "3", "3.175", "4", "6", "6.35"],
+                "3.175",
+            ),
             ("刀柄直径 HD", "hilt_diameter", ["3.175", "4", "6", "6.35"], "3.175"),
-            ("刀肩直径 SD", "shoulder_diameter", ["0.1", "0.2", "0.5", "1", "2", "3", "3.175", "4", "6", "6.35"], "3.175"),
+            (
+                "刀肩直径 SD",
+                "shoulder_diameter",
+                ["0.1", "0.2", "0.5", "1", "2", "3", "3.175", "4", "6", "6.35"],
+                "3.175",
+            ),
             ("螺距 P", "pitch", ["0", "0.1", "0.2", "0.5", "1", "1.5", "2"], "0.5"),
             ("刃长 BL", "blade_length", ["0", "5", "10", "15", "20", "25", "30", "40", "50"], "10"),
-            ("刀肩长度 SL", "shoulder_length", ["0", "5", "10", "15", "20", "25", "30", "40", "50"], "20"),
+            (
+                "刀肩长度 SL",
+                "shoulder_length",
+                ["0", "5", "10", "15", "20", "25", "30", "40", "50"],
+                "20",
+            ),
             ("总长 O", "overall", ["20", "30", "40", "50", "60", "70", "80"], "50"),
             ("刀刃数 F", "flutes", ["1", "2", "3", "4", "5", "6", "7"], "3"),
             ("使用时间 U(min)", "use_time", ["0", "60", "600", "1000", "3000", "6000"], "6000"),
         ]
-        for r, (label, key, items, current) in enumerate(specs):
-            grid.addWidget(QLabel(page, text=label), r, 0)
-            combo = QComboBox(page)
+
+        param_box = QGroupBox("刀具参数（机床 RFID / RF200 共用）")
+        param_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        param_outer = QVBoxLayout(param_box)
+        apply_compact_layout(param_outer, margins=(8, 10, 8, 8), spacing=4)
+        fmt = QLabel(
+            param_box,
+            text="格式：$|N|T|C|A|BD|HD|SD|P|BL|SL|O|F|U|（悬停查看字段说明）",
+        )
+        fmt.setToolTip(
+            "RFID写入格式：$|N刀号|T刀具类型|C涂层|A角度|BD刀刃直径|HD刀柄直径|"
+            "SD刀肩直径|P螺距|BL刃长|SL刀肩长度|O总长|F刀刃数|U使用时间|"
+        )
+        fmt.setStyleSheet("color: #666;")
+        param_outer.addWidget(fmt)
+
+        grid_host = QWidget(param_box)
+        param_outer.addWidget(grid_host)
+        grid = compact_group_grid(QGridLayout(grid_host))
+        grid_host._qt_grid = grid
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(4)
+        cols = 3
+        for i, (label, key, items, current) in enumerate(specs):
+            r, c = divmod(i, cols)
+            lab = QLabel(grid_host, text=label)
+            lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(lab, r, c * 2)
+            combo = QComboBox(grid_host)
             combo.addItems(items)
             combo.setCurrentText(current)
-            grid.addWidget(combo, r, 1)
+            combo.setMinimumWidth(120)
+            combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            grid.addWidget(combo, r, c * 2 + 1)
             self._rfid_write_combos[key] = combo
-        lay.addLayout(grid)
+        for c in range(cols):
+            grid.setColumnStretch(c * 2 + 1, 1)
+        lay.addWidget(param_box)
+
+        machine_box = QGroupBox("机床 RFID")
+        machine_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        m_lay = QVBoxLayout(machine_box)
+        apply_compact_layout(m_lay, margins=(8, 10, 8, 8), spacing=6)
 
         sel_row = QHBoxLayout()
-        sel_row.addWidget(QLabel(page, text="参与读写测试的刀位："))
+        apply_compact_layout(sel_row, margins=(0, 0, 0, 0), spacing=6)
+        sel_row.addWidget(QLabel(machine_box, text="读写刀位:"))
         for tool_no in range(1, 6):
-            cb = QCheckBox(page, text=f"T{tool_no}")
+            cb = QCheckBox(machine_box, text=f"T{tool_no}")
             cb.setChecked(True)
             cb.stateChanged.connect(self._update_rfid_wr_tip)
             self._rfid_wr_tool_checks[tool_no] = cb
             sel_row.addWidget(cb)
-        sel_row.addWidget(QLabel(page, text="测试轮数："))
+        sel_row.addSpacing(12)
+        sel_row.addWidget(QLabel(machine_box, text="轮数:"))
         self.rfid_wr_rounds_var = QtStringVar(value="10")
-        rounds_edit = QLineEdit(page, textvariable=self.rfid_wr_rounds_var, width=8)
+        rounds_edit = QLineEdit(machine_box, textvariable=self.rfid_wr_rounds_var, width=6)
         rounds_edit.textChanged.connect(self._update_rfid_wr_tip)
         sel_row.addWidget(rounds_edit)
-        sel_row.addStretch()
-        lay.addLayout(sel_row)
-        self.rfid_wr_tip = QLabel(page, text="")
+        sel_row.addStretch(1)
+        m_lay.addLayout(sel_row)
+
+        self.rfid_wr_tip = QLabel(machine_box, text="")
         self.rfid_wr_tip.setWordWrap(True)
-        lay.addWidget(self.rfid_wr_tip)
+        self.rfid_wr_tip.setStyleSheet("color: #666;")
+        m_lay.addWidget(self.rfid_wr_tip)
         self._update_rfid_wr_tip()
 
         btn_row = QHBoxLayout()
-        btn_row.addWidget(QPushButton(page, text="写入RFID", command=self._write_rfid, compact=True))
+        apply_compact_layout(btn_row, margins=(0, 0, 0, 0), spacing=6)
+        btn_row.addWidget(
+            QPushButton(machine_box, text="写入RFID", command=self._write_rfid, compact=True)
+        )
         self.rfid_wr_start_btn = QPushButton(
-            page, text="一键写入并读取测试", command=self._start_rfid_wr, compact=True
+            machine_box, text="一键写入并读取测试", command=self._start_rfid_wr, compact=True
         )
         self.rfid_wr_stop_btn = QPushButton(
-            page, text="停止读写测试", command=self._stop_rfid_wr, compact=True
+            machine_box, text="停止读写测试", command=self._stop_rfid_wr, compact=True
         )
         self.rfid_wr_stop_btn.setEnabled(False)
         btn_row.addWidget(self.rfid_wr_start_btn)
         btn_row.addWidget(self.rfid_wr_stop_btn)
-        btn_row.addStretch()
-        lay.addLayout(btn_row)
+        btn_row.addStretch(1)
+        m_lay.addLayout(btn_row)
 
         erase_row = QHBoxLayout()
-        erase_row.addWidget(QLabel(page, text="RFID擦除刀位："))
+        apply_compact_layout(erase_row, margins=(0, 0, 0, 0), spacing=6)
+        erase_row.addWidget(QLabel(machine_box, text="擦除刀位:"))
         for tool_no in range(1, 6):
-            cb = QCheckBox(page, text=f"T{tool_no}")
+            cb = QCheckBox(machine_box, text=f"T{tool_no}")
             cb.setChecked(True)
             self._rfid_erase_tool_checks[tool_no] = cb
             erase_row.addWidget(cb)
         self.rfid_erase_start_btn = QPushButton(
-            page, text="擦除RFID", command=self._start_rfid_erase, compact=True
+            machine_box, text="擦除RFID", command=self._start_rfid_erase, compact=True
         )
         self.rfid_erase_stop_btn = QPushButton(
-            page, text="停止擦除", command=self._stop_rfid_erase, compact=True
+            machine_box, text="停止擦除", command=self._stop_rfid_erase, compact=True
         )
         self.rfid_erase_stop_btn.setEnabled(False)
         erase_row.addWidget(self.rfid_erase_start_btn)
         erase_row.addWidget(self.rfid_erase_stop_btn)
-        erase_row.addStretch()
-        lay.addLayout(erase_row)
-        lay.addWidget(
-            QLabel("擦除：先 $A 读 3 次探测有卡刀位，再对勾选候选中有 RFID 的刀位写 0 并校验。")
+        erase_row.addStretch(1)
+        m_lay.addLayout(erase_row)
+        erase_tip = QLabel(
+            machine_box,
+            text="擦除：先 $A 读 3 次探测有卡刀位，再对勾选候选中有 RFID 的刀位写 0 并校验。",
         )
+        erase_tip.setWordWrap(True)
+        erase_tip.setStyleSheet("color: #666;")
+        m_lay.addWidget(erase_tip)
+        lay.addWidget(machine_box)
 
-        rf200 = QGroupBox("RF200  注：支持刀具数据的初始化修改")
+        rf200 = QGroupBox("RF200 外接读写器（可初始化修改刀具数据）")
+        rf200.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         rf_lay = QVBoxLayout(rf200)
-        rf_lay.addWidget(
-            QLabel(
-                "使用上方同一组刀具参数；写入标签 UII/EPC 区，内容为PC 40 00 + 固定16字节刀具数据。"
-            )
+        apply_compact_layout(rf_lay, margins=(8, 10, 8, 8), spacing=6)
+        rf_tip = QLabel(
+            rf200,
+            text="共用上方刀具参数；写标签 UII/EPC 区（PC 40 00 + 固定16字节刀具数据）。",
         )
+        rf_tip.setWordWrap(True)
+        rf_tip.setStyleSheet("color: #666;")
+        rf_lay.addWidget(rf_tip)
+
         port_row = QHBoxLayout()
-        port_row.addWidget(QLabel(page, text="串口:"))
-        self.rf200_port_combo = QComboBox(page)
+        apply_compact_layout(port_row, margins=(0, 0, 0, 0), spacing=6)
+        port_row.addWidget(QLabel(rf200, text="串口:"))
+        self.rf200_port_combo = QComboBox(rf200)
         self.rf200_port_combo.setMinimumWidth(120)
         port_row.addWidget(self.rf200_port_combo)
         port_row.addWidget(
-            QPushButton(page, text="刷新串口", command=self.refresh_rf200_ports, compact=True)
+            QPushButton(rf200, text="刷新串口", command=self.refresh_rf200_ports, compact=True)
         )
         self.rf200_connect_btn = QPushButton(
-            page, text="连接RF200", command=self.do_toggle_rf200_connection, compact=True
+            rf200, text="连接RF200", command=self.do_toggle_rf200_connection, compact=True
         )
         port_row.addWidget(self.rf200_connect_btn)
-        port_row.addStretch()
+        self.rf200_status_label = QLabel(rf200, text="RF200 未连接")
+        port_row.addWidget(self.rf200_status_label)
+        port_row.addStretch(1)
         rf_lay.addLayout(port_row)
+
         op_row = QHBoxLayout()
+        apply_compact_layout(op_row, margins=(0, 0, 0, 0), spacing=6)
         op_row.addWidget(
-            QPushButton(page, text="读取RF200", command=self.do_read_rf200, compact=True)
+            QPushButton(rf200, text="读取RF200", command=self.do_read_rf200, compact=True)
         )
         op_row.addWidget(
-            QPushButton(page, text="写入RF200", command=self.do_write_rf200, compact=True)
+            QPushButton(rf200, text="写入RF200", command=self.do_write_rf200, compact=True)
         )
         op_row.addWidget(
-            QPushButton(page, text="擦除RF200", command=self.do_erase_rf200, compact=True)
+            QPushButton(rf200, text="擦除RF200", command=self.do_erase_rf200, compact=True)
         )
-        op_row.addStretch()
+        op_row.addStretch(1)
         rf_lay.addLayout(op_row)
-        self.rf200_status_label = QLabel(page, text="RF200 未连接")
-        rf_lay.addWidget(self.rf200_status_label)
         lay.addWidget(rf200)
+
         self.refresh_rf200_ports()
-        lay.addStretch()
+        lay.addStretch(1)
 
     def _build_rfid_read_page(self, page: QWidget) -> None:
         """创建 RFID 连续读取与装取刀测试页。"""
