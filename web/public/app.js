@@ -2848,8 +2848,8 @@ function cloudPanel() {
   const message = document.createElement("p");
   message.className = "hint";
   message.textContent = "正在读取本机配置…";
-  const sn = field("设备 SN", "", 280);
-  sn.input.placeholder = "例如 PA2610000010207";
+  const sn = field("设备 SN", "PA2610000010001", 280);
+  sn.input.placeholder = "例如 PA2610000010001";
   const queryRow = document.createElement("div");
   queryRow.className = "actions";
   const queryButton = button("查询设备", () => queryCloud(sn.input, queryButton, message, resultHost).catch(showErr));
