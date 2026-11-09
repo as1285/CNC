@@ -368,12 +368,69 @@ export const PAGES = [
     sections: [
       {
         title: "整机",
-        buttons: [
-          { label: "整机回零 $H", command: "$H" },
-          { label: "X回零", command: "$HX" },
-          { label: "Y回零", command: "$HY" },
-          { label: "Z回零", command: "$HZ" },
-          { label: "状态 ?", command: "?" },
+        layout: "tabs",
+        panels: [
+          {
+            title: "XYZ轴触发运行",
+            layout: "stack",
+            groups: [
+              {
+                title: "回零",
+                note: "上电后分别做 X/Y/Z 原点归附，按固件逻辑与最大加速度运行。",
+                buttons: [
+                  { label: "整机回零 $H", command: "$H" },
+                  { label: "X轴原点复归", command: "$HX" },
+                  { label: "Y轴原点复归", command: "$HY" },
+                  { label: "Z轴原点复归", command: "$HZ" },
+                  { label: "状态 ?", command: "?" },
+                ],
+              },
+              {
+                title: "撞限位",
+                note: "前后限位各走一个来回，确认触发后能停下。",
+                buttons: [
+                  { label: "X撞左限位", command: "G53 G90 G1 X-300 Y0 Z0 F5000" },
+                  { label: "X撞右限位", command: "G53 G90 G1 X50 Y0 Z0 F5000" },
+                  { label: "Y撞前限位", command: "G53 G90 G1 X0 Y50 Z0 F5000" },
+                  { label: "Y撞后限位", command: "G53 G90 G1 X0 Y-300 Z0 F5000" },
+                  { label: "Z撞上限位", command: "G53 G90 G1 X-200 Y0 Z50 F5000" },
+                  { label: "Z撞下限位", command: "G53 G90 G1 X-200 Y0 Z-200 F5000" },
+                ],
+              },
+            ],
+          },
+          {
+            title: "主轴运行",
+            kind: "prod-spindle",
+          },
+          {
+            title: "探针/激光",
+            layout: "stack",
+            groups: [
+              {
+                title: "探针",
+                note: "先把探针移到物体正上方。自动分中见专项测试 → 分中Z压测。",
+                buttons: [
+                  { label: "探针下移", command: "M122" },
+                  { label: "探针上移", command: "M121" },
+                ],
+              },
+              {
+                title: "激光测距",
+                note: "实时字节开关测距激光，对照状态行 LD。",
+                buttons: [
+                  { label: "打开激光", command: "0xB4" },
+                  { label: "关闭激光", command: "0xB5" },
+                  { label: "状态 ?", command: "?" },
+                ],
+              },
+            ],
+          },
+          {
+            title: "摄像头",
+            kind: "note",
+            note: "分中摄像头（TOPVIEW）与监控摄像头（OVERALL）预览目前仅桌面程序支持，需小屏 gRPC 连接后在桌面「生产测试 → 整机 → 摄像头」打开。",
+          },
         ],
       },
       {

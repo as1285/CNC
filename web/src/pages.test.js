@@ -104,11 +104,17 @@ test("每个分页的区块都能渲染，按钮都能下发", () => {
   for (const page of PAGES) {
     assert.ok(grouped.has(page.id), `${page.title} 不在导航里`);
     assert.ok(page.sections.length > 0, `${page.title} 没有区块`);
-    for (const section of page.sections) {
+    function assertKinds(section, where) {
       if (section.kind) {
-        assert.ok(rendered.has(section.kind), `${page.title} 的 ${section.kind} 没有渲染`);
+        assert.ok(rendered.has(section.kind), `${where} 的 ${section.kind} 没有渲染`);
       }
       assert.ok(section.title, `${page.id} 有未命名区块`);
+      for (const panel of section.panels || []) {
+        assertKinds(panel, `${where}/${panel.title || "panel"}`);
+      }
+    }
+    for (const section of page.sections) {
+      assertKinds(section, page.title);
     }
   }
   const production = PAGES.find((page) => page.id === "production");

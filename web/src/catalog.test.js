@@ -83,6 +83,18 @@ test("生产测试子页用标签分开", () => {
     "第四轴",
     "主轴散热",
   ]);
+  const machine = page.sections.find((item) => item.title === "整机");
+  assert.equal(machine.layout, "tabs");
+  assert.deepEqual((machine.panels || []).map((item) => item.title), [
+    "XYZ轴触发运行",
+    "主轴运行",
+    "探针/激光",
+    "摄像头",
+  ]);
+  const xyz = (machine.panels || []).find((item) => item.title === "XYZ轴触发运行");
+  const labels = (xyz.groups || []).flatMap((group) => group.buttons.map((item) => item.label));
+  assert.ok(labels.includes("X轴原点复归"));
+  assert.ok(labels.includes("X撞左限位"));
 });
 
 test("实时指令含点动停止和急停", () => {

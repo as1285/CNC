@@ -612,6 +612,8 @@ function renderSection(section, options = {}) {
     box.appendChild(section.layout === "pad" ? jogPad(section) : section.layout === "xyz" ? xyzPad(section) : jogRow());
   } else if (section.kind === "spindle") {
     box.appendChild(spindleRow(section));
+  } else if (section.kind === "prod-spindle") {
+    box.appendChild(prodSpindlePanel());
   } else if (section.kind === "astep") {
     box.appendChild(aStepRow(section));
   } else if (section.kind === "gcode") {
@@ -812,6 +814,51 @@ function spindleRow(section) {
     }));
   }
   return row;
+}
+
+function prodSpindlePanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "prod-spindle";
+  wrap.appendChild(hintText("开始前请用手拨动主轴，确认能正常转动。"));
+  const speed = field("主轴速度", "18000");
+  speed.input.type = "number";
+  speed.input.min = "0";
+  speed.input.max = "18000";
+  speed.input.step = "100";
+  const dir = document.createElement("div");
+  dir.className = "actions";
+  const cw = document.createElement("label");
+  cw.className = "inline";
+  const cwInput = document.createElement("input");
+  cwInput.type = "radio";
+  cwInput.name = "prod-spindle-dir";
+  cwInput.value = "cw";
+  cwInput.checked = true;
+  cw.append(cwInput, document.createTextNode("正转"));
+  const ccw = document.createElement("label");
+  ccw.className = "inline";
+  const ccwInput = document.createElement("input");
+  ccwInput.type = "radio";
+  ccwInput.name = "prod-spindle-dir";
+  ccwInput.value = "ccw";
+  ccw.append(ccwInput, document.createTextNode("反转"));
+  dir.append(
+    speed.label,
+    cw,
+    ccw,
+    button("启动", () => {
+      const rpm = Number(speed.input.value);
+      if (!Number.isFinite(rpm) || rpm < 0) {
+        notify("提示", "主轴速度无效");
+        return;
+      }
+      const cmd = cwInput.checked ? `M03 S${Math.round(rpm)}` : `M04 S${Math.round(rpm)}`;
+      sendCommand(cmd).catch(showErr);
+    }),
+    button("停止转动", () => sendCommand("M05").catch(showErr), "stop"),
+  );
+  wrap.append(dir);
+  return wrap;
 }
 
 function aStepRow(section) {
@@ -3548,7 +3595,48 @@ function vfdConvertPanel() {
   return box;
 }
 
-function renderTabBody(section) {
+function renderNestedTabs(section, tabKey) {
+  const wrap = document.createElement("div");
+  wrap.className = "nested-tabs";
+  wrap.setAttribute("role", "tabpanel");
+  const panels = section.panels || [];
+  const tabs = document.createElement("div");
+  tabs.className = "page-tabs nested-page-tabs";
+  tabs.setAttribute("role", "tablist");
+  const panel = document.createElement("div");
+  panel.className = "tab-panel";
+  let index = openTabs.get(tabKey) ?? 0;
+  if (index < 0 || index >= panels.length) {
+    index = 0;
+  }
+  const tabButtons = panels.map((item, itemIndex) => {
+    const tab = button(item.title || `子页 ${itemIndex + 1}`, () => showTab(itemIndex), "tab");
+    tab.setAttribute("role", "tab");
+    tab.dataset.index = String(itemIndex);
+    tabs.appendChild(tab);
+    return tab;
+  });
+  function showTab(itemIndex) {
+    openTabs.set(tabKey, itemIndex);
+    tabButtons.forEach((tab, tabIndex) => {
+      const selected = tabIndex === itemIndex;
+      tab.setAttribute("aria-selected", selected ? "true" : "false");
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    const item = panels[itemIndex];
+    const node = renderSection(item, { hideTitle: true });
+    node.setAttribute("role", "tabpanel");
+    panel.replaceChildren(node);
+  }
+  showTab(index);
+  wrap.append(tabs, panel);
+  return wrap;
+}
+
+function renderTabBody(section, tabKey = "") {
+  if (section.layout === "tabs" && section.panels?.length) {
+    return renderNestedTabs(section, tabKey || `nested:${section.title || "tab"}`);
+  }
   if (section.panels?.length) {
     const stack = document.createElement("div");
     stack.className = "tab-stack";
@@ -3594,7 +3682,7 @@ function renderTabbedPage(page) {
       tab.tabIndex = selected ? 0 : -1;
     });
     const section = sections[itemIndex];
-    panel.replaceChildren(renderTabBody(section));
+    panel.replaceChildren(renderTabBody(section, `${page.id}:${itemIndex}`));
   }
   showTab(index);
   pageNode.replaceChildren(tabs, panel);
