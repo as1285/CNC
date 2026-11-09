@@ -259,15 +259,28 @@ main { flex: 1; overflow: auto; padding: 12px 16px 16px; }
 .tab-panel > .group,
 .tab-panel > .nested-tabs { width: 100%; }
 .tab-stack { display: flex; flex-direction: column; gap: 8px; }
-.prod-spindle {
+.prod-spindle,
+.prod-cooling,
+.magazine-ctrl,
+.toolparams,
+.rfid-write,
+.prod-fourth {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.prod-spindle .actions > label.inline input[type="number"] {
-  width: 88px;
-  min-width: 88px;
-  max-width: 88px;
+.prod-spindle .actions > label.inline input[type="number"],
+.magazine-ctrl .actions > label input[type="number"] {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+}
+.toolparams-batch,
+.rfid-preview {
+  min-height: 120px;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+  width: 100%;
 }
 .page-data textarea { min-height: 72px; margin-top: 8px; }
 .cards.console-page { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }

@@ -165,21 +165,26 @@ export const PAGES = [
       },
       {
         title: "刀库测试",
+        layout: "tabs",
         panels: [
           {
             title: "刀库控制",
-            buttons: [
-              { label: "读刀参 $A", command: "$A" },
-              { label: "读刀号 $T", command: "$T" },
-              { label: "开门 M117", command: "M117" },
-              { label: "关门 M118", command: "M118" },
-              ...TOOLS,
-            ],
+            kind: "magazine-ctrl",
           },
           {
             title: "对刀设置",
             kind: "toolsetting",
             note: "读取 $T 刷新坐标。回零先开门，先抬 Z 到机械零位，再走 XY，最后降 Z（刀位 Z 为零位 +30）。",
+          },
+          {
+            title: "对刀参数",
+            kind: "toolparams",
+            note: "发送 $T 读回后，可把 $210–$245 粘贴到下方批量发送。完整分组编辑仍可用桌面程序。",
+          },
+          {
+            title: "RFID",
+            kind: "rfid-write",
+            note: "按勾选刀号写标准刀参。写入读回校验可到点检测试套件「RFID读写测试」。",
           },
         ],
       },
@@ -435,36 +440,141 @@ export const PAGES = [
       },
       {
         title: "三轴",
-        kind: "jog",
-        layout: "xyz",
-        buttons: [
-          { label: "X回零", command: "$HX" },
-          { label: "Y回零", command: "$HY" },
-          { label: "Z回零", command: "$HZ" },
+        layout: "tabs",
+        panels: [
+          {
+            title: "控制台",
+            kind: "jog",
+            layout: "xyz",
+            buttons: [
+              { label: "X回零", command: "$HX" },
+              { label: "Y回零", command: "$HY" },
+              { label: "Z回零", command: "$HZ" },
+              { label: "XYZ三轴原点复归", command: "$H" },
+            ],
+          },
+          {
+            title: "三模组测试",
+            kind: "note",
+            note: "行程摸底、限位与软限位循环需桌面控制器与本地文件，请用桌面「生产测试 → 三轴 → 三模组测试」。",
+          },
+          {
+            title: "光栅尺",
+            kind: "note",
+            note: "光栅尺经本机串口采集，网页端不支持。请用桌面「生产测试 → 三轴 → 光栅尺」。",
+          },
+          {
+            title: "XYZ精度",
+            kind: "note",
+            note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → XYZ精度」。",
+          },
+          {
+            title: "回程间隙",
+            kind: "note",
+            note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → 回程间隙」。",
+          },
+          {
+            title: "回零精度",
+            kind: "note",
+            note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → 回零精度」。单轴回零可用本页「控制台」。",
+          },
         ],
       },
       {
         title: "刀库",
-        buttons: [{ label: "读刀参 $A", command: "$A" }, ...TOOLS],
+        layout: "tabs",
+        panels: [
+          {
+            title: "对刀开盖组合",
+            kind: "note",
+            note: "开盖-对刀-关盖重复与 Z 偏差统计需桌面控制器。相近能力见专项测试 → 分中Z压测。",
+          },
+          {
+            title: "RFID写入",
+            kind: "rfid-write",
+            note: "按勾选刀号写标准刀参。完整擦除/RF200 对照请用桌面。",
+          },
+          {
+            title: "RFID芯片读取",
+            layout: "stack",
+            groups: [
+              {
+                title: "手动读取",
+                note: "反复装卸与连续 $A 读回请用点检测试 → RFID读写测试，或桌面「生产测试 → 刀库 → RFID芯片读取」。",
+                buttons: [{ label: "读刀参 $A", command: "$A" }],
+              },
+            ],
+          },
+          {
+            title: "刀库灯带",
+            kind: "note",
+            note: "灯带为目视检查项，无下发指令。请在机床侧确认灯带显示。",
+          },
+        ],
       },
       {
         title: "Z轴探针",
-        buttons: [
-          { label: "探针上移", command: "M121" },
-          { label: "探针下移", command: "M122" },
+        layout: "tabs",
+        panels: [
+          {
+            title: "探针XY方向的校准",
+            layout: "stack",
+            groups: [
+              {
+                title: "手动移动",
+                note: "探针 XY 自动校准与设置 Z 偏差需桌面控制器。可用下方手动指令配合。",
+                buttons: [
+                  { label: "探针下移", command: "M122" },
+                  { label: "探针上移", command: "M121" },
+                  { label: "下移4mm", command: "G91 G0 Z-4" },
+                  { label: "下移6mm", command: "G21 G91 G1 Z-6 F100" },
+                ],
+              },
+              {
+                title: "工件回零",
+                buttons: [
+                  { label: "抬Z到-10", command: "G53 G90 G0 Z-10" },
+                  { label: "到工件XY0", command: "G54 G90 G0 X0 Y0" },
+                  { label: "到工件Z10", command: "G54 G90 G0 Z10" },
+                ],
+              },
+            ],
+          },
+          {
+            title: "Z轴分中误差",
+            kind: "note",
+            note: "完整分中误差统计请用专项测试 → 分中Z压测，或桌面「生产测试 → Z轴探针 → Z轴分中误差」。",
+          },
+          {
+            title: "Z轴探针持续触发",
+            layout: "stack",
+            groups: [
+              {
+                title: "手动探针",
+                note: "持续升起/降下与快慢探记录请用专项测试 → 分中Z压测，或桌面同名页。",
+                buttons: [
+                  { label: "探针下移", command: "M122" },
+                  { label: "探针上移", command: "M121" },
+                ],
+              },
+            ],
+          },
         ],
       },
       {
         title: "第四轴",
         kind: "astep",
-        buttons: [{ label: "A回零", command: "$HA" }],
+        variant: "prod",
+        buttons: [{ label: "A轴值回零", command: "$HA" }],
       },
       {
         title: "主轴散热",
-        buttons: [
-          { label: "风扇开", command: "M108.100" },
-          { label: "风扇关", command: "M110" },
-        ],
+        kind: "prod-cooling",
+      },
+      {
+        title: "自动烧录",
+        kind: "note",
+        note: "J-Link / esptool 烧录仅桌面程序支持。芯片型号见「芯片类型」页；烧录请用桌面「生产测试 → 自动烧录」。",
       },
     ],
   },

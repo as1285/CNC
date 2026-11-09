@@ -1,4 +1,5 @@
 import {
+  buildRfidWriteCommand,
   checklistView,
   defaultParams,
   estimateTotalSec,
@@ -150,7 +151,7 @@ function restoreLink() {
 restoreLink();
 
 const WIDE = new Set(["params", "cloud", "push-ota", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
-const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle"]);
+const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle", "magazine-ctrl", "rfid-write", "toolparams", "prod-spindle", "prod-cooling"]);
 
 function headers() {
   return { "Content-Type": "application/json" };
@@ -614,6 +615,14 @@ function renderSection(section, options = {}) {
     box.appendChild(spindleRow(section));
   } else if (section.kind === "prod-spindle") {
     box.appendChild(prodSpindlePanel());
+  } else if (section.kind === "prod-cooling") {
+    box.appendChild(prodCoolingPanel());
+  } else if (section.kind === "magazine-ctrl") {
+    box.appendChild(magazineControlPanel());
+  } else if (section.kind === "rfid-write") {
+    box.appendChild(rfidWritePanel(section.note));
+  } else if (section.kind === "toolparams") {
+    box.appendChild(toolParamsPanel(section.note));
   } else if (section.kind === "astep") {
     box.appendChild(aStepRow(section));
   } else if (section.kind === "gcode") {
@@ -884,6 +893,235 @@ function aStepRow(section) {
   const wrap = document.createElement("div");
   wrap.className = "axis-board";
   wrap.append(params, moves, home);
+  if (section.variant === "prod") {
+    wrap.appendChild(prodFourthRotatePanel());
+  }
+  return wrap;
+}
+
+function parseAngleExpr(raw) {
+  const parts = String(raw || "").trim().split("*").map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) {
+    throw new Error("请填写有效旋转角度，例如 360 或 360*2");
+  }
+  return parts.reduce((acc, part) => {
+    const value = Number(part);
+    if (!Number.isFinite(value)) {
+      throw new Error("请填写有效旋转角度，例如 360 或 360*2");
+    }
+    return acc * value;
+  }, 1);
+}
+
+function prodFourthRotatePanel() {
+  const box = document.createElement("div");
+  box.className = "prod-fourth";
+  box.appendChild(hintText("测试提示：A轴最大速度 $113=10000，加速度 $123=850，$103=720。"));
+  const angle = field("旋转角度 A", "360");
+  const degMin = field("角度/min", "3600");
+  const rpm = field("rpm", "20");
+  const mode = document.createElement("div");
+  mode.className = "actions";
+  const degRadio = document.createElement("label");
+  degRadio.className = "inline";
+  const degInput = document.createElement("input");
+  degInput.type = "radio";
+  degInput.name = "prod-fourth-speed";
+  degInput.value = "deg";
+  degInput.checked = true;
+  degRadio.append(degInput, document.createTextNode("按角度/min"));
+  const rpmRadio = document.createElement("label");
+  rpmRadio.className = "inline";
+  const rpmInput = document.createElement("input");
+  rpmInput.type = "radio";
+  rpmInput.name = "prod-fourth-speed";
+  rpmInput.value = "rpm";
+  rpmRadio.append(rpmInput, document.createTextNode("按 rpm"));
+  mode.append(angle.label, degRadio, degMin.label, rpmRadio, rpm.label);
+  mode.appendChild(button("按所选速度旋转A轴", () => {
+    try {
+      const degrees = parseAngleExpr(angle.input.value);
+      const feed = rpmInput.checked ? Number(rpm.input.value) * 360 : Number(degMin.input.value);
+      if (!(feed > 0)) {
+        throw new Error("速度须大于 0");
+      }
+      sendCommand(`G91 G1 A${degrees} F${feed}`).catch(showErr);
+    } catch (err) {
+      notify("提示", err.message || "参数无效");
+    }
+  }));
+  box.append(mode);
+  return box;
+}
+
+function magazineControlPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "magazine-ctrl";
+  const tool = field("刀号", "1");
+  tool.input.type = "number";
+  tool.input.min = "0";
+  tool.input.max = "5";
+  const row = document.createElement("div");
+  row.className = "actions";
+  row.append(
+    tool.label,
+    button("换刀", () => {
+      const n = Number(tool.input.value);
+      if (!Number.isInteger(n) || n < 0 || n > 5) {
+        notify("提示", "刀号须为 0–5 的整数");
+        return;
+      }
+      sendCommand(`T${n}`).catch(showErr);
+    }),
+    button("还刀", () => sendCommand("T0").catch(showErr)),
+    button("对刀", () => sendCommand("M124").catch(showErr)),
+  );
+  const cmds = document.createElement("div");
+  cmds.className = "btn-grid";
+  for (const item of [
+    { label: "开门", command: "M117" },
+    { label: "关门", command: "M118" },
+    { label: "获取刀库信息", command: "$T" },
+    { label: "读取全部刀信息", command: "$A" },
+    { label: "重置刀库舵机零位", command: "M123" },
+    { label: "T0", command: "T0" },
+    { label: "T1", command: "T1" },
+    { label: "T2", command: "T2" },
+    { label: "T3", command: "T3" },
+    { label: "T4", command: "T4" },
+    { label: "T5", command: "T5" },
+  ]) {
+    cmds.appendChild(button(item.label, () => sendCommand(item.command).catch(showErr)));
+  }
+  wrap.append(row, cmds);
+  return wrap;
+}
+
+function toolParamsPanel(noteText) {
+  const wrap = document.createElement("div");
+  wrap.className = "toolparams";
+  if (noteText) {
+    wrap.appendChild(hintText(noteText));
+  }
+  const area = document.createElement("textarea");
+  area.className = "toolparams-batch";
+  area.placeholder = "发送 $T 后把回显的 $210–$245 粘贴到这里，每行一个，例如：\n$210=-1.736\n$211=-31.561";
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  actions.append(
+    button("从设备读取 ($T)", () => sendCommand("$T").catch(showErr)),
+    button("一键发送粘贴框", async () => {
+      const lines = area.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (!lines.length) {
+        notify("提示", "粘贴框为空");
+        return;
+      }
+      for (const line of lines) {
+        await sendCommand(line).catch(showErr);
+      }
+    }),
+  );
+  wrap.append(actions, area);
+  return wrap;
+}
+
+function rfidWritePanel(noteText) {
+  const wrap = document.createElement("div");
+  wrap.className = "rfid-write";
+  if (noteText) {
+    wrap.appendChild(hintText(noteText));
+  }
+  const checks = document.createElement("div");
+  checks.className = "actions";
+  const boxes = [];
+  for (const n of [1, 2, 3, 4, 5]) {
+    const label = document.createElement("label");
+    label.className = "inline";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = String(n);
+    box.checked = n === 1;
+    boxes.push(box);
+    label.append(box, document.createTextNode(`T${n}`));
+    checks.appendChild(label);
+  }
+  const preview = document.createElement("textarea");
+  preview.className = "rfid-preview";
+  preview.readOnly = true;
+  const profile = {
+    type: "1",
+    coating: "1",
+    angle: "90",
+    blade_diameter: "3.175",
+    hilt_diameter: "3.175",
+    shoulder_diameter: "3.175",
+    pitch: "0.5",
+    blade_length: "10",
+    shoulder_length: "20",
+    overall: "50",
+    flutes: "3",
+    use_time: "6000",
+  };
+  function selectedTools() {
+    return boxes.filter((box) => box.checked).map((box) => Number(box.value));
+  }
+  function refreshPreview() {
+    preview.value = selectedTools().map((n) => `$200=${n}\n${buildRfidWriteCommand(n, { ...profile, use_time: String(6000 + (n - 1) * 100) })}`).join("\n\n");
+  }
+  for (const box of boxes) {
+    box.addEventListener("change", refreshPreview);
+  }
+  refreshPreview();
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  actions.append(
+    button("RFID数据写入", async () => {
+      const tools = selectedTools();
+      if (!tools.length) {
+        notify("提示", "请至少勾选一个刀号 T1–T5");
+        return;
+      }
+      for (const n of tools) {
+        const command = buildRfidWriteCommand(n, { ...profile, use_time: String(6000 + (n - 1) * 100) });
+        await sendCommand(`$200=${n}`).catch(showErr);
+        await sendCommand(command).catch(showErr);
+      }
+    }),
+    button("读刀参 $A", () => sendCommand("$A").catch(showErr)),
+  );
+  wrap.append(checks, actions, preview);
+  return wrap;
+}
+
+function prodCoolingPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "prod-cooling";
+  wrap.appendChild(hintText("空转预热可直接下发主轴转速；粗/精加工 Gcode 生成仍用桌面。散热风扇另见下方开关。"));
+  const idle = document.createElement("div");
+  idle.className = "btn-grid";
+  for (const [label, speed] of [["2000转空转", 2000], ["10000转空转", 10000], ["48000转速空转", 48000]]) {
+    idle.appendChild(button(label, () => sendCommand(`M03 S${speed}`).catch(showErr)));
+  }
+  idle.appendChild(button("停止转动", () => sendCommand("M05").catch(showErr), "stop"));
+  const zero = document.createElement("div");
+  zero.className = "btn-grid";
+  for (const axis of ["X", "Y", "Z"]) {
+    zero.appendChild(button(`设置工件坐标${axis}零点`, () => sendCommand(`G10 L20 P1 ${axis}0`).catch(showErr)));
+  }
+  const fan = document.createElement("div");
+  fan.className = "btn-grid";
+  fan.append(
+    button("风扇开", () => sendCommand("M108.100").catch(showErr)),
+    button("风扇关", () => sendCommand("M110").catch(showErr)),
+  );
+  wrap.append(
+    heading("空转"),
+    idle,
+    heading("工件零点"),
+    zero,
+    heading("主轴风扇"),
+    fan,
+  );
   return wrap;
 }
 

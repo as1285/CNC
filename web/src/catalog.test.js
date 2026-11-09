@@ -74,7 +74,6 @@ test("控制台点动和运动指令分开排", () => {
 test("生产测试子页用标签分开", () => {
   const page = PAGES.find((item) => item.id === "production");
   assert.equal(page.layout, "tabs");
-  assert.equal(page.sections.find((item) => item.title === "三轴").layout, "xyz");
   assert.deepEqual(page.sections.map((item) => item.title), [
     "整机",
     "三轴",
@@ -82,6 +81,7 @@ test("生产测试子页用标签分开", () => {
     "Z轴探针",
     "第四轴",
     "主轴散热",
+    "自动烧录",
   ]);
   const machine = page.sections.find((item) => item.title === "整机");
   assert.equal(machine.layout, "tabs");
@@ -95,6 +95,46 @@ test("生产测试子页用标签分开", () => {
   const labels = (xyz.groups || []).flatMap((group) => group.buttons.map((item) => item.label));
   assert.ok(labels.includes("X轴原点复归"));
   assert.ok(labels.includes("X撞左限位"));
+  const axes = page.sections.find((item) => item.title === "三轴");
+  assert.equal(axes.layout, "tabs");
+  assert.deepEqual((axes.panels || []).map((item) => item.title), [
+    "控制台",
+    "三模组测试",
+    "光栅尺",
+    "XYZ精度",
+    "回程间隙",
+    "回零精度",
+  ]);
+  const tools = page.sections.find((item) => item.title === "刀库");
+  assert.deepEqual((tools.panels || []).map((item) => item.title), [
+    "对刀开盖组合",
+    "RFID写入",
+    "RFID芯片读取",
+    "刀库灯带",
+  ]);
+  const probe = page.sections.find((item) => item.title === "Z轴探针");
+  assert.deepEqual((probe.panels || []).map((item) => item.title), [
+    "探针XY方向的校准",
+    "Z轴分中误差",
+    "Z轴探针持续触发",
+  ]);
+  assert.equal(page.sections.find((item) => item.title === "第四轴").variant, "prod");
+  assert.equal(page.sections.find((item) => item.title === "主轴散热").kind, "prod-cooling");
+});
+
+test("外设刀库测试有二级标签", () => {
+  const page = PAGES.find((item) => item.id === "peripheral");
+  const magazine = page.sections.find((item) => item.title === "刀库测试");
+  assert.equal(magazine.layout, "tabs");
+  assert.deepEqual((magazine.panels || []).map((item) => item.title), [
+    "刀库控制",
+    "对刀设置",
+    "对刀参数",
+    "RFID",
+  ]);
+  assert.equal(magazine.panels[0].kind, "magazine-ctrl");
+  assert.equal(magazine.panels[2].kind, "toolparams");
+  assert.equal(magazine.panels[3].kind, "rfid-write");
 });
 
 test("实时指令含点动停止和急停", () => {
