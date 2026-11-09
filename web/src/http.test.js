@@ -22,6 +22,9 @@ test("页面接口和首页能打开全部分页", async () => {
     assert.match(html, /id="nav"/);
     assert.match(html, /id="toolbar"/);
     assert.match(html, /id="soft-limit"/);
+    assert.match(html, /id="tool-no"/);
+    assert.match(html, /id="return-tool"/);
+    assert.match(html, /id="quick-cmd"/);
     assert.match(html, /app\.js/);
     const listed = await fetch(`${base}/api/pages`).then((response) => response.json());
     assert.deepEqual(listed.pages.map((page) => page.id), PAGES.map((page) => page.id));

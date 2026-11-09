@@ -38,6 +38,8 @@ import {
 } from "/mod/machine-info.js";
 import {
   dollarValueAsOn,
+  parseQuickCommand,
+  parseToolNumber,
   shouldAutoUnlockOnStatus,
   toggleLabel,
 } from "/mod/toolbar.js";
@@ -50,6 +52,8 @@ const softLimitBtn = document.querySelector("#soft-limit");
 const safetyModeBtn = document.querySelector("#safety-mode");
 const packetLossBtn = document.querySelector("#packet-loss");
 const autoUnlockBtn = document.querySelector("#auto-unlock");
+const toolNoInput = document.querySelector("#tool-no");
+const quickCmdInput = document.querySelector("#quick-cmd");
 const nav = document.querySelector("#nav");
 const blurb = document.querySelector("#blurb");
 const pageTitle = document.querySelector("#page-title");
@@ -3699,6 +3703,61 @@ document.querySelector("#unlock").addEventListener("click", () => {
 
 document.querySelector("#home").addEventListener("click", () => {
   sendCommand("$H").catch(showErr);
+});
+
+function requireConnected(action) {
+  if (!toolbarState.connected) {
+    notify("提示", `请先连接设备后再${action}`);
+    return false;
+  }
+  return true;
+}
+
+function setTopToolNumber() {
+  const parsed = parseToolNumber(toolNoInput.value);
+  if (!parsed.ok) {
+    notify("提示", parsed.message);
+    return;
+  }
+  toolNoInput.value = String(parsed.value);
+  if (!requireConnected("设置刀号")) {
+    return;
+  }
+  sendCommand(parsed.command).catch(showErr);
+}
+
+function returnTopTool() {
+  if (!requireConnected("还刀")) {
+    return;
+  }
+  sendCommand("T0").catch(showErr);
+}
+
+function sendQuickCommand() {
+  const parsed = parseQuickCommand(quickCmdInput.value);
+  if (!parsed.ok) {
+    return;
+  }
+  if (!requireConnected("发送指令")) {
+    return;
+  }
+  sendCommand(parsed.command).catch(showErr);
+}
+
+document.querySelector("#set-tool-no").addEventListener("click", setTopToolNumber);
+document.querySelector("#return-tool").addEventListener("click", returnTopTool);
+document.querySelector("#send-quick-cmd").addEventListener("click", sendQuickCommand);
+toolNoInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    setTopToolNumber();
+  }
+});
+quickCmdInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    sendQuickCommand();
+  }
 });
 
 softLimitBtn.addEventListener("click", () => {

@@ -26,6 +26,13 @@
         <button type="button" id="packet-loss" class="toggle" title="开启后每 30 秒查询 $PL 并写入主日志">丢包率:关</button>
         <button type="button" id="auto-unlock" class="toggle" title="开启后，小屏软急停锁存（Alarm:0/3，含硬急停松开后的 10→0）时自动发送解锁">自动解锁:关</button>
       </div>
+      <div class="toolbar-quick">
+        <label class="inline" title="设置当前刀号（发送 $200=N）">设置刀号 $200=<input id="tool-no" value="0" inputmode="numeric" autocomplete="off"></label>
+        <button type="button" id="set-tool-no">设置</button>
+        <button type="button" id="return-tool" title="发送 T0 还刀">还刀 T0</button>
+        <input id="quick-cmd" type="text" placeholder="输入指令" autocomplete="off" maxlength="64">
+        <button type="button" id="send-quick-cmd">发送</button>
+      </div>
       <div class="toolbar-actions">
         <button type="button" id="unlock">解锁</button>
         <button type="button" class="stop" id="estop">急停</button>

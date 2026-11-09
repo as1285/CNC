@@ -5,6 +5,8 @@ import {
   alarmCodeFromStatus,
   dollarValueAsOn,
   isSoftEstopAlarm,
+  parseQuickCommand,
+  parseToolNumber,
   shouldAutoUnlockOnStatus,
   statusWord,
   toggleLabel,
@@ -51,4 +53,12 @@ test("开关文案", () => {
   assert.equal(toggleLabel("软限位", null), "软限位:—");
   assert.equal(toggleLabel("丢包率", false), "丢包率:关");
   assert.equal(toggleLabel("自动解锁", true), "自动解锁:开");
+});
+
+test("顶部刀号与快捷指令", () => {
+  assert.deepEqual(parseToolNumber("3"), { ok: true, value: 3, command: "$200=3" });
+  assert.equal(parseToolNumber("x").ok, false);
+  assert.equal(parseToolNumber("120").command, "$200=99");
+  assert.deepEqual(parseQuickCommand("  T0 "), { ok: true, command: "T0" });
+  assert.equal(parseQuickCommand("").ok, false);
 });

@@ -90,3 +90,21 @@ export function toggleLabel(name, on) {
   }
   return `${name}:${on ? "开" : "关"}`;
 }
+
+/** 顶部刀号输入：对齐桌面 $200=N，合法范围 0–99。 */
+export function parseToolNumber(raw) {
+  const text = String(raw ?? "").trim();
+  if (!/^-?\d+$/.test(text)) {
+    return { ok: false, message: "刀号须为整数" };
+  }
+  const n = Math.max(0, Math.min(Number(text), 99));
+  return { ok: true, value: n, command: `$200=${n}` };
+}
+
+export function parseQuickCommand(raw) {
+  const command = String(raw ?? "").trim();
+  if (!command) {
+    return { ok: false, message: "请输入指令" };
+  }
+  return { ok: true, command };
+}

@@ -36,15 +36,40 @@ header {
   flex-wrap: wrap;
   gap: 6px 10px;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding-top: 2px;
 }
 .toolbar-toggles,
+.toolbar-quick,
 .toolbar-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
+}
+.toolbar-actions {
+  margin-left: auto;
+}
+.toolbar-quick > label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.toolbar-quick > label.inline input,
+.toolbar-quick > #tool-no {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  padding: 2px 4px;
+}
+.toolbar-quick > #quick-cmd {
+  width: 160px;
+  min-width: 120px;
+  max-width: 240px;
+  flex: 1 1 140px;
 }
 .toolbar button {
   width: auto;
