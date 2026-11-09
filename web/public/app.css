@@ -346,17 +346,15 @@ tr.diff td { background: #f8e6e2; }
   font-size: 12px;
 }
 .push-ota {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.push-split {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(280px, 1.2fr);
+  grid-template-columns: minmax(260px, 1fr) minmax(280px, 1.35fr);
   gap: 12px;
   align-items: stretch;
   min-width: 0;
+  width: 100%;
+}
+.push-split {
+  display: contents;
 }
 .push-groups,
 .push-detail,
@@ -371,6 +369,10 @@ tr.diff td { background: #f8e6e2; }
   border-radius: 6px;
   padding: 10px;
 }
+.push-detail,
+.push-status-block {
+  min-height: 100%;
+}
 .push-groups h3,
 .push-detail h3,
 .push-sn-block h3,
@@ -381,15 +383,17 @@ tr.diff td { background: #f8e6e2; }
 .push-detail .status-line { margin: 0; }
 .push-versions {
   flex: 1;
-  min-height: 180px;
+  min-height: 220px;
   resize: vertical;
   font-family: ui-monospace, Consolas, monospace;
 }
 .push-sns {
+  flex: 1;
   min-height: 88px;
   resize: vertical;
 }
 .push-status {
+  flex: 1;
   min-height: 96px;
   resize: vertical;
   font-family: ui-monospace, Consolas, monospace;
@@ -548,7 +552,7 @@ dialog pre { white-space: pre-wrap; max-height: 360px; overflow: auto; backgroun
   .cloud { grid-template-columns: 1fr; }
   .cloud-section.span { border-top: 0; padding-top: 0; }
   .cards.console-page { grid-template-columns: 1fr; }
-  .push-split { grid-template-columns: 1fr; }
+  .push-ota { grid-template-columns: 1fr; }
   .group-page { max-height: 220px; }
   .ver-columns, .compare-split, .calc .row { grid-template-columns: 1fr; }
   .ver-grid label { grid-template-columns: max-content minmax(7em, 1fr); }
