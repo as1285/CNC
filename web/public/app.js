@@ -146,7 +146,7 @@ function restoreLink() {
 restoreLink();
 
 const WIDE = new Set(["params", "cloud", "push-ota", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
-const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode"]);
+const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle"]);
 
 function headers() {
   return { "Content-Type": "application/json" };
@@ -607,7 +607,7 @@ function renderSection(section, options = {}) {
   } else if (section.kind === "jog") {
     box.appendChild(section.layout === "pad" ? jogPad(section) : section.layout === "xyz" ? xyzPad(section) : jogRow());
   } else if (section.kind === "spindle") {
-    box.appendChild(spindleRow());
+    box.appendChild(spindleRow(section));
   } else if (section.kind === "astep") {
     box.appendChild(aStepRow(section));
   } else if (section.kind === "gcode") {
@@ -794,13 +794,19 @@ function jogPad(section) {
   return wrap;
 }
 
-function spindleRow() {
-  const speed = field("转速", "1000", 80);
+function spindleRow(section) {
+  const speed = field("转速", "1000");
+  speed.label.classList.add("inline");
   const row = document.createElement("div");
-  row.className = "row";
+  row.className = "btn-grid spindle-controls";
   row.append(speed.label);
   row.appendChild(button("正转 M03", () => sendCommand(`M03 S${speed.input.value}`).catch(showErr)));
   row.appendChild(button("反转 M04", () => sendCommand(`M04 S${speed.input.value}`).catch(showErr)));
+  for (const item of section?.buttons || []) {
+    row.appendChild(button(item.label, () => {
+      sendCommand(item.command).catch((err) => appendLog(err.message, "warning"));
+    }));
+  }
   return row;
 }
 

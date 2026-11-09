@@ -109,11 +109,24 @@ form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
   flex-wrap: wrap;
   gap: 4px;
   margin: 0 0 6px;
+  align-items: center;
 }
 .btn-grid button {
   width: auto;
   min-height: 24px;
   padding: 2px 8px;
+}
+.spindle-controls > label.inline {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  align-self: center;
+}
+.spindle-controls > label.inline input {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
 }
 label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; font-weight: 500; color: #3a3834; }
 input, textarea, button, select { font: inherit; }
