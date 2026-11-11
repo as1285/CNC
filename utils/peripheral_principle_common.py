@@ -24,8 +24,6 @@ MS_LSW = 21
 MS_RSW = 22
 MS_TD = 27
 MS_PM = 29
-MS_C = 30
-MS_B = 31
 MS_VCS = 37
 
 

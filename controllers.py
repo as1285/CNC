@@ -274,9 +274,6 @@ class CenteringController(QObject):
         # 回退距离
         self.backoff = 1
 
-        # 主轴探针直径，XY 分中时侧边触发坐标是探针中心坐标。
-        self.probe_diameter = 2
-        self.probe_radius = self.probe_diameter / 2
         # fixed：每次回到同一起点，极差标准 0.005mm；random：每轮换随机位置，标准 0.05mm
         self.mode = "fixed"
         self.range_limit = 0.005
@@ -4412,8 +4409,6 @@ class HomingAccuracyController(QObject):
     ROW_LABELS = ("刻度回零", "光栅读数（mm）")
     # 表头 0 mm 列不测（与回程间隙、G53 负向一致）
     FIRST_MEASURE_COL_IDX = 1
-    # 实测列数上限：X/Y 为 8 列（25～200），Z 为 4 列（25～100）
-    MAX_MEASURE_COLS = XAbsG53RepeatController.MAX_NUM_COLS - FIRST_MEASURE_COL_IDX
 
     def __init__(self, executor: CommandExecutor):
         """初始化回零精度测试控制器。"""

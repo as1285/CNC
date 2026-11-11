@@ -26,7 +26,6 @@ PeekStatusFn = Callable[[], tuple[str | None, float]]
 
 # A 轴一圈 360°；默认整圈。丢步检查常用小步长快速往返。
 DEFAULT_ANGLES_DEG = (360.0,)
-DEFAULT_FEED_DEG_MIN = 3600.0
 DEFAULT_XY_STEP_MM = 5.0
 DEFAULT_XY_FEED = 2000.0
 DEFAULT_LOST_TOL_DEG = 0.05

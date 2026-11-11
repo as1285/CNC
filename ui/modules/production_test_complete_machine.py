@@ -134,16 +134,6 @@ class CompleteMachinePanel:
         self.host.send_command_async(bytes([hx & 0xFF]))
         self.host._append_log(f"整机实时: 0x{hx:02X}")
 
-    def _btn_row(self, page: QWidget, items: list[tuple[str, str]]) -> QHBoxLayout:
-        """按文案与指令生成一排发送按钮。"""
-        row = QHBoxLayout()
-        for text, cmd in items:
-            row.addWidget(
-                QPushButton(page, text=text, command=lambda c=cmd: self._send(c), compact=True)
-            )
-        row.addStretch(1)
-        return row
-
     def _tip(self, page: QWidget, text: str, *, danger: bool = False) -> QLabel:
         """创建可换行提示标签，可选标红。"""
         lab = QLabel(page, text=text)

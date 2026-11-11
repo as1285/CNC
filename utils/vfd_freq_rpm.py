@@ -53,13 +53,6 @@ def hz_to_register(hz: float) -> int:
     return int(round(hz * 100.0))
 
 
-def register_to_hz(reg: int) -> float:
-    """0.01 Hz 寄存器值 → 实际 Hz。"""
-    if reg < 0:
-        raise ValueError("寄存器值不能为负")
-    return reg / 100.0
-
-
 def format_hz(hz: float) -> str:
     """格式化屏显频率，保留两位小数。"""
     return f"{hz:.2f}"

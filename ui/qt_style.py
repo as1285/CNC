@@ -418,9 +418,6 @@ class Palette:
     muted_fg: str
     disabled_mark: str
     mark: str
-    accent: str
-    accent_hover: str
-    on_accent: str
     selection_bg: str
     tab_bg: str
     tab_fg: str
@@ -454,9 +451,6 @@ LIGHT = Palette(
     muted_fg="#6b7280",
     disabled_mark="#b8c0c8",
     mark="#5b6470",
-    accent="#5b6470",
-    accent_hover="#4b5563",
-    on_accent="#ffffff",
     selection_bg="#e5e7eb",
     tab_bg="#eef1f4",
     tab_fg="#4b5563",
@@ -490,9 +484,6 @@ DARK = Palette(
     muted_fg="#a8b0bc",
     disabled_mark="#6a7280",
     mark="#c0c6d0",
-    accent="#c5cad3",
-    accent_hover="#eef0f3",
-    on_accent="#2e333c",
     selection_bg="#515967",
     tab_bg="#383e48",
     tab_fg="#c5cad3",
@@ -897,7 +888,6 @@ def apply_app_style(
     text_fg: str | None = None,
     button_bg: str | None = None,
     button_fg: str | None = None,
-    accent: str | None = None,
 ) -> None:
     """兼容旧签名：无参=现代浅色；传入颜色则在浅色 token 基础上覆盖对应项。"""
     global _CURRENT_MODE
@@ -914,8 +904,6 @@ def apply_app_style(
         overrides["button_bg"] = button_bg
     if button_fg is not None:
         overrides["button_fg"] = button_fg
-    if accent is not None:
-        overrides["accent"] = accent
     p = replace(LIGHT, **overrides) if overrides else LIGHT
     _CURRENT_MODE = p.mode
     app.setStyle("Fusion")

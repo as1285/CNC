@@ -841,8 +841,7 @@ class SerialCommunication:
         try:
             start_time = time.monotonic()
             response_data = bytearray()
-            last_receive_time = start_time
-            
+
             # 循环检查缓冲区和串口，直到超时
             while (
                 not self._io_cancel.is_set()
@@ -854,7 +853,6 @@ class SerialCommunication:
                         response_data.extend(self._response_buffer)
                         self._response_buffer.clear()
                         self._response_event.clear()
-                        last_receive_time = time.monotonic()
                 
                 # 直接检查串口是否有数据可读
                 if self.serial_port and self.serial_port.is_open:
@@ -864,7 +862,6 @@ class SerialCommunication:
                             if data:
                                 self._log(f"直接读取数据: {data.hex().upper()}")
                                 response_data.extend(data)
-                                last_receive_time = time.monotonic()
                         except Exception as e:
                             self._notify_io_failure(e, "read_buffer")
                             self._log(f"直接读取数据失败: {str(e)}", "WARNING")

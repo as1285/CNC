@@ -42,9 +42,6 @@ PL_MODULE_LABELS: tuple[str, ...] = (
     "变频器",         # 6  主轴变频器 UART4
 )
 
-# RS485 从机 ID → $PL 数组下标（与固件 rs485_stat_index 一致）
-PL_RS485_ID_TO_INDEX: dict[int, int] = {i: i - 1 for i in range(1, 6)}
-
 PL_EXPECTED_MODULES = 7
 
 _PL_ROW_RE = re.compile(

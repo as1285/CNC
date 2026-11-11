@@ -80,30 +80,6 @@ class ConfigManager:
                 "theme": "light",
                 "auto_unlock": True,
             },
-            "themes": {
-                "light": {
-                    "bg": "#f0f0f0",
-                    "fg": "#000000",
-                    "button_bg": "#e0e0e0",
-                    "button_fg": "#000000",
-                    "frame_bg": "#ffffff",
-                    "frame_fg": "#000000",
-                    "text_bg": "#ffffff",
-                    "text_fg": "#000000",
-                    "accent": "#5b6470"
-                },
-                "dark": {
-                    "bg": "#2d2d2d",
-                    "fg": "#e0e0e0",
-                    "button_bg": "#404040",
-                    "button_fg": "#e0e0e0",
-                    "frame_bg": "#3a3a3a",
-                    "frame_fg": "#e0e0e0",
-                    "text_bg": "#2d2d2d",
-                    "text_fg": "#e0e0e0",
-                    "accent": "#c5cad3"
-                }
-            },
             "test": {
                 "high_freq_count": 100,
                 "high_freq_interval": 100,
@@ -159,12 +135,6 @@ class ConfigManager:
     def get_ui_config(self):
         """获取UI配置"""
         return self.config.get("ui", {})
-
-    def get_theme_config(self, theme=None):
-        """获取主题配置"""
-        if theme is None:
-            theme = self.config.get("ui", {}).get("theme", "light")
-        return self.config.get("themes", {}).get(theme, self.config.get("themes", {}).get("light", {}))
 
     def save_if_modified(self):
         """当配置被修改时保存"""

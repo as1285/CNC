@@ -567,7 +567,6 @@ class MainWindow(QMainWindow):
                 
         # 主题相关
         self.current_theme = ui_config.get("theme", "light")
-        self.theme_config = self.config_manager.get_theme_config(self.current_theme)
         self.setup_theme()
         
         # 绑定窗口大小变化事件

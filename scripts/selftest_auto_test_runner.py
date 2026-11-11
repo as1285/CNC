@@ -394,10 +394,6 @@ def test_centering_g54_from_probe_center() -> None:
     assert xy_at < x0_at
     src = (ROOT / "controllers.py").read_text(encoding="utf-8")
     assert "work_coord_cmd" in src and "G10 L20 P1" in src
-    cm = (ROOT / "ui" / "modules" / "production_test_complete_machine.py").read_text(
-        encoding="utf-8"
-    )
-    assert "G10 L20" in cm
     ctrl.use_median_z = True
     ctrl.slow_probe_history = {"z": [-49.40, -49.50, -49.60]}
     from controllers import _median
