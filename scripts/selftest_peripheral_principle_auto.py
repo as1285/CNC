@@ -190,10 +190,10 @@ def test_ui_wire() -> None:
         '"fourth_axis"',
         '"tool_setting"',
         '"vise"',
-        '"aux"',
         '"chip_auger"',
     ):
         assert mid in peri
+    assert '_add_principle_bar(tab_layout, "aux"' not in peri
     assert '_add_principle_bar(lay, "magazine")' not in peri
     _ok("peripheral_test principle bars")
 

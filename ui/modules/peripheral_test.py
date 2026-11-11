@@ -9,7 +9,7 @@
 - 虎钳：松紧、虎钳原理回归
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
-- 辅助：照明、风扇、吸盘等，对照 MS 位。不含喷淋、吹渣、主轴喷气
+- 辅助：照明、风扇、吸盘与自动开/关循环。不含喷淋、吹渣、主轴喷气；原理回归在专项回归套件
 
 「单板测试」由 ``single_board_test.py`` 挂在本页 notebook 下，走另一套 CRC/帧格式。
 切走外设页时会停自动循环，避免后台继续发令。
@@ -608,7 +608,6 @@ class PeripheralTestModule:
         auto_row.addStretch(1)
         auto_l.addLayout(auto_row)
         tab_layout.addWidget(auto_gb)
-        self._add_principle_bar(tab_layout, "aux", compact=True)
         tab_layout.addStretch(1)
 
     def create_vise_tab(self, page=None):
