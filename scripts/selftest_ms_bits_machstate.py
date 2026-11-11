@@ -63,10 +63,37 @@ def main() -> int:
     bit42 = next(r for r in rows42 if r[0] == 42)
     assert bit41[1] == "主轴喷气状态" and bit41[3] == "开启"
     assert bit42[1] == "刀库舵机校准状态" and bit42[3] == "校准失败"
-    assert note42 is None
+    assert note42 is not None and "长度不足" in note42
     parsed42 = parse_machine_status_text("<Ready|MS:" + "".join(ms42) + ">")
     assert parsed42.get("SJ") == 1
     assert parsed42.get("TDC") == 2
+
+    # 位43–47：松刀补偿堵转、毛刷装卸与分段接入（1.0.53 起）
+    ms47 = ["0"] * 47
+    ms47[42] = "1"
+    ms47[43] = "1"
+    ms47[44] = "2"
+    ms47[45] = "1"
+    ms47[46] = "1"
+    rows47, note47 = decode_ms_status_field_for_ui("".join(ms47))
+    assert note47 is None
+    by_bit = {r[0]: r for r in rows47}
+    assert by_bit[43][1:] == ("拉刀松刀补偿后堵转", 1, "堵转")
+    assert by_bit[44][1:] == ("拉刀松刀补偿前堵转", 1, "堵转")
+    assert by_bit[45][1:] == ("毛刷头需要装卸", 2, "需要卸载毛刷")
+    assert by_bit[46][1:] == ("一段毛刷接入", 1, "接入")
+    assert by_bit[47][1:] == ("二段毛刷接入", 1, "接入")
+    assert by_bit[21][3] == "关"
+    parsed47 = parse_machine_status_text("<Ready|MS:" + "".join(ms47) + ">")
+    assert parsed47.get("CSA") == 1
+    assert parsed47.get("CSB") == 1
+    assert parsed47.get("BRN") == 2
+    assert parsed47.get("BR1") == 1
+    assert parsed47.get("BR2") == 1
+    labels47 = {r[0]: r[2] for r in build_machine_status_table_rows(parsed47)}
+    assert labels47["拉刀松刀补偿后堵转"] == "堵转"
+    assert labels47["毛刷头需要装卸"] == "需要卸载毛刷"
+    assert labels47["二段毛刷接入"] == "接入"
 
     # ms_verify：等待/校验周期 MS
     from common.ms_verify import (

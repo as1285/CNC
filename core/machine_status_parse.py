@@ -15,7 +15,7 @@ _MS_FIELDS = (
     "WL", "WR", "R", "LR", "D", "L", "AF", "H", "SF", "VC", "TP", "BR", "HW", "SC",
     "FA", "EV", "SE", "RF", "LA", "TK", "FSW", "LSW", "RSW", "FSS", "LSS", "RSS",
     "CR", "TD", "CM", "PM", "C", "B", "SA", "CO", "CP", "EEPROM", "LA2", "VCS",
-    "VCA", "VFD", "SJ", "TDC",
+    "VCA", "VFD", "SJ", "TDC", "CSA", "CSB", "BRN", "BR1", "BR2",
 )
 
 _MS_FIELD_LABELS: dict[str, str] = {
@@ -61,7 +61,17 @@ _MS_FIELD_LABELS: dict[str, str] = {
     "VFD": "变频器通信正常",
     "SJ": "主轴喷气状态",
     "TDC": "刀库舵机校准状态",
+    "CSA": "拉刀松刀补偿后堵转",
+    "CSB": "拉刀松刀补偿前堵转",
+    "BRN": "毛刷头需要装卸",
+    "BR1": "一段毛刷接入",
+    "BR2": "二段毛刷接入",
 }
+
+if len(_MS_FIELDS) != len(_MS_STATUS_DECODE_SPEC):
+    raise RuntimeError(
+        f"MS 字段数 {len(_MS_FIELDS)} 与解码表 {len(_MS_STATUS_DECODE_SPEC)} 不一致"
+    )
 
 _SPINDLE_STATUS = {"3": "正转", "4": "反转", "5": "停止"}
 # 状态行 CM: 夹紧电机状态码（与 MS 位29 拉刀主轴同码表）

@@ -23,7 +23,7 @@ _MS_NAMES: dict[int, str] = {
 }
 
 _MS_VALUE_HINTS: dict[int, dict[int, str]] = {
-    27: {0: "关", 1: "开", 2: "中间", 3: "运动中"},
+    27: {0: "关", 1: "开", 2: "中间", 3: "正在运动"},
     28: dict(DRAWBAR_SPINDLE_STATUS),
     29: dict(PROBE_LIFT_STATUS),
     # 与 core.cnc4_protocol._MS_STATUS_DECODE_SPEC 位38「虎钳加紧状态」一致
@@ -35,7 +35,7 @@ _MS_VALUE_HINTS: dict[int, dict[int, str]] = {
         4: "从松开到堵转",
         5: "从夹紧到堵转",
         6: "启动时初始静止",
-        7: "夹紧堵转持续",
+        7: "从夹紧到堵转后仍持续堵转",
     },
 }
 

@@ -24,6 +24,23 @@ test("MS 位按协议表解码", () => {
   assert.equal(decoded.rows[27].name, "刀库舵机状态");
   assert.equal(decoded.rows[27].value, 1);
   assert.match(decoded.rows[27].meaning, /开/);
+  assert.equal(decoded.rows.length, 42);
+  assert.match(decoded.note, /47/);
+});
+
+test("MS 位 43-47 与螺杆/虎钳码表", () => {
+  const bits = "0".repeat(20) + "2" + "0".repeat(16) + "2" + "000011201";
+  const decoded = decodeMsBits(bits);
+  assert.equal(decoded.note, "");
+  assert.equal(decoded.rows.length, 47);
+  assert.equal(decoded.rows[20].meaning, "反转");
+  assert.equal(decoded.rows[37].meaning, "从松开到静止");
+  assert.equal(decoded.rows[42].name, "拉刀松刀补偿后堵转");
+  assert.equal(decoded.rows[42].meaning, "堵转");
+  assert.equal(decoded.rows[43].meaning, "堵转");
+  assert.equal(decoded.rows[44].meaning, "需要卸载毛刷");
+  assert.equal(decoded.rows[45].meaning, "未接入");
+  assert.equal(decoded.rows[46].meaning, "接入");
 });
 
 test("丢包行按模块顺序填表", () => {
