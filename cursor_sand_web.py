@@ -400,6 +400,11 @@ def build_included_quota(summary: dict, aggregated: dict) -> dict:
             )
         pool_cents = sum(item["cents"] for item in items)
         pool_tokens = sum(item["tokens"] for item in items)
+        # 总额度 = 已用金额 / 已用比例。用满时只能知道下限。
+        if 0 < pool_pct < 100:
+            cap_usd = _fmt_usd(pool_cents * 100.0 / pool_pct)
+        else:
+            cap_usd = ""
         items.sort(key=lambda item: (-item["cents"], item["model"]))
         models = []
         for item in items:
@@ -415,6 +420,8 @@ def build_included_quota(summary: dict, aggregated: dict) -> dict:
             "percent_text": _fmt_pct(pool_pct),
             "percent": pool_pct,
             "tokens_text": _fmt_tokens(pool_tokens),
+            "spent_usd": _fmt_usd(pool_cents),
+            "cap_usd": cap_usd,
             "models": models,
         }
 
@@ -1296,13 +1303,14 @@ tr.row-child td:first-child { padding-left: 28px; }
           <span id="quota-range">—</span>
           <strong id="quota-demand">—</strong>
         </div>
-        <div class="hint">这里按当前账单周期统计，不随上方「当月 / 近30天 / 近90天」变化。百分比是该模型占对应额度池的比例。</div>
+        <div class="hint">总额度按本账单周期的已用金额 ÷ 已用比例推算，和上方「当月」明细不是同一段账。行上的百分比是该模型占本池的比例。</div>
       </div>
     </div>
     <div class="card">
       <div class="card-hd"><h2>Cursor 模型</h2><span class="count" id="quota-auto-pct">—</span></div>
       <div class="card-bd" style="padding-top:12px;padding-bottom:8px">
         <div class="bar-track"><div class="bar-fill" id="quota-auto-bar"></div></div>
+        <div class="hint" id="quota-auto-cap" style="margin-top:10px">—</div>
       </div>
       <div class="scroll">
         <table>
@@ -1315,6 +1323,7 @@ tr.row-child td:first-child { padding-left: 28px; }
       <div class="card-hd"><h2>其他模型</h2><span class="count" id="quota-api-pct">—</span></div>
       <div class="card-bd" style="padding-top:12px;padding-bottom:8px">
         <div class="bar-track"><div class="bar-fill" id="quota-api-bar"></div></div>
+        <div class="hint" id="quota-api-cap" style="margin-top:10px">—</div>
       </div>
       <div class="scroll">
         <table>
@@ -1465,6 +1474,14 @@ function quotaRows(rows, parent) {
   const head = `<tr class="row-total"><td>${esc(parent.label)}</td><td class="num">${esc(parent.tokens_text||'—')}</td><td class="num">${esc(parent.percent_text||'—')}</td></tr>`;
   return head + (body || '');
 }
+function capLine(pool) {
+  pool = pool || {};
+  const spent = pool.spent_usd || '$0.00';
+  const pct = pool.percent || 0;
+  if (pool.cap_usd) return '已用 ' + spent + '　·　按 ' + (pool.percent_text || '') + ' 推算总额度 ' + pool.cap_usd;
+  if (pct >= 100) return '已用 ' + spent + '　·　已用满，总额度至少 ' + spent;
+  return '已用 ' + spent + '　·　占比为 0，推不出总额度';
+}
 function fillQuota(quota) {
   quota = quota || {};
   const cursor = quota.cursor_models || {};
@@ -1481,6 +1498,8 @@ function fillQuota(quota) {
   document.getElementById('quota-api-pct').textContent = '已用 ' + (other.percent_text || '—');
   document.getElementById('quota-auto-bar').style.width = Math.min(100, cursor.percent || 0) + '%';
   document.getElementById('quota-api-bar').style.width = Math.min(100, other.percent || 0) + '%';
+  document.getElementById('quota-auto-cap').textContent = capLine(cursor);
+  document.getElementById('quota-api-cap').textContent = capLine(other);
   document.getElementById('quota-cursor').innerHTML = quotaRows(cursor.models);
   document.getElementById('quota-other').innerHTML = quotaRows(other.models, {
     label: '其他模型',
