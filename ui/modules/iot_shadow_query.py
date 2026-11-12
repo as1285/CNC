@@ -162,6 +162,7 @@ class IotShadowQueryModule:
         row = QHBoxLayout()
         row.addWidget(QLabel("设备 SN"))
         self.sn_edit = QLineEdit()
+        self.sn_edit.setText("PA2610000010207")
         self.sn_edit.setPlaceholderText("输入 SN，例如 PA2610000010207")
         tune_form_control(self.sn_edit, chars=22, max_chars=28)
         self.sn_edit.returnPressed.connect(self.query)
