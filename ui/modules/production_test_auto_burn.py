@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, Signal
@@ -36,6 +37,34 @@ from PySide6.QtWidgets import (
 
 from win_software import find_software_install_path, list_installed_software
 from ui.qt_widget_shims import QPushButton
+
+
+def _app_root() -> Path:
+    """源码运行用仓库根；打包 EXE 用可执行文件所在目录。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+def _hex_root(app_root: Path) -> Path:
+    """固件目录优先 ``<应用根>/hex``；打包后若仅有 ``_internal/hex`` 则回退到那里。"""
+    preferred = app_root / "hex"
+    if preferred.is_dir():
+        return preferred
+    if getattr(sys, "frozen", False):
+        meipass = Path(getattr(sys, "_MEIPASS", app_root / "_internal"))
+        fallback = meipass / "hex"
+        if fallback.is_dir():
+            return fallback
+    return preferred
+
+
+def _relative_display(path: Path, base: Path) -> str:
+    """相对 ``base`` 显示路径；无法相对化时退回 ``hex``。"""
+    try:
+        return str(path.resolve().relative_to(base.resolve()))
+    except ValueError:
+        return "hex"
 
 
 class HandwheelBurnThread(QThread):
@@ -152,12 +181,11 @@ class AutoBurnPanel:
     }
 
     def __init__(self, host) -> None:
-        """保存宿主并定位仓库根目录下的 hex 固件。"""
+        """保存宿主并定位应用根目录下的 hex 固件。"""
         self.host = host
-        project_root = Path(__file__).resolve().parents[2]
-        self.project_root = project_root
-        # 固件目录：仓库根 hex/
-        self.bin_root = project_root / "hex"
+        self.project_root = _app_root()
+        # 固件目录：相对应用根的 hex/（界面只显示相对路径）
+        self.bin_root = _hex_root(self.project_root)
         self.file_comboboxes: dict[str, QComboBox] = {}
         self.handwheel_port_combobox: QComboBox | None = None
         self.handwheel_burn_btn = None
@@ -282,7 +310,7 @@ class AutoBurnPanel:
         tip1 = QLabel(
             "1. 如电脑上没有安装 J-Link，请先安装驱动；"
             "下拉框仅提示文件，点击烧录会先烧 bootloader 再烧 app。\n"
-            f"固件目录：{self.bin_root}"
+            f"固件目录：{_relative_display(self.bin_root, self.project_root)}"
         )
         tip1.setWordWrap(True)
         tip1.setObjectName("statusDanger")
@@ -403,7 +431,9 @@ class AutoBurnPanel:
             QMessageBox.warning(
                 self.host.parent,
                 "提示",
-                f"未找到{partition} bootloader 文件，请放到目录：{partition_dir}",
+                "未找到"
+                f"{partition} bootloader 文件，请放到目录："
+                f"{_relative_display(partition_dir, self.project_root)}",
             )
             return
 
@@ -412,7 +442,9 @@ class AutoBurnPanel:
             QMessageBox.warning(
                 self.host.parent,
                 "提示",
-                f"未找到{partition} app 文件，请放到目录：{partition_dir}",
+                "未找到"
+                f"{partition} app 文件，请放到目录："
+                f"{_relative_display(partition_dir, self.project_root)}",
             )
             return
 
@@ -482,7 +514,8 @@ class AutoBurnPanel:
                 "提示",
                 "未找到手轮烧录文件："
                 + "、".join(missing_files)
-                + f"\n请放到目录：{self._partition_dir('手轮')}",
+                + "\n请放到目录："
+                + _relative_display(self._partition_dir("手轮"), self.project_root),
             )
             return
 
