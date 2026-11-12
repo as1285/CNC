@@ -382,7 +382,7 @@ def build_included_quota(summary: dict, aggregated: dict) -> dict:
     auto_pct = _as_float(plan.get("autoPercentUsed"))
     api_pct = _as_float(plan.get("apiPercentUsed"))
 
-    def pack(tier: int, pool_pct: float) -> dict:
+    def pack(tier: int, pool_pct: float, *, non_bot_basis: bool = False) -> dict:
         items = []
         for raw in (aggregated or {}).get("aggregations") or []:
             if not isinstance(raw, dict) or int(raw.get("tier") or 0) != tier:
@@ -400,9 +400,17 @@ def build_included_quota(summary: dict, aggregated: dict) -> dict:
             )
         pool_cents = sum(item["cents"] for item in items)
         pool_tokens = sum(item["tokens"] for item in items)
-        # 总额度 = 已用金额 / 已用比例。用满时只能知道下限。
-        if 0 < pool_pct < 100:
-            cap_usd = _fmt_usd(pool_cents * 100.0 / pool_pct)
+        if non_bot_basis:
+            basis_cents = sum(item["cents"] for item in items if not _is_bot_model(item["model"]))
+            basis_pct = pool_pct
+            basis_label = "非 BOT"
+        else:
+            basis_cents = pool_cents
+            basis_pct = pool_pct
+            basis_label = ""
+        # 总额度 = 非 BOT（或本池）已用金额 / 对应占比。用满时只能知道下限。
+        if 0 < basis_pct < 100:
+            cap_usd = _fmt_usd(basis_cents * 100.0 / basis_pct)
         else:
             cap_usd = ""
         items.sort(key=lambda item: (-item["cents"], item["model"]))
@@ -421,6 +429,10 @@ def build_included_quota(summary: dict, aggregated: dict) -> dict:
             "percent": pool_pct,
             "tokens_text": _fmt_tokens(pool_tokens),
             "spent_usd": _fmt_usd(pool_cents),
+            "basis_label": basis_label,
+            "basis_spent_usd": _fmt_usd(basis_cents),
+            "basis_percent": basis_pct,
+            "basis_percent_text": _fmt_pct(basis_pct),
             "cap_usd": cap_usd,
             "models": models,
         }
@@ -429,7 +441,7 @@ def build_included_quota(summary: dict, aggregated: dict) -> dict:
     return {
         "cycle_start": _cycle_date(summary.get("billingCycleStart") or ""),
         "cycle_end": _cycle_date(summary.get("billingCycleEnd") or ""),
-        "cursor_models": pack(2, auto_pct),
+        "cursor_models": pack(2, auto_pct, non_bot_basis=True),
         "other_models": pack(1, api_pct),
         "on_demand": {
             "enabled": bool(on_demand.get("enabled")),
@@ -1303,7 +1315,7 @@ tr.row-child td:first-child { padding-left: 28px; }
           <span id="quota-range">—</span>
           <strong id="quota-demand">—</strong>
         </div>
-        <div class="hint">总额度按本账单周期的已用金额 ÷ 已用比例推算，和上方「当月」明细不是同一段账。行上的百分比是该模型占本池的比例。</div>
+        <div class="hint">Cursor 模型的总额度用非 BOT 已用金额 ÷ 非 BOT 占本池的比例推算，不含 grok-bot。其他模型按本池全部金额推算。</div>
       </div>
     </div>
     <div class="card">
@@ -1476,11 +1488,13 @@ function quotaRows(rows, parent) {
 }
 function capLine(pool) {
   pool = pool || {};
-  const spent = pool.spent_usd || '$0.00';
-  const pct = pool.percent || 0;
-  if (pool.cap_usd) return '已用 ' + spent + '　·　按 ' + (pool.percent_text || '') + ' 推算总额度 ' + pool.cap_usd;
-  if (pct >= 100) return '已用 ' + spent + '　·　已用满，总额度至少 ' + spent;
-  return '已用 ' + spent + '　·　占比为 0，推不出总额度';
+  const spent = pool.basis_spent_usd || pool.spent_usd || '$0.00';
+  const pctText = pool.basis_percent_text || pool.percent_text || '';
+  const pct = pool.basis_percent != null ? pool.basis_percent : (pool.percent || 0);
+  const who = pool.basis_label ? (pool.basis_label + ' ') : '';
+  if (pool.cap_usd) return who + '已用 ' + spent + '　·　按 ' + pctText + ' 推算总额度 ' + pool.cap_usd;
+  if (pct >= 100) return who + '已用 ' + spent + '　·　已用满，总额度至少 ' + spent;
+  return who + '已用 ' + spent + '　·　占比为 0，推不出总额度';
 }
 function fillQuota(quota) {
   quota = quota || {};
