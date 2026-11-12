@@ -373,12 +373,29 @@ def _is_builtin_pool_model(model: str) -> bool:
     return False
 
 
+def _is_bot_model(model: str) -> bool:
+    """模型名按分隔符切开后含独立的 bot，如 grok-bot-default。"""
+    parts: list[str] = []
+    token: list[str] = []
+    for ch in (model or "").strip().lower():
+        if ch.isalnum():
+            token.append(ch)
+        elif token:
+            parts.append("".join(token))
+            token = []
+    if token:
+        parts.append("".join(token))
+    return "bot" in parts
+
+
 def _event_bucket(event: dict) -> str:
-    """pool=default/grok/composer 内置路由；advanced=其余模型；other=未计费杂项。"""
+    """pool=非 BOT 内置路由；bot=模型名含 bot；advanced=其余计费模型；other=未计费杂项。"""
     kind = _kind_raw(event.get("kind") or "")
     model = (event.get("model") or "").strip()
     if "NOT_CHARGED" in kind or kind in ("ERRORED", "ABORTED"):
         return "other"
+    if _is_bot_model(model):
+        return "bot"
     if _is_builtin_pool_model(model):
         return "pool"
     return "advanced"
@@ -448,7 +465,7 @@ def summarize_usage(
     range_key: str = "month",
     range_label: str = "当月",
 ) -> dict:
-    """拆成：内置池(auto) / 高级模型额度 两套汇总。"""
+    """拆成：非 BOT 内置池 / BOT / 高级模型额度。"""
     agg = raw.get("aggregated") or {}
     flt = raw.get("filtered") or {}
     sand = raw.get("sand") or {}
@@ -460,10 +477,12 @@ def summarize_usage(
         add_log(f"已过滤 {since_text} 之前的明细 {dropped} 条，保留 {len(events)} 条")
 
     pool_events = [e for e in events if _event_bucket(e) == "pool"]
+    bot_events = [e for e in events if _event_bucket(e) == "bot"]
     advanced_events = [e for e in events if _event_bucket(e) == "advanced"]
     other_events = [e for e in events if _event_bucket(e) == "other"]
 
     pool = _summarize_events(pool_events)
+    bot = _summarize_events(bot_events)
     advanced = _summarize_events(advanced_events)
     other = _summarize_events(other_events)
 
@@ -496,6 +515,7 @@ def summarize_usage(
         "api_period_billed_usd": _fmt_usd(api_period_billed) if api_period_billed is not None else "",
         "period": period,
         "pool": pool,
+        "bot": bot,
         "advanced": advanced,
         "other": other,
         "errors": {
@@ -880,6 +900,7 @@ body {
 .page.active { display: block; animation: rise .35s ease both; }
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+.stats.cols2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .stat {
   position: relative; overflow: hidden;
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
@@ -1012,7 +1033,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
 }
 @media (max-width: 560px) {
   .topbar { flex-direction: column; }
-  .stats { grid-template-columns: 1fr; }
+  .stats, .stats.cols2 { grid-template-columns: 1fr; }
   .brand h1 { font-size: 22px; }
 }
 </style>
@@ -1024,7 +1045,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
       <div class="brand-mark" aria-hidden="true">Cu</div>
       <div>
         <h1>Cursor 用量汇总</h1>
-        <div class="sub">默认统计当月，可改近 30 天 / 近 90 天 · 内置池 default / grok / composer · 其余进高级页</div>
+        <div class="sub">默认统计当月，可改近 30 天 / 近 90 天 · 非 BOT 内置池与 BOT 分开 · 其余进高级页</div>
       </div>
     </div>
     <div class="actions">
@@ -1045,14 +1066,15 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
   <div class="err" id="err"></div>
 
   <div class="tabs" role="tablist">
-    <button class="tab active" id="tab-pool" type="button" onclick="switchPage('pool')">Auto 内置池</button>
+    <button class="tab active" id="tab-pool" type="button" onclick="switchPage('pool')">非 BOT 内置池</button>
+    <button class="tab" id="tab-bot" type="button" onclick="switchPage('bot')">BOT</button>
     <button class="tab" id="tab-advanced" type="button" onclick="switchPage('advanced')">高级模型额度</button>
   </div>
 
   <div class="page active" id="page-pool">
     <div class="stats">
-      <div class="stat"><div class="label">内置池消耗金额</div><div class="value money" id="pool-cost">—</div></div>
-      <div class="stat"><div class="label">内置池事件数</div><div class="value" id="pool-events">—</div></div>
+      <div class="stat"><div class="label">非 BOT 消耗金额</div><div class="value money" id="pool-cost">—</div></div>
+      <div class="stat"><div class="label">非 BOT 事件数</div><div class="value" id="pool-events">—</div></div>
       <div class="stat"><div class="label">会员类型</div><div class="value sm" id="s-member">—</div></div>
       <div class="stat"><div class="label">订阅状态</div><div class="value sm" id="s-sub">—</div></div>
     </div>
@@ -1064,12 +1086,12 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
           <strong id="pct-text">—</strong>
         </div>
         <div class="bar-track"><div class="bar-fill" id="pct-bar"></div></div>
-        <div class="hint">内置池只统计 default、auto、composer、grok（及同前缀变体）；Claude / GPT 等进高级页。进度条是当前订阅周期，金额按所选时间范围统计。</div>
+        <div class="hint">本页只统计非 BOT 的 default、auto、composer、grok。模型名带 bot 的（如 grok-bot-default）在 BOT 页。Claude / GPT 等进高级页。进度条是当前订阅周期，金额按所选时间范围统计。</div>
       </div>
     </div>
     <div class="grid2">
       <div class="card tight">
-        <div class="card-hd"><h2>内置池 · 按模型</h2></div>
+        <div class="card-hd"><h2>非 BOT · 按模型</h2></div>
         <div class="scroll">
           <table>
             <thead><tr><th>模型</th><th class="num">次数</th><th class="num">金额</th><th>操作</th></tr></thead>
@@ -1078,7 +1100,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
         </div>
       </div>
       <div class="card tight">
-        <div class="card-hd"><h2>内置池 · 按类型</h2></div>
+        <div class="card-hd"><h2>非 BOT · 按类型</h2></div>
         <div class="scroll">
           <table>
             <thead><tr><th>类型</th><th class="num">次数</th><th class="num">金额</th></tr></thead>
@@ -1089,7 +1111,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
     </div>
     <div class="card">
       <div class="card-hd">
-        <h2>内置池明细</h2>
+        <h2>非 BOT 明细</h2>
         <span class="count" id="pool-detail-count"></span>
       </div>
       <div class="scroll">
@@ -1104,6 +1126,56 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
           <button class="btn-sm" type="button" id="pool-detail-prev" disabled onclick="renderDetailPage('pool', -1)">上一页</button>
           <span id="pool-detail-page">—</span>
           <button class="btn-sm" type="button" id="pool-detail-next" disabled onclick="renderDetailPage('pool', 1)">下一页</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="page" id="page-bot">
+    <div class="stats cols2">
+      <div class="stat"><div class="label">BOT 消耗金额</div><div class="value money" id="bot-cost">—</div></div>
+      <div class="stat"><div class="label">BOT 事件数</div><div class="value" id="bot-events">—</div></div>
+    </div>
+    <div class="card">
+      <div class="note">模型名里有独立的 bot，例如 grok-bot-default、grok-bot-automation。这些不计入非 BOT 内置池。</div>
+    </div>
+    <div class="grid2">
+      <div class="card tight">
+        <div class="card-hd"><h2>BOT · 按模型</h2></div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>模型</th><th class="num">次数</th><th class="num">金额</th><th>操作</th></tr></thead>
+            <tbody id="bot-model"><tr><td class="empty" colspan="4">暂无数据</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card tight">
+        <div class="card-hd"><h2>BOT · 按类型</h2></div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>类型</th><th class="num">次数</th><th class="num">金额</th></tr></thead>
+            <tbody id="bot-kind"><tr><td class="empty" colspan="3">暂无数据</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd">
+        <h2>BOT 明细</h2>
+        <span class="count" id="bot-detail-count"></span>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>时间</th><th>模型</th><th>类型</th><th class="num">金额</th></tr></thead>
+          <tbody id="bot-details"><tr><td class="empty" colspan="4">暂无数据</td></tr></tbody>
+        </table>
+      </div>
+      <div class="detail-ft">
+        <span id="bot-detail-meta"></span>
+        <div class="pager">
+          <button class="btn-sm" type="button" id="bot-detail-prev" disabled onclick="renderDetailPage('bot', -1)">上一页</button>
+          <span id="bot-detail-page">—</span>
+          <button class="btn-sm" type="button" id="bot-detail-next" disabled onclick="renderDetailPage('bot', 1)">下一页</button>
         </div>
       </div>
     </div>
@@ -1189,7 +1261,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
 let USAGE = null;
 const PAGE_SIZE = 10;
 const LIST_PAGE_SIZE = 30;
-const LIST_PAGE = { pool: 1, adv: 1 };
+const LIST_PAGE = { pool: 1, adv: 1, bot: 1 };
 let MODEL_DETAIL = { rows: [], page: 1, model: '', bucket: '' };
 function switchPage(name) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -1241,9 +1313,13 @@ function fillBucket(prefix, bucket) {
   LIST_PAGE[prefix] = 1;
   renderDetailPage(prefix);
 }
+function usageKey(prefix) {
+  if (prefix === 'adv') return 'advanced';
+  if (prefix === 'bot') return 'bot';
+  return 'pool';
+}
 function renderDetailPage(prefix, delta) {
-  const bucketName = prefix === 'adv' ? 'advanced' : 'pool';
-  const rows = (((USAGE || {})[bucketName] || {}).details) || [];
+  const rows = (((USAGE || {})[usageKey(prefix)] || {}).details) || [];
   const totalPages = Math.max(1, Math.ceil(rows.length / LIST_PAGE_SIZE) || 1);
   let page = LIST_PAGE[prefix] || 1;
   if (delta) page += delta;
@@ -1262,7 +1338,7 @@ function renderDetailPage(prefix, delta) {
   if (next) next.disabled = page >= totalPages || !rows.length;
 }
 function openModelDetail(bucket, model) {
-  const src = ((USAGE || {})[bucket === 'adv' ? 'advanced' : 'pool'] || {}).details || [];
+  const src = ((USAGE || {})[usageKey(bucket)] || {}).details || [];
   const rows = src.filter(e => (e.model || '') === model);
   MODEL_DETAIL = { rows, page: 1, model, bucket };
   document.getElementById('model-modal-title').textContent = '模型明细 · ' + model;
@@ -1351,6 +1427,7 @@ async function loadUsage() {
       document.getElementById('pct-bar').style.width = '0%';
     }
     fillBucket('pool', data.pool);
+    fillBucket('bot', data.bot);
     fillBucket('adv', data.advanced);
     document.getElementById('adv-billed').textContent = data.billed_cost_usd || '—';
     const ot = data.other || {};
@@ -1360,7 +1437,8 @@ async function loadUsage() {
       '　·　' + (data.range_label || '当月') + '自 ' + (data.data_since || '—') +
       '　·　保留 ' + (data.fetched_events ?? 0) + ' 条' +
       '　·　已去掉更早 ' + (data.dropped_before_cutoff ?? 0) + ' 条' +
-      '　·　内置池 ' + ((data.pool||{}).event_count ?? 0) +
+      '　·　非BOT ' + ((data.pool||{}).event_count ?? 0) +
+      '　·　BOT ' + ((data.bot||{}).event_count ?? 0) +
       '　·　高级 ' + ((data.advanced||{}).event_count ?? 0) +
       '　·　更新于 ' + new Date().toLocaleString();
     document.getElementById('status-bar').classList.add('ready');
@@ -1442,11 +1520,12 @@ class Handler(BaseHTTPRequestHandler):
             result = fetch_account_usage(auth, since, range_key, range_label)
             if result.get("ok"):
                 pool = result.get("pool") or {}
+                bot = result.get("bot") or {}
                 adv = result.get("advanced") or {}
                 add_log(
-                    f"汇总完成：内置池 {pool.get('cost_usd')}（{pool.get('event_count')}）"
-                    f" / 高级 {adv.get('cost_usd')}（{adv.get('event_count')}）"
-                    f" / 账单 {result.get('billed_cost_usd')}",
+                    f"汇总完成：非BOT {pool.get('cost_usd')}（{pool.get('event_count')}）"
+                    f" / BOT {bot.get('cost_usd')}（{bot.get('event_count')}）"
+                    f" / 高级 {adv.get('cost_usd')}（{adv.get('event_count')}）",
                     "ok",
                 )
             else:
