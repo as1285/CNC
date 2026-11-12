@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """
 Cursor 用量汇总 — 读取本机 Cursor 登录态，拉取使用量与金额并汇总展示。
+accessToken 若是 cursor-safe-storage:v1 封装，会用本机 DPAPI 密钥解开后再当 JWT 用。
 运行：python cursor_sand_web.py
 """
 
 from __future__ import annotations
 
 import base64
+import ctypes
 import gzip
 import http.client
 import json
@@ -19,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from ctypes import wintypes
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -93,6 +96,153 @@ def clear_logs() -> None:
         _logs.clear()
 
 
+# 新版 Cursor 把 accessToken / refreshToken 封成 cursor-safe-storage:v1。
+# 密文是 Chromium os_crypt 的 v10（AES-GCM），密钥在 Local State 里再用 DPAPI 保护。
+_SAFE_STORAGE_PREFIX = "cursor-safe-storage:v1:"
+_os_crypt_key_cache: bytes | None = None
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+
+class _BCRYPT_AUTH_INFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.ULONG),
+        ("dwInfoVersion", wintypes.ULONG),
+        ("pbNonce", ctypes.POINTER(ctypes.c_byte)),
+        ("cbNonce", wintypes.ULONG),
+        ("pbAuthData", ctypes.POINTER(ctypes.c_byte)),
+        ("cbAuthData", wintypes.ULONG),
+        ("pbTag", ctypes.POINTER(ctypes.c_byte)),
+        ("cbTag", wintypes.ULONG),
+        ("pbMacContext", ctypes.POINTER(ctypes.c_byte)),
+        ("cbMacContext", wintypes.ULONG),
+        ("cbAAD", wintypes.ULONG),
+        ("cbData", ctypes.c_ulonglong),
+        ("dwFlags", wintypes.ULONG),
+    ]
+
+
+def _dpapi_unprotect(data: bytes) -> bytes:
+    buf = ctypes.create_string_buffer(data, len(data))
+    blob_in = _DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+    blob_out = _DATA_BLOB()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+        ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)
+    ):
+        raise OSError(ctypes.GetLastError(), "CryptUnprotectData 失败")
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+
+
+def _aes_gcm_decrypt(key: bytes, nonce: bytes, packed: bytes) -> bytes:
+    """packed = ciphertext + 16 字节 GCM tag。nonce 走 AUTH_INFO，不走 pbIV。"""
+    if len(packed) < 16:
+        raise ValueError("密文过短")
+    ciphertext, tag = packed[:-16], packed[-16:]
+    bcrypt = ctypes.windll.bcrypt
+    alg = ctypes.c_void_p()
+    status = bcrypt.BCryptOpenAlgorithmProvider(ctypes.byref(alg), "AES", None, 0)
+    if status != 0:
+        raise OSError(f"BCryptOpenAlgorithmProvider {status & 0xFFFFFFFF:#x}")
+    try:
+        mode = ctypes.create_unicode_buffer("ChainingModeGCM")
+        status = bcrypt.BCryptSetProperty(alg, "ChainingMode", mode, ctypes.sizeof(mode), 0)
+        if status != 0:
+            raise OSError(f"BCryptSetProperty {status & 0xFFFFFFFF:#x}")
+        obj_len = wintypes.DWORD()
+        cb = wintypes.DWORD()
+        status = bcrypt.BCryptGetProperty(
+            alg, "ObjectLength", ctypes.byref(obj_len), 4, ctypes.byref(cb), 0
+        )
+        if status != 0:
+            raise OSError(f"BCryptGetProperty {status & 0xFFFFFFFF:#x}")
+        key_obj = ctypes.create_string_buffer(obj_len.value)
+        key_handle = ctypes.c_void_p()
+        key_buf = ctypes.create_string_buffer(key, len(key))
+        status = bcrypt.BCryptGenerateSymmetricKey(
+            alg,
+            ctypes.byref(key_handle),
+            key_obj,
+            obj_len.value,
+            key_buf,
+            len(key),
+            0,
+        )
+        if status != 0:
+            raise OSError(f"BCryptGenerateSymmetricKey {status & 0xFFFFFFFF:#x}")
+        try:
+            nonce_buf = ctypes.create_string_buffer(nonce, len(nonce))
+            tag_buf = ctypes.create_string_buffer(tag, len(tag))
+            info = _BCRYPT_AUTH_INFO()
+            info.cbSize = ctypes.sizeof(_BCRYPT_AUTH_INFO)
+            info.dwInfoVersion = 1
+            info.pbNonce = ctypes.cast(nonce_buf, ctypes.POINTER(ctypes.c_byte))
+            info.cbNonce = len(nonce)
+            info.pbTag = ctypes.cast(tag_buf, ctypes.POINTER(ctypes.c_byte))
+            info.cbTag = len(tag)
+            ct_buf = ctypes.create_string_buffer(ciphertext, len(ciphertext))
+            out = ctypes.create_string_buffer(len(ciphertext))
+            result = wintypes.DWORD()
+            status = bcrypt.BCryptDecrypt(
+                key_handle,
+                ct_buf,
+                len(ciphertext),
+                ctypes.byref(info),
+                None,
+                0,
+                out,
+                len(ciphertext),
+                ctypes.byref(result),
+                0,
+            )
+            if status != 0:
+                raise OSError(f"BCryptDecrypt {status & 0xFFFFFFFF:#x}")
+            return out.raw[: result.value]
+        finally:
+            bcrypt.BCryptDestroyKey(key_handle)
+    finally:
+        bcrypt.BCryptCloseAlgorithmProvider(alg, 0)
+
+
+def _cursor_os_crypt_key() -> bytes:
+    global _os_crypt_key_cache
+    if _os_crypt_key_cache is not None:
+        return _os_crypt_key_cache
+    path = os.path.join(os.environ.get("APPDATA", ""), "Cursor", "Local State")
+    if not os.path.isfile(path):
+        raise ValueError("未找到 Cursor\\Local State")
+    with open(path, encoding="utf-8") as f:
+        state = json.load(f)
+    raw_b64 = ((state.get("os_crypt") or {}).get("encrypted_key")) or ""
+    if not raw_b64:
+        raise ValueError("Local State 里没有 os_crypt.encrypted_key")
+    raw = base64.b64decode(raw_b64)
+    if raw.startswith(b"DPAPI"):
+        raw = raw[5:]
+    key = _dpapi_unprotect(raw)
+    if len(key) != 32:
+        raise ValueError("os_crypt 密钥长度异常")
+    _os_crypt_key_cache = key
+    return key
+
+
+def unwrap_cursor_secret(value: str) -> str:
+    """明文 JWT 原样返回；safeStorage 封装则解成 JWT。"""
+    if not value.startswith(_SAFE_STORAGE_PREFIX):
+        return value
+    blob = base64.b64decode(value[len(_SAFE_STORAGE_PREFIX) :])
+    if blob.startswith(b"v10"):
+        plain = _aes_gcm_decrypt(_cursor_os_crypt_key(), blob[3:15], blob[15:])
+        return plain.decode("utf-8")
+    if blob.startswith(b"v20"):
+        raise ValueError("登录态使用了 v20 应用绑定加密，当前工具无法解开")
+    return _dpapi_unprotect(blob).decode("utf-8")
+
+
 def read_cursor_auth() -> dict:
     info: dict = {}
     if not os.path.exists(CURSOR_STATE_DB):
@@ -110,7 +260,16 @@ def read_cursor_auth() -> dict:
                     if isinstance(v, (bytes, bytearray))
                     else str(v)
                 )
-                info[k.split("/", 1)[1]] = sv
+                name = k.split("/", 1)[1]
+                if sv.startswith(_SAFE_STORAGE_PREFIX):
+                    try:
+                        sv = unwrap_cursor_secret(sv)
+                    except Exception as e:
+                        if name == "accessToken":
+                            detail = str(e).strip() or type(e).__name__
+                            info["_error"] = f"accessToken 解密失败：{detail}"
+                        continue
+                info[name] = sv
         finally:
             con.close()
     except Exception as e:
