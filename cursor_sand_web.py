@@ -336,6 +336,101 @@ def _fmt_usd(cents_or_dollars, *, is_cents: bool = True) -> str:
     return f"${v:,.2f}"
 
 
+def _as_float(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _fmt_tokens(count: float) -> str:
+    """和官网一样，过万用「万」，过亿用「亿」。"""
+    n = int(count or 0)
+    if n >= 100_000_000:
+        text = f"{n / 100_000_000:.2f}".rstrip("0").rstrip(".")
+        return text + "亿"
+    if n < 10000:
+        return f"{n:,}"
+    text = f"{n / 10000.0:.1f}"
+    if text.endswith(".0"):
+        text = text[:-2]
+    return text + "万"
+
+
+def _fmt_pct(value: float) -> str:
+    return f"{value:.1f}%"
+
+
+def _cycle_date(iso: str) -> str:
+    if not iso:
+        return ""
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+    except Exception:
+        return str(iso)[:10]
+
+
+def build_included_quota(summary: dict, aggregated: dict) -> dict:
+    """账单周期内的套餐额度：Cursor 模型池、其他模型池、按量。
+
+    行上的百分比 = 该模型金额 / 本池金额 × 本池已用百分比，和官网 Usage 表一致。
+    """
+    summary = summary or {}
+    individual = summary.get("individualUsage") or {}
+    plan = individual.get("plan") or {}
+    on_demand = individual.get("onDemand") or {}
+    auto_pct = _as_float(plan.get("autoPercentUsed"))
+    api_pct = _as_float(plan.get("apiPercentUsed"))
+
+    def pack(tier: int, pool_pct: float) -> dict:
+        items = []
+        for raw in (aggregated or {}).get("aggregations") or []:
+            if not isinstance(raw, dict) or int(raw.get("tier") or 0) != tier:
+                continue
+            tok = sum(
+                _as_float(raw.get(key))
+                for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens")
+            )
+            items.append(
+                {
+                    "model": raw.get("modelIntent") or "unknown",
+                    "tokens": int(tok),
+                    "cents": _as_float(raw.get("totalCents")),
+                }
+            )
+        pool_cents = sum(item["cents"] for item in items)
+        pool_tokens = sum(item["tokens"] for item in items)
+        items.sort(key=lambda item: (-item["cents"], item["model"]))
+        models = []
+        for item in items:
+            pct = (item["cents"] / pool_cents * pool_pct) if pool_cents else 0.0
+            models.append(
+                {
+                    "model": item["model"],
+                    "tokens_text": _fmt_tokens(item["tokens"]),
+                    "percent_text": _fmt_pct(pct),
+                }
+            )
+        return {
+            "percent_text": _fmt_pct(pool_pct),
+            "percent": pool_pct,
+            "tokens_text": _fmt_tokens(pool_tokens),
+            "models": models,
+        }
+
+    used_cents = _as_float(on_demand.get("used"))
+    return {
+        "cycle_start": _cycle_date(summary.get("billingCycleStart") or ""),
+        "cycle_end": _cycle_date(summary.get("billingCycleEnd") or ""),
+        "cursor_models": pack(2, auto_pct),
+        "other_models": pack(1, api_pct),
+        "on_demand": {
+            "enabled": bool(on_demand.get("enabled")),
+            "used_usd": _fmt_usd(used_cents),
+        },
+    }
+
+
 def _kind_raw(kind: str) -> str:
     return (kind or "").replace("USAGE_EVENT_KIND_", "").upper()
 
@@ -520,7 +615,7 @@ def summarize_usage(
         "other": other,
         "errors": {
             k: raw[k]
-            for k in ("me_error", "agg_error", "flt_error", "sand_error")
+            for k in ("me_error", "agg_error", "flt_error", "sand_error", "summary_error")
             if raw.get(k)
         },
     }
@@ -725,7 +820,7 @@ def fetch_account_usage(
         except Exception as e:
             return 0, {"_httperror": repr(e)}
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         fut_me = pool.submit(_safe_api, "https://cursor.com/api/auth/me")
         fut_agg = pool.submit(
             _safe_api,
@@ -739,6 +834,7 @@ def fetch_account_usage(
             "POST",
             {},
         )
+        fut_sum = pool.submit(_safe_api, "https://cursor.com/api/usage-summary")
         try:
             events, total, flt_error = _fetch_filtered_usage_events(cookie, since)
         except Exception as e:
@@ -746,6 +842,7 @@ def fetch_account_usage(
         s, me = fut_me.result()
         s_agg, agg = fut_agg.result()
         s_sand, sand = fut_sand.result()
+        s_sum, usage_summary = fut_sum.result()
 
     if s == 200 and isinstance(me, dict) and me.get("email"):
         raw["email"] = me.get("email", raw["email"])
@@ -764,6 +861,11 @@ def fetch_account_usage(
     elif s_sand != 200:
         raw["sand_error"] = f"HTTP {s_sand}"
 
+    raw["usage_summary"] = usage_summary if s_sum == 200 and isinstance(usage_summary, dict) else {}
+    if s_sum != 200:
+        detail = usage_summary.get("_httperror", "") if isinstance(usage_summary, dict) else ""
+        raw["summary_error"] = (detail or f"HTTP {s_sum}").strip()
+
     raw["filtered"] = {
         "usageEventsDisplay": events,
         "totalUsageEventsCount": total if total is not None else len(events),
@@ -772,6 +874,7 @@ def fetch_account_usage(
         raw["flt_error"] = flt_error
 
     summary = summarize_usage(raw, since, range_key, range_label)
+    summary["quota"] = build_included_quota(raw.get("usage_summary") or {}, raw.get("aggregated") or {})
     summary["ok"] = True
     return summary
 
@@ -948,7 +1051,8 @@ th {
 tbody tr { transition: background .12s ease; }
 tbody tr:hover { background: rgba(204,251,241,.28); }
 tbody tr:last-child td { border-bottom: none; }
-td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.plain { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .money-cell { color: var(--money); font-weight: 600; }
 .model-chip, .kind-chip {
   display: inline-flex; align-items: center; max-width: 100%;
@@ -960,6 +1064,8 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
   font-family: var(--mono); font-size: 11.5px; font-weight: 500;
 }
 .kind-chip { background: #eef6ff; color: #1e4b7a; border: 1px solid #d7e7f8; font-weight: 600; }
+tr.row-total td { font-weight: 750; background: rgba(204,251,241,.35); }
+tr.row-child td:first-child { padding-left: 28px; }
 
 .period-row {
   display: flex; justify-content: space-between; gap: 12px; align-items: baseline;
@@ -1069,6 +1175,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
     <button class="tab active" id="tab-pool" type="button" onclick="switchPage('pool')">非 BOT 内置池</button>
     <button class="tab" id="tab-bot" type="button" onclick="switchPage('bot')">BOT</button>
     <button class="tab" id="tab-advanced" type="button" onclick="switchPage('advanced')">高级模型额度</button>
+    <button class="tab" id="tab-quota" type="button" onclick="switchPage('quota')">套餐额度</button>
   </div>
 
   <div class="page active" id="page-pool">
@@ -1177,6 +1284,43 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
           <span id="bot-detail-page">—</span>
           <button class="btn-sm" type="button" id="bot-detail-next" disabled onclick="renderDetailPage('bot', 1)">下一页</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="page" id="page-quota">
+    <div class="card">
+      <div class="card-hd"><h2>账单周期</h2><span class="count" id="quota-cycle">—</span></div>
+      <div class="card-bd">
+        <div class="period-row">
+          <span id="quota-range">—</span>
+          <strong id="quota-demand">—</strong>
+        </div>
+        <div class="hint">这里按当前账单周期统计，不随上方「当月 / 近30天 / 近90天」变化。百分比是该模型占对应额度池的比例。</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>Cursor 模型</h2><span class="count" id="quota-auto-pct">—</span></div>
+      <div class="card-bd" style="padding-top:12px;padding-bottom:8px">
+        <div class="bar-track"><div class="bar-fill" id="quota-auto-bar"></div></div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>模型</th><th class="num plain">万 tokens</th><th class="num plain">占本池</th></tr></thead>
+          <tbody id="quota-cursor"><tr><td class="empty" colspan="3">暂无数据</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hd"><h2>其他模型</h2><span class="count" id="quota-api-pct">—</span></div>
+      <div class="card-bd" style="padding-top:12px;padding-bottom:8px">
+        <div class="bar-track"><div class="bar-fill" id="quota-api-bar"></div></div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>模型</th><th class="num plain">万 tokens</th><th class="num plain">占本池</th></tr></thead>
+          <tbody id="quota-other"><tr><td class="empty" colspan="3">暂无数据</td></tr></tbody>
+        </table>
       </div>
     </div>
   </div>
@@ -1313,6 +1457,37 @@ function fillBucket(prefix, bucket) {
   LIST_PAGE[prefix] = 1;
   renderDetailPage(prefix);
 }
+function quotaRows(rows, parent) {
+  const body = (rows || []).map(r =>
+    `<tr class="row-child"><td>${chipModel(r.model)}</td><td class="num">${esc(r.tokens_text||'—')}</td><td class="num">${esc(r.percent_text||'—')}</td></tr>`
+  ).join('');
+  if (!parent) return body || '<tr><td class="empty" colspan="3">暂无数据</td></tr>';
+  const head = `<tr class="row-total"><td>${esc(parent.label)}</td><td class="num">${esc(parent.tokens_text||'—')}</td><td class="num">${esc(parent.percent_text||'—')}</td></tr>`;
+  return head + (body || '');
+}
+function fillQuota(quota) {
+  quota = quota || {};
+  const cursor = quota.cursor_models || {};
+  const other = quota.other_models || {};
+  const demand = quota.on_demand || {};
+  const start = quota.cycle_start || '—';
+  const end = quota.cycle_end || '—';
+  document.getElementById('quota-cycle').textContent = start + ' 开始';
+  document.getElementById('quota-range').textContent = '周期 ' + start + ' 至 ' + end + '　·　统计到今天';
+  document.getElementById('quota-demand').textContent = demand.enabled
+    ? ('按量已用 ' + (demand.used_usd || '$0.00'))
+    : ('按量未开启　' + (demand.used_usd || '$0.00'));
+  document.getElementById('quota-auto-pct').textContent = '已用 ' + (cursor.percent_text || '—');
+  document.getElementById('quota-api-pct').textContent = '已用 ' + (other.percent_text || '—');
+  document.getElementById('quota-auto-bar').style.width = Math.min(100, cursor.percent || 0) + '%';
+  document.getElementById('quota-api-bar').style.width = Math.min(100, other.percent || 0) + '%';
+  document.getElementById('quota-cursor').innerHTML = quotaRows(cursor.models);
+  document.getElementById('quota-other').innerHTML = quotaRows(other.models, {
+    label: '其他模型',
+    tokens_text: other.tokens_text,
+    percent_text: other.percent_text
+  });
+}
 function usageKey(prefix) {
   if (prefix === 'adv') return 'advanced';
   if (prefix === 'bot') return 'bot';
@@ -1429,6 +1604,7 @@ async function loadUsage() {
     fillBucket('pool', data.pool);
     fillBucket('bot', data.bot);
     fillBucket('adv', data.advanced);
+    fillQuota(data.quota);
     document.getElementById('adv-billed').textContent = data.billed_cost_usd || '—';
     const ot = data.other || {};
     document.getElementById('adv-other').textContent = (ot.event_count || 0) + ' 条 / ' + (ot.cost_usd || '$0.00');
