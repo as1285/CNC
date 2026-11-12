@@ -24,7 +24,7 @@ import webbrowser
 from ctypes import wintypes
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_TITLE = "Cursor 用量汇总"
@@ -36,12 +36,26 @@ NET_TIMEOUT = 25
 USAGE_PAGE_SIZE = 1000
 USAGE_PAGE_TIMEOUT = 45
 USAGE_MAX_EVENTS = 50000
-# 只统计该日 00:00（本机时区）及之后的明细
-DATA_SINCE = datetime(2026, 10, 9, 0, 0, 0)
+# 页面可选范围。默认当月；近 30 / 90 天从今天 0 点往前推。
+USAGE_RANGES = {
+    "month": "当月",
+    "30d": "近30天",
+    "90d": "近90天",
+}
 
 
-def _data_since_ms() -> int:
-    return int(DATA_SINCE.timestamp() * 1000)
+def resolve_usage_since(preset: str, now: datetime | None = None) -> tuple[str, str, datetime]:
+    """返回 (范围键, 展示名, 起始时刻)。未知范围回落到当月。"""
+    now = now or datetime.now()
+    key = preset if preset in USAGE_RANGES else "month"
+    today = datetime(now.year, now.month, now.day)
+    if key == "30d":
+        since = today - timedelta(days=30)
+    elif key == "90d":
+        since = today - timedelta(days=90)
+    else:
+        since = datetime(now.year, now.month, 1)
+    return key, USAGE_RANGES[key], since
 
 
 def _event_timestamp_ms(event: dict) -> int | None:
@@ -61,9 +75,9 @@ def _event_timestamp_ms(event: dict) -> int | None:
     return n
 
 
-def filter_events_since(events: list, since: datetime | None = None) -> list:
-    """去掉指定日期之前的数据。"""
-    cutoff = int((since or DATA_SINCE).timestamp() * 1000)
+def filter_events_since(events: list, since: datetime) -> list:
+    """去掉起始时刻之前的数据。"""
+    cutoff = int(since.timestamp() * 1000)
     kept = []
     for e in events:
         ms = _event_timestamp_ms(e)
@@ -428,16 +442,22 @@ def _summarize_events(events: list) -> dict:
     }
 
 
-def summarize_usage(raw: dict) -> dict:
+def summarize_usage(
+    raw: dict,
+    since: datetime,
+    range_key: str = "month",
+    range_label: str = "当月",
+) -> dict:
     """拆成：内置池(auto) / 高级模型额度 两套汇总。"""
     agg = raw.get("aggregated") or {}
     flt = raw.get("filtered") or {}
     sand = raw.get("sand") or {}
     raw_events = list(flt.get("usageEventsDisplay") or [])
-    events = filter_events_since(raw_events, DATA_SINCE)
+    events = filter_events_since(raw_events, since)
     dropped = len(raw_events) - len(events)
+    since_text = since.strftime("%Y-%m-%d")
     if dropped:
-        add_log(f"已过滤 {DATA_SINCE.strftime('%Y-%m-%d')} 之前的明细 {dropped} 条，保留 {len(events)} 条")
+        add_log(f"已过滤 {since_text} 之前的明细 {dropped} 条，保留 {len(events)} 条")
 
     pool_events = [e for e in events if _event_bucket(e) == "pool"]
     advanced_events = [e for e in events if _event_bucket(e) == "advanced"]
@@ -468,7 +488,9 @@ def summarize_usage(raw: dict) -> dict:
         "fetched_events": len(events),
         "raw_fetched_events": len(raw_events),
         "dropped_before_cutoff": dropped,
-        "data_since": DATA_SINCE.strftime("%Y-%m-%d"),
+        "range": range_key,
+        "range_label": range_label,
+        "data_since": since_text,
         "billed_cost_cents": int(billed_cents or 0),
         "billed_cost_usd": _fmt_usd(billed_cents),
         "api_period_billed_usd": _fmt_usd(api_period_billed) if api_period_billed is not None else "",
@@ -506,12 +528,12 @@ def _plan_usage_pages(
     return effective, min(pages, max_pages)
 
 
-def _usage_page_body(page: int, page_size: int) -> dict:
+def _usage_page_body(page: int, page_size: int, since_ms: int) -> dict:
     return {
         "teamId": 0,
         "page": page,
         "pageSize": page_size,
-        "startDate": str(_data_since_ms()),
+        "startDate": str(since_ms),
     }
 
 
@@ -520,9 +542,13 @@ def _open_usage_conn() -> http.client.HTTPSConnection:
 
 
 def _post_usage_page(
-    conn: http.client.HTTPSConnection, cookie: str, page: int, page_size: int
+    conn: http.client.HTTPSConnection,
+    cookie: str,
+    page: int,
+    page_size: int,
+    since_ms: int,
 ) -> tuple[int, dict]:
-    payload = json.dumps(_usage_page_body(page, page_size)).encode("utf-8")
+    payload = json.dumps(_usage_page_body(page, page_size, since_ms)).encode("utf-8")
     conn.request(
         "POST",
         "/api/dashboard/get-filtered-usage-events",
@@ -563,10 +589,12 @@ def _event_head(event: dict) -> tuple:
     )
 
 
-def _fetch_filtered_usage_events(cookie: str) -> tuple[list, int | None, str]:
+def _fetch_filtered_usage_events(cookie: str, since: datetime) -> tuple[list, int | None, str]:
     """从起始日拉明细。复用一条连接顺序翻页。"""
     page_size = USAGE_PAGE_SIZE
-    add_log(f"正在拉取 {DATA_SINCE.strftime('%Y-%m-%d')} 及之后的用量明细")
+    since_ms = int(since.timestamp() * 1000)
+    since_text = since.strftime("%Y-%m-%d")
+    add_log(f"正在拉取 {since_text} 及之后的用量明细")
     conn = _open_usage_conn()
 
     def load(page: int, size: int) -> tuple[int, dict]:
@@ -575,7 +603,7 @@ def _fetch_filtered_usage_events(cookie: str) -> tuple[list, int | None, str]:
         last_body: dict = {}
         for attempt in range(2):
             try:
-                return _post_usage_page(conn, cookie, page, size)
+                return _post_usage_page(conn, cookie, page, size, since_ms)
             except Exception as e:
                 last_status = 0
                 last_body = {"_httperror": repr(e)}
@@ -605,7 +633,7 @@ def _fetch_filtered_usage_events(cookie: str) -> tuple[list, int | None, str]:
             add_log("用量明细为空")
             return [], total, ""
         add_log(
-            f"自 {DATA_SINCE.strftime('%Y-%m-%d')} 起共 {total or len(first)} 条，"
+            f"自 {since_text} 起共 {total or len(first)} 条，"
             f"每页 {needed_size} 条，共 {pages} 页"
         )
         batches: dict[int, list | None] = {1: first}
@@ -649,7 +677,12 @@ def _fetch_filtered_usage_events(cookie: str) -> tuple[list, int | None, str]:
             pass
 
 
-def fetch_account_usage(auth: dict) -> dict:
+def fetch_account_usage(
+    auth: dict,
+    since: datetime,
+    range_key: str = "month",
+    range_label: str = "当月",
+) -> dict:
     if auth.get("_error"):
         return {"ok": False, "error": auth["_error"]}
     tok = auth.get("accessToken")
@@ -687,7 +720,7 @@ def fetch_account_usage(auth: dict) -> dict:
             {},
         )
         try:
-            events, total, flt_error = _fetch_filtered_usage_events(cookie)
+            events, total, flt_error = _fetch_filtered_usage_events(cookie, since)
         except Exception as e:
             events, total, flt_error = [], None, repr(e)
         s, me = fut_me.result()
@@ -718,7 +751,7 @@ def fetch_account_usage(auth: dict) -> dict:
     if flt_error:
         raw["flt_error"] = flt_error
 
-    summary = summarize_usage(raw)
+    summary = summarize_usage(raw, since, range_key, range_label)
     summary["ok"] = True
     return summary
 
@@ -779,7 +812,19 @@ body {
 .brand { display: flex; gap: 14px; align-items: center; min-width: 0; }
 .brand h1 { font-size: 26px; font-weight: 800; letter-spacing: -.03em; line-height: 1.15; }
 .sub { color: var(--muted); font-size: 13px; margin-top: 5px; line-height: 1.45; }
-.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.range {
+  display: inline-flex; gap: 2px; padding: 3px;
+  background: rgba(255,255,255,.75); border: 1px solid var(--line); border-radius: 10px;
+}
+.range-btn {
+  border: none; background: transparent; color: var(--ink2);
+  border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+  font-weight: 700; font-family: inherit;
+}
+.range-btn:hover { background: #fff; color: var(--ink); }
+.range-btn.active { background: var(--accent-soft); color: var(--accent); }
+.range-btn:disabled { opacity: .55; cursor: not-allowed; }
 
 .btn {
   border: none; border-radius: 10px; padding: 10px 16px; font-size: 13px;
@@ -979,10 +1024,15 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
       <div class="brand-mark" aria-hidden="true">Cu</div>
       <div>
         <h1>Cursor 用量汇总</h1>
-        <div class="sub">仅统计 2026-10-09 及之后 · 内置池 default / grok / composer · 其余进高级页</div>
+        <div class="sub">默认统计当月，可改近 30 天 / 近 90 天 · 内置池 default / grok / composer · 其余进高级页</div>
       </div>
     </div>
     <div class="actions">
+      <div class="range" id="range" role="radiogroup" aria-label="统计范围">
+        <button class="range-btn active" type="button" data-range="month" aria-pressed="true">当月</button>
+        <button class="range-btn" type="button" data-range="30d" aria-pressed="false">近30天</button>
+        <button class="range-btn" type="button" data-range="90d" aria-pressed="false">近90天</button>
+      </div>
       <button class="btn btn-ghost" type="button" onclick="location.reload()">刷新页</button>
       <button class="btn" id="btn" type="button" onclick="loadUsage()">拉取并汇总</button>
     </div>
@@ -1014,7 +1064,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numer
           <strong id="pct-text">—</strong>
         </div>
         <div class="bar-track"><div class="bar-fill" id="pct-bar"></div></div>
-        <div class="hint">内置池只统计 default、auto、composer、grok（及同前缀变体）；Claude / GPT 等进高级页。</div>
+        <div class="hint">内置池只统计 default、auto、composer、grok（及同前缀变体）；Claude / GPT 等进高级页。进度条是当前订阅周期，金额按所选时间范围统计。</div>
       </div>
     </div>
     <div class="grid2">
@@ -1249,11 +1299,25 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModelDetail(); });
 
+let RANGE = 'month';
+document.getElementById('range').addEventListener('click', e => {
+  const btn = e.target.closest && e.target.closest('.range-btn');
+  if (!btn || btn.disabled) return;
+  RANGE = btn.getAttribute('data-range') || 'month';
+  document.querySelectorAll('.range-btn').forEach(b => {
+    const on = b === btn;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+});
+
 async function loadUsage() {
   const btn = document.getElementById('btn');
   const err = document.getElementById('err');
+  const rangeBtns = document.querySelectorAll('.range-btn');
   err.textContent = '';
   btn.disabled = true; btn.textContent = '拉取中…';
+  rangeBtns.forEach(b => b.disabled = true);
   document.getElementById('account-meta').textContent = '正在拉取用量明细…';
   const progressTimer = setInterval(async () => {
     try {
@@ -1266,7 +1330,11 @@ async function loadUsage() {
     } catch (e) {}
   }, 700);
   try {
-    const r = await fetch('/api/usage', { method:'POST', headers:{'Content-Type':'application/json'}, body:'{}' });
+    const r = await fetch('/api/usage', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ range: RANGE })
+    });
     const data = await r.json();
     if (!data.ok) { err.textContent = data.error || '拉取失败'; return; }
     USAGE = data;
@@ -1289,7 +1357,7 @@ async function loadUsage() {
     document.getElementById('adv-other').textContent = (ot.event_count || 0) + ' 条 / ' + (ot.cost_usd || '$0.00');
     document.getElementById('account-meta').textContent =
       '账号：' + (data.email || '—') +
-      '　·　统计起始 ' + (data.data_since || '—') +
+      '　·　' + (data.range_label || '当月') + '自 ' + (data.data_since || '—') +
       '　·　保留 ' + (data.fetched_events ?? 0) + ' 条' +
       '　·　已去掉更早 ' + (data.dropped_before_cutoff ?? 0) + ' 条' +
       '　·　内置池 ' + ((data.pool||{}).event_count ?? 0) +
@@ -1305,6 +1373,7 @@ async function loadUsage() {
   } finally {
     clearInterval(progressTimer);
     btn.disabled = false; btn.textContent = '拉取并汇总';
+    rangeBtns.forEach(b => b.disabled = false);
   }
 }
 </script>
@@ -1350,12 +1419,27 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def _read_json_body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if length <= 0 or length > 8192:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def _handle_usage(self):
         try:
+            body = self._read_json_body()
+            range_key, range_label, since = resolve_usage_since(str(body.get("range") or "month"))
             clear_logs()
-            add_log("开始拉取 Cursor 用量")
+            add_log(f"开始拉取 Cursor 用量 · {range_label}（{since.strftime('%Y-%m-%d')} 起）")
             auth = read_cursor_auth()
-            result = fetch_account_usage(auth)
+            result = fetch_account_usage(auth, since, range_key, range_label)
             if result.get("ok"):
                 pool = result.get("pool") or {}
                 adv = result.get("advanced") or {}
