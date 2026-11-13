@@ -14,11 +14,9 @@ from core.machine_param_settings import (
     MACHINE_PARAM_DOLLAR_DESC,
     OVERSEAS_PROD_CHECK_NUMS,
     annotate_machine_param_text,
-    diff_machine_params_vs_prod_init,
     diff_overseas_prod_check,
     explain_spindle_thermal_comp,
     format_dbg_explain,
-    format_machine_param_lines,
     format_machine_param_value_note,
     format_prod_init_diff_report,
     homing_pullback_delta,
@@ -99,9 +97,9 @@ def test_parse_dollar_including_50() -> None:
 
 
 def test_format_includes_desc_and_default() -> None:
-    """断言格式化行含 $50 说明与默认值。"""
-    body = format_machine_param_lines(["$50=0", "ok"])
-    assert "$50 = 0" in body
+    """断言 $$ 回包注释含 $50 说明与默认值。"""
+    body = annotate_machine_param_text("$50=0\nok\n")
+    assert "$50=0" in body
     assert "A轴" in body
     assert "默认 1" in body
     assert "ok" in body
@@ -116,15 +114,15 @@ def test_dbg_parse_and_format() -> None:
     explain = format_dbg_explain(41, "1")
     assert "41" in explain
     assert "主轴喷气" in explain
-    body = format_machine_param_lines(["$DBG=42=2"])
+    body = annotate_machine_param_text("$DBG=42=2\n")
     assert "$DBG=42=2" in body
     assert "刀库舵机校准" in body
     assert parse_dbg_setting("$DBG=ST=20") == ("ST", "20")
     assert parse_dbg_setting("$DBG=A=24-1-1") == ("A", "24-1-1")
     assert "主轴温度" in format_dbg_explain("ST", "20")
     assert "Alarm:24-1-1" in format_dbg_explain("A", "24-1-1")
-    body_c = format_machine_param_lines(
-        ["$257=0,0,0,0", "$62=200", "$64=200", "$C=0,0,0,0", "$C=3,1,40.5,0.02"]
+    body_c = annotate_machine_param_text(
+        "$257=0,0,0,0\n$62=200\n$64=200\n$C=0,0,0,0\n$C=3,1,40.5,0.02\n"
     )
     assert "清除或无已存参数" in body_c
     assert "对刀探测" in body_c and "默认 200" in body_c
@@ -206,31 +204,31 @@ def test_desc_covers_user_table() -> None:
 
 
 def test_prod_init_diff_ignores_decimal_tail_and_unlisted() -> None:
-    """已读值与产测初始化按数值比较；产测不改的编号不报差异。"""
+    """已读值与产测初始化按数值比较；非海外项不报差异。"""
     assert machine_param_values_equal("10.000", "10")
     assert machine_param_values_equal("0.010", "0.01")
     assert machine_param_values_equal("200.000", "200")
     assert not machine_param_values_equal("5", "3")
-    shown = {
-        num: machine_param_prod_init(num)
-        for num in (1, 11, 24, 27, 51, 130, 255)
-    }
-    shown[24] = "50.000"
+    shown = {num: machine_param_prod_init(num) for num in OVERSEAS_PROD_CHECK_NUMS}
     shown[27] = "3.000"
-    shown[130] = "200"
+    shown[56] = "4000.000"
+    shown[100] = "999"
     shown[0] = "99"
-    assert diff_machine_params_vs_prod_init(shown) == []
+    assert diff_overseas_prod_check(shown) == []
     shown[27] = "5.000"
     shown[51] = "1"
-    diffs = diff_machine_params_vs_prod_init(shown)
+    diffs = diff_overseas_prod_check(shown)
     assert [row.num for row in diffs] == [27, 51]
     assert diffs[0].actual == "5.000" and diffs[0].expected == "3"
     assert "复位返回行程" in diffs[0].summary
     assert diffs[1].expected == "0"
     report = format_prod_init_diff_report(diffs)
     assert "$27" in report and "产测初始化：3" in report
-    assert "$51" in report and "$0" not in report
-    assert diff_machine_params_vs_prod_init({27: "—"}) == []
+    assert "$51" in report and "$0" not in report and "$100" not in report
+    dash = {num: machine_param_prod_init(num) for num in OVERSEAS_PROD_CHECK_NUMS}
+    dash[27] = "—"
+    unread = diff_overseas_prod_check(dash)
+    assert any(row.num == 27 and row.actual == "未读到" for row in unread)
     _ok("prod init diff")
 
 
@@ -332,9 +330,8 @@ def test_blank_prod_init_is_not_compared() -> None:
         255: "9",
         256: "1",
     }
-    diffs = diff_machine_params_vs_prod_init(shown)
-    assert [row.num for row in diffs] == [255]
-    assert diffs[0].expected == "2"
+    assert machine_param_prod_init(255) == "2"
+    assert not machine_param_values_equal(shown[255], "2")
     overseas = {n: machine_param_prod_init(n) for n in OVERSEAS_PROD_CHECK_NUMS}
     overseas.update(shown)
     assert diff_overseas_prod_check(overseas) == []

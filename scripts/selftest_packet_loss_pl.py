@@ -42,7 +42,6 @@ def test_parse_fe_fe_payload() -> None:
     from core.packet_loss_pl import parse_pl_response
     from utils.crc_utils import calculate_crc
 
-    payload = _SAMPLE.encode("utf-8")
     # 拆成两帧：前 3 行 + 后 4 行
     lines = _SAMPLE.strip().splitlines()
     p1 = ("\n".join(lines[:3]) + "\n").encode("utf-8")

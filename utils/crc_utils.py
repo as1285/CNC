@@ -41,28 +41,3 @@ def calculate_crc(data):
         crc = (crc << 8) ^ crc16_table[(crc >> 8) ^ byte]
         crc &= 0xFFFF
     return crc
-
-# 测试CRC计算
-def test_crc():
-    """测试CRC计算是否正确"""
-    # 测试用户提供的示例：FE FE 04 00 01 18
-    test_data = b'\xfe\xfe\x04\x00\x01\x18'
-    crc = calculate_crc(test_data)
-    print(f"测试数据: {test_data.hex().upper()}")
-    print(f"计算CRC: {crc:04X}")
-    print(f"预期CRC: 08 85 (小端序)")
-    
-    # 验证小端序
-    crc_bytes = crc.to_bytes(2, byteorder='big')
-    print(f"CRC字节 (大端): {crc_bytes.hex().upper()}")
-    crc_bytes_little = crc.to_bytes(2, byteorder='little')
-    print(f"CRC字节 (小端): {crc_bytes_little.hex().upper()}")
-    
-    # 测试原始测试数据：FE FE 01 00 02 24 58
-    test_data2 = b'\xfe\xfe\x01\x00\x02\x24\x58'
-    crc2 = calculate_crc(test_data2)
-    print(f"\n测试数据2: {test_data2.hex().upper()}")
-    print(f"计算CRC2: {crc2:04X}")
-
-if __name__ == "__main__":
-    test_crc()

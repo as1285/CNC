@@ -101,8 +101,6 @@ from config.config import (
     DEFAULT_BAUDRATE,
     DEFAULT_DATA_BITS,
     DEFAULT_WIFI_SCREEN_PORT,
-    MESSAGE_TYPE_QUEUE,
-    MESSAGE_TYPE_REALTIME,
 )
 from config.config_manager import ConfigManager
 from core.wifi_wire import (
@@ -1921,7 +1919,6 @@ class MainWindow(QMainWindow):
             )
             self._serial_realtime_thread = thread
         thread.start()
-        label = self._transport_label()
         lock_hint = "gRPC 通道锁" if self.serial_comm.is_wifi_mode else "串口锁"
         self.log(
             f"实时监控: 已开启（与指令收发共用{lock_hint}；"
@@ -6513,11 +6510,13 @@ class MainWindow(QMainWindow):
                         self.log(f"GCODE 校验失败: {len(r.errors)} 处", level="ERROR")
 
                 self._run_on_ui_thread(apply)
-            except Exception as e:
+            except Exception as exc:
+                err = exc
+
                 def on_err():
                     """主线程展示 GCODE 校验异常。"""
-                    QMessageBox.critical(self, "错误", str(e))
-                    self.log(f"GCODE 校验异常: {e}", level="ERROR")
+                    QMessageBox.critical(self, "错误", str(err))
+                    self.log(f"GCODE 校验异常: {err}", level="ERROR")
 
                 self._run_on_ui_thread(on_err)
 

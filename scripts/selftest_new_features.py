@@ -1,4 +1,4 @@
-"""离线自测：限位触发判定 / RFID 擦除 / 开合盖循环（无需真机）。"""
+"""离线自测：限位触发判定 / RFID 擦除（无需真机）。"""
 
 from __future__ import annotations
 
@@ -12,11 +12,10 @@ if str(ROOT) not in sys.path:
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 
-from common.executor import CommandExecutor, executor_is_connected
+from common.executor import CommandExecutor
 from common.state import machstate
 from controllers import (
     RFIDEraseController,
-    ToolDoorCycleController,
     build_rfid_erase_command,
     discover_rfid_slots,
     rfid_slot_has_rfid,
@@ -301,37 +300,6 @@ def test_rfid_erase_ng(app: QCoreApplication) -> None:
     print("[PASS] RFIDEraseController verify NG")
 
 
-def test_door_cycle(app: QCoreApplication) -> None:
-    """断言开合盖循环两对发出 M117/M118。"""
-    results: list[dict] = []
-    client = FakeClient()
-    exe = FakeConnectedExecutor(client)
-    ctrl = ToolDoorCycleController(exe)
-    ctrl.OPEN_HOLD_MS = 5
-    ctrl.CLOSE_HOLD_MS = 5
-    ctrl.finished.connect(results.append)
-    ctrl.start(pair_count=2)
-
-    def _tick(n=[0]):
-        """轮询结果或超时后退出事件循环。"""
-        n[0] += 1
-        if results or n[0] > 200:
-            app.quit()
-        else:
-            QTimer.singleShot(10, _tick)
-
-    QTimer.singleShot(10, _tick)
-    app.exec()
-    assert results, "door cycle no result"
-    r = results[0]
-    assert r["result"] == "DONE", r
-    assert r["pair_done"] == 2, r
-    assert r["manual_check"] is True
-    assert client.sent.count("M117") == 2
-    assert client.sent.count("M118") == 2
-    print("[PASS] ToolDoorCycleController 2 pairs M117/M118")
-
-
 def test_window_geometry_helpers() -> None:
     """断言启动几何换算：高 DPI 物理像素会先换成逻辑像素再裁到工作区。"""
     from ui.main_window import (
@@ -385,7 +353,7 @@ def test_wifi_ip_history() -> None:
 
 def test_ui_wiring_imports() -> None:
     """断言擦除/限位仍在生产测试，对刀设置已迁外设。"""
-    from ui.modules.production_test import ProductionTestModule
+    from ui.modules import production_test
     from ui.modules import production_test_tool_library as tl
 
     src = Path(tl.__file__).read_text(encoding="utf-8")
@@ -397,7 +365,7 @@ def test_ui_wiring_imports() -> None:
     assert "_start_door_cycle" not in src
     assert "on_door_cycle_finished" not in src
 
-    pt_file = Path(sys.modules["ui.modules.production_test"].__file__)
+    pt_file = Path(production_test.__file__)
     text = pt_file.read_text(encoding="utf-8")
     assert "LimitTriggerRepeatController" in text
     assert "RFIDEraseController" in text
@@ -509,7 +477,6 @@ def main() -> int:
     async_tests = [
         test_rfid_erase_flow,
         test_rfid_erase_ng,
-        test_door_cycle,
     ]
     for fn in async_tests:
         try:

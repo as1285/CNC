@@ -60,7 +60,6 @@ def test_enrich_and_explain() -> None:
         describe_alarm_24_subcodes,
         enrich_cnc4_alarm_lines,
         explain_cnc4_alarm_status_payload,
-        format_alarm_code_line,
     )
 
     raw = "<Alarm:23|MPos:0,0,0>"
@@ -68,7 +67,6 @@ def test_enrich_and_explain() -> None:
     assert "—" in enriched and "紧刀" in enriched
     expl = explain_cnc4_alarm_status_payload("Alarm:10")
     assert expl and "急停" in expl and "触发:" in expl
-    assert "Alarm:10" in format_alarm_code_line(10)
     sub = enrich_cnc4_alarm_lines("Alarm:24-1-8")
     assert "变频器" in sub and "1" in sub and "8" in sub
     detail = explain_cnc4_alarm_status_payload("Alarm:24-1-8")

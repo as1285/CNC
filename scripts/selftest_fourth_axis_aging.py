@@ -68,15 +68,12 @@ class _FakeAxis:
 
 
 def test_parse_and_run() -> None:
-    """断言角度解析、A±往返、XY 同步且无丢步。"""
+    """断言 A 轴位置解析、A±往返、XY 同步且无丢步。"""
     from utils.fourth_axis_aging import (
         parse_a_from_status,
-        parse_angle_list,
         run_fourth_axis_aging,
     )
 
-    assert parse_angle_list("360") == [360.0]
-    assert parse_angle_list("90, 180;360") == [90.0, 180.0, 360.0]
     assert parse_a_from_status("<Idle|MPos:0.000,0.000,0.000,12.500|FS:0,0>") == 12.5
 
     axis = _FakeAxis()

@@ -20,12 +20,6 @@ def app_data_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def tool_setting_snapshot_path(root: Path | None = None) -> Path:
-    """旧版单文件快照路径：``config/tool_setting_snapshot.json``。"""
-    base = root if root is not None else app_data_root()
-    return base / "config" / "tool_setting_snapshot.json"
-
-
 def tool_coords_db_path(root: Path | None = None) -> Path:
     """按 IP 存放校准刀库坐标的本地库：``config/tool_coords.db``。"""
     base = root if root is not None else app_data_root()
@@ -151,25 +145,6 @@ def parse_snapshot(data: Any) -> tuple[dict[int, str], str]:
         raise ValueError("快照中没有可用的 $200–$202 / $210–$245 参数")
     saved_at = str(data.get("saved_at") or "").strip()
     return out, saved_at
-
-
-def save_snapshot_file(path: Path, params: dict[int, str]) -> dict[str, Any]:
-    """写入快照文件；返回写入内容。"""
-    snapshot = build_snapshot(params)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return snapshot
-
-
-def load_snapshot_file(path: Path) -> tuple[dict[int, str], str]:
-    """从文件加载快照。"""
-    if not path.is_file():
-        raise FileNotFoundError(f"未找到本地刀具快照：{path}")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"快照文件损坏：{exc}") from exc
-    return parse_snapshot(data)
 
 
 def format_params_as_dollar_lines(params: dict[int, str], *, only_magazine: bool = False) -> str:

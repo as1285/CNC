@@ -75,23 +75,6 @@ class FourthAxisAgingReport:
         )
 
 
-def parse_angle_list(
-    text: str, fallback: Sequence[float] = DEFAULT_ANGLES_DEG
-) -> list[float]:
-    """解析 ``90,180,360`` 或单步长角度列表（度）。"""
-    out: list[float] = []
-    for part in re.split(r"[,;\s]+", (text or "").strip()):
-        if not part:
-            continue
-        try:
-            v = float(part)
-        except ValueError:
-            continue
-        if abs(v) > 1e-6:
-            out.append(max(-36000.0, min(36000.0, v)))
-    return out or list(fallback)
-
-
 def parse_a_from_status(text: str) -> float | None:
     """从 ``?`` / 周期状态行解析 MPos 第四轴 A。"""
     if not text:

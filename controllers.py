@@ -13,43 +13,6 @@ import time
 
 # 主轴探针校准换边时的机械间距；工件零点不使用这个常数，而用 $33/$34/$35。
 PROBE_LEFT_OFFSET_X = 56.0
-# 协议表默认：探针相对主轴的偏移。固件 $$ 读到后以实测值为准。
-DEFAULT_PROBE_SPINDLE_OFFSET = (-55.0, 0.0, -54.0)
-
-
-def remember_probe_spindle_offsets(values: dict | None) -> None:
-    """从 $$ 的 $33/$34/$35 记下探针相对主轴的偏移。"""
-    if not values:
-        return
-    for num, attr in (
-        (33, "probe_offset_x"),
-        (34, "probe_offset_y"),
-        (35, "probe_offset_z"),
-    ):
-        if num not in values:
-            continue
-        try:
-            setattr(machstate, attr, float(values[num]))
-        except (TypeError, ValueError):
-            continue
-
-
-def probe_spindle_offsets() -> tuple[float, float, float]:
-    """当前探针主轴偏移 ($33, $34, $35)；没读到时用协议表默认。"""
-    out: list[float] = []
-    for attr, default in zip(
-        ("probe_offset_x", "probe_offset_y", "probe_offset_z"),
-        DEFAULT_PROBE_SPINDLE_OFFSET,
-    ):
-        raw = getattr(machstate, attr, None)
-        if raw is None:
-            out.append(float(default))
-            continue
-        try:
-            out.append(float(raw))
-        except (TypeError, ValueError):
-            out.append(float(default))
-    return out[0], out[1], out[2]
 
 
 def spindle_mpos_from_probe_center(
@@ -59,6 +22,8 @@ def spindle_mpos_from_probe_center(
     offsets: tuple[float, float, float] | None = None,
 ) -> tuple[float, float, float]:
     """探针测得的几何中心加上 $33/$34/$35，得到主轴对准该点的机床坐标。"""
+    from core.machine_param_settings import probe_spindle_offsets
+
     dx, dy, dz = offsets if offsets is not None else probe_spindle_offsets()
     return (float(cx) + float(dx), float(cy) + float(dy), float(cz) + float(dz))
 
@@ -1676,123 +1641,6 @@ class RFIDEraseController(QObject):
         self.progress.emit(
             f"RFID 擦除完成：{result['result']}"
             + (f"（{detail}）" if detail else "")
-        )
-        self.finished.emit(result)
-
-
-class ToolDoorCycleController(QObject):
-    """开盖-关盖循环（M117/M118）。无角度工装时仅完成动作循环，虚位/间隙需人工确认。"""
-
-    progress = Signal(str)
-    finished = Signal(dict)
-
-    DEFAULT_PAIRS = 10
-    OPEN_HOLD_MS = 1500
-    CLOSE_HOLD_MS = 1500
-
-    def __init__(self, executor: CommandExecutor):
-        """初始化开合盖循环控制器。"""
-        super().__init__()
-        self.executor = executor
-        self.running = False
-        self._pair_total = self.DEFAULT_PAIRS
-        self._pair_index = 0
-        self._step = "idle"
-
-    def start(self, pair_count: int | None = None):
-        """启动指定次数的开盖-关盖循环。"""
-        if self.running:
-            self.progress.emit("开合盖测试正在进行中")
-            return
-        if not executor_is_connected(self.executor):
-            self.progress.emit("开合盖：请先连接设备")
-            return
-        count = self.DEFAULT_PAIRS if pair_count is None else int(pair_count)
-        if count < 1:
-            self.progress.emit("开合盖：次数至少为 1")
-            return
-
-        self._pair_total = count
-        self._pair_index = 0
-        self.running = True
-        self._step = "open"
-        self.progress.emit(
-            f"开始开合盖循环：共 {self._pair_total} 次开→关；"
-            "请观察有无卡顿/虚位/关盖间隙（工装角度判定待接入）"
-        )
-        self._do_open()
-
-    def stop(self):
-        """停止开合盖循环。"""
-        if not self.running:
-            return
-        self.running = False
-        self._step = "idle"
-        self.progress.emit("开合盖测试已停止")
-
-    def _client(self):
-        """返回执行器上的通信客户端，未就绪则为 None。"""
-        return None if self.executor is None else self.executor.client
-
-    def _send(self, cmd: str):
-        """向设备发送一条文本指令。"""
-        client = self._client()
-        if client is None:
-            self._finish(ok=False, detail="连接已断开")
-            return False
-        self.progress.emit(f"发送：{cmd}")
-        client.send_text(cmd)
-        return True
-
-    def _do_open(self):
-        """发送开盖 M117 并预约关盖。"""
-        if not self.running:
-            return
-        self._pair_index += 1
-        self._step = "open"
-        self.progress.emit(
-            f"第 {self._pair_index}/{self._pair_total} 次：开盖 (M117)"
-        )
-        if not self._send("M117"):
-            return
-        QTimer.singleShot(self.OPEN_HOLD_MS, self._do_close)
-
-    def _do_close(self):
-        """发送关盖 M118 并预约下一轮。"""
-        if not self.running:
-            return
-        self._step = "close"
-        self.progress.emit(
-            f"第 {self._pair_index}/{self._pair_total} 次：关盖 (M118)"
-        )
-        if not self._send("M118"):
-            return
-        QTimer.singleShot(self.CLOSE_HOLD_MS, self._after_close)
-
-    def _after_close(self):
-        """一轮开关完成后决定继续或结束。"""
-        if not self.running:
-            return
-        if self._pair_index >= self._pair_total:
-            self._finish(ok=True)
-            return
-        self._do_open()
-
-    def _finish(self, ok: bool, detail: str = ""):
-        """结束开合盖循环并发出结果。"""
-        self.running = False
-        self._step = "idle"
-        result = {
-            "pair_total": self._pair_total,
-            "pair_done": self._pair_index,
-            "result": "DONE" if ok else "NG",
-            "manual_check": True,
-            "detail": detail
-            or ("请人工确认虚位/卡顿/关盖间隙；角度工装接入后可自动判定" if ok else detail),
-        }
-        self.progress.emit(
-            f"开合盖循环完成：{result['result']} "
-            f"({result['pair_done']}/{result['pair_total']})；{result['detail']}"
         )
         self.finished.emit(result)
 

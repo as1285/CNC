@@ -2762,6 +2762,7 @@ class PeripheralTestModule:
                 round_no: int, cmd: str, label: str, expect_td: int
             ) -> float:
                 """发开关门指令，等待并复核 MS.TD；成功返回耗时，失败返回 -1。"""
+                nonlocal fail_rounds
                 self.log(
                     f"刀库门自动测试: 第 {round_no} 轮 {label}({cmd}) 期望TD={expect_td}",
                     "INFO",

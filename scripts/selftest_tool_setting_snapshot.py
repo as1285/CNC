@@ -16,12 +16,9 @@ from utils.tool_setting_snapshot import (  # noqa: E402
     build_snapshot,
     format_params_as_dollar_lines,
     load_device_tool_coords,
-    load_snapshot_file,
     parse_snapshot,
     save_device_tool_coords,
-    save_snapshot_file,
     tool_coords_db_path,
-    tool_setting_snapshot_path,
 )
 
 
@@ -51,19 +48,6 @@ def test_build_and_parse_roundtrip() -> None:
     assert out[210] == "-1.736"
     assert out[245] == "-40.000"
     _ok("build/parse roundtrip")
-
-
-def test_save_load_file() -> None:
-    """断言快照文件保存加载与默认路径。"""
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "config" / "tool_setting_snapshot.json"
-        params = {201: "12.5", 211: "-31.561", 228: "1.0"}
-        save_snapshot_file(path, params)
-        loaded, _when = load_snapshot_file(path)
-        assert loaded == params
-        # path helper under custom root
-        assert tool_setting_snapshot_path(Path(tmp)) == path
-    _ok("save/load file")
 
 
 def test_format_magazine_only() -> None:
@@ -115,7 +99,6 @@ def main() -> int:
     """运行本文件离线自测。"""
     test_param_ids_cover_tool_and_magazine()
     test_build_and_parse_roundtrip()
-    test_save_load_file()
     test_format_magazine_only()
     test_device_db_is_keyed_by_ip()
     test_parse_rejects_empty()

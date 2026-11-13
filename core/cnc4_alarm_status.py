@@ -267,21 +267,6 @@ def _describe_alarm_with_subcodes(
     return describe_alarm_code(n) or ""
 
 
-def format_alarm_code_line(
-    code: int, *, sub_xx: int | None = None, sub_yy: int | None = None
-) -> str:
-    """单行展示：Alarm:N — 说明（11 可带 -x，24 可带 -xx-yy）。"""
-    n = int(code) & 0xFF
-    desc = _describe_alarm_with_subcodes(n, sub_xx, sub_yy) or "（未收录编号，请对照固件 system.h）"
-    if n == 24 and sub_xx is not None and sub_yy is not None:
-        return f"Alarm:24-{sub_xx}-{sub_yy} — {desc}"
-    if n == 11 and sub_xx is not None and sub_yy is not None:
-        return f"Alarm:11-{sub_xx}-{sub_yy} — {desc}"
-    if n == 11 and sub_xx is not None:
-        return f"Alarm:11-{sub_xx} — {desc}"
-    return f"Alarm:{n} — {desc}"
-
-
 def format_alarm_code_detail(
     code: int, *, sub_xx: int | None = None, sub_yy: int | None = None
 ) -> str:

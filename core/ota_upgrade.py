@@ -432,185 +432,182 @@ class OTAUpgrade:
             _rx_bytes = [0]
             _tx_bytes = [0]
 
-            # 打开文件
-            with open(file_path, "rb") as f:
-
-                def getc(size, timeout=10):
-                    """????? ymodem ??????????"""
-                    if not self.serial_comm.serial_port:
-                        return b""
-                    with self.serial_comm.port_lock:
-                        chunk = self.serial_comm.serial_port.read(size)
-                    _rx_calls[0] += 1
-                    _rx_bytes[0] += len(chunk)
-                    if chunk:
-                        self._log(
-                            "[Ymodem][串口RX] "
-                            f"第{_rx_calls[0]}次 read(size={size}) "
-                            f"累计收{_rx_bytes[0]}B → {_ymodem_serial_hex_preview(chunk)}",
-                            "DEBUG",
-                        )
-                    return chunk
-
-                def putc(data, timeout=10):
-                    """????? ymodem ??????????"""
-                    if not self.serial_comm.serial_port:
-                        return 0
-                    n = len(data)
-                    _tx_calls[0] += 1
-                    _tx_bytes[0] += n
+            def getc(size, timeout=10):
+                """????? ymodem ??????????"""
+                if not self.serial_comm.serial_port:
+                    return b""
+                with self.serial_comm.port_lock:
+                    chunk = self.serial_comm.serial_port.read(size)
+                _rx_calls[0] += 1
+                _rx_bytes[0] += len(chunk)
+                if chunk:
                     self._log(
-                        "[Ymodem][串口TX] "
-                        f"第{_tx_calls[0]}次 write 本次{n}B 累计{_tx_bytes[0]}B → "
-                        f"{_ymodem_serial_hex_preview(data)}",
+                        "[Ymodem][串口RX] "
+                        f"第{_rx_calls[0]}次 read(size={size}) "
+                        f"累计收{_rx_bytes[0]}B → {_ymodem_serial_hex_preview(chunk)}",
                         "DEBUG",
                     )
-                    with self.serial_comm.port_lock:
-                        return self.serial_comm.serial_port.write(data)
+                return chunk
 
-                from ymodem.Socket import ProtocolType
-
-                from core.ymodem_128_filename_socket import ModemSocket128FilenameHeader
-
-                modem = ModemSocket128FilenameHeader(
-                    getc, putc, protocol_type=ProtocolType.YMODEM
+            def putc(data, timeout=10):
+                """????? ymodem ??????????"""
+                if not self.serial_comm.serial_port:
+                    return 0
+                n = len(data)
+                _tx_calls[0] += 1
+                _tx_bytes[0] += n
+                self._log(
+                    "[Ymodem][串口TX] "
+                    f"第{_tx_calls[0]}次 write 本次{n}B 累计{_tx_bytes[0]}B → "
+                    f"{_ymodem_serial_hex_preview(data)}",
+                    "DEBUG",
                 )
+                with self.serial_comm.port_lock:
+                    return self.serial_comm.serial_port.write(data)
+
+            from ymodem.Socket import ProtocolType
+
+            from core.ymodem_128_filename_socket import ModemSocket128FilenameHeader
+
+            modem = ModemSocket128FilenameHeader(
+                getc, putc, protocol_type=ProtocolType.YMODEM
+            )
+            try:
+                pkt = getattr(modem, "_packet_size", "?")
+                st = getattr(modem, "protocol_subtype", "?")
+            except Exception:
+                pkt, st = "?", "?"
+            self._log(
+                f"[Ymodem] ModemSocket 已创建: ProtocolType.YMODEM, "
+                f"packet_size={pkt}, protocol_subtype={st}",
+                "DEBUG",
+            )
+                
+            # 等待设备发送C
+            self._log("等待设备发送C...")
+            start_time = time.time()
+            buffer = b''
+            while time.time() - start_time < 10:  # 10秒超时
+                data = getc(1024, 1)  # 读取更多数据
+                if data:
+                    buffer += data
+                    self._log(format_serial_chunk_with_parse("收到数据", data))
+                        
+                    # 检查是否需要解锁
+                    response_str = buffer.decode('utf-8', errors='ignore')
+                    if "MSG:Please unlock" in response_str:
+                        self._log("设备需要解锁，发送解锁指令")
+                        # 发送解锁指令
+                        unlock_success, unlock_response = self.send_app_command("$UNLOCK")
+                        if unlock_success:
+                            self._log("解锁成功，重新开始传输")
+                            # 清空 buffer，重新等待设备发送C
+                            buffer = b''
+                            start_time = time.time()  # 重置超时计时器
+                        else:
+                            self._log(f"解锁失败: {unlock_response}", "ERROR")
+                            self.transfer_in_progress = False
+                            return False, f"解锁失败: {unlock_response}"
+                        
+                    if b'C' in buffer:
+                        self._log("收到设备的C，开始传输文件")
+                        break
+                time.sleep(0.1)
+            else:
+                self.transfer_in_progress = False
+                buf_parsed = parse_fe_fe_payload_strings(buffer)
+                suffix = f"  |  解析: {buf_parsed}" if buf_parsed else ""
+                return False, (
+                    f"超时，未收到设备的C，收到的内容: {_hex_spaced(buffer)}{suffix}"
+                )
+                
+            # 发送文件
+            file_size = os.path.getsize(file_path)
+            file_name = os.path.basename(file_path)
+                
+            self._log(f"开始传输文件: {file_name}, 大小: {file_size}字节")
+                
+            # 用于跟踪是否已经完成传输
+            transfer_completed = False
+            last_reported_pct = [-1]
+                
+            # 使用ymodem库发送文件，添加超时处理
+            # ymodem.Socket.ModemSocket.send 回调签名为:
+            #   callback(task_index, task.name, task.total, task.sent)
+            # 第1个是文件序号(非百分比)，第3个为总字节数，第4个为已发送字节数 —— 勿与参数名 bytes_sent/total 顺序混淆
+            def progress_callback(task_index, filename, bytes_total, bytes_sent):
+                """?? ymodem ????????????"""
+                nonlocal transfer_completed
+                    
+                pct_f = (
+                    (bytes_sent / bytes_total) * 100.0
+                    if bytes_total > 0
+                    else 0.0
+                )
+
+                # 如果已经完成传输，不再更新进度
+                if transfer_completed:
+                    return
+
+                if bytes_total > 0:
+                    percent = int(min(100, max(0, pct_f)))
+                else:
+                    percent = 0
+
+                if percent == last_reported_pct[0] and percent not in (0, 100):
+                    return
+                last_reported_pct[0] = percent
+
+                # 更新进度
+                self.transfer_progress = percent
+                if self.transfer_callback:
+                    self.transfer_callback(percent)
+                if percent == 0 or percent == 100 or percent % 10 == 0:
+                    self._log(
+                        f"传输进度: {percent}%（{bytes_sent}/{bytes_total} 字节）"
+                    )
+                    
+                # 当进度达到100%时，标记传输完成
+                if percent >= 100:
+                    transfer_completed = True
+                
+            transfer_result = [False]
+                
+            def transfer_thread():
+                """?????? ymodem ??????????"""
+                nonlocal transfer_result
                 try:
-                    pkt = getattr(modem, "_packet_size", "?")
-                    st = getattr(modem, "protocol_subtype", "?")
-                except Exception:
-                    pkt, st = "?", "?"
-                self._log(
-                    f"[Ymodem] ModemSocket 已创建: ProtocolType.YMODEM, "
-                    f"packet_size={pkt}, protocol_subtype={st}",
-                    "DEBUG",
-                )
+                    transfer_result[0] = modem.send([file_path], callback=progress_callback)
+                except Exception as e:
+                    self._log(f"传输线程异常: {str(e)}", "ERROR")
+                    transfer_result[0] = False
                 
-                # 等待设备发送C
-                self._log("等待设备发送C...")
-                start_time = time.time()
-                buffer = b''
-                while time.time() - start_time < 10:  # 10秒超时
-                    data = getc(1024, 1)  # 读取更多数据
-                    if data:
-                        buffer += data
-                        self._log(format_serial_chunk_with_parse("收到数据", data))
-                        
-                        # 检查是否需要解锁
-                        response_str = buffer.decode('utf-8', errors='ignore')
-                        if "MSG:Please unlock" in response_str:
-                            self._log("设备需要解锁，发送解锁指令")
-                            # 发送解锁指令
-                            unlock_success, unlock_response = self.send_app_command("$UNLOCK")
-                            if unlock_success:
-                                self._log("解锁成功，重新开始传输")
-                                # 清空 buffer，重新等待设备发送C
-                                buffer = b''
-                                start_time = time.time()  # 重置超时计时器
-                            else:
-                                self._log(f"解锁失败: {unlock_response}", "ERROR")
-                                self.transfer_in_progress = False
-                                return False, f"解锁失败: {unlock_response}"
-                        
-                        if b'C' in buffer:
-                            self._log("收到设备的C，开始传输文件")
-                            break
-                    time.sleep(0.1)
-                else:
-                    self.transfer_in_progress = False
-                    buf_parsed = parse_fe_fe_payload_strings(buffer)
-                    suffix = f"  |  解析: {buf_parsed}" if buf_parsed else ""
-                    return False, (
-                        f"超时，未收到设备的C，收到的内容: {_hex_spaced(buffer)}{suffix}"
-                    )
+            # 启动传输线程
+            thread = threading.Thread(target=transfer_thread)
+            thread.daemon = True
+            thread.start()
                 
-                # 发送文件
-                file_size = os.path.getsize(file_path)
-                file_name = os.path.basename(file_path)
+            # 等待传输完成，最多等待300秒（5分钟）
+            thread.join(timeout=300)
                 
-                self._log(f"开始传输文件: {file_name}, 大小: {file_size}字节")
+            if thread.is_alive():
+                self._log("传输超时，设备无响应", "ERROR")
+                success = False
+            else:
+                success = transfer_result[0]
                 
-                # 用于跟踪是否已经完成传输
-                transfer_completed = False
-                last_reported_pct = [-1]
+            if not success:
+                self._log("Ymodem传输失败")
+                return False, "Ymodem传输失败"
                 
-                # 使用ymodem库发送文件，添加超时处理
-                # ymodem.Socket.ModemSocket.send 回调签名为:
-                #   callback(task_index, task.name, task.total, task.sent)
-                # 第1个是文件序号(非百分比)，第3个为总字节数，第4个为已发送字节数 —— 勿与参数名 bytes_sent/total 顺序混淆
-                def progress_callback(task_index, filename, bytes_total, bytes_sent):
-                    """?? ymodem ????????????"""
-                    nonlocal transfer_completed
-                    
-                    pct_f = (
-                        (bytes_sent / bytes_total) * 100.0
-                        if bytes_total > 0
-                        else 0.0
-                    )
-
-                    # 如果已经完成传输，不再更新进度
-                    if transfer_completed:
-                        return
-
-                    if bytes_total > 0:
-                        percent = int(min(100, max(0, pct_f)))
-                    else:
-                        percent = 0
-
-                    if percent == last_reported_pct[0] and percent not in (0, 100):
-                        return
-                    last_reported_pct[0] = percent
-
-                    # 更新进度
-                    self.transfer_progress = percent
-                    if self.transfer_callback:
-                        self.transfer_callback(percent)
-                    if percent == 0 or percent == 100 or percent % 10 == 0:
-                        self._log(
-                            f"传输进度: {percent}%（{bytes_sent}/{bytes_total} 字节）"
-                        )
-                    
-                    # 当进度达到100%时，标记传输完成
-                    if percent >= 100:
-                        transfer_completed = True
-                
-                transfer_result = [False]
-                
-                def transfer_thread():
-                    """?????? ymodem ??????????"""
-                    nonlocal transfer_result
-                    try:
-                        transfer_result[0] = modem.send([file_path], callback=progress_callback)
-                    except Exception as e:
-                        self._log(f"传输线程异常: {str(e)}", "ERROR")
-                        transfer_result[0] = False
-                
-                # 启动传输线程
-                thread = threading.Thread(target=transfer_thread)
-                thread.daemon = True
-                thread.start()
-                
-                # 等待传输完成，最多等待300秒（5分钟）
-                thread.join(timeout=300)
-                
-                if thread.is_alive():
-                    self._log("传输超时，设备无响应", "ERROR")
-                    success = False
-                else:
-                    success = transfer_result[0]
-                
-                if not success:
-                    self._log("Ymodem传输失败")
-                    return False, "Ymodem传输失败"
-                
-                self._log("文件传输成功")
-                self._log(
-                    f"[Ymodem] 串口统计: RX {_rx_calls[0]}次/{_rx_bytes[0]}B, "
-                    f"TX {_tx_calls[0]}次/{_tx_bytes[0]}B",
-                    "DEBUG",
-                )
-                # 传输结束后不再自动发送任何指令（如 $V）；退出 Bootloader 等请使用界面按钮手动操作
-                return True, "文件传输成功"
+            self._log("文件传输成功")
+            self._log(
+                f"[Ymodem] 串口统计: RX {_rx_calls[0]}次/{_rx_bytes[0]}B, "
+                f"TX {_tx_calls[0]}次/{_tx_bytes[0]}B",
+                "DEBUG",
+            )
+            # 传输结束后不再自动发送任何指令（如 $V）；退出 Bootloader 等请使用界面按钮手动操作
+            return True, "文件传输成功"
         except Exception as e:
             self._log(f"Ymodem传输失败: {str(e)}")
             return False, f"Ymodem传输失败: {str(e)}"
