@@ -233,7 +233,7 @@ def test_prod_init_diff_ignores_decimal_tail_and_unlisted() -> None:
 
 
 def test_overseas_key_params_only() -> None:
-    """海外核对只盯指定 10 项，行程脉冲等差异不报。"""
+    """海外核对只盯指定 11 项，行程脉冲等差异不报。"""
     expected = {
         27: "3",
         36: "60",
@@ -245,6 +245,7 @@ def test_overseas_key_params_only() -> None:
         59: "1",
         61: "1",
         64: "6000",
+        255: "2",
     }
     assert tuple(sorted(expected)) == OVERSEAS_PROD_CHECK_NUMS
     assert {n: machine_param_prod_init(n) for n in OVERSEAS_PROD_CHECK_NUMS} == expected
@@ -334,7 +335,10 @@ def test_blank_prod_init_is_not_compared() -> None:
     assert not machine_param_values_equal(shown[255], "2")
     overseas = {n: machine_param_prod_init(n) for n in OVERSEAS_PROD_CHECK_NUMS}
     overseas.update(shown)
-    assert diff_overseas_prod_check(overseas) == []
+    diffs = diff_overseas_prod_check(overseas)
+    assert [row.num for row in diffs] == [255]
+    assert diffs[0].actual == "9" and diffs[0].expected == "2"
+    assert "主轴电机厂商" in diffs[0].summary
     _ok("blank prod init skipped")
 
 

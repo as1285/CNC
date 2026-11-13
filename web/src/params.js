@@ -14,6 +14,7 @@ export const OVERSEAS = [
   { num: 59, prod: "1", summary: "启用还刀去对刀仪检查" },
   { num: 61, prod: "1", summary: "螺杆电机类型" },
   { num: 64, prod: "6000", summary: "松刀补偿" },
+  { num: 255, prod: "2", summary: "主轴电机厂商" },
 ];
 
 export const HOMING_PULLBACK_PARAM = 27;

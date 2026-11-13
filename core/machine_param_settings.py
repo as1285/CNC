@@ -369,6 +369,7 @@ OVERSEAS_PROD_CHECK_NUMS: tuple[int, ...] = (
     59,  # 1
     61,  # 1
     64,  # 6000
+    255,  # 2 主轴电机厂商：2 德磁
 )
 
 MACHINE_PARAM_DBG_HELP = (
