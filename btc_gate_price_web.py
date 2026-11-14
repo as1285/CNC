@@ -80,6 +80,14 @@ INDEX_HTML = """<!DOCTYPE html>
     .price.up, .top-item.up { color: #3dd68c; }
     .price.down, .top-item.down { color: #f07178; }
     .meta { margin-top: 1rem; font-size: 0.875rem; color: #8b9cb3; line-height: 1.6; }
+    .ratio {
+      margin: 1rem auto 0; text-align: center; font-variant-numeric: tabular-nums;
+      font-size: 1.05rem; color: #e8eef5;
+    }
+    .ratio .ratio-label { color: #8b9cb3; margin-right: 0.45rem; }
+    .ratio .ratio-value { font-weight: 700; margin-right: 0.6rem; }
+    .ratio .ratio-value.up { color: #3dd68c; }
+    .ratio .ratio-value.down { color: #f07178; }
     .err { color: #f07178; font-size: 0.9rem; margin-top: 0.75rem; text-align: center; }
     .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
       background: #3dd68c; margin-right: 6px; animation: pulse 2s infinite; }
@@ -111,6 +119,11 @@ INDEX_HTML = """<!DOCTYPE html>
         </div>
       </div>
     </div>
+    <div class="ratio">
+      <span class="ratio-label">ETH/BTC</span>
+      <span id="ratio" class="ratio-value">—</span>
+      <span id="ratio-change">0点起 —</span>
+    </div>
     <div class="meta" style="text-align:center">
       <div><span class="dot"></span>每 3 秒自动刷新</div>
       <div id="updated">—</div>
@@ -137,6 +150,8 @@ INDEX_HTML = """<!DOCTYPE html>
         name: "ETH 永续",
       },
     };
+    const ratioEl = document.getElementById("ratio");
+    const ratioChangeEl = document.getElementById("ratio-change");
     const updatedEl = document.getElementById("updated");
     const errEl = document.getElementById("err");
     const topBarEl = document.getElementById("top-bar");
@@ -179,6 +194,24 @@ INDEX_HTML = """<!DOCTYPE html>
       const hi = quote.session_high != null ? quote.session_high : quote.high_24h;
       el.range.textContent = label + fmt(lo, el.digits) + " – " + fmt(hi, el.digits);
       checkDrop(key, p, Date.now());
+    }
+
+    function paintRatio(btc, eth) {
+      const btcPx = Number(btc.last);
+      const ethPx = Number(eth.last);
+      if (!(btcPx > 0) || !(ethPx > 0)) return;
+      const ratio = ethPx / btcPx;
+      ratioEl.textContent = ratio.toFixed(5);
+      ratioEl.classList.remove("up", "down");
+      const openBtc = Number(btc.session_open);
+      const openEth = Number(eth.session_open);
+      if (!(openBtc > 0) || !(openEth > 0)) {
+        ratioChangeEl.textContent = "0点起 —";
+        return;
+      }
+      const change = (ratio / (openEth / openBtc) - 1) * 100;
+      ratioChangeEl.textContent = "0点起 " + (change >= 0 ? "+" : "") + change.toFixed(2) + "%";
+      ratioEl.classList.add(change >= 0 ? "up" : "down");
     }
 
     function checkDrop(key, p, now) {
@@ -229,6 +262,7 @@ INDEX_HTML = """<!DOCTYPE html>
         errEl.hidden = true;
         paint("btc", data.btc);
         paint("eth", data.eth);
+        paintRatio(data.btc, data.eth);
         document.title = fmt(data.btc.last, 1) + " · " + fmt(data.eth.last, 2);
         const t = new Date();
         updatedEl.textContent = "更新于 " + t.toLocaleTimeString("zh-CN");
