@@ -386,6 +386,30 @@ tr.diff td, tr.diff:hover td { background: var(--danger-soft); }
   font-family: ui-monospace, Consolas, monospace;
   width: 100%;
 }
+.rfid-fields {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(72px, 1fr));
+  gap: 6px 8px;
+}
+.rfid-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.rfid-fields input { width: 100%; max-width: none; }
+.rfid-line {
+  width: 100%;
+  max-width: none;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.rfid-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rfid-actions input[type="number"] { width: 56px; min-width: 56px; max-width: 56px; }
+@media (max-width: 900px) {
+  .rfid-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .toolparams-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

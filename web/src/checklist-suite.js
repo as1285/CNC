@@ -1153,8 +1153,147 @@ export function parseToolDataMatrix(text) {
   return merged;
 }
 
+export const RFID_FORM_DEFAULTS = { ...RFID_BASE, use_time: "6000" };
+
+const RFID_TAG_FIELDS = [
+  ["BD", "blade_diameter"],
+  ["HD", "hilt_diameter"],
+  ["SD", "shoulder_diameter"],
+  ["BL", "blade_length"],
+  ["SL", "shoulder_length"],
+  ["T", "type"],
+  ["C", "coating"],
+  ["A", "angle"],
+  ["P", "pitch"],
+  ["O", "overall"],
+  ["F", "flutes"],
+  ["U", "use_time"],
+  ["N", "tool"],
+];
+
 export function buildRfidWriteCommand(toolNo, profile) {
   return `$|N${toolNo}|T${profile.type}|C${profile.coating}|A${profile.angle}|BD${profile.blade_diameter}|HD${profile.hilt_diameter}|SD${profile.shoulder_diameter}|P${profile.pitch}|BL${profile.blade_length}|SL${profile.shoulder_length}|O${profile.overall}|F${profile.flutes}|U${profile.use_time}|`;
+}
+
+export function substituteRfidWriteToolNo(cmd, toolNo) {
+  const text = String(cmd || "").trim();
+  const number = Math.max(1, Math.min(5, Number(toolNo) || 1));
+  if (!text || !/\|N\d+/i.test(text)) {
+    return text;
+  }
+  return text.replace(/\|N\d+/i, `|N${number}`);
+}
+
+export function parseRfidWriteCommand(cmd) {
+  const text = String(cmd || "").trim();
+  const profile = {};
+  let toolNo = null;
+  const tagAlt = RFID_TAG_FIELDS.map(([tag]) => tag).join("|");
+  const pattern = new RegExp(`\\|(${tagAlt})([^|]*)`, "gi");
+  for (const match of text.matchAll(pattern)) {
+    const tag = match[1].toUpperCase();
+    const value = match[2].trim();
+    if (tag === "N") {
+      const number = Number(value);
+      toolNo = Number.isFinite(number) ? Math.trunc(number) : null;
+      continue;
+    }
+    const field = RFID_TAG_FIELDS.find(([name]) => name === tag)?.[1];
+    if (field && field !== "tool") {
+      profile[field] = value;
+    }
+  }
+  return { toolNo, profile };
+}
+
+export function rfidWriteLineForTool(template, toolNo, profile) {
+  const number = Math.max(1, Math.min(5, Number(toolNo) || 1));
+  const raw = String(template || "").trim();
+  if (raw) {
+    const replaced = substituteRfidWriteToolNo(raw, number);
+    if (replaced !== raw || /\|N\d+/i.test(raw)) {
+      return replaced;
+    }
+  }
+  return buildRfidWriteCommand(number, profile);
+}
+
+export async function runRfidWriteVerify(options) {
+  const io = options.io;
+  const log = options.log || (() => {});
+  const stop = io.stop;
+  const tools = [...new Set((options.toolNumbers || []).map((value) => clampInt(value, 0, 1, 5)))].filter((value) => value >= 1).sort((a, b) => a - b);
+  const rounds = clampInt(options.rounds, 1, 1, 100000);
+  const reads = clampInt(options.readsPerRound, 3, 1, 1000);
+  const profile = { ...RFID_FORM_DEFAULTS, ...(options.profile || {}) };
+  const expected = profileToRow(profile);
+  if (!tools.length) {
+    return { result: "NG", detail: "请至少选择一把刀", rows: [] };
+  }
+  const items = tools.map((toolNo) => ({
+    toolNo,
+    command: rfidWriteLineForTool(options.writeCommand, toolNo, profile),
+  }));
+  const names = items.map((item) => `T${item.toolNo}`).join(",");
+  log(`开始 RFID写入读回校验 ${names} 轮数=${rounds} 每轮读=${reads}`);
+  await io.send("$X");
+  if (await waitSec(stop, io.sleep, 0.3)) {
+    return { ...haltResult(stop), rows: [] };
+  }
+  const rows = [];
+  let allOk = true;
+  for (const item of items) {
+    if (aborted(stop)) {
+      break;
+    }
+    log(`开始 T${item.toolNo} 指令=${item.command}`);
+    for (let round = 1; round <= rounds; round += 1) {
+      if (aborted(stop)) {
+        allOk = false;
+        break;
+      }
+      log(`—— T${item.toolNo} 第 ${round}/${rounds} 轮 ——`);
+      await io.send(`$200=${item.toolNo}`);
+      if (await waitSec(stop, io.sleep, 0.35)) {
+        return { ...haltResult(stop), rows };
+      }
+      await io.send(item.command);
+      if (await waitSec(stop, io.sleep, 2)) {
+        return { ...haltResult(stop), rows };
+      }
+      let okReads = 0;
+      for (let read = 1; read <= reads; read += 1) {
+        if (aborted(stop)) {
+          return { ...haltResult(stop), rows };
+        }
+        const text = await io.send("$A");
+        const matrix = parseToolDataMatrix(text);
+        let matched = false;
+        let detail = "未解析到 toolData";
+        if (matrix && matrix.length >= item.toolNo) {
+          const actual = matrix[item.toolNo - 1];
+          matched = rfidRowsMatch(actual, expected);
+          detail = `期望=${JSON.stringify(expected)} 实际=${JSON.stringify(actual)}`;
+        }
+        if (matched) {
+          okReads += 1;
+        }
+        const mark = matched ? "OK" : "NG";
+        rows.push([mark, `R${round} 读${read} T${item.toolNo}`, detail]);
+        log(`${mark} R${round} 读${read} T${item.toolNo}: ${detail}`);
+        if (read < reads && await waitSec(stop, io.sleep, 0.4)) {
+          return { ...haltResult(stop), rows };
+        }
+      }
+      const roundOk = okReads === reads;
+      allOk = allOk && roundOk;
+      log(`T${item.toolNo} 第 ${round} 轮读回 ${okReads}/${reads}，${roundOk ? "OK" : "NG"}`);
+    }
+  }
+  if (aborted(stop)) {
+    return { result: "STOPPED", detail: names, rows };
+  }
+  return { result: allOk ? "OK" : "NG", detail: names, rows };
 }
 
 export function rfidProfiles(toolNumbers) {

@@ -6,6 +6,10 @@ import {
   SCREEN_SN_NAME,
   buildChipAugerSteps,
   buildRfidWriteCommand,
+  parseRfidWriteCommand,
+  rfidWriteLineForTool,
+  runRfidWriteVerify,
+  substituteRfidWriteToolNo,
   checklistItems,
   checklistPresets,
   defaultRunOrder,
@@ -258,6 +262,16 @@ test("RFID 写后读回，刀号使用时间按勾选顺序区分", async () => 
   assert.ok(sent.includes(jobs[1].command));
   assert.equal(sent.filter((command) => command === "$A").length, 2);
 
+  const parsed = parseRfidWriteCommand("$|N2|T1|C1|A90|BD3.175|HD3.175|SD3.175|P0.5|BL10|SL20|O50|F3|U6000|");
+  assert.equal(parsed.toolNo, 2);
+  assert.equal(parsed.profile.blade_diameter, "3.175");
+  assert.equal(parsed.profile.use_time, "6000");
+  assert.equal(
+    substituteRfidWriteToolNo(buildRfidWriteCommand(1, jobs[0].profile), 4),
+    buildRfidWriteCommand(4, jobs[0].profile),
+  );
+  assert.equal(rfidWriteLineForTool("$|N1|T1|C1|A90|BD3.175|U7000|", 3, jobs[0].profile), "$|N3|T1|C1|A90|BD3.175|U7000|");
+
   const mismatch = clockedIo({
     reply: () => "{'toolData':[[0]],'T':1}",
   });
@@ -269,6 +283,56 @@ test("RFID 写后读回，刀号使用时间按勾选顺序区分", async () => 
   });
   assert.equal(failed.result, "NG");
 });
+
+test("RFID 写入读回校验沿用指令行刀参并替换刀号", async () => {
+  const profile = { ...jobsProfile() };
+  const command = buildRfidWriteCommand(1, profile);
+  const expected = [
+    1, 1, 90, 3.175, 3.175, 3.175, 0.5, 10, 20, 50, 3, 6000,
+  ];
+  const sent = [];
+  const io = clockedIo({
+    onSend(commandText) {
+      sent.push(commandText);
+    },
+    reply(commandText) {
+      if (commandText !== "$A") {
+        return "";
+      }
+      return `{'toolData':[${JSON.stringify(expected)}],'T':1}`;
+    },
+  });
+  const report = await runRfidWriteVerify({
+    io,
+    log: () => {},
+    toolNumbers: [1],
+    rounds: 1,
+    readsPerRound: 1,
+    profile,
+    writeCommand: buildRfidWriteCommand(4, profile),
+  });
+  assert.equal(report.result, "OK");
+  assert.deepEqual(sent.filter((item) => item.startsWith("$|")), [command]);
+  assert.ok(sent.includes("$X"));
+  assert.ok(sent.includes("$200=1"));
+});
+
+function jobsProfile() {
+  return {
+    type: "1",
+    coating: "1",
+    angle: "90",
+    blade_diameter: "3.175",
+    hilt_diameter: "3.175",
+    shoulder_diameter: "3.175",
+    pitch: "0.5",
+    blade_length: "10",
+    shoulder_length: "20",
+    overall: "50",
+    flutes: "3",
+    use_time: "6000",
+  };
+}
 
 test("分条 toolData 能合并成刀位矩阵", () => {
   const text = [

@@ -1,5 +1,8 @@
 import {
   buildRfidWriteCommand,
+  parseRfidWriteCommand,
+  rfidWriteLineForTool,
+  runRfidWriteVerify,
   checklistView,
   defaultParams,
   estimateTotalSec,
@@ -1444,14 +1447,34 @@ function toolParamsPanel(noteText) {
   return wrap;
 }
 
+const RFID_FORM_FIELDS = [
+  ["type", "T 刀类", "1"],
+  ["coating", "C 涂层", "1"],
+  ["angle", "A 角度", "90"],
+  ["blade_diameter", "BD 刀刃直径", "3.175"],
+  ["hilt_diameter", "HD 刀柄直径", "3.175"],
+  ["shoulder_diameter", "SD 刀肩直径", "3.175"],
+  ["pitch", "P 螺距", "0.5"],
+  ["blade_length", "BL 刃长", "10"],
+  ["shoulder_length", "SL 刀肩长", "20"],
+  ["overall", "O 总长", "50"],
+  ["flutes", "F 刃数", "3"],
+  ["use_time", "U 使用时间", "6000"],
+];
+
+let rfidVerifyStop = null;
+
 function rfidWritePanel(noteText) {
   const wrap = document.createElement("div");
   wrap.className = "rfid-write";
+  const title = document.createElement("h3");
+  title.textContent = "RFID 数据写入";
   if (noteText) {
     wrap.appendChild(hintText(noteText));
   }
   const checks = document.createElement("div");
   checks.className = "actions";
+  checks.appendChild(document.createTextNode("写入刀号:"));
   const boxes = [];
   for (const n of [1, 2, 3, 4, 5]) {
     const label = document.createElement("label");
@@ -1464,51 +1487,150 @@ function rfidWritePanel(noteText) {
     label.append(box, document.createTextNode(`T${n}`));
     checks.appendChild(label);
   }
-  const preview = document.createElement("textarea");
-  preview.className = "rfid-preview";
-  preview.readOnly = true;
-  const profile = {
-    type: "1",
-    coating: "1",
-    angle: "90",
-    blade_diameter: "3.175",
-    hilt_diameter: "3.175",
-    shoulder_diameter: "3.175",
-    pitch: "0.5",
-    blade_length: "10",
-    shoulder_length: "20",
-    overall: "50",
-    flutes: "3",
-    use_time: "6000",
-  };
+  const fields = document.createElement("div");
+  fields.className = "rfid-fields";
+  const inputs = new Map();
+  for (const [key, labelText, value] of RFID_FORM_FIELDS) {
+    const row = field(labelText, value);
+    inputs.set(key, row.input);
+    fields.appendChild(row.label);
+  }
+  const line = document.createElement("input");
+  line.className = "rfid-line";
+  line.placeholder = "可直接手动修改；点「从参数生成」才用上方参数覆盖";
   function selectedTools() {
     return boxes.filter((box) => box.checked).map((box) => Number(box.value));
   }
-  function refreshPreview() {
-    preview.value = selectedTools().map((n) => `$200=${n}\n${buildRfidWriteCommand(n, { ...profile, use_time: String(6000 + (n - 1) * 100) })}`).join("\n\n");
+  function readProfile() {
+    const profile = {};
+    for (const [key, , fallback] of RFID_FORM_FIELDS) {
+      profile[key] = inputs.get(key).value.trim() || fallback;
+    }
+    return profile;
   }
-  for (const box of boxes) {
-    box.addEventListener("change", refreshPreview);
+  function commandTemplate() {
+    const text = line.value.trim();
+    if (text) {
+      return text;
+    }
+    const tools = selectedTools();
+    return buildRfidWriteCommand(tools[0] || 1, readProfile());
   }
-  refreshPreview();
+  function fillLineFromFields() {
+    const tools = selectedTools();
+    line.value = buildRfidWriteCommand(tools[0] || 1, readProfile());
+  }
+  fillLineFromFields();
+  const rounds = document.createElement("input");
+  rounds.type = "number";
+  rounds.min = "1";
+  rounds.value = "1";
+  rounds.setAttribute("aria-label", "校验轮数");
+  const reads = document.createElement("input");
+  reads.type = "number";
+  reads.min = "1";
+  reads.value = "3";
+  reads.setAttribute("aria-label", "每轮读");
+  const status = document.createElement("p");
+  status.className = "hint";
+  status.textContent = "写入和校验使用当前指令行；改上方参数后要点「从参数生成」。";
   const actions = document.createElement("div");
-  actions.className = "actions";
+  actions.className = "rfid-actions";
   actions.append(
-    button("RFID数据写入", async () => {
-      const tools = selectedTools();
-      if (!tools.length) {
-        notify("提示", "请至少勾选一个刀号 T1–T5");
-        return;
-      }
-      for (const n of tools) {
-        const command = buildRfidWriteCommand(n, { ...profile, use_time: String(6000 + (n - 1) * 100) });
-        await sendCommand(`$200=${n}`).catch(showErr);
-        await sendCommand(command).catch(showErr);
-      }
-    }),
+    button("从参数生成", fillLineFromFields),
+    button("RFID数据写入", () => writeRfid().catch(showErr)),
+    document.createTextNode("校验轮数:"),
+    rounds,
+    document.createTextNode("每轮读:"),
+    reads,
+    button("写入读回校验", () => verifyRfid().catch(showErr)),
+    button("停止校验", stopRfidVerify, "stop"),
     button("读刀参 $A", () => sendCommand("$A").catch(showErr)),
   );
-  wrap.append(checks, actions, preview);
+  async function writeRfid() {
+    if (specialRun.name) {
+      notify("提示", `${specialRun.name}还在运行`);
+      return;
+    }
+    const tools = selectedTools();
+    if (!tools.length) {
+      notify("提示", "请至少勾选一个刀号 T1–T5");
+      return;
+    }
+    const template = commandTemplate();
+    if (!line.value.trim()) {
+      line.value = template;
+    }
+    const profile = readProfile();
+    for (const toolNo of tools) {
+      await sendCommand(`$200=${toolNo}`);
+      await sendCommand(rfidWriteLineForTool(template, toolNo, profile));
+    }
+    appendLog(`RFID数据写入: ${tools.map((toolNo) => `T${toolNo}`).join(",")} ${template}`);
+    status.textContent = `已写入 ${tools.map((toolNo) => `T${toolNo}`).join(",")}`;
+  }
+  function stopRfidVerify() {
+    if (rfidVerifyStop) {
+      rfidVerifyStop.requested = true;
+    }
+    appendLog("RFID写入读回校验: 已请求停止", "warning");
+    status.textContent = "已请求停止校验";
+  }
+  async function verifyRfid() {
+    const tools = selectedTools();
+    if (!tools.length) {
+      notify("提示", "请至少勾选一个刀号 T1–T5");
+      return;
+    }
+    if (!beginSpecial("RFID写入读回校验")) {
+      return;
+    }
+    const template = commandTemplate();
+    if (!line.value.trim()) {
+      line.value = template;
+    }
+    const parsed = parseRfidWriteCommand(template);
+    const profile = { ...readProfile(), ...parsed.profile };
+    const stop = { requested: false };
+    rfidVerifyStop = stop;
+    status.textContent = "写入读回校验运行中";
+    appendLog(`RFID写入读回校验已启动（${tools.map((toolNo) => `T${toolNo}`).join(",")} 轮=${rounds.value || 1} 读=${reads.value || 3}）`);
+    try {
+      const report = await runRfidWriteVerify({
+        io: { ...suiteIo(), stop },
+        log: (message) => {
+          appendLog(`RFID: ${message}`);
+          status.textContent = message;
+        },
+        toolNumbers: tools,
+        rounds: rounds.value,
+        readsPerRound: reads.value,
+        profile,
+        writeCommand: template,
+      });
+      const level = report.result === "OK" ? "info" : "warning";
+      appendLog(`RFID写入读回校验结束: ${report.result} ${report.detail || ""}`, level);
+      status.textContent = `校验结束：${report.result}`;
+      saveRecord({
+        title: "RFID写入读回校验",
+        result: report.result === "OK" ? "ok" : report.result === "STOPPED" ? "stopped" : "ng",
+        detail: `${report.detail || ""} ${report.result}`,
+        payload: { rows: report.rows || [] },
+      }).catch(() => {});
+    } finally {
+      rfidVerifyStop = null;
+      specialRun.name = "";
+    }
+  }
+  wrap.append(
+    title,
+    checks,
+    fields,
+    hintText("当前指令行:"),
+    line,
+    actions,
+    status,
+  );
   return wrap;
 }
 
