@@ -107,10 +107,13 @@ export const CHIP_SCENARIOS = [
 export const SPINDLE_SCENARIOS = [
   ["start_stop", "启停循环"],
   ["speed_steps", "转速阶梯"],
-  ["override_queue", "倍率扫描(队列)"],
-  ["override_realtime", "倍率扫描(实时)"],
   ["full_suite", "综合套件"],
 ];
+const SPINDLE_RUNNABLE = new Set([
+  ...SPINDLE_SCENARIOS.map(([id]) => id),
+  "override_queue",
+  "override_realtime",
+]);
 
 const SPEED_STEPS = [1000, 3000, 6000, 10000];
 const OVERRIDE_PCTS = [50, 60, 70, 80, 90, 100, 110, 120];
@@ -148,7 +151,7 @@ export const SUITE_ITEMS = [
   item("主轴刀柄自动测试", "外设", ["peripheral"], 15, 300, "反复紧刀、松刀，看拉刀位 CM 是否到位", "紧刀 M233（CM=1），松刀 M234（CM=0）。按当前位先发相反一侧。", {
     params: [param("cycles", "轮", 1, 200, 1)],
   }),
-  item("主轴转速自动测试", "外设", ["peripheral", "spindle"], 180, 900, "按场景转主轴，核对 |S:| 和 |M:|", "综合套件：启停 1 轮、转速阶梯、实时倍率。倍率扫描会做一小段 XYZ 往返。结束或停止时发 M05。", {
+  item("主轴转速自动测试", "外设", ["peripheral", "spindle"], 180, 900, "按场景转主轴，核对 |S:| 和 |M:|", "可选启停、转速阶梯或综合套件。综合套件末段做实时倍率，每档后 XYZ 往返。结束或停止时发 M05。", {
     params: [param("rounds", "轮", 1, 100, 1)],
     choices: [choice("scenario", "场景", SPINDLE_SCENARIOS, "full_suite")],
   }),
@@ -812,8 +815,7 @@ function compactNum(value) {
 export async function runSpindleSpeed(options) {
   const io = options.io;
   const log = options.log || (() => {});
-  const known = new Set(SPINDLE_SCENARIOS.map(([id]) => id));
-  const scenario = known.has(options.scenario) ? options.scenario : "start_stop";
+  const scenario = SPINDLE_RUNNABLE.has(options.scenario) ? options.scenario : "start_stop";
   const rounds = clampInt(options.rounds, 1, 1, 100000);
   const holdSec = 1.5;
   const gapSec = 0.4;

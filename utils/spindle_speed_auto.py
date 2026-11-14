@@ -1,4 +1,4 @@
-"""主轴转速自动测试：启停、转速阶梯、倍率扫描（队列/实时）。
+"""主轴转速自动测试：启停、转速阶梯、综合套件。
 
 指令：``M03 S{rpm}`` 正转、``M05`` 停止；
 倍率队列 ``M225``～``M232``（50%～120%），实时 ``0xD0``～``0xD7``。
@@ -53,23 +53,20 @@ SCENARIO_META: tuple[tuple[str, str, str], ...] = (
         "按转速列表依次 M03 Sxxx→保持→M05；校验 |S:|/|M:|；默认 1000/3000/6000/10000。",
     ),
     (
-        "override_queue",
-        "倍率扫描(队列)",
-        "先 M03 基准转速，再依次 M225～M232（50%～120%）；"
-        "校验 |S:≈基准×倍率|；每档后 XYZ 相对往返（观测倍率/进给），最后 M05。",
-    ),
-    (
-        "override_realtime",
-        "倍率扫描(实时)",
-        "先 M03 基准转速，再依次实时 0xD0～0xD7；"
-        "校验 |S:≈基准×倍率|；每档后 XYZ 相对往返（观测倍率/进给），最后 M05。",
-    ),
-    (
         "full_suite",
         "综合套件",
         "启停1轮 → 转速阶梯 → 实时倍率扫描；逐步校验 |S:|/|M:|。",
     ),
 )
+
+# 队列/实时倍率不再单独出现在下拉框；综合套件末段仍调用实时倍率。
+_SCENARIO_IDS = frozenset({
+    "start_stop",
+    "speed_steps",
+    "override_queue",
+    "override_realtime",
+    "full_suite",
+})
 
 SCENARIO_TITLE = {s[0]: s[1] for s in SCENARIO_META}
 SCENARIO_HINT = {s[0]: s[2] for s in SCENARIO_META}
@@ -357,7 +354,7 @@ def run_spindle_speed_auto(
     ``verify_status``：有 query 时校验指令 ``|S:``/``|M:``。
     """
     sid = (scenario_id or "start_stop").strip()
-    if sid not in SCENARIO_TITLE:
+    if sid not in _SCENARIO_IDS:
         sid = "start_stop"
     rounds = max(1, min(int(rounds), 100_000))
     hold_sec = max(0.2, min(float(hold_sec), 600.0))
@@ -381,7 +378,7 @@ def run_spindle_speed_auto(
     report = SpindleSpeedReport(scenario=sid)
     if sid == "start_stop":
         log(
-            f"开始 [{SCENARIO_TITLE[sid]}] S={START_STOP_RPM_MIN}～{rpm_hi} "
+            f"开始 [{SCENARIO_TITLE.get(sid, sid)}] S={START_STOP_RPM_MIN}～{rpm_hi} "
             f"保持={hold_sec:g}s 间隔={gap_sec:g}s 轮次={rounds} "
             f"状态校验={'开' if do_verify else '关'}"
         )
@@ -392,7 +389,7 @@ def run_spindle_speed_auto(
             else ""
         )
         log(
-            f"开始 [{SCENARIO_TITLE[sid]}] 基准S={base_rpm} 保持={hold_sec:g}s "
+            f"开始 [{SCENARIO_TITLE.get(sid, sid)}] 基准S={base_rpm} 保持={hold_sec:g}s "
             f"间隔={gap_sec:g}s 轮次={rounds}{xy_txt} "
             f"状态校验={'开' if do_verify else '关'}"
         )

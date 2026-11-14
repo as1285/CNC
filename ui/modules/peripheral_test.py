@@ -262,7 +262,7 @@ class PeripheralTestModule:
         self._spindle_speed_xy_enable = QCheckBox("同步XYZ往返")
         self._spindle_speed_xy_enable.setChecked(True)
         self._spindle_speed_xy_enable.setToolTip(
-            "倍率扫描(队列/实时)：每档倍率后走 XYZ 相对路径，"
+            "综合套件的实时倍率：每档后走 XYZ 相对路径，"
             "运动中可观测主轴倍率与加工速率(FS)"
         )
         self._spindle_speed_xy_step = QLineEdit("5")
@@ -1178,7 +1178,7 @@ class PeripheralTestModule:
         tip_ss = QLabel(
             "转速类：发令后校验状态 |M:|/|S:|（指令值，非实测转速）；"
             "启停随机 100～18000；阶梯用转速列表；"
-            "倍率用 M225–232 / 0xD0–D7，每档后 XYZ 往返（观测倍率/进给）；"
+            "综合套件末段发实时倍率 0xD0–D7，每档后 XYZ 往返（观测倍率/进给）；"
             "M05 后轮询到主轴停稳，再等 3 秒。"
         )
         tip_ss.setFont(QFont(FONT_UI_SMALL, 9))
