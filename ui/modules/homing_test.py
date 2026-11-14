@@ -57,8 +57,9 @@ _XYZ = ("X", "Y", "Z")
 _XYZA = ("X", "Y", "Z", "A")
 # 最远行程：相对走一段足够长的距离，直到硬限位 Alarm:1；这段不是行程值
 _FAR_SEEK_MM = 3000.0
-# 撞硬限位固定低速，与行程摸底 F50 一致，不用界面进给（界面可能是 5000）
-_FAR_SEEK_FEED = 50.0
+# 撞硬限位走最大进给。F 取本页上限；高于 $110/$111/$112 时规划器封顶到该轴最大速度。
+# 不用界面进给框（那是短距预移用的）。
+_FAR_SEEK_FEED = 10000.0
 # 撞上后沿反方向退开，松开开关再回零
 _FAR_LIMIT_BACKOFF_MM = 5.0
 _FAR_LIMIT_BACKOFF_FEED = 300.0
@@ -79,7 +80,7 @@ def alarm_code_in_text(text: str) -> int | None:
 
 
 def far_hard_limit_seek_cmd(axis: str, sign: str) -> str:
-    """沿所选方向相对走一段足够长的距离，直到硬限位把运动截断。"""
+    """沿所选方向以最大进给相对走一段足够长的距离，直到硬限位把运动截断。"""
     ax = (axis or "X").upper()
     step = "+" if str(sign).strip() == "+" else "-"
     return f"G21 G91 G1 {ax}{step}{_FAR_SEEK_MM:g} F{_FAR_SEEK_FEED:g}"
@@ -170,8 +171,8 @@ class HomingTestModule:
         tune_form_control(self._rev_mode, chars=10, fixed=True)
         self._rev_mode.setToolTip(
             "短距：按下方 X/Y/Z 距离预移；"
-            "最远行程：不读 $$，各轴沿所选方向以 F50 走到硬限位（Alarm:1），"
-            "触发位置相对起点的距离即为最大行程，退开 5mm 后再回零"
+            "最远行程：不读 $$，各轴沿所选方向以最大进给 F10000 走到硬限位（Alarm:1），"
+            "实际速度按 $110/$111/$112 封顶；触发位置相对起点的距离即为最大行程，退开 5mm 后再回零"
         )
         self._rev_mode.currentIndexChanged.connect(self._sync_rev_dist_edits)
         prep_l.addWidget(self._rev_mode)
@@ -197,7 +198,8 @@ class HomingTestModule:
         self._rev_feed = QLineEdit("1000")
         tune_form_control(self._rev_feed, chars=6, fixed=True)
         self._rev_feed.setToolTip(
-            "短距预移进给。最远行程撞硬限位固定 F50，不用此框，避免高速撞击"
+            "短距预移进给。最远行程撞硬限位用最大进给 F10000"
+            "（高于轴最大速度时按 $110/$111/$112 封顶），不用此框"
         )
         prep_l.addWidget(self._rev_feed)
         prep_l.addStretch(1)
@@ -1099,7 +1101,9 @@ class HomingTestModule:
         if not start_text.startswith("__query_fail__:"):
             start_pos = self._mpos_axis(axis, start_text)
         cmd = far_hard_limit_seek_cmd(axis, sign)
-        timeout = max(90.0, min(900.0, (_FAR_SEEK_MM / _FAR_SEEK_FEED) * 60.0 + 20.0))
+        # 指令 F 会被封顶到轴最大速度。超时按不超过 500mm/min 估算，避免 $110 较低时提前判失败。
+        assume_feed = min(_FAR_SEEK_FEED, 500.0)
+        timeout = max(90.0, min(900.0, (_FAR_SEEK_MM / assume_feed) * 60.0 + 20.0))
         self._append(f"  [{axis}] 走向硬限位: {cmd}\n")
         try:
             resp = self.send_command(cmd, quick_debug_ui=False, log_level="INFO")
