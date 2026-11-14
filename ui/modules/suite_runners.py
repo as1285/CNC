@@ -13,10 +13,12 @@
 基类 ``_SuiteRunnerBase`` 统一线程、停止事件、异常兜底与日志；子类只实现
 ``_run() -> dict``，并按需覆写 ``_configure(**kw)`` 解析启动参数：
 
-- ``_MsBitCycleRunner``：按 MS 位反向发令并等待到位（主轴刀柄/探针/刀库门）
+- ``_MsBitCycleRunner``：按 MS 位反向发令并等待到位（主轴刀柄/探针/刀库门/虎钳）
 - ``_StepListRunner``：多步指令序列 × cycles（辅助设备 / 排渣螺杆多场景）
 - ``_SpindleSpeedRunner``：主轴转速 启停/阶梯/倍率（utils.spindle_speed_auto）
-- ``_FnReportRunner``：通用原理回归，调用返回 PrincipleReport 的函数
+- ``_ToolChangeCycleRunner``：按刀号发 T，等到状态刀号一致
+- ``_FeedOverrideRunner``：进给倍率自动测；停止时缓停
+- ``_FnReportRunner``：通用回报，调用返回带 ok/summary 的函数（原理回归、第四轴往返）
 """
 from __future__ import annotations
 
@@ -474,6 +476,9 @@ class _FnReportRunner(_SuiteRunnerBase):
         ):
             result = "SKIP"
         summary = report.summary() if hasattr(report, "summary") else str(report)
+        detail = str(getattr(report, "detail", "") or "")
+        if detail.startswith("STOPPED") or str(summary).startswith("STOPPED"):
+            result = "STOPPED"
         self._log(summary)
         return {"result": result, "summary": summary}
 
@@ -516,3 +521,184 @@ class _ScreenSnHwRunner(_SuiteRunnerBase):
             "board_hw": hw,
             "sn": sn,
         }
+
+
+def run_fourth_axis_spot_check(
+    *,
+    send,
+    log,
+    stop_wait,
+    query_status,
+    rounds: int = 1,
+):
+    """点检用的第四轴往返：±5°、F=20000，默认 1 轮，丢步即停。"""
+    from common.state import machstate
+    from utils.fourth_axis_aging import run_fourth_axis_aging
+
+    def get_a() -> float | None:
+        """读当前 A 轴机械坐标。"""
+        try:
+            return float(machstate.mpos_a)
+        except (TypeError, ValueError):
+            return None
+
+    try:
+        round_count = max(1, int(rounds))
+    except (TypeError, ValueError):
+        round_count = 1
+    return run_fourth_axis_aging(
+        angles_deg=(5.0,),
+        feed_deg_min=20000.0,
+        send=send,
+        log=log,
+        stop_wait=stop_wait,
+        rounds=round_count,
+        dwell_sec=0.05,
+        xy_sync=False,
+        check_lost_steps=True,
+        lost_tol_deg=0.05,
+        fail_on_lost=True,
+        query_status=query_status,
+        get_a=get_a,
+    )
+
+
+class _FeedOverrideRunner(_FnReportRunner):
+    """进给倍率自动测。停止时立刻缓停，避免 X 还在走。"""
+
+    def stop(self):
+        """置停止事件并发送实时缓停。"""
+        super().stop()
+        try:
+            self._send_sync(bytes([0x19]))
+        except Exception:
+            pass
+
+
+class _ToolChangeCycleRunner(_SuiteRunnerBase):
+    """按勾选刀号发 T，等到状态刀号一致。"""
+
+    _TOOL_RE = re.compile(r"(?:^|[|<])T:(\d+)")
+
+    def __init__(
+        self,
+        send_sync,
+        *,
+        tool_numbers=None,
+        cycles: int = 1,
+        interval_ms: int = 500,
+        timeout_sec: float = 120.0,
+        parent=None,
+        on_log=None,
+    ):
+        """保存刀号、次数和单次等待上限。"""
+        super().__init__(
+            send_sync, parent=parent, on_log=on_log, thread_name="ToolChangeCycle"
+        )
+        self._tools = self._normalize_tools(tool_numbers or [1])
+        self._cycles = max(1, int(cycles))
+        self._interval_sec = self._interval_from_ms(interval_ms)
+        self._timeout_sec = max(5.0, float(timeout_sec))
+
+    def _configure(self, tool_numbers=None, cycles=None, interval_ms=None, **_kw) -> None:
+        """按套件页的刀号、次数更新本轮参数。"""
+        if tool_numbers is not None:
+            self._tools = self._normalize_tools(tool_numbers)
+        if cycles is not None:
+            self._cycles = self._coerce_int(cycles, self._cycles)
+        if interval_ms is not None:
+            self._interval_sec = self._interval_from_ms(interval_ms)
+
+    @staticmethod
+    def _normalize_tools(raw) -> list[int]:
+        """收成 0–5 的刀号，保持传入顺序；空则回退 T1。"""
+        tools: list[int] = []
+        for item in list(raw or []):
+            try:
+                num = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= num <= 5 and num not in tools:
+                tools.append(num)
+        return tools or [1]
+
+    @staticmethod
+    def _interval_from_ms(value) -> float:
+        """间隔毫秒转秒，限制在 0.2–60 秒。"""
+        try:
+            ms = int(value)
+        except (TypeError, ValueError):
+            ms = 500
+        return max(0.2, min(ms, 60_000)) / 1000.0
+
+    @staticmethod
+    def _text(resp) -> str:
+        """把回包转成文本。"""
+        if isinstance(resp, (bytes, bytearray)):
+            return bytes(resp).decode("utf-8", errors="replace")
+        return "" if resp is None else str(resp)
+
+    def _tool_in(self, text: str) -> int | None:
+        """从状态或回包里取 |T:|。"""
+        match = self._TOOL_RE.search(text or "")
+        if not match:
+            return None
+        return int(match.group(1))
+
+    def _wait_tool(self, tool: int) -> float:
+        """轮询状态直到刀号一致。停止、报警或超时返回 -1。"""
+        started = time.monotonic()
+        while time.monotonic() - started < self._timeout_sec:
+            if self._stop.is_set():
+                return -1.0
+            text = self._query_status() or ""
+            if re.search(r"<(?:Alarm|ALARM)\b", text):
+                self._log(f"[ERROR] 换刀过程报警: {text.strip()[:160]}")
+                return -1.0
+            if self._tool_in(text) == tool:
+                return time.monotonic() - started
+            if self._stop.wait(0.2):
+                return -1.0
+        return -1.0
+
+    def _run(self) -> dict:
+        """按刀号循环换刀，全部到位才算通过。"""
+        ok = 0
+        for index in range(self._cycles):
+            if self._stop.is_set():
+                break
+            tool = self._tools[index % len(self._tools)]
+            cmd = f"T{tool}"
+            self._log(f"第 {index + 1}/{self._cycles} 次 {cmd}")
+            try:
+                resp = self._send_sync(cmd)
+            except Exception as exc:
+                return {
+                    "result": f"FAIL: {exc}",
+                    "ok_rounds": ok,
+                    "cycles": self._cycles,
+                }
+            text = self._text(resp)
+            if re.search(r"error\s*:", text, re.I):
+                self._log(f"[ERROR] {cmd} 被拒绝: {text.strip()[:160]}")
+                break
+            if self._tool_in(text) == tool:
+                elapsed = 0.0
+            else:
+                elapsed = self._wait_tool(tool)
+            if elapsed < 0:
+                if self._stop.is_set():
+                    break
+                self._log(f"[ERROR] {cmd} 在 {self._timeout_sec:.0f}s 内刀号未变成 {tool}")
+                break
+            ok += 1
+            self._log(f"第 {index + 1} 次 {cmd} 到位 {elapsed:.2f}s")
+            if index < self._cycles - 1 and self._stop.wait(self._interval_sec):
+                break
+        if ok >= self._cycles:
+            result = "OK"
+        elif self._stop.is_set():
+            result = "STOPPED"
+        else:
+            result = "NG"
+        return {"result": result, "ok_rounds": ok, "cycles": self._cycles}

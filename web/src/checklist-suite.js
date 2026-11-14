@@ -3,6 +3,8 @@
  * 勾选后按注册表顺序串行执行，对照 MS 位、计时和读回。
  * 原理回归在专项测试的「回归」页，不在这里。
  */
+import { runFeedOverrideAuto } from "./feed-override.js";
+import { isIdle, parseMpos } from "./motion.js";
 import { parseReportSn } from "./versions.js";
 
 export const SCREEN_SN_NAME = "获取sn和小屏固件版本";
@@ -22,11 +24,12 @@ const RFID_BASE = {
   flutes: "3",
 };
 
-const MS_NAMES = { 27: "TD", 28: "CM", 29: "PM" };
+const MS_NAMES = { 27: "TD", 28: "CM", 29: "PM", 37: "VCS" };
 const MS_HINTS = {
   27: { 0: "关", 1: "开", 2: "中间", 3: "正在运动" },
   28: { 0: "松", 1: "紧", 2: "中间", 3: "正在运动", 4: "限位异常", 5: "急停态未知", 6: "紧刀中", 7: "松刀中" },
   29: { 0: "升", 1: "降", 2: "中间", 3: "正在运动", 4: "限位异常", 5: "急停态未知", 6: "下降中", 7: "上升中" },
+  37: { 0: "松开", 1: "夹紧", 6: "初始静止" },
 };
 
 const MS_SPECS = {
@@ -56,6 +59,17 @@ const MS_SPECS = {
     label0: "关门",
     timeoutSec: 45,
     settleValues: [0, 1],
+  },
+  虎钳自动测试: {
+    bitIndex: 37,
+    cmdSet1: "M242",
+    cmdSet0: "M241",
+    label1: "夹紧",
+    label0: "松开",
+    timeoutSec: 30,
+    settleValues: [0, 1, 6],
+    allowMissingBit: true,
+    intervalMs: 3000,
   },
 };
 
@@ -141,8 +155,24 @@ export const SUITE_ITEMS = [
   item("探针自动测试", "外设", ["peripheral"], 15, 300, "反复降下、升起探针，看探针位是否到位", "下移 M122（位=1），上移 M121（位=0）。", {
     params: [param("cycles", "轮", 1, 200, 1)],
   }),
+  item("进给倍率自动测试", "外设", ["peripheral", "feed"], 60, 300, "沿 X 运动中把实时进给倍率从 10% 打到 150%", "先读机械坐标 X 和 $130 决定方向。不含 0%。停止时缓停。", {
+    params: [
+      param("distance_mm", "距离", 10, 200, 100),
+      param("feed_mm_min", "F", 50, 3000, 300),
+    ],
+  }),
   item("刀库门自动测试", "外设", ["peripheral", "door"], 15, 300, "反复开关刀库门，看门位 TD 是否到位", "开门 M117（TD=1），关门 M118（TD=0）。单侧等待上限 45 秒。", {
     params: [param("cycles", "轮", 1, 200, 1)],
+  }),
+  item("反复换刀自动测试", "外设", ["peripheral", "magazine", "toolchange"], 90, 600, "按勾选刀号发 T，等到状态刀号一致", "含 T0 还刀。单次等待上限 120 秒，到位后再等 0.5 秒。", {
+    params: [param("cycles", "次", 1, 20, 1)],
+    checks: [check("tool_numbers", [[0, "T0"], [1, "T1"], [2, "T2"], [3, "T3"], [4, "T4"], [5, "T5"]], [1])],
+  }),
+  item("虎钳自动测试", "外设", ["peripheral", "vise"], 12, 180, "按虎钳位反向夹紧、松开", "夹紧 M242，松开 M241。只有 0/1 等到位；运动中、初始静止或缺位按约 3 秒间隔发令。", {
+    params: [param("cycles", "轮", 1, 50, 1)],
+  }),
+  item("第四轴往返丢步检查", "外设", ["peripheral", "aaxis"], 20, 300, "A 轴 ±5° 往返，核对是否回到起点", "进给 20000°/min，容差 0.05°。点检默认 1 轮。", {
+    params: [param("rounds", "轮", 1, 20, 1)],
   }),
   item("辅助设备自动测试", "外设", ["peripheral"], 30, 300, "风扇、吸盘和灯光各开一次再关一次", "不含喷淋、吹渣、主轴喷气。每条指令间隔约 1.2 秒。", {
     params: [param("cycles", "轮", 1, 100, 1)],
@@ -396,7 +426,92 @@ async function waitBitIn(bitIndex, targets, timeoutSec, io) {
   return { elapsed: -1, value: last };
 }
 
+async function readMsBit(bitIndex, io) {
+  const fresh = await io.query();
+  const fromFresh = getMsBit(parseMsBits(fresh), bitIndex);
+  if (fromFresh != null) {
+    return fromFresh;
+  }
+  return getMsBit(parseMsBits(io.cachedStatus?.() || ""), bitIndex);
+}
+
+async function waitAction(spec, target, closedLoop, intervalSec, io) {
+  if (!closedLoop) {
+    const halted = await waitSec(io.stop, io.sleep, intervalSec);
+    return halted ? -1 : intervalSec;
+  }
+  const waited = await waitBitIn(spec.bitIndex, [target], spec.timeoutSec || 30, io);
+  return waited.elapsed;
+}
+
+async function runOpenMsBitCycle(options) {
+  const spec = options.spec;
+  const io = options.io;
+  const log = options.log || (() => {});
+  const cycles = clampInt(options.cycles, 1, 1, 100000);
+  const intervalSec = Math.max(0.05, Number(spec.intervalMs || 500) / 1000);
+  let okRounds = 0;
+  for (let index = 0; index < cycles; index += 1) {
+    if (aborted(io.stop)) {
+      break;
+    }
+    let current = await readMsBit(spec.bitIndex, io);
+    if (current === 0 || current === 1) {
+      const settled = await waitBitIn(spec.bitIndex, spec.settleValues || [0, 1], 15, io);
+      if (settled.elapsed < 0) {
+        log(`[ERROR] 第 ${index + 1} 轮: 等待位稳定超时/停止`);
+        if (aborted(io.stop)) {
+          break;
+        }
+        continue;
+      }
+      current = settled.value;
+    }
+    const first = current === 1
+      ? [spec.cmdSet0, spec.label0, 0]
+      : [spec.cmdSet1, spec.label1, 1];
+    const second = current === 1
+      ? [spec.cmdSet1, spec.label1, 1]
+      : [spec.cmdSet0, spec.label0, 0];
+    const closedLoop = current === 0 || current === 1;
+    log(`第 ${index + 1} 轮: 位=${current} → ${first[1]}(${first[0]})`);
+    await io.send(first[0]);
+    const side1 = await waitAction(spec, first[2], closedLoop, intervalSec, io);
+    if (side1 < 0) {
+      if (aborted(io.stop)) {
+        break;
+      }
+      log(`[ERROR] 等待到位超时：目标=${first[2]}`);
+      continue;
+    }
+    if (closedLoop && await waitSec(io.stop, io.sleep, intervalSec)) {
+      break;
+    }
+    await io.send(second[0]);
+    const side2 = await waitAction(spec, second[2], closedLoop, intervalSec, io);
+    if (side2 < 0) {
+      if (aborted(io.stop)) {
+        break;
+      }
+      log(`[ERROR] 等待到位超时：目标=${second[2]}`);
+      continue;
+    }
+    okRounds += 1;
+    log(`第 ${index + 1} 轮: ${first[1]} ${side1.toFixed(2)}s, ${second[1]} ${side2.toFixed(2)}s`);
+    if (closedLoop && index < cycles - 1 && await waitSec(io.stop, io.sleep, intervalSec)) {
+      break;
+    }
+  }
+  if (okRounds >= cycles) {
+    return { result: "OK", okRounds, cycles };
+  }
+  return { ...(haltResult(io.stop) || { result: "NG" }), okRounds, cycles };
+}
+
 export async function runMsBitCycle(options) {
+  if (options.spec?.allowMissingBit) {
+    return runOpenMsBitCycle(options);
+  }
   const spec = options.spec;
   const io = options.io;
   const log = options.log || (() => {});
@@ -1228,7 +1343,191 @@ export async function runChecklistItem(options) {
       steps: buildChipAugerSteps(values.scenario),
     });
   }
+  if (spec.name === "进给倍率自动测试") {
+    return runChecklistFeedOverride({ io, log, values });
+  }
+  if (spec.name === "反复换刀自动测试") {
+    return runChecklistToolChange({ io, log, values });
+  }
+  if (spec.name === "第四轴往返丢步检查") {
+    return runChecklistFourthAxis({ io, log, values });
+  }
   return { result: "NG", detail: "这项还不能在网页执行" };
+}
+
+function feedSuiteResult(report) {
+  const detail = String(report?.detail || "");
+  if (detail.startsWith("STOPPED")) {
+    return { result: "STOPPED", detail };
+  }
+  if (report?.checksFail === 0 && report?.checksOk > 0 && detail === "完成") {
+    return { result: "OK", detail };
+  }
+  return { result: "NG", detail: detail || "进给倍率未通过" };
+}
+
+async function runChecklistFeedOverride(options) {
+  const { io, log, values } = options;
+  const stop = io.stop || {};
+  const report = await runFeedOverrideAuto({
+    send: (command) => io.send(command),
+    query: () => io.query(),
+    stop: {
+      get requested() {
+        return Boolean(stop.requested || stop.skip || stop.itemAbort);
+      },
+    },
+    sleep: (ms) => io.sleep(ms),
+    log,
+    distanceMm: values.distance_mm,
+    feedMmMin: values.feed_mm_min,
+  });
+  return feedSuiteResult(report);
+}
+
+function parseToolNumber(text) {
+  const matched = String(text || "").match(/(?:\||^)T:(\d+)/);
+  return matched ? Number(matched[1]) : null;
+}
+
+async function runChecklistToolChange(options) {
+  const { io, log, values } = options;
+  const tools = (values.tool_numbers || [1])
+    .map((item) => Number(item))
+    .filter((item, index, all) => item >= 0 && item <= 5 && all.indexOf(item) === index);
+  const cycles = clampInt(values.cycles, 1, 1, 20);
+  const selected = tools.length ? tools : [1];
+  let okRounds = 0;
+  for (let index = 0; index < cycles; index += 1) {
+    if (aborted(io.stop)) {
+      break;
+    }
+    const tool = selected[index % selected.length];
+    const command = `T${tool}`;
+    log(`第 ${index + 1}/${cycles} 次 ${command}`);
+    const response = String(await io.send(command) || "");
+    if (/error\s*:/i.test(response)) {
+      log(`[ERROR] ${command} 被拒绝`);
+      break;
+    }
+    let matched = parseToolNumber(response) === tool;
+    const started = nowMs(io);
+    while (!matched && (nowMs(io) - started) / 1000 < 120) {
+      if (aborted(io.stop)) {
+        break;
+      }
+      const text = await io.query();
+      if (/<(?:Alarm|ALARM)\b/.test(String(text || ""))) {
+        log("[ERROR] 换刀过程报警");
+        return { result: "NG", okRounds, cycles, detail: "换刀过程报警" };
+      }
+      matched = parseToolNumber(text) === tool;
+      if (matched) {
+        break;
+      }
+      if (await waitSec(io.stop, io.sleep, 0.2)) {
+        break;
+      }
+    }
+    if (!matched) {
+      if (aborted(io.stop)) {
+        break;
+      }
+      log(`[ERROR] ${command} 120s 内刀号未变成 ${tool}`);
+      break;
+    }
+    okRounds += 1;
+    log(`第 ${index + 1} 次 ${command} 到位`);
+    if (index < cycles - 1 && await waitSec(io.stop, io.sleep, 0.5)) {
+      break;
+    }
+  }
+  if (okRounds >= cycles) {
+    return { result: "OK", okRounds, cycles };
+  }
+  return { ...(haltResult(io.stop) || { result: "NG" }), okRounds, cycles };
+}
+
+function parseAxisA(text) {
+  const parts = parseMpos(text);
+  if (!parts || parts.length < 4 || !Number.isFinite(parts[3])) {
+    return null;
+  }
+  return parts[3];
+}
+
+async function waitMachineIdle(io, timeoutSec) {
+  const started = nowMs(io);
+  while ((nowMs(io) - started) / 1000 < timeoutSec) {
+    if (aborted(io.stop)) {
+      return "stop";
+    }
+    const text = await io.query();
+    if (/<(?:Alarm|ALARM)\b/.test(String(text || ""))) {
+      return "alarm";
+    }
+    if (isIdle(text)) {
+      return "idle";
+    }
+    if (await waitSec(io.stop, io.sleep, 0.15)) {
+      return "stop";
+    }
+  }
+  return "timeout";
+}
+
+async function runChecklistFourthAxis(options) {
+  const { io, log, values } = options;
+  const rounds = clampInt(values.rounds, 1, 1, 20);
+  const step = 5;
+  const tolerance = 0.05;
+  let okRounds = 0;
+  for (let index = 0; index < rounds; index += 1) {
+    if (aborted(io.stop)) {
+      break;
+    }
+    const origin = parseAxisA(await io.query());
+    if (origin == null) {
+      log("[ERROR] 读不到 MPos.A");
+      return { result: "NG", okRounds, cycles: rounds, detail: "读不到 MPos.A" };
+    }
+    log(`第 ${index + 1} 轮 A+${step}`);
+    await io.send(`G91 G1 A${step} F20000`);
+    const forward = await waitMachineIdle(io, 30);
+    if (forward !== "idle") {
+      if (forward === "stop") {
+        break;
+      }
+      log(`[ERROR] A+ 未回到空闲（${forward}）`);
+      return { result: "NG", okRounds, cycles: rounds, detail: `A+ ${forward}` };
+    }
+    log(`第 ${index + 1} 轮 A-${step}`);
+    await io.send(`G91 G1 A-${step} F20000`);
+    const back = await waitMachineIdle(io, 30);
+    if (back !== "idle") {
+      if (back === "stop") {
+        break;
+      }
+      log(`[ERROR] A- 未回到空闲（${back}）`);
+      return { result: "NG", okRounds, cycles: rounds, detail: `A- ${back}` };
+    }
+    const actual = parseAxisA(await io.query());
+    if (actual == null) {
+      log("[ERROR] 回程后读不到 MPos.A");
+      return { result: "NG", okRounds, cycles: rounds, detail: "读不到 MPos.A" };
+    }
+    const error = Math.abs(actual - origin);
+    if (error > tolerance) {
+      log(`[ERROR] 丢步 误差 ${error.toFixed(4)}°`);
+      return { result: "NG", okRounds, cycles: rounds, detail: `丢步 ${error.toFixed(4)}°` };
+    }
+    okRounds += 1;
+    log(`第 ${index + 1} 轮回到起点 误差 ${error.toFixed(4)}°`);
+  }
+  if (okRounds >= rounds) {
+    return { result: "OK", okRounds, cycles: rounds };
+  }
+  return { ...(haltResult(io.stop) || { result: "NG" }), okRounds, cycles: rounds };
 }
 
 function delay(ms) {

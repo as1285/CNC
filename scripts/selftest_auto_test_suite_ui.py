@@ -310,17 +310,22 @@ def test_select_all_respects_filter() -> None:
 
 
 def test_new_coverage_items_wired() -> None:
-    """已下线项不再接线；仍在册的外设项会把注册表参数传下去。"""
+    """精度项不再接线；点检外设链上的自动项都有控制器。"""
     runner, _p, _nb = _build_page()
     for name in (
-        "第四轴往返丢步检查",
-        "虎钳自动测试",
         "G53重复精度-Y",
         "G53重复精度-Z",
         "回程间隙-Y",
         "回程间隙-Z",
     ):
         _check(name not in runner._controllers, f"{name} 应从套件移除")
+    for name in (
+        "虎钳自动测试",
+        "第四轴往返丢步检查",
+        "反复换刀自动测试",
+        "进给倍率自动测试",
+    ):
+        _check(name in runner._controllers, f"{name} 应接入点检链")
     fakes = _replace_controllers(runner)
     _select(runner, ["刀库门自动测试"])
     runner._fail_fast_cb.setChecked(False)
@@ -332,7 +337,7 @@ def test_new_coverage_items_wired() -> None:
         f"刀库门应传注册表默认参数，实际 {got}",
     )
     runner._stop_all()
-    _ok("已下线项不再接线；刀库门仍传注册表默认参数")
+    _ok("精度项已下线；点检外设链已接线，刀库门仍传注册表默认参数")
 
 
 def test_peripheral_rounds_default_to_one() -> None:

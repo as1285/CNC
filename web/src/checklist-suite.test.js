@@ -58,7 +58,7 @@ function clockedIo(extra = {}) {
 test("点检预设只保留外设项，并按注册表顺序跑", () => {
   const names = checklistItems().map((spec) => spec.name);
   assert.equal(names[0], SCREEN_SN_NAME);
-  assert.equal(names.length, 8);
+  assert.equal(names.length, 12);
   assert.deepEqual(defaultRunOrder(["探针自动测试", "主轴刀柄自动测试"]), ["主轴刀柄自动测试", "探针自动测试"]);
   const presets = checklistPresets();
   assert.equal(presets.some((preset) => preset.name === "固件原理回归"), false);
@@ -382,6 +382,81 @@ test("失败即停不再跑下一项，跳过和超时不靠桌面", async () =>
     }),
   });
   assert.equal(timed.results[0].result, "TIMEOUT");
+});
+
+test("点检串上虎钳、换刀、第四轴和进给倍率", async () => {
+  const names = checklistItems().map((spec) => spec.name);
+  assert.ok(names.indexOf("探针自动测试") < names.indexOf("进给倍率自动测试"));
+  assert.ok(names.indexOf("刀库门自动测试") < names.indexOf("反复换刀自动测试"));
+  assert.ok(names.indexOf("虎钳自动测试") < names.indexOf("第四轴往返丢步检查"));
+  assert.ok(names.indexOf("第四轴往返丢步检查") < names.indexOf("辅助设备自动测试"));
+
+  const viseSent = [];
+  const viseIo = clockedIo({
+    onSend(command) {
+      viseSent.push(command);
+    },
+    status: () => msText(37, 6),
+  });
+  const vise = await runChecklistItem({
+    name: "虎钳自动测试",
+    params: { cycles: 1 },
+    io: viseIo,
+    log: () => {},
+  });
+  assert.equal(vise.result, "OK");
+  assert.deepEqual(viseSent.filter((item) => item === "M242" || item === "M241"), ["M242", "M241"]);
+  assert.ok(viseIo.now() < 12000, String(viseIo.now()));
+
+  const tools = [];
+  let tool = 0;
+  const changed = await runChecklistItem({
+    name: "反复换刀自动测试",
+    params: { cycles: 2, tool_numbers: [1, 2] },
+    io: clockedIo({
+      onSend(command) {
+        tools.push(String(command));
+        if (String(command).startsWith("T")) {
+          tool = Number(String(command).slice(1));
+        }
+      },
+      status: () => `<Idle|T:${tool}>`,
+    }),
+    log: () => {},
+  });
+  assert.equal(changed.result, "OK");
+  assert.deepEqual(tools.filter((item) => item.startsWith("T")), ["T1", "T2"]);
+
+  let axis = 10;
+  const axisSent = [];
+  const axisReport = await runChecklistItem({
+    name: "第四轴往返丢步检查",
+    params: { rounds: 1 },
+    io: clockedIo({
+      onSend(command) {
+        axisSent.push(String(command));
+        const matched = String(command).match(/A(-?\d+(?:\.\d+)?)/);
+        if (matched) {
+          axis += Number(matched[1]);
+        }
+      },
+      status: () => `<Idle|MPos:0,0,0,${axis}>`,
+    }),
+    log: () => {},
+  });
+  assert.equal(axisReport.result, "OK", axisReport.detail);
+  assert.equal(axis, 10);
+  assert.ok(axisSent.some((item) => item.includes("A5")));
+  assert.ok(axisSent.some((item) => item.includes("A-5")));
+
+  const feed = await runChecklistItem({
+    name: "进给倍率自动测试",
+    params: { distance_mm: 100, feed_mm_min: 300 },
+    io: clockedIo({ status: () => "<Alarm:1>" }),
+    log: () => {},
+  });
+  assert.equal(feed.result, "NG");
+  assert.notEqual(feed.detail, "这项还不能在网页执行");
 });
 
 test("点检页改成套件，不再只放单条指令", () => {

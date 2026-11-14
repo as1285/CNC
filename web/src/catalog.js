@@ -594,7 +594,7 @@ export const PAGES = [
   {
     id: "checklist",
     title: "点检测试",
-    blurb: "勾选外设套件后按顺序执行。判定对照 MS 位、计时和读回，与桌面点检测试一致。",
+    blurb: "勾选后按外设顺序串行执行：主轴、刀库、虎钳、第四轴、辅助和排渣。判定对照 MS 位、刀号、坐标和读回。",
     sections: [
       { title: "点检套件", kind: "suite" },
     ],

@@ -117,8 +117,12 @@ def test_suite_registry() -> None:
         "回程间隙-Z",
     ):
         assert _n not in SUITE_BY_NAME, _n
-    assert "第四轴往返丢步检查" not in SUITE_BY_NAME
-    assert "虎钳自动测试" not in SUITE_BY_NAME
+    assert "第四轴往返丢步检查" in SUITE_BY_NAME
+    assert "虎钳自动测试" in SUITE_BY_NAME
+    assert "反复换刀自动测试" in SUITE_BY_NAME
+    assert "进给倍率自动测试" in SUITE_BY_NAME
+    assert SUITE_BY_NAME["第四轴往返丢步检查"].category == "外设"
+    assert SUITE_BY_NAME["虎钳自动测试"].category == "外设"
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
     assert HOME_ITEM_NAME not in SUITE_BY_NAME
@@ -169,7 +173,19 @@ def test_suite_registry() -> None:
         for s in SUITE_ITEMS
         if s.category == "外设" and s.name not in HEADER_ITEMS
     ]
-    assert peri_names[0] == "RFID读写测试"
+    assert peri_names == [
+        "RFID读写测试",
+        "主轴刀柄自动测试",
+        "主轴转速自动测试",
+        "探针自动测试",
+        "进给倍率自动测试",
+        "刀库门自动测试",
+        "反复换刀自动测试",
+        "虎钳自动测试",
+        "第四轴往返丢步检查",
+        "辅助设备自动测试",
+        "排渣螺杆自动测试",
+    ]
     ordered = default_run_order(
         ["探针自动测试", "RFID读写测试"]
     )
@@ -947,8 +963,12 @@ def test_ms_cycle_specs_construct() -> None:
         kw = dict(cycles=1, settle_values=(0, 1), timeout_sec=0.1)
         kw.update(spec)
         runner = _MsBitCycleRunner(send, **kw)
-        assert runner._settle_values == (0, 1), (name, runner._settle_values)
-        assert runner._allow_missing_bit is False
+        expect_settle = spec.get("settle_values", (0, 1))
+        assert runner._settle_values == expect_settle, (name, runner._settle_values)
+        assert runner._allow_missing_bit is bool(spec.get("allow_missing_bit", False))
+    vise = next(item[2] for item in _MS_CYCLE_SPECS if item[0] == "虎钳自动测试")
+    assert vise["cmd_set_1"] == "M242" and vise["cmd_set_0"] == "M241"
+    assert vise["allow_missing_bit"] is True
     _ok("_MS_CYCLE_SPECS construct with overridden settle_values")
 
 
@@ -992,6 +1012,42 @@ def test_screen_sn_hw_parse_and_runner() -> None:
     _ok("screen sn / hw version parse")
 
 
+def test_tool_change_cycle_follows_selected_tools() -> None:
+    """反复换刀按勾选顺序发 T，回包刀号一致即通过；拒绝指令则失败。"""
+    from ui.modules.suite_runners import _ToolChangeCycleRunner
+
+    sent: list[str] = []
+
+    def send(cmd):
+        """测试替身：T 指令回显目标刀号。"""
+        text = str(cmd)
+        sent.append(text)
+        if text.startswith("T"):
+            return f"<Idle|T:{text[1:]}>"
+        return "<Idle|T:0>"
+
+    runner = _ToolChangeCycleRunner(
+        send, tool_numbers=[2, 0, 2], cycles=3, interval_ms=200
+    )
+    out = runner._run()
+    assert [item for item in sent if item.startswith("T")] == ["T2", "T0", "T2"], sent
+    assert out["result"] == "OK", out
+    assert out["ok_rounds"] == 3
+
+    rejected: list[str] = []
+
+    def reject(cmd):
+        """测试替身：换刀被固件拒绝。"""
+        rejected.append(str(cmd))
+        return "error:20"
+
+    bad = _ToolChangeCycleRunner(reject, tool_numbers=[1], cycles=1, interval_ms=200)
+    failed = bad._run()
+    assert failed["result"] == "NG", failed
+    assert rejected == ["T1"], rejected
+    _ok("tool change cycle follows selected tools")
+
+
 def main() -> int:
     """运行本文件离线自测。"""
     test_soft_limit_max_cycles_api()
@@ -1015,6 +1071,7 @@ def main() -> int:
     test_ms_cycle_specs_construct()
     test_fail_fast_logic()
     test_screen_sn_hw_parse_and_runner()
+    test_tool_change_cycle_follows_selected_tools()
     print("\nAll auto_test_runner selftests passed.")
     return 0
 

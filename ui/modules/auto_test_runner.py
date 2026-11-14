@@ -10,8 +10,8 @@
 执行路径：
 1. 勾选项按 ``default_run_order`` 入队，可多轮、失败即停、跳过当前、重跑失败。
 2. ``_init_controllers`` 按表接线：RFID/分中走 ``controllers.py``（依赖 RX 分发），
-   外设循环见 ``_MS_CYCLE_SPECS`` / ``_AUX_DEVICE_STEPS``，原理回归统一走
-   ``_FnReportRunner``。
+   外设循环见 ``_MS_CYCLE_SPECS`` / ``_AUX_DEVICE_STEPS``，进给倍率、反复换刀、
+   第四轴往返和原理回归走对应 Runner。
 3. 运行中约 100ms 发 ``?`` 刷新 ``machstate``；``$PL`` / ``$T`` 等长回包项暂停轮询。
 4. 实时日志 ``log/auto_test_suite_*.txt``；汇总可导出 TXT / CSV / Word。
 
@@ -113,6 +113,7 @@ _PAUSE_STATUS_POLL_ITEMS = frozenset(
 )
 
 # MS 位循环外设项：位号与正反指令对齐外设测试页；(项名, 日志标签, Runner 参数)
+# 虎钳 allow_missing_bit：VCS 停在 2/3/6 或缺位时按间隔开环发令，不能空等 0/1。
 _MS_CYCLE_SPECS: tuple[tuple[str, str, dict], ...] = (
     (
         "主轴刀柄自动测试",
@@ -142,6 +143,21 @@ _MS_CYCLE_SPECS: tuple[tuple[str, str, dict], ...] = (
             label_1="开门",
             label_0="关门",
             timeout_sec=45.0,
+        ),
+    ),
+    (
+        "虎钳自动测试",
+        "虎钳",
+        dict(
+            bit_index=37,
+            cmd_set_1="M242",
+            cmd_set_0="M241",
+            label_1="夹紧",
+            label_0="松开",
+            interval_ms=3000,
+            timeout_sec=30.0,
+            settle_values=(0, 1, 6),
+            allow_missing_bit=True,
         ),
     ),
 )
@@ -642,11 +658,16 @@ class AutoTestRunner(QObject):
     def _wire_peripheral_runners(self) -> None:
         """外设循环项：MS 位循环 / 步骤序列 / 专项 Runner（对齐外设测试页）。"""
         from ui.modules.suite_runners import (
+            _FeedOverrideRunner,
+            _FnReportRunner,
             _MsBitCycleRunner,
             _SpindleSpeedRunner,
             _StepListRunner,
+            _ToolChangeCycleRunner,
+            run_fourth_axis_spot_check,
         )
         from utils.chip_auger_auto_scenarios import build_chip_auger_steps
+        from utils.feed_override_auto import run_feed_override_auto
 
         parent_w = self._root_tab or self.parent
         for name, tag, spec in _MS_CYCLE_SPECS:
@@ -689,6 +710,34 @@ class AutoTestRunner(QObject):
                 parent=parent_w,
                 on_log=self._tag_log("排渣"),
                 steps_factory=build_chip_auger_steps,
+            ),
+        )
+        self._register(
+            "进给倍率自动测试",
+            _FeedOverrideRunner(
+                self._send_sync,
+                run_fn=run_feed_override_auto,
+                parent=parent_w,
+                on_log=self._tag_log("进给倍率"),
+                name="FeedOverride",
+            ),
+        )
+        self._register(
+            "反复换刀自动测试",
+            _ToolChangeCycleRunner(
+                self._send_sync,
+                parent=parent_w,
+                on_log=self._tag_log("换刀"),
+            ),
+        )
+        self._register(
+            "第四轴往返丢步检查",
+            _FnReportRunner(
+                self._send_sync,
+                run_fn=run_fourth_axis_spot_check,
+                parent=parent_w,
+                on_log=self._tag_log("第四轴"),
+                name="FourthAxisSpot",
             ),
         )
 
