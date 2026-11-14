@@ -9,16 +9,23 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BTC_TICKER_URL = "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT"
 ETH_TICKER_URL = "https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=ETH_USDT"
+BTC_HOUR_URL = "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=BTC_USDT&interval=1h&limit=30"
+ETH_HOUR_URL = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=ETH_USDT&interval=1h&limit=30"
+TZ8 = timezone(timedelta(hours=8))
+SESSION_CACHE_SEC = 30
 DEFAULT_PORT = 8765
 REFRESH_MS = 3000
+_session_cache = {"at": 0.0, "btc": None, "eth": None}
 
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -155,9 +162,12 @@ INDEX_HTML = """<!DOCTYPE html>
         el.top.classList.add(dir);
       }
       last[key] = p;
-      const ch = Number(quote.change_percentage);
-      el.change.textContent = "24h " + (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%";
-      el.range.textContent = "24h " + fmt(quote.low_24h, el.digits) + " – " + fmt(quote.high_24h, el.digits);
+      const ch = Number(quote.session_change != null ? quote.session_change : quote.change_percentage);
+      const label = quote.session_change != null ? "0点起 " : "24h ";
+      el.change.textContent = label + (ch >= 0 ? "+" : "") + ch.toFixed(2) + "%";
+      const lo = quote.session_low != null ? quote.session_low : quote.low_24h;
+      const hi = quote.session_high != null ? quote.session_high : quote.high_24h;
+      el.range.textContent = label + fmt(lo, el.digits) + " – " + fmt(hi, el.digits);
       checkDrop(key, p, Date.now());
     }
 
@@ -245,13 +255,69 @@ def _get_json(url: str):
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data:
-        raise ValueError("empty ticker")
-    return data[0]
+        raise ValueError("empty response")
+    return data
+
+
+def _midnight_ts() -> int:
+    now = datetime.now(TZ8)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(start.timestamp())
+
+
+def _session_stats(rows: list[tuple[int, float, float, float]]) -> dict:
+    if not rows:
+        raise ValueError("no candles since midnight")
+    rows.sort()
+    open_px = rows[0][3]
+    return {
+        "open": open_px,
+        "high": max(item[1] for item in rows),
+        "low": min(item[2] for item in rows),
+    }
+
+
+def _btc_session(candles, midnight: int) -> dict:
+    rows = []
+    for candle in candles:
+        ts = int(candle[0])
+        if ts >= midnight:
+            rows.append((ts, float(candle[3]), float(candle[4]), float(candle[5])))
+    return _session_stats(rows)
+
+
+def _eth_session(candles, midnight: int) -> dict:
+    rows = []
+    for candle in candles:
+        ts = int(candle["t"])
+        if ts >= midnight:
+            rows.append((ts, float(candle["h"]), float(candle["l"]), float(candle["o"])))
+    return _session_stats(rows)
+
+
+def _refresh_sessions() -> None:
+    midnight = _midnight_ts()
+    _session_cache["btc"] = _btc_session(_get_json(BTC_HOUR_URL), midnight)
+    _session_cache["eth"] = _eth_session(_get_json(ETH_HOUR_URL), midnight)
+    _session_cache["at"] = time.monotonic()
+
+
+def _apply_session(quote: dict, session: dict) -> None:
+    last = float(quote["last"])
+    open_px = session["open"]
+    quote["session_open"] = open_px
+    quote["session_high"] = max(session["high"], last)
+    quote["session_low"] = min(session["low"], last)
+    quote["session_change"] = (last - open_px) / open_px * 100 if open_px else 0
 
 
 def fetch_quotes() -> dict:
-    btc = _get_json(BTC_TICKER_URL)
-    eth = _get_json(ETH_TICKER_URL)
+    btc = _get_json(BTC_TICKER_URL)[0]
+    eth = _get_json(ETH_TICKER_URL)[0]
+    if time.monotonic() - _session_cache["at"] > SESSION_CACHE_SEC:
+        _refresh_sessions()
+    _apply_session(btc, _session_cache["btc"])
+    _apply_session(eth, _session_cache["eth"])
     return {"btc": btc, "eth": eth}
 
 
