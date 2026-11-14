@@ -251,12 +251,21 @@ INDEX_HTML = """<!DOCTYPE html>
 
 
 def _get_json(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "btc_gate_price_web/1.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    if not data:
-        raise ValueError("empty response")
-    return data
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "btc_gate_price_web/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if not data:
+                raise ValueError("empty response")
+            return data
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError) as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(0.4)
+    assert last_err is not None
+    raise last_err
 
 
 def _midnight_ts() -> int:
@@ -315,9 +324,14 @@ def fetch_quotes() -> dict:
     btc = _get_json(BTC_TICKER_URL)[0]
     eth = _get_json(ETH_TICKER_URL)[0]
     if time.monotonic() - _session_cache["at"] > SESSION_CACHE_SEC:
-        _refresh_sessions()
-    _apply_session(btc, _session_cache["btc"])
-    _apply_session(eth, _session_cache["eth"])
+        try:
+            _refresh_sessions()
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError, KeyError):
+            pass
+    if _session_cache["btc"]:
+        _apply_session(btc, _session_cache["btc"])
+    if _session_cache["eth"]:
+        _apply_session(eth, _session_cache["eth"])
     return {"btc": btc, "eth": eth}
 
 
@@ -342,7 +356,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            return
 
     def do_GET(self) -> None:
         path = urllib.parse.urlparse(self.path).path
@@ -353,8 +370,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 quotes = fetch_quotes()
                 self._send(200, json.dumps(quotes).encode("utf-8"), "application/json; charset=utf-8")
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as e:
-                msg = json.dumps({"error": str(e)}).encode("utf-8")
+            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, OSError):
+                msg = json.dumps({"error": "行情接口超时，正在重试"}).encode("utf-8")
                 self._send(502, msg, "application/json; charset=utf-8")
             return
         self._send(404, b"not found", "text/plain")
