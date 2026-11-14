@@ -14,18 +14,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+
+
+socket.getaddrinfo = _ipv4_getaddrinfo
 
 BTC_TICKER_URL = "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=BTC_USDT"
 ETH_TICKER_URL = "https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=ETH_USDT"
 BTC_HOUR_URL = "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=BTC_USDT&interval=1h&limit=30"
 ETH_HOUR_URL = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=ETH_USDT&interval=1h&limit=30"
 TZ8 = timezone(timedelta(hours=8))
-SESSION_CACHE_SEC = 30
 DEFAULT_PORT = 8765
 REFRESH_MS = 3000
 _session_cache = {"at": 0.0, "btc": None, "eth": None}
+_pool = ThreadPoolExecutor(max_workers=4)
 
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -250,20 +260,20 @@ INDEX_HTML = """<!DOCTYPE html>
 """
 
 
-def _get_json(url: str):
+def _get_json(url: str, timeout: float = 6, retries: int = 2):
     last_err: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "btc_gate_price_web/1.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if not data:
                 raise ValueError("empty response")
             return data
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError) as exc:
             last_err = exc
-            if attempt < 2:
-                time.sleep(0.4)
+            if attempt + 1 < retries:
+                time.sleep(0.2)
     assert last_err is not None
     raise last_err
 
@@ -306,9 +316,20 @@ def _eth_session(candles, midnight: int) -> dict:
 
 def _refresh_sessions() -> None:
     midnight = _midnight_ts()
-    _session_cache["btc"] = _btc_session(_get_json(BTC_HOUR_URL), midnight)
-    _session_cache["eth"] = _eth_session(_get_json(ETH_HOUR_URL), midnight)
+    btc_f = _pool.submit(_get_json, BTC_HOUR_URL, 8, 2)
+    eth_f = _pool.submit(_get_json, ETH_HOUR_URL, 8, 2)
+    _session_cache["btc"] = _btc_session(btc_f.result(), midnight)
+    _session_cache["eth"] = _eth_session(eth_f.result(), midnight)
     _session_cache["at"] = time.monotonic()
+
+
+def _session_loop() -> None:
+    while True:
+        try:
+            _refresh_sessions()
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError, KeyError):
+            pass
+        time.sleep(60)
 
 
 def _apply_session(quote: dict, session: dict) -> None:
@@ -321,13 +342,10 @@ def _apply_session(quote: dict, session: dict) -> None:
 
 
 def fetch_quotes() -> dict:
-    btc = _get_json(BTC_TICKER_URL)[0]
-    eth = _get_json(ETH_TICKER_URL)[0]
-    if time.monotonic() - _session_cache["at"] > SESSION_CACHE_SEC:
-        try:
-            _refresh_sessions()
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError, KeyError):
-            pass
+    btc_f = _pool.submit(_get_json, BTC_TICKER_URL, 6, 2)
+    eth_f = _pool.submit(_get_json, ETH_TICKER_URL, 6, 2)
+    btc = btc_f.result()[0]
+    eth = eth_f.result()[0]
     if _session_cache["btc"]:
         _apply_session(btc, _session_cache["btc"])
     if _session_cache["eth"]:
@@ -382,6 +400,7 @@ def main() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"Gate BTC 现货 + ETH 永续: {url}")
+    threading.Thread(target=_session_loop, daemon=True).start()
     threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
     try:
         server.serve_forever()
