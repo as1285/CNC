@@ -57,7 +57,8 @@ function clockedIo(extra = {}) {
     },
     mark: () => extra.mark?.() ?? 0,
     cachedStatus: () => extra.cached?.() ?? "",
-    cachedStatusSince: (mark) => extra.since?.(mark) ?? "",
+    cachedStatusSince: (mark) => extra.cachedSince?.(mark) ?? extra.since?.(mark) ?? "",
+    since: (mark) => extra.since?.(mark) ?? "",
     log: () => {},
   };
 }
@@ -137,6 +138,28 @@ test("刀库控制自动测按当前门位反向开关，并统计耗时", async
   assert.equal(report.okRounds, 1);
   assert.deepEqual(sent, ["M117", "M118"]);
   assert.match(report.openLine, /开门（1 次）/);
+});
+
+test("换刀到位认最近一帧的刀号，进给 F 不会被当成刀号", async () => {
+  const sent = [];
+  const io = clockedIo({
+    onSend(command) {
+      sent.push(command);
+    },
+    status: () => "<Ready|MPos:0,0,0|LD:0.00|MS:000>",
+    since: () => "<Ready|MPos:0,0,0|T:4|F:1000|S:0|M:5>",
+  });
+  const report = await runMagazineToolChangeAuto({
+    io,
+    toolNumbers: [4, 5],
+    intervalMs: 200,
+    count: 1,
+    log: () => {},
+  });
+  assert.equal(report.result, "OK");
+  assert.equal(report.durations[0].matched, true);
+  assert.ok(report.durations[0].elapsed < 1);
+  assert.deepEqual(sent, ["T4"]);
 });
 
 test("反复换刀按勾选刀号循环并保留间隔", async () => {

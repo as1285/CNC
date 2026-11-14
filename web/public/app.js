@@ -2569,6 +2569,9 @@ function suiteIo() {
       }
       return "";
     },
+    since(mark) {
+      return rxRecent.slice(Math.max(0, mark)).join("\n");
+    },
   };
 }
 

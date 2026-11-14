@@ -3,7 +3,7 @@
  * 勾选后按注册表顺序串行执行，对照 MS 位、计时和读回。
  * 原理回归在专项测试的「回归」页，不在这里。
  */
-import { runFeedOverrideAuto } from "./feed-override.js";
+import { parseStatusText, runFeedOverrideAuto } from "./feed-override.js";
 import { isIdle, parseMpos } from "./motion.js";
 import { parseReportSn } from "./versions.js";
 
@@ -652,19 +652,18 @@ export async function runMagazineToolChangeAuto(options) {
       cycleStart = nowMs(io);
     }
     options.onTool?.(tool);
+    const origin = io.mark?.() ?? 0;
     const response = String(await io.send(command) || "");
-    const pollStart = nowMs(io);
-    let matched = parseToolNumber(response) === tool;
-    while (!matched && !aborted(io.stop) && (nowMs(io) - pollStart) / 1000 <= 120) {
-      const text = await io.query();
-      matched = parseToolNumber(text) === tool;
-      if (matched || await waitSec(io.stop, io.sleep, 0.1)) {
-        break;
-      }
-    }
-    const elapsed = (nowMs(io) - pollStart) / 1000;
+    const waited = await waitForReportedTool(io, tool, 120, `${response}\n${io.since?.(origin) || ""}`);
+    const elapsed = waited.elapsed;
+    const matched = waited.matched;
     durations.push({ index: index + 1, command, elapsed, matched });
-    log(`反复换刀自动测试: 第 ${index + 1}/${count} 次 ${command} 换刀耗时: ${elapsed.toFixed(2)} 秒${matched ? "" : "（未到位）"}`);
+    const seen = waited.tool == null ? "无" : String(waited.tool);
+    log(`反复换刀自动测试: 第 ${index + 1}/${count} 次 ${command} 换刀耗时: ${elapsed.toFixed(2)} 秒${matched ? "" : `（未到位，最近刀号 ${seen}）`}`);
+    if (waited.stopped) {
+      stoppedEarly = true;
+      break;
+    }
     if ((index + 1) % tools.length === 0 && cycleStart != null) {
       const cycleNo = (index + 1) / tools.length;
       const cycleElapsed = (nowMs(io) - cycleStart) / 1000;
@@ -1737,9 +1736,60 @@ async function runChecklistFeedOverride(options) {
   return feedSuiteResult(report);
 }
 
+function toolFieldValue(raw) {
+  const value = Number(String(raw ?? "").split(",")[0]);
+  return Number.isInteger(value) && value >= 0 && value <= 5 ? value : null;
+}
+
 function parseToolNumber(text) {
-  const matched = String(text || "").match(/(?:\||^)T:(\d+)/);
-  return matched ? Number(matched[1]) : null;
+  let found = null;
+  const blocks = String(text || "").match(/<[^>\n]*>/g);
+  for (const block of blocks || []) {
+    const value = toolFieldValue(parseStatusText(block).T);
+    if (value != null) {
+      found = value;
+    }
+  }
+  if (found != null) {
+    return found;
+  }
+  const matches = [...String(text || "").matchAll(/(?:^|[|<])T:(\d+)/g)];
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const value = toolFieldValue(matches[index][1]);
+    if (value != null) {
+      return value;
+    }
+  }
+  return null;
+}
+
+async function waitForReportedTool(io, tool, timeoutSec, seedText) {
+  const started = nowMs(io);
+  const origin = io.mark?.() ?? 0;
+  let lastQuery = 0;
+  let seen = parseToolNumber(seedText);
+  while ((nowMs(io) - started) / 1000 <= timeoutSec) {
+    if (aborted(io.stop)) {
+      return { matched: false, stopped: true, tool: seen, elapsed: (nowMs(io) - started) / 1000 };
+    }
+    const cached = `${seedText || ""}\n${io.since?.(origin) || ""}\n${io.cachedStatus?.() || ""}`;
+    seen = parseToolNumber(cached) ?? seen;
+    if (seen === tool) {
+      return { matched: true, stopped: false, tool: seen, elapsed: (nowMs(io) - started) / 1000 };
+    }
+    if (nowMs(io) - lastQuery >= 1000) {
+      lastQuery = nowMs(io);
+      const fresh = String(await io.query() || "");
+      seen = parseToolNumber(`${cached}\n${fresh}`) ?? seen;
+      if (seen === tool) {
+        return { matched: true, stopped: false, tool: seen, elapsed: (nowMs(io) - started) / 1000 };
+      }
+    }
+    if (await waitSec(io.stop, io.sleep, 0.15)) {
+      return { matched: false, stopped: true, tool: seen, elapsed: (nowMs(io) - started) / 1000 };
+    }
+  }
+  return { matched: false, stopped: aborted(io.stop), tool: seen, elapsed: (nowMs(io) - started) / 1000 };
 }
 
 async function runChecklistToolChange(options) {
