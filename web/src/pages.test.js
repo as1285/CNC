@@ -158,7 +158,7 @@ test("服务能打开全部分页并走通页面接口", async () => {
 
     const script = await request(app.base, "/app.js");
     assert.equal(script.status, 200);
-    for (const name of ["params.js", "versions.js", "tool-setting.js", "feed-override.js", "toolbar.js"]) {
+    for (const name of ["params.js", "versions.js", "tool-setting.js", "magazine-coords.js", "feed-override.js", "toolbar.js"]) {
       const mod = await request(app.base, `/mod/${name}`);
       assert.equal(mod.status, 200, name);
       assert.match(mod.text, /export /);

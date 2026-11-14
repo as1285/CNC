@@ -380,10 +380,37 @@ tr.diff td, tr.diff:hover td { background: var(--danger-soft); }
 .prod-spindle .actions > label.inline input[type="number"],
 .magazine-ctrl .actions > label input[type="number"] { width: 72px; min-width: 72px; max-width: 72px; }
 .toolparams-batch, .rfid-preview {
-  min-height: 120px;
+  min-height: 140px;
+  max-height: 240px;
   resize: vertical;
   font-family: ui-monospace, Consolas, monospace;
   width: 100%;
+}
+.toolparams-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
+}
+.toolparams-actions button { width: 100%; }
+.toolparams-section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 8px 10px;
+  background: var(--paper);
+}
+.toolparam-table { display: flex; flex-direction: column; gap: 2px; }
+.toolparam-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 96px auto;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.toolparam-head { color: var(--muted); font-weight: 650; }
+.toolparam-row .mono { font-family: ui-monospace, Consolas, monospace; }
+.toolparam-row input { width: 96px; max-width: 96px; min-height: 24px; padding: 2px 6px; }
+@media (max-width: 720px) {
+  .toolparams-actions { grid-template-columns: 1fr 1fr; }
 }
 .page-data textarea { min-height: 72px; margin-top: 8px; }
 .cards.console-page { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }

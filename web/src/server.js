@@ -24,6 +24,7 @@ const CLIENT_MODULES = new Set([
   "params.js",
   "versions.js",
   "tool-setting.js",
+  "magazine-coords.js",
   "feed-override.js",
   "checklist-suite.js",
   "motion.js",

@@ -29,6 +29,17 @@ import {
   toolSettingGoZeroCommands,
   toolSlotWriteParams,
 } from "/mod/tool-setting.js";
+import {
+  BASIC_TOOL_ROWS,
+  DEFAULT_MAGAZINE_COORDS_BATCH,
+  buildMagazineFromTool1,
+  floatsFromAssignments,
+  formatMagazineCoordBatch,
+  magazineRows,
+  mergedMagazineFloats,
+  parseDollarLines,
+  parseMagazineCoordBatch,
+} from "/mod/magazine-coords.js";
 import { MCU_ROWS, mcuLine, parseReportSn, parseVersionReport } from "/mod/versions.js";
 import {
   decodeMsBits,
@@ -354,15 +365,19 @@ function dollarObject() {
 }
 
 function rememberDollars(text) {
+  const incoming = {};
   let found = false;
   for (const line of String(text).split(/\r?\n/)) {
     const matched = line.match(/\$(\d+)\s*=\s*([^\s<]+)/);
     if (matched) {
-      dollars.set(Number(matched[1]), matched[2]);
+      const num = Number(matched[1]);
+      dollars.set(num, matched[2]);
+      incoming[num] = matched[2];
       found = true;
     }
   }
   if (found) {
+    toolParamUi?.applyIncoming?.(incoming);
     syncToolbarFromDollars();
     syncToolCoords();
     scheduleParamSnapshot();
@@ -998,31 +1013,434 @@ function magazineControlPanel() {
   return wrap;
 }
 
+let toolParamUi = null;
+let toolParamStatusEl = null;
+let toolParamStatusSeq = 0;
+
+function toolParamNumber(params, param) {
+  if (!params) {
+    return "";
+  }
+  const value = params[param] ?? params[String(param)];
+  return value == null ? "" : String(value).trim();
+}
+
+function xyzPreview(coords, start, empty) {
+  if (coords?.[start] == null) {
+    return empty;
+  }
+  return [0, 1, 2].map((offset) => Number(coords[start + offset]).toFixed(3)).join(", ");
+}
+
+async function refreshToolParamStatus() {
+  const el = toolParamStatusEl;
+  if (!el?.isConnected) {
+    return;
+  }
+  const seq = ++toolParamStatusSeq;
+  const host = currentHost();
+  if (!host) {
+    el.textContent = "请先填写小屏 IP。校准刀库按 IP 分开存放。";
+    return;
+  }
+  try {
+    const response = await fetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`, { headers: headers() });
+    if (seq !== toolParamStatusSeq || el !== toolParamStatusEl || !el.isConnected) {
+      return;
+    }
+    if (!response.ok) {
+      el.textContent = `设备 ${host}：尚无校准刀库。先「从设备读取 ($T)」，再「保存到本地」。`;
+      return;
+    }
+    const data = await response.json();
+    const count = Object.keys(data.body || {}).length;
+    el.textContent = `设备 ${host}：${data.saved_at || "未知时间"} 已存 ${count} 项校准刀库`;
+  } catch {
+    if (seq === toolParamStatusSeq && el === toolParamStatusEl && el.isConnected) {
+      el.textContent = `设备 ${host}：暂时读不到已保存的校准刀库`;
+    }
+  }
+}
+
 function toolParamsPanel(noteText) {
   const wrap = document.createElement("div");
   wrap.className = "toolparams";
+  const inputs = new Map();
   if (noteText) {
     wrap.appendChild(hintText(noteText));
   }
+  const status = document.createElement("p");
+  status.className = "hint";
+  status.textContent = "正在查询这台设备的校准刀库…";
+  toolParamStatusEl = status;
   const area = document.createElement("textarea");
   area.className = "toolparams-batch";
-  area.placeholder = "发送 $T 后把回显的 $210–$245 粘贴到这里，每行一个，例如：\n$210=-1.736\n$211=-31.561";
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  actions.append(
-    button("从设备读取 ($T)", () => sendCommand("$T").catch(showErr)),
-    button("一键发送粘贴框", async () => {
-      const lines = area.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      if (!lines.length) {
-        notify("提示", "粘贴框为空");
+  area.placeholder = "发送 $T 后回填，例如：\n$210=-1.736\n$211=-31.561\n…\n$245=-40.000";
+
+  function readEntries() {
+    const out = {};
+    for (const [param, input] of inputs) {
+      const value = input.value.trim();
+      if (value) {
+        out[param] = value;
+      }
+    }
+    return out;
+  }
+
+  function applyParams(params, { paste = false } = {}) {
+    for (const [key, value] of Object.entries(params || {})) {
+      const param = Number(key);
+      const input = inputs.get(param);
+      if (input && value != null && String(value).trim()) {
+        input.value = String(value).trim();
+      }
+    }
+    if (!paste) {
+      return;
+    }
+    const lines = [];
+    for (let param = 210; param <= 245; param += 1) {
+      const value = toolParamNumber(params, param);
+      if (value) {
+        lines.push(`$${param}=${value}`);
+      }
+    }
+    if (lines.length) {
+      area.value = `${lines.join("\n")}\n`;
+    }
+  }
+
+  function applyIncoming(incoming) {
+    if (!wrap.isConnected) {
+      return;
+    }
+    const picked = {};
+    let magazine = false;
+    for (const [key, value] of Object.entries(incoming || {})) {
+      const param = Number(key);
+      if ((param >= 200 && param <= 202) || (param >= 210 && param <= 245)) {
+        picked[param] = value;
+        magazine = magazine || param >= 210;
+      }
+    }
+    if (!Object.keys(picked).length) {
+      return;
+    }
+    applyParams(picked, { paste: false });
+    if (!magazine) {
+      return;
+    }
+    const known = {};
+    for (const [num, value] of dollars) {
+      if (num >= 210 && num <= 245) {
+        known[num] = value;
+      }
+    }
+    applyParams(known, { paste: true });
+  }
+
+  function sortedKeys(map) {
+    return Object.keys(map).map(Number).filter((param) => Number.isInteger(param)).sort((a, b) => a - b);
+  }
+
+  async function sendAssignments(lines, logText) {
+    if (!lines.length) {
+      return;
+    }
+    await sendCommand(lines.join("\n"));
+    if (logText) {
+      appendLog(logText);
+    }
+  }
+
+  async function sendOne(param) {
+    const value = inputs.get(param)?.value.trim() || "";
+    if (!value) {
+      notify("提示", `$${param} 还没有数值`);
+      return;
+    }
+    await sendCommand(`$${param}=${value}`);
+    appendLog(`对刀参数: 已发送 $${param}=${value}`);
+  }
+
+  async function sendGroup(rows) {
+    const lines = [];
+    for (const row of rows) {
+      const value = inputs.get(row.param)?.value.trim() || "";
+      if (value) {
+        lines.push(`$${row.param}=${value}`);
+      }
+    }
+    if (!lines.length) {
+      notify("提示", "本组没有可发送的数值");
+      return;
+    }
+    await sendAssignments(lines, `对刀参数: 已发送本组 ${lines.length} 项（${lines[0].split("=")[0]} 起）`);
+  }
+
+  function applyComputed(coords, send) {
+    const merged = mergedMagazineFloats(
+      floatsFromAssignments(readEntries()),
+      parseMagazineCoordBatch(area.value),
+      coords,
+    );
+    area.value = formatMagazineCoordBatch(merged);
+    const lines = [];
+    for (let param = 210; param <= 245; param += 1) {
+      if (coords[param] == null) {
+        continue;
+      }
+      const value = Number(coords[param]).toFixed(3);
+      const input = inputs.get(param);
+      if (input) {
+        input.value = value;
+      }
+      if (send) {
+        lines.push(`$${param}=${value}`);
+      }
+    }
+    return lines;
+  }
+
+  function coordsFromTool1() {
+    return buildMagazineFromTool1(parseMagazineCoordBatch(area.value), floatsFromAssignments(readEntries()));
+  }
+
+  async function calcFromTool1(send) {
+    const coords = coordsFromTool1();
+    if (!coords) {
+      notify("提示", "请先在粘贴框或下方输入框填写竖着 1 号刀 $210–$212 和/或横着 1 号刀 $228–$230（可先 $T 读取）。");
+      return;
+    }
+    const vert1 = xyzPreview(coords, 210, "（无竖 1 号刀，本侧未换算）");
+    const vert2 = xyzPreview(coords, 213, "—");
+    const horiz1 = xyzPreview(coords, 228, "—");
+    const horiz2 = xyzPreview(coords, 231, "—");
+    if (send) {
+      const preview = `将按 1 号刀换算并写回（共 ${Object.keys(coords).length} 条）。\n竖 T1: ${vert1}\n竖 T2: ${vert2}\n横 T1: ${horiz1}\n横 T2: ${horiz2}\n确定发送？`;
+      if (!window.confirm(preview)) {
         return;
       }
-      for (const line of lines) {
-        await sendCommand(line).catch(showErr);
+    }
+    const count = Object.keys(coords).length;
+    const lines = applyComputed(coords, send);
+    if (send) {
+      await sendAssignments(lines, `对刀参数: 已按1号刀换算并发送 ${lines.length} 条刀库坐标 (竖T1=${vert1}; 横T1=${horiz1})`);
+      return;
+    }
+    appendLog(`对刀参数: 已按1号刀换算 ${count} 条刀库坐标（仅填入） 竖T1=${vert1} 竖T2=${vert2}`);
+    notify("已按1号刀换算其余", `已填入粘贴框与下方输入框，共 ${Object.keys(coords).length} 条（未发送）。\n竖 T1: ${vert1}\n竖 T2: ${vert2}\n请核对粘贴框；确认后点「按1号刀换算并发送」。`);
+  }
+
+  async function sendPaste() {
+    const items = parseDollarLines(area.value, 210, 245);
+    const keys = sortedKeys(items);
+    if (!keys.length) {
+      notify("提示", "未解析到有效的 $210–$245 行，请检查格式（如 $210=-1.736）。");
+      return;
+    }
+    for (const param of keys) {
+      const input = inputs.get(param);
+      if (input) {
+        input.value = items[param];
       }
-    }),
+    }
+    await sendAssignments(
+      keys.map((param) => `$${param}=${items[param]}`),
+      `对刀参数: 已一键发送 ${keys.length} 条刀库坐标 ($${keys[0]}–$${keys[keys.length - 1]})`,
+    );
+  }
+
+  function fillEntriesFromPaste() {
+    const items = parseDollarLines(area.value, 210, 245);
+    const keys = sortedKeys(items);
+    if (!keys.length) {
+      notify("提示", "未解析到有效的 $210–$245 行，请检查格式（如 $210=-1.736）。");
+      return;
+    }
+    for (const param of keys) {
+      const input = inputs.get(param);
+      if (input) {
+        input.value = items[param];
+      }
+    }
+    appendLog(`对刀参数: 已从粘贴块填入 ${keys.length} 个刀库坐标输入框`);
+  }
+
+  function fillPasteFromEntries() {
+    const lines = [];
+    for (let param = 210; param <= 245; param += 1) {
+      const value = inputs.get(param)?.value.trim() || "";
+      if (value) {
+        lines.push(`$${param}=${value}`);
+      }
+    }
+    if (!lines.length) {
+      notify("提示", "下方尚无 $210–$245 数值可生成。");
+      return;
+    }
+    area.value = `${lines.join("\n")}\n`;
+    appendLog(`对刀参数: 已从输入框生成 ${lines.length} 行刀库坐标`);
+  }
+
+  async function restoreFactory() {
+    if (!window.confirm("将把参考机默认 $210–$245 整表写回设备，会覆盖当前已校准的 1 号刀坐标。\n确定继续？")) {
+      return;
+    }
+    const items = parseDollarLines(DEFAULT_MAGAZINE_COORDS_BATCH, 210, 245);
+    const keys = sortedKeys(items);
+    if (!keys.length) {
+      notify("提示", "内置默认刀库坐标为空，无法发送。");
+      return;
+    }
+    area.value = DEFAULT_MAGAZINE_COORDS_BATCH;
+    for (const param of keys) {
+      const input = inputs.get(param);
+      if (input) {
+        input.value = items[param];
+      }
+    }
+    await sendAssignments(
+      keys.map((param) => `$${param}=${items[param]}`),
+      `对刀参数: 已恢复出厂默认刀库坐标并发送 ${keys.length} 条 ($${keys[0]}–$${keys[keys.length - 1]})`,
+    );
+  }
+
+  async function saveLocal() {
+    const host = currentHost();
+    if (!host) {
+      notify("提示", "请先在顶部填写小屏 IP，再按设备保存刀库坐标。");
+      return;
+    }
+    const params = readEntries();
+    const keys = sortedKeys(params).filter((param) => (param >= 200 && param <= 202) || (param >= 210 && param <= 245));
+    if (!keys.length) {
+      notify("提示", "当前无可保存数值。请先「从设备读取 ($T)」或填写下方参数后再保存。");
+      return;
+    }
+    const body = Object.fromEntries(keys.map((param) => [param, params[param]]));
+    const data = await post("/api/store/snapshots", { host, kind: "tool_coords", body });
+    appendLog(`对刀参数: 已保存设备 ${host} 的校准刀库 ${keys.length} 项 (${data.saved_at || ""})`);
+    notify("已保存", `已把 ${keys.length} 项校准刀库存到设备 ${host}。\n时间：${data.saved_at || ""}`);
+    refreshToolParamStatus();
+  }
+
+  async function restoreLocal() {
+    const host = currentHost();
+    if (!host) {
+      notify("提示", "请先在顶部填写小屏 IP，再还原这台设备的刀库坐标。");
+      return;
+    }
+    const response = await fetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`, { headers: headers() });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      notify("提示", `设备 ${host} 还没有校准刀库。\n请先「从设备读取 ($T)」再「保存到本地」。`);
+      return;
+    }
+    const params = data.body || {};
+    const keys = sortedKeys(params);
+    if (!keys.length) {
+      notify("提示", "快照是空的");
+      return;
+    }
+    const when = data.saved_at || "未知时间";
+    const preview = `将把设备 ${host} 的校准刀库（${when}，共 ${keys.length} 项）写回当前机器。\n范围：$${keys[0]}–$${keys[keys.length - 1]}\n用于刀库被恢复默认或清空之后复原。\n确定继续？`;
+    if (!window.confirm(preview)) {
+      return;
+    }
+    applyParams(params, { paste: true });
+    await sendAssignments(
+      keys.map((param) => `$${param}=${toolParamNumber(params, param)}`),
+      `对刀参数: 已还原设备 ${host} 的校准刀库并发送 ${keys.length} 项 (${when}, $${keys[0]}–$${keys[keys.length - 1]})`,
+    );
+  }
+
+  function addSection(title, rows) {
+    const box = document.createElement("section");
+    box.className = "toolparams-section";
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    const table = document.createElement("div");
+    table.className = "toolparam-table";
+    const head = document.createElement("div");
+    head.className = "toolparam-row toolparam-head";
+    for (const text of ["参数", "说明", "数值", ""]) {
+      const cell = document.createElement("span");
+      cell.textContent = text;
+      head.appendChild(cell);
+    }
+    table.appendChild(head);
+    for (const row of rows) {
+      const line = document.createElement("div");
+      line.className = "toolparam-row";
+      const name = document.createElement("span");
+      name.className = "mono";
+      name.textContent = `$${row.param}`;
+      const label = document.createElement("span");
+      label.textContent = row.label;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = row.value;
+      input.setAttribute("aria-label", `$${row.param} ${row.label}`);
+      inputs.set(row.param, input);
+      line.append(name, label, input, button("发送", () => sendOne(row.param).catch(showErr)));
+      table.appendChild(line);
+    }
+    const rowActions = document.createElement("div");
+    rowActions.className = "actions";
+    rowActions.appendChild(button("发送本组全部", () => sendGroup(rows).catch(showErr)));
+    box.append(heading, table, rowActions);
+    return box;
+  }
+
+  const top = document.createElement("div");
+  top.className = "actions";
+  top.append(
+    button("从设备读取 ($T)", () => sendCommand("$T").catch(showErr)),
+    button("保存到本地", () => saveLocal().catch(showErr)),
+    button("一键还原本地备份", () => restoreLocal().catch(showErr)),
   );
-  wrap.append(actions, area);
+  const batch = document.createElement("section");
+  batch.className = "toolparams-section";
+  const batchTitle = document.createElement("h3");
+  batchTitle.textContent = "一键设置刀库坐标 ($210–$245)";
+  const batchActions = document.createElement("div");
+  batchActions.className = "toolparams-actions";
+  batchActions.append(
+    button("按1号刀换算其余", () => calcFromTool1(false).catch(showErr)),
+    button("按1号刀换算并发送", () => calcFromTool1(true).catch(showErr)),
+    button("一键发送粘贴框", () => sendPaste().catch(showErr)),
+    button("仅填入下方输入框", fillEntriesFromPaste),
+    button("从下方输入框生成", fillPasteFromEntries),
+    button("恢复出厂默认坐标", () => restoreFactory().catch(showErr), "btn-danger"),
+  );
+  batch.append(
+    batchTitle,
+    hintText("粘贴框默认空；发送 $T 后会把设备回显的 $210–$245 回填到此框与下方输入框。「按1号刀换算其余」优先用本框里的竖 $210–$212、横 $228–$230，其次才读下方输入框。校准流程：先写好竖/横 1 号刀（或 $T 读回）→ 点「按1号刀换算其余」核对 →「按1号刀换算并发送」。勿点「恢复出厂默认坐标」除非要整表恢复参考机默认值。"),
+    area,
+    batchActions,
+  );
+  wrap.append(
+    top,
+    status,
+    batch,
+    addSection("基本参数 ($200–$202)", BASIC_TOOL_ROWS),
+    addSection("刀库竖着 ($210–$227)", magazineRows(210, "竖着")),
+    addSection("刀库横着 ($228–$245)", magazineRows(228, "横着")),
+    hintText("数据来源：发送 $T 后固件回显的 $200–$202、$210–$245。读回后可点「按1号刀换算其余」核对，再点「按1号刀换算并发送」写回设备。「保存到本地」按当前小屏 IP 写入校准刀库；「一键还原本地备份」把这台设备的校准值写回（不同于出厂默认坐标）。"),
+  );
+  toolParamUi = { root: wrap, applyIncoming };
+  const seeded = {};
+  for (const [num, value] of dollars) {
+    if ((num >= 200 && num <= 202) || (num >= 210 && num <= 245)) {
+      seeded[num] = value;
+    }
+  }
+  if (Object.keys(seeded).length) {
+    applyParams(seeded, { paste: Object.keys(seeded).some((num) => Number(num) >= 210) });
+  }
+  queueMicrotask(() => refreshToolParamStatus());
   return wrap;
 }
 
@@ -4268,10 +4686,12 @@ savedHost.addEventListener("change", () => {
   hostInput.value = option.dataset.host;
   passwordInput.value = option.dataset.password || "";
   rememberLink();
+  refreshToolParamStatus();
 });
 for (const input of [hostInput, passwordInput]) {
   input.addEventListener("change", rememberLink);
 }
+hostInput.addEventListener("change", () => refreshToolParamStatus());
 
 fetch("/api/session", { headers: headers() }).then(async (response) => {
   if (!response.ok) {
@@ -4282,6 +4702,7 @@ fetch("/api/session", { headers: headers() }).then(async (response) => {
   if (!hostInput.value.trim() && state.host) {
     hostInput.value = state.host;
     rememberLink();
+    refreshToolParamStatus();
   }
 }).catch(() => {});
 openSocket();
