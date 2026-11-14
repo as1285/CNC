@@ -391,6 +391,7 @@ function rememberMotion(text) {
     const status = text.match(/<([^>\n]+)>/);
     if (status) {
       statusline.textContent = `状态：<${status[1]}>`;
+      statusline.title = statusline.textContent;
     }
     maybeAutoUnlock(text);
   }
@@ -1138,16 +1139,20 @@ function gcodeBox() {
 
 function paramsPanel() {
   const wrap = document.createElement("div");
+  wrap.className = "params-panel";
+  const bar = document.createElement("div");
+  bar.className = "params-bar";
   const writeRow = document.createElement("div");
-  writeRow.className = "row";
-  const num = field("参数号", "27", 72);
-  const value = field("数值", "", 120);
+  writeRow.className = "row params-write";
+  const num = field("参数号", "27");
+  const value = field("数值", "");
   writeRow.append(num.label, value.label);
   writeRow.appendChild(button("写入", () => writeParam(num.input.value, value.input.value).catch(showErr)));
-  writeRow.appendChild(button("保存当前参数", () => saveSnapshot("params", dollarObject()).then(() => appendLog("机器参数已写入 MySQL")).catch(showErr)));
+  const tools = document.createElement("div");
+  tools.className = "params-tools";
+  tools.appendChild(button("保存当前参数", () => saveSnapshot("params", dollarObject()).then(() => appendLog("机器参数已写入 MySQL")).catch(showErr), "btn-secondary"));
   const check = document.createElement("label");
-  check.style.flexDirection = "row";
-  check.style.alignItems = "center";
+  check.className = "params-check";
   const box = document.createElement("input");
   box.type = "checkbox";
   box.checked = overseasCheck;
@@ -1159,11 +1164,14 @@ function paramsPanel() {
     }
   });
   check.append(box, document.createTextNode("核对海外重点参数"));
-  writeRow.append(check);
-  writeRow.appendChild(button("一键恢复海外参数", () => restoreOverseas().catch(showErr)));
+  tools.append(check, button("一键恢复海外参数", () => restoreOverseas().catch(showErr)));
+  bar.append(writeRow, tools);
+  const scroller = document.createElement("div");
+  scroller.className = "table-scroll params-scroll";
   const table = document.createElement("table");
   table.id = "param-table";
-  wrap.append(writeRow, note("红字是海外重点参数。恢复时只下发和产测初始化不同的项；$27 变化会同步刀库和对刀仪 X/Y。"), table);
+  scroller.appendChild(table);
+  wrap.append(bar, note("红字是海外重点参数。恢复时只下发和产测初始化不同的项；$27 变化会同步刀库和对刀仪 X/Y。"), scroller);
   return wrap;
 }
 
@@ -1294,54 +1302,90 @@ function refreshParams() {
   }
 }
 
+function rateStrip() {
+  const strip = document.createElement("div");
+  strip.className = "machine-rates";
+  const nodes = [];
+  for (const [label, key] of [["进给倍率", "feedPct"], ["主轴倍率", "spindlePct"], ["实际进给", "feedActual"], ["主轴速度", "spindleActual"]]) {
+    const cell = document.createElement("div");
+    const name = document.createElement("span");
+    name.textContent = label;
+    const value = document.createElement("strong");
+    value.dataset.rate = key;
+    value.textContent = "—";
+    cell.append(name, value);
+    strip.appendChild(cell);
+    nodes.push(value);
+  }
+  return { strip, nodes };
+}
+
+function paintRates(nodes, rate) {
+  const values = {
+    feedPct: rate?.feedPct || "—",
+    spindlePct: rate?.spindlePct || "—",
+    feedActual: rate?.feedActual || "—",
+    spindleActual: rate?.spindleActual || "—",
+  };
+  for (const node of nodes) {
+    node.textContent = values[node.dataset.rate] || "—";
+  }
+}
+
+function scrollTable(headers, id) {
+  const scroller = document.createElement("div");
+  scroller.className = "table-scroll";
+  const table = emptyTable(headers, id);
+  scroller.appendChild(table);
+  return { scroller, table };
+}
+
 function machineInfoPanel() {
   const wrap = document.createElement("div");
   wrap.className = "machine-info";
-  const rate = document.createElement("p");
-  rate.className = "machine-rate";
-  rate.textContent = "进给倍率 — · 主轴倍率 — · 实际进给 — · 主轴速度 —";
+  const rates = rateStrip();
+  const status = scrollTable(["字段", "含义", "当前值"], "status-fields");
   const statusHost = document.createElement("div");
-  statusHost.className = "machine-pane";
-  statusHost.append(heading("状态行字段"), rate, emptyTable(["字段", "含义", "当前值"], "status-fields"));
+  statusHost.className = "machine-pane status";
+  statusHost.append(heading("状态行字段"), status.scroller);
   const msRaw = document.createElement("p");
   msRaw.className = "hint";
   msRaw.textContent = "原始 MS: —";
   const msNote = document.createElement("p");
   msNote.className = "hint";
+  const ms = scrollTable(["位", "名称", "值", "含义"], "ms-bits");
   const msHost = document.createElement("div");
-  msHost.className = "machine-pane";
-  msHost.append(heading("机器状态位 (MS)"), msRaw, emptyTable(["位", "名称", "值", "含义"], "ms-bits"), msNote);
+  msHost.className = "machine-pane ms";
+  msHost.append(heading("机器状态位 (MS)"), msRaw, ms.scroller, msNote);
   const plNote = document.createElement("p");
   plNote.className = "hint";
   plNote.textContent = "字段：[统计时长, 发送, 丢失, 丢包率]。点「丢包率 $PL」后填表。";
+  const pl = scrollTable(["索引", "名称", "统计时长", "发送", "丢失", "丢包率"], "pl-rows");
   const plHost = document.createElement("div");
-  plHost.className = "machine-pane";
-  plHost.append(heading("子模块通信丢包率 ($PL)"), emptyTable(["索引", "名称", "统计时长", "发送", "丢失", "丢包率"], "pl-rows"), plNote);
+  plHost.className = "machine-pane pl";
+  plHost.append(heading("子模块通信丢包率 ($PL)"), pl.scroller, plNote);
   const grid = document.createElement("div");
   grid.className = "machine-grid";
   grid.append(statusHost, msHost, plHost);
-  const statusTable = statusHost.querySelector("table");
-  const msTable = msHost.querySelector("table");
-  const plTable = plHost.querySelector("table");
   const actions = document.createElement("div");
   actions.className = "actions";
   const infoBtn = button("获取机器信息 ?", () => readMachineInfo(infoBtn, {
-    rate,
-    statusTable,
-    msTable,
+    rates: rates.nodes,
+    statusTable: status.table,
+    msTable: ms.table,
     msRaw,
     msNote,
   }).catch(showErr));
-  const plBtn = button("丢包率 $PL", () => readPacketLoss(plBtn, plTable, plNote).catch(showErr));
+  const plBtn = button("丢包率 $PL", () => readPacketLoss(plBtn, pl.table, plNote).catch(showErr));
   const clearBtn = button("清空结果", () => {
-    rate.textContent = "进给倍率 — · 主轴倍率 — · 实际进给 — · 主轴速度 —";
-    fillSimpleTable(statusTable, ["字段", "含义", "当前值"], []);
+    paintRates(rates.nodes, null);
+    fillSimpleTable(status.table, ["字段", "含义", "当前值"], []);
     msRaw.textContent = "原始 MS: —";
     msNote.textContent = "";
-    fillSimpleTable(msTable, ["位", "名称", "值", "含义"], []);
-    fillSimpleTable(plTable, ["索引", "名称", "统计时长", "发送", "丢失", "丢包率"], []);
+    fillSimpleTable(ms.table, ["位", "名称", "值", "含义"], []);
+    fillSimpleTable(pl.table, ["索引", "名称", "统计时长", "发送", "丢失", "丢包率"], []);
     plNote.textContent = "字段：[统计时长, 发送, 丢失, 丢包率]。点「丢包率 $PL」后填表。";
-  });
+  }, "btn-secondary");
   const versionBtn = button("版本 $V", () => {
     waitingVersion = true;
     for (const key of Object.keys(versionParts)) {
@@ -1351,7 +1395,7 @@ function machineInfoPanel() {
     sendCommand("$V").catch(showErr);
   });
   actions.append(infoBtn, plBtn, versionBtn, clearBtn);
-  wrap.append(actions, grid);
+  wrap.append(actions, rates.strip, grid);
   return wrap;
 }
 
@@ -1402,9 +1446,7 @@ async function readMachineInfo(buttonNode, views) {
       appendLog("未收到状态行", "warning");
       return;
     }
-    if (parsed.rate) {
-      views.rate.textContent = `进给倍率 ${parsed.rate.feedPct} · 主轴倍率 ${parsed.rate.spindlePct} · 实际进给 ${parsed.rate.feedActual} · 主轴速度 ${parsed.rate.spindleActual}`;
-    }
+    paintRates(views.rates, parsed.rate);
     fillSimpleTable(
       views.statusTable,
       ["字段", "含义", "当前值"],
