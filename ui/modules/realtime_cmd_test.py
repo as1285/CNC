@@ -1,9 +1,9 @@
-"""实时指令测试：按分组点选主控 0x04 单字节实时指令，看设备是否立即响应。
+"""实时指令：按分组点选主控 0x04 单字节实时指令，看设备是否立即响应。
 
-挂载：主窗口顶层「实时指令测试」。载荷为单字节（点动停 0x85、缓停 0x19、
+挂载：外设测试左栏「实时指令」。载荷为单字节（点动停 0x85、缓停 0x19、
 描边激光、喷淋、吹渣等），走快车道，可打断慢命令的响应等待。
 
-右侧结果框看应答。这些指令不进 G 代码队列，固件应立刻执行。
+应答写到外设页右侧共用的「测试结果」。这些指令不进 G 代码队列，固件应立刻执行。
 分组表在本文件 ``_REALTIME_CMD_GROUPS``。
 """
 
@@ -14,21 +14,16 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QGroupBox,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QPushButton,
-    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
 from ui.qt_style import (
     FONT_UI_SMALL,
-    PAD_PAGE,
-    apply_compact_layout,
     compact_group_grid,
     make_scroll_page,
-    make_scroll_text,
     tune_push_button,
 )
 
@@ -110,7 +105,7 @@ _REALTIME_CMD_GROUPS: list[tuple[str, list[tuple[int, str, str]]]] = [
 
 
 class RealtimeCmdTestModule:
-    """实时指令测试页：按分组发送主控 0x04 单字节实时指令。"""
+    """外设子页：按分组发送主控 0x04 单字节实时指令。"""
 
     def __init__(self, parent, notebook, send_command_async, log, is_connected=None):
         """初始化实时指令测试页的依赖和结果区引用。"""
@@ -130,19 +125,9 @@ class RealtimeCmdTestModule:
         """通过实时通道发送单字节指令。"""
         self.send_command_async(bytes([hx & 0xFF]), ui_context=self.get_ui_context())
 
-    def create_tab(self) -> None:
-        """创建实时指令按钮分组和测试结果区域。"""
-        tab = QWidget()
-        self.notebook.addTab(tab, "实时指令测试")
-        content = QHBoxLayout(tab)
-        apply_compact_layout(
-            content, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
-        )
-
-        split = QSplitter(Qt.Orientation.Horizontal)
-        content.addWidget(split, 1)
-
-        scroll, inner, inner_layout = make_scroll_page(tab)
+    def create_tab(self, page: QWidget) -> None:
+        """把实时指令按钮填进外设子页。应答写到外设右侧共用结果框。"""
+        scroll, inner, inner_layout = make_scroll_page(page)
         hint = QLabel(
             "载荷为单字节 hex，走实时消息 0x04（与队列 M 字不同通道）；序号使用「实时消息序号」。"
             "换刀进行中固件会忽略喷淋(0xB8/B9/BA)、主轴喷气(0xE1/E2) 等；专项验证见「换刀专项 → 外设互锁」。"
@@ -154,21 +139,11 @@ class RealtimeCmdTestModule:
         for title, items in _REALTIME_CMD_GROUPS:
             cols = 2 if len(items) > 2 else len(items)
             self._add_button_group(inner, inner_layout, title, items, cols=cols)
+        inner_layout.addStretch(1)
 
-        split.addWidget(scroll)
-
-        right = QGroupBox("测试结果")
-        right.setMinimumWidth(320)
-        right_layout = QVBoxLayout(right)
-        apply_compact_layout(right_layout, margins=(8, 14, 8, 8), spacing=4)
-        rt_outer, self.result_text = make_scroll_text(
-            right, height_lines=30, read_only=False, pin_scroll_top=True
-        )
-        right_layout.addWidget(rt_outer, 1)
-        split.addWidget(right)
-        split.setStretchFactor(0, 2)
-        split.setStretchFactor(1, 3)
-        split.setSizes([480, 560])
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
 
     def _add_button_group(
         self,

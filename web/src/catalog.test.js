@@ -6,7 +6,6 @@ import { commandToWifiWire } from "./wire.js";
 
 const REQUIRED = [
   "日志",
-  "实时指令测试",
   "外设测试",
   "机器",
   "控制台",
@@ -53,6 +52,7 @@ test("点检页跑外设套件，外设页保留手动项", () => {
     "第四轴",
     "副控制器",
     "辅助设备",
+    "实时指令",
   ]);
   assert.equal(panels.some((item) => item.kind === "feedauto"), true);
   assert.equal(panels.some((item) => item.kind === "toolsetting"), true);
@@ -138,7 +138,9 @@ test("外设刀库测试有二级标签", () => {
 });
 
 test("实时指令含点动停止和急停", () => {
-  const commands = walkButtons(PAGES.filter((page) => page.id === "realtime")).map((button) => button.command);
+  const page = PAGES.find((item) => item.id === "peripheral");
+  const section = page.sections.find((item) => item.title === "实时指令");
+  const commands = walkButtons([{ ...page, sections: [section] }]).map((button) => button.command);
   assert.ok(commands.includes("0x85"));
   assert.ok(commands.includes("0x18"));
 });

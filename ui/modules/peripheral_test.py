@@ -10,6 +10,7 @@
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
 - 辅助：照明、风扇、吸盘与自动开/关循环。不含喷淋、吹渣、主轴喷气；原理回归在专项回归套件
+- 实时指令：0x04 单字节（点动停、缓停、喷淋、吹渣、刀柄、灯）。应答写到本页右侧结果框
 
 「单板测试」由 ``single_board_test.py`` 挂在本页 notebook 下，走另一套 CRC/帧格式。
 切走外设页时会停自动循环，避免后台继续发令。
@@ -429,6 +430,7 @@ class PeripheralTestModule:
             ("第四轴", self.create_fourth_axis_tab),
             ("副控制器", self.create_subcontroller_tab),
             ("辅助设备", self.create_auxiliary_tab),
+            ("实时指令", self.create_realtime_cmd_tab),
         ]
         self._peripheral_sub_built: set[int] = set()
         for title, _builder in self._peripheral_sub_builders:
@@ -609,6 +611,25 @@ class PeripheralTestModule:
         auto_l.addLayout(auto_row)
         tab_layout.addWidget(auto_gb)
         tab_layout.addStretch(1)
+
+    def create_realtime_cmd_tab(self, page=None) -> None:
+        """外设子页：0x04 单字节实时指令，结果写到本页右侧。"""
+        from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
+
+        host = page if page is not None else QWidget()
+        if page is None:
+            self.peripheral_notebook.addTab(host, "实时指令")
+        mod = getattr(self.parent, "realtime_cmd_test_module", None)
+        if mod is None:
+            mod = RealtimeCmdTestModule(
+                self.parent,
+                self.peripheral_notebook,
+                self.send_command,
+                self.log,
+            )
+            self.parent.realtime_cmd_test_module = mod
+        mod.result_text = self.result_text
+        mod.create_tab(host)
 
     def create_vise_tab(self, page=None):
         """创建虎钳队列指令和实时指令测试页。"""

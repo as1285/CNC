@@ -417,12 +417,17 @@ def test_peripheral_magazine_inner_tabs() -> None:
         "第四轴",
         "副控制器",
         "辅助设备",
+        "实时指令",
     ], outer
     mag_idx = outer.index("刀库测试")
     module._ensure_peripheral_sub_tab_built(mag_idx)
     inner = module._magazine_inner_tabs
     mag = [inner.tabText(i) for i in range(inner.count())]
     assert mag == ["刀库控制", "对刀设置", "对刀参数", "RFID"], mag
+    rt_idx = outer.index("实时指令")
+    module._ensure_peripheral_sub_tab_built(rt_idx)
+    assert module.peripheral_notebook.widget(rt_idx).layout() is not None
+    assert parent.realtime_cmd_test_module.result_text is module.result_text
     assert module.tool_number_entry is not None
     assert module._ts_current_tool_combo is not None
     assert "tool_setting" in module._ts_coord_labels

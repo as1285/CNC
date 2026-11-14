@@ -99,16 +99,10 @@ export const PAGES = [
     sections: [{ title: "日志", kind: "log" }],
   },
   {
-    id: "realtime",
-    title: "实时指令测试",
-    blurb: "单字节实时指令，经小屏写成 0xNN 文本行。可打断正在等待的慢指令。",
-    sections: REALTIME,
-  },
-  {
     id: "peripheral",
     title: "外设测试",
     layout: "tabs",
-    blurb: "按部件分页，和桌面外设测试一致。多步自动套件在点检测试页勾选后串行执行。",
+    blurb: "按部件分页，和桌面外设测试一致。实时指令是其中一页。多步自动套件在点检测试页勾选后串行执行。",
     sections: [
       {
         title: "主轴末端板",
@@ -268,6 +262,10 @@ export const PAGES = [
           { label: "真空开 M125", command: "M125" },
           { label: "真空关 M126", command: "M126" },
         ],
+      },
+      {
+        title: "实时指令",
+        groups: REALTIME,
       },
     ],
   },
@@ -641,7 +639,7 @@ export const PAGES = [
 ];
 
 export const NAV_GROUPS = [
-  { title: "联调", ids: ["log", "realtime", "console"] },
+  { title: "联调", ids: ["log", "console"] },
   { title: "设备", ids: ["machine", "firmware", "cloud"] },
   { title: "外设", ids: ["peripheral"] },
   { title: "测试", ids: ["production", "special", "checklist"] },

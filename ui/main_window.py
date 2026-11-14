@@ -4,7 +4,7 @@
 
 - 顶部：串口 / 小屏 gRPC 连接栏，解锁、急停、缓停、回零，软限位、安全模式、丢包监控、自动解锁
 - 日志页、主控测试页（组帧/CRC/批量发送）在 __init__ 立刻创建
-- 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、实时指令、机器、
+- 其余页经 ``init_test_modules`` 分帧惰性创建（外设、单板、机器、
   OTA、云端版本（含推送 OTA）、控制台、效率、生产测试、芯片类型、专项测试、点检测试）；步骤之间让出约一帧
 - 「换刀专项测试」「WiFi连断稳定性」「分中Z压测」以及顶层「点检测试」首次切换时再构建（启动时不预加载）
 - 发令：``_send_command_async`` → 快/慢双队列 → ``send_command`` →
@@ -5490,7 +5490,6 @@ class MainWindow(QMainWindow):
         self._deferred_module_steps = [
             self._init_peripheral_module,
             self._init_single_board_module,
-            self._init_realtime_cmd_module,
             self._init_machine_modules,
             self._init_machine_params_module,
             self._init_ota_module,
@@ -5715,19 +5714,6 @@ class MainWindow(QMainWindow):
             self, self.notebook, self._send_command_async, self.log
         )
         self.peripheral_test_module.create_peripheral_tab()
-
-    def _init_realtime_cmd_module(self) -> None:
-        """延迟初始化实时指令测试页并挂到顶层标签。"""
-        from ui.modules.realtime_cmd_test import RealtimeCmdTestModule
-
-        self.realtime_cmd_test_module = RealtimeCmdTestModule(
-            self,
-            self.notebook,
-            self._send_command_async,
-            self.log,
-            is_connected=self.serial_comm.is_connected,
-        )
-        self.realtime_cmd_test_module.create_tab()
 
     def _init_machine_modules(self) -> None:
         """机器信息挂到顶层「机器」页（参数页下一帧再挂）。"""
@@ -7393,7 +7379,7 @@ class MainWindow(QMainWindow):
         return f"已发送: {sent}\n\n响应:\n{shown}\n"
 
     def _resolve_test_result_widget_for_send_command(self):
-        """按当前选中的顶层标签页，选择「测试结果」框（外设 / 实时指令 / 机器信息 / 单板测试）。"""
+        """按当前选中的顶层标签页，选择「测试结果」框（外设 / 机器信息 / 单板测试）。"""
         try:
             tab_text = self.notebook.tabText(self.notebook.currentIndex())
         except RuntimeError:
@@ -7406,10 +7392,6 @@ class MainWindow(QMainWindow):
                 if rt is not None:
                     return rt
             rt = getattr(pm, "result_text", None)
-            if rt is not None:
-                return rt
-        if tab_text == "实时指令测试" and getattr(self, "realtime_cmd_test_module", None):
-            rt = getattr(self.realtime_cmd_test_module, "result_text", None)
             if rt is not None:
                 return rt
         if tab_text == "专项测试":
