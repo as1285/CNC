@@ -81,8 +81,7 @@ INDEX_HTML = """<!DOCTYPE html>
     .price.down, .top-item.down { color: #f07178; }
     .meta { margin-top: 1rem; font-size: 0.875rem; color: #8b9cb3; line-height: 1.6; }
     .ratio {
-      position: fixed; top: 3.6rem; left: 0; right: 0; z-index: 9;
-      text-align: center; font-variant-numeric: tabular-nums;
+      margin: 0 auto 1.25rem; text-align: center; font-variant-numeric: tabular-nums;
       font-size: 2rem; font-weight: 700; color: #e8eef5;
     }
     .ratio .ratio-label { color: #8b9cb3; font-size: 1.15rem; font-weight: 500; margin-right: 0.6rem; }
@@ -100,12 +99,12 @@ INDEX_HTML = """<!DOCTYPE html>
     <span class="top-item" id="top-eth">—<span class="top-label">ETH</span></span>
     <span id="top-age" class="top-age"></span>
   </header>
-  <div class="ratio">
-    <span class="ratio-label">ETH/BTC</span>
-    <span id="ratio" class="ratio-value">—</span>
-    <span id="ratio-change">0点起 —</span>
-  </div>
   <div>
+    <div class="ratio">
+      <span class="ratio-label">ETH/BTC</span>
+      <span id="ratio" class="ratio-value">—</span>
+      <span id="ratio-change">0点起 —</span>
+    </div>
     <div class="board">
       <div class="card">
         <div id="btc-price" class="price">—</div>
