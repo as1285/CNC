@@ -511,6 +511,217 @@ async function runOpenMsBitCycle(options) {
   return { ...(haltResult(io.stop) || { result: "NG" }), okRounds, cycles };
 }
 
+export function doorDurationStatsLine(label, samples) {
+  if (!samples?.length) {
+    return `${label}: 无成功样本`;
+  }
+  const ordered = [...samples].sort((left, right) => left - right);
+  const count = ordered.length;
+  const avg = ordered.reduce((sum, value) => sum + value, 0) / count;
+  const mid = Math.floor(count / 2);
+  const median = count % 2 ? ordered[mid] : (ordered[mid - 1] + ordered[mid]) / 2;
+  return `${label}（${count} 次）: 平均 ${avg.toFixed(2)}s | 最小 ${ordered[0].toFixed(2)}s | 最大 ${ordered[count - 1].toFixed(2)}s | 中位数 ${median.toFixed(2)}s`;
+}
+
+function magazineRoundCount(value, fallback, minimum, maximum) {
+  const text = String(value ?? "").trim();
+  if (!text) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(text, 10);
+  if (!Number.isFinite(parsed)) {
+    return fallback;
+  }
+  return Math.min(maximum, Math.max(minimum, parsed));
+}
+
+export async function runMagazineDoorAuto(options) {
+  const io = options.io;
+  const log = options.log || (() => {});
+  const rounds = magazineRoundCount(options.rounds, 0, 0, 100000);
+  const openTimes = [];
+  const closeTimes = [];
+  let okRounds = 0;
+  let failRounds = 0;
+  let counter = 0;
+  log(`刀库门自动测试: 已启动（${rounds === 0 ? "无限" : `${rounds} 轮`}，MS.TD 校验开/关，失败记日志并继续）`);
+  while (!aborted(io.stop) && (rounds === 0 || counter < rounds)) {
+    const roundNo = counter + 1;
+    const settled = await waitBitIn(27, [0, 1], 15, io);
+    if (settled.elapsed < 0) {
+      if (aborted(io.stop)) {
+        break;
+      }
+      failRounds += 1;
+      log(`[ERROR] 第 ${roundNo} 轮失败 — 等待门状态稳定超时 ${msBitLabel(27, settled.value)}（继续下一轮）`);
+      counter += 1;
+      continue;
+    }
+    const current = await readMsBit(27, io);
+    if (current == null) {
+      failRounds += 1;
+      log(`[ERROR] 第 ${roundNo} 轮失败 — 读 MS.TD 失败（周期报文无 MS）`);
+      if (await waitSec(io.stop, io.sleep, 0.5)) {
+        break;
+      }
+      counter += 1;
+      continue;
+    }
+    const plan = current === 0
+      ? [["M117", "开门", 1], ["M118", "关门", 0]]
+      : [["M118", "关门", 0], ["M117", "开门", 1]];
+    log(`刀库门自动测试: 第 ${roundNo} 轮 当前${msBitLabel(27, current)} → 先${plan[0][1]}`);
+    const times = [];
+    let failed = false;
+    for (const [command, label, target] of plan) {
+      log(`刀库门自动测试: 第 ${roundNo} 轮 ${label}(${command}) 期望TD=${target}`);
+      await io.send(command);
+      const waited = await waitBitIn(27, [target], 45, io);
+      if (waited.elapsed < 0) {
+        if (!aborted(io.stop)) {
+          failRounds += 1;
+          log(`[ERROR] 第 ${roundNo} 轮失败 — ${label}超时未到位 ${msBitLabel(27, waited.value)} 期望=${target}（继续下一轮）`);
+        }
+        failed = true;
+        break;
+      }
+      const got = waited.value;
+      log(`第 ${roundNo} 轮: ${label}成功 ${waited.elapsed.toFixed(2)}s ${msBitLabel(27, got)}`);
+      if (label === "开门") {
+        openTimes.push(waited.elapsed);
+      } else {
+        closeTimes.push(waited.elapsed);
+      }
+      times.push([label, waited.elapsed]);
+    }
+    if (aborted(io.stop)) {
+      break;
+    }
+    if (failed) {
+      counter += 1;
+      continue;
+    }
+    okRounds += 1;
+    log(`刀库门自动测试: 第 ${roundNo} 轮通过: ${times.map(([label, elapsed]) => `${label} ${elapsed.toFixed(2)}s`).join(", ")}`);
+    counter += 1;
+  }
+  const openLine = doorDurationStatsLine("开门", openTimes);
+  const closeLine = doorDurationStatsLine("关门", closeTimes);
+  const targetText = rounds === 0 ? "∞ 无限" : String(rounds);
+  const summary = `通过 ${okRounds}/${counter} 轮（失败 ${failRounds}，目标 ${targetText}）；${openLine}；${closeLine}`;
+  log(`刀库门自动测试结束: ${summary}`);
+  const stopped = aborted(io.stop);
+  return {
+    result: stopped ? "STOPPED" : okRounds > 0 && failRounds === 0 ? "OK" : "NG",
+    okRounds,
+    failRounds,
+    counter,
+    openLine,
+    closeLine,
+    detail: summary,
+  };
+}
+
+export async function runMagazineToolChangeAuto(options) {
+  const io = options.io;
+  const log = options.log || (() => {});
+  const tools = [...new Set((options.toolNumbers || []).map((value) => Number(value)))]
+    .filter((value) => Number.isInteger(value) && value >= 0 && value <= 5)
+    .sort((left, right) => left - right);
+  if (!tools.length) {
+    return { result: "NG", detail: "请至少勾选一把刀（T0–T5）", durations: [], cycleDurations: [] };
+  }
+  const intervalMs = magazineRoundCount(options.intervalMs, 39000, 200, 600000);
+  const count = magazineRoundCount(options.count, 1, 1, 100000);
+  const names = tools.join(",");
+  const durations = [];
+  const cycleDurations = [];
+  let cycleStart = null;
+  log(`反复换刀自动测试: 已启动（刀号 ${names} 循环，间隔 ${intervalMs} ms，共 ${count} 次）`);
+  let stoppedEarly = false;
+  for (let index = 0; index < count; index += 1) {
+    if (aborted(io.stop)) {
+      log(`反复换刀自动测试: 在第 ${index + 1}/${count} 次前已停止`);
+      stoppedEarly = true;
+      break;
+    }
+    const tool = tools[index % tools.length];
+    const command = `T${tool}`;
+    log(`反复换刀自动测试: 第 ${index + 1}/${count} 次 — ${command}`);
+    if (index % tools.length === 0) {
+      cycleStart = nowMs(io);
+    }
+    options.onTool?.(tool);
+    const response = String(await io.send(command) || "");
+    const pollStart = nowMs(io);
+    let matched = parseToolNumber(response) === tool;
+    while (!matched && !aborted(io.stop) && (nowMs(io) - pollStart) / 1000 <= 120) {
+      const text = await io.query();
+      matched = parseToolNumber(text) === tool;
+      if (matched || await waitSec(io.stop, io.sleep, 0.1)) {
+        break;
+      }
+    }
+    const elapsed = (nowMs(io) - pollStart) / 1000;
+    durations.push({ index: index + 1, command, elapsed, matched });
+    log(`反复换刀自动测试: 第 ${index + 1}/${count} 次 ${command} 换刀耗时: ${elapsed.toFixed(2)} 秒${matched ? "" : "（未到位）"}`);
+    if ((index + 1) % tools.length === 0 && cycleStart != null) {
+      const cycleNo = (index + 1) / tools.length;
+      const cycleElapsed = (nowMs(io) - cycleStart) / 1000;
+      cycleDurations.push({ cycle: cycleNo, elapsed: cycleElapsed });
+      log(`反复换刀自动测试: 第 ${cycleNo} 轮（刀号 ${names}）换刀总耗时: ${cycleElapsed.toFixed(2)} 秒`);
+      cycleStart = null;
+    }
+    if (index < count - 1 && await waitSec(io.stop, io.sleep, intervalMs / 1000)) {
+      stoppedEarly = true;
+      break;
+    }
+  }
+  if (!stoppedEarly && !aborted(io.stop)) {
+    log("反复换刀自动测试: 全部次数已完成");
+  }
+  const detail = magazineToolChangeSummary(names, durations, cycleDurations);
+  if (durations.length && !stoppedEarly) {
+    log(detail);
+  }
+  return {
+    result: aborted(io.stop) || stoppedEarly ? "STOPPED" : durations.every((row) => row.matched) ? "OK" : "NG",
+    detail,
+    durations,
+    cycleDurations,
+  };
+}
+
+function magazineToolChangeSummary(names, durations, cycleDurations) {
+  if (!durations.length) {
+    return `反复换刀自动测试结束：未完成换刀（刀号 ${names}）`;
+  }
+  const values = durations.map((row) => row.elapsed);
+  const avg = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const fastest = durations.reduce((best, row) => (row.elapsed < best.elapsed ? row : best));
+  const slowest = durations.reduce((best, row) => (row.elapsed > best.elapsed ? row : best));
+  const lines = [
+    `反复换刀自动测试结束：共完成 ${durations.length} 次（刀号 ${names} 循环）`,
+    `平均耗时: ${avg.toFixed(2)} 秒`,
+    `最快: 第 ${fastest.index} 次 ${fastest.command} ${fastest.elapsed.toFixed(2)} 秒`,
+    `最慢: 第 ${slowest.index} 次 ${slowest.command} ${slowest.elapsed.toFixed(2)} 秒`,
+  ];
+  if (cycleDurations.length) {
+    const cycleAvg = cycleDurations.reduce((sum, row) => sum + row.elapsed, 0) / cycleDurations.length;
+    const cycleFast = cycleDurations.reduce((best, row) => (row.elapsed < best.elapsed ? row : best));
+    const cycleSlow = cycleDurations.reduce((best, row) => (row.elapsed > best.elapsed ? row : best));
+    lines.push(
+      `完整轮数: ${cycleDurations.length} 轮`,
+      `每轮平均耗时: ${cycleAvg.toFixed(2)} 秒`,
+      `最快一轮: 第 ${cycleFast.cycle} 轮 ${cycleFast.elapsed.toFixed(2)} 秒`,
+      `最慢一轮: 第 ${cycleSlow.cycle} 轮 ${cycleSlow.elapsed.toFixed(2)} 秒`,
+    );
+  } else {
+    lines.push(`完整轮数: 0 轮（刀号 ${names} 未完成一整轮）`);
+  }
+  return lines.join("\n");
+}
+
 export async function runMsBitCycle(options) {
   if (options.spec?.allowMissingBit) {
     return runOpenMsBitCycle(options);

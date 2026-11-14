@@ -2,6 +2,8 @@ import {
   buildRfidWriteCommand,
   parseRfidWriteCommand,
   rfidWriteLineForTool,
+  runMagazineDoorAuto,
+  runMagazineToolChangeAuto,
   runRfidWriteVerify,
   checklistView,
   defaultParams,
@@ -1012,8 +1014,143 @@ function magazineControlPanel() {
   ]) {
     cmds.appendChild(button(item.label, () => sendCommand(item.command).catch(showErr)));
   }
-  wrap.append(row, cmds);
+  const auto = document.createElement("section");
+  auto.className = "magazine-auto";
+  const autoTitle = document.createElement("h3");
+  autoTitle.textContent = "自动测";
+  const doorCount = document.createElement("input");
+  doorCount.type = "number";
+  doorCount.min = "0";
+  doorCount.value = "10";
+  doorCount.setAttribute("aria-label", "开门关门次数");
+  const doorRow = document.createElement("div");
+  doorRow.className = "magazine-auto-row";
+  doorRow.append(
+    document.createTextNode("开门关门 次数(0=无限):"),
+    doorCount,
+    button("开始", () => startMagazineDoor(doorCount.value, doorStatus).catch(showErr)),
+    button("停止", () => stopMagazineAuto("刀库门自动测试"), "stop"),
+  );
+  const toolBoxes = [];
+  const toolChecks = document.createElement("span");
+  toolChecks.className = "actions";
+  for (const n of [0, 1, 2, 3, 4, 5]) {
+    const label = document.createElement("label");
+    label.className = "inline";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = String(n);
+    box.checked = n === 1;
+    toolBoxes.push(box);
+    label.append(box, document.createTextNode(`T${n}`));
+    toolChecks.appendChild(label);
+  }
+  const interval = document.createElement("input");
+  interval.type = "number";
+  interval.min = "200";
+  interval.value = "39000";
+  interval.setAttribute("aria-label", "换刀间隔毫秒");
+  const repeats = document.createElement("input");
+  repeats.type = "number";
+  repeats.min = "1";
+  repeats.value = "1";
+  repeats.setAttribute("aria-label", "换刀次数");
+  const toolRow = document.createElement("div");
+  toolRow.className = "magazine-auto-row";
+  toolRow.append(
+    document.createTextNode("反复换刀 刀号:"),
+    toolChecks,
+    document.createTextNode("间隔(ms):"),
+    interval,
+    document.createTextNode("次数:"),
+    repeats,
+    button("开始", () => startMagazineToolChange(toolBoxes, interval.value, repeats.value, tool.input, toolStatus).catch(showErr)),
+    button("停止", () => stopMagazineAuto("反复换刀自动测试"), "stop"),
+  );
+  const doorStatus = document.createElement("p");
+  doorStatus.className = "hint";
+  const toolStatus = document.createElement("p");
+  toolStatus.className = "hint";
+  auto.append(autoTitle, doorRow, doorStatus, toolRow, toolStatus);
+  wrap.append(row, cmds, auto);
   return wrap;
+}
+
+let magazineAutoStop = null;
+
+function stopMagazineAuto(label) {
+  if (magazineAutoStop) {
+    magazineAutoStop.requested = true;
+  }
+  appendLog(`${label}: 已请求停止`, "warning");
+}
+
+async function startMagazineDoor(rounds, status) {
+  if (!beginSpecial("刀库门自动测试")) {
+    return;
+  }
+  const stop = { requested: false };
+  magazineAutoStop = stop;
+  status.textContent = "刀库门自动测试运行中";
+  try {
+    const report = await runMagazineDoorAuto({
+      io: { ...suiteIo(), stop },
+      rounds,
+      log: (message) => {
+        appendLog(message, message.includes("[ERROR]") ? "warning" : "info");
+        status.textContent = message;
+      },
+    });
+    status.textContent = report.detail;
+    appendLog(report.detail, report.result === "OK" ? "info" : "warning");
+    saveRecord({
+      title: "刀库门自动测试",
+      result: report.result === "OK" ? "ok" : report.result === "STOPPED" ? "stopped" : "ng",
+      detail: report.detail,
+    }).catch(() => {});
+  } finally {
+    magazineAutoStop = null;
+    specialRun.name = "";
+  }
+}
+
+async function startMagazineToolChange(boxes, intervalMs, count, toolInput, status) {
+  const tools = boxes.filter((box) => box.checked).map((box) => Number(box.value));
+  if (!tools.length) {
+    notify("提示", "请至少勾选一把刀（T0–T5）");
+    return;
+  }
+  if (!beginSpecial("反复换刀自动测试")) {
+    return;
+  }
+  const stop = { requested: false };
+  magazineAutoStop = stop;
+  status.textContent = "反复换刀自动测试运行中";
+  try {
+    const report = await runMagazineToolChangeAuto({
+      io: { ...suiteIo(), stop },
+      toolNumbers: tools,
+      intervalMs,
+      count,
+      onTool: (toolNo) => {
+        toolInput.value = String(toolNo);
+      },
+      log: (message) => {
+        appendLog(message);
+        status.textContent = message;
+      },
+    });
+    status.textContent = report.detail.split("\n")[0];
+    appendLog(report.detail, report.result === "OK" ? "info" : "warning");
+    saveRecord({
+      title: "反复换刀自动测试",
+      result: report.result === "OK" ? "ok" : report.result === "STOPPED" ? "stopped" : "ng",
+      detail: report.detail,
+    }).catch(() => {});
+  } finally {
+    magazineAutoStop = null;
+    specialRun.name = "";
+  }
 }
 
 let toolParamUi = null;

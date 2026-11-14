@@ -21,6 +21,9 @@ import {
   resultIsPass,
   rfidProfiles,
   rfidRowsMatch,
+  doorDurationStatsLine,
+  runMagazineDoorAuto,
+  runMagazineToolChangeAuto,
   runChecklistItem,
   runSuite,
   spindleStopped,
@@ -110,6 +113,60 @@ test("刀库门按 MS.TD 反向开关", async () => {
   assert.deepEqual(sent, ["M117", "M118"]);
   assert.match(msBitLabel(27, 1), /开/);
   assert.equal(parseMsBits(msText(27, 1)).at(27), "1");
+});
+
+test("刀库控制自动测按当前门位反向开关，并统计耗时", async () => {
+  assert.match(doorDurationStatsLine("开门", []), /无成功样本/);
+  assert.match(doorDurationStatsLine("开门", [1, 3]), /中位数 2\.00s/);
+  let status = msText(27, 0);
+  const sent = [];
+  const io = clockedIo({
+    onSend(command) {
+      sent.push(command);
+      if (command === "M117") {
+        status = msText(27, 1);
+      }
+      if (command === "M118") {
+        status = msText(27, 0);
+      }
+    },
+    status: () => status,
+  });
+  const report = await runMagazineDoorAuto({ io, rounds: 1, log: () => {} });
+  assert.equal(report.result, "OK");
+  assert.equal(report.okRounds, 1);
+  assert.deepEqual(sent, ["M117", "M118"]);
+  assert.match(report.openLine, /开门（1 次）/);
+});
+
+test("反复换刀按勾选刀号循环并保留间隔", async () => {
+  let tool = 0;
+  const sent = [];
+  const slept = [];
+  const io = clockedIo({
+    onSend(command) {
+      sent.push(command);
+      const matched = String(command).match(/^T(\d)$/);
+      if (matched) {
+        tool = Number(matched[1]);
+      }
+    },
+    onSleep(ms) {
+      slept.push(ms);
+    },
+    status: () => `<Idle|T:${tool}>`,
+  });
+  const report = await runMagazineToolChangeAuto({
+    io,
+    toolNumbers: [2, 1],
+    intervalMs: 200,
+    count: 2,
+    log: () => {},
+  });
+  assert.equal(report.result, "OK");
+  assert.deepEqual(sent, ["T1", "T2"]);
+  assert.equal(report.cycleDurations.length, 1);
+  assert.ok(slept.reduce((sum, ms) => sum + ms, 0) >= 200);
 });
 
 test("刀库门不到位记 NG", async () => {

@@ -379,6 +379,18 @@ tr.diff td, tr.diff:hover td { background: var(--danger-soft); }
 }
 .prod-spindle .actions > label.inline input[type="number"],
 .magazine-ctrl .actions > label input[type="number"] { width: 72px; min-width: 72px; max-width: 72px; }
+.magazine-auto {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 8px 10px;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.magazine-auto-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.magazine-auto-row input[type="number"] { width: 88px; min-width: 72px; max-width: 96px; }
+.magazine-auto-row .actions { margin: 0; }
 .toolparams-batch, .rfid-preview {
   min-height: 140px;
   max-height: 240px;
