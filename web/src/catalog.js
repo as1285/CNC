@@ -483,27 +483,6 @@ export const PAGES = [
         layout: "tabs",
         panels: [
           {
-            title: "对刀开盖组合",
-            kind: "note",
-            note: "开盖-对刀-关盖重复与 Z 偏差统计需桌面控制器。相近能力见专项测试 → 分中Z压测。",
-          },
-          {
-            title: "RFID写入",
-            kind: "rfid-write",
-            note: "按勾选刀号写标准刀参。完整擦除/RF200 对照请用桌面。",
-          },
-          {
-            title: "RFID芯片读取",
-            layout: "stack",
-            groups: [
-              {
-                title: "手动读取",
-                note: "反复装卸与连续 $A 读回请用点检测试 → RFID读写测试，或桌面「生产测试 → 刀库 → RFID芯片读取」。",
-                buttons: [{ label: "读刀参 $A", command: "$A" }],
-              },
-            ],
-          },
-          {
             title: "刀库灯带",
             kind: "note",
             note: "灯带为目视检查项，无下发指令。请在机床侧确认灯带显示。",

@@ -191,10 +191,11 @@ def test_drawbar_and_z_offset(app) -> None:
 
 
 def test_ui_contains_rf200() -> None:
-    """断言刀库页含 RF200 按钮且生产测试接控制器。"""
+    """断言 RF200 不再挂在生产测试刀库页，其余产测控制器仍接线。"""
     tool = (ROOT / "ui" / "modules" / "production_test_tool_library.py").read_text(
         encoding="utf-8"
     )
+    assert "刀库灯带" in tool
     for needle in (
         "连接RF200",
         "读取RF200",
@@ -202,8 +203,11 @@ def test_ui_contains_rf200() -> None:
         "擦除RF200",
         "RF200Client",
         "PC 40 00",
+        "对刀开盖组合",
+        "RFID写入",
+        "RFID芯片读取",
     ):
-        assert needle in tool, needle
+        assert needle not in tool, needle
     prod = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
     assert "DrawbarSpindleCycleController" in prod
     assert "SpindleProbeCalibrationController" in prod

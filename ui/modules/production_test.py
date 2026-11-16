@@ -13,8 +13,8 @@
 
 运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
 ``machstate.idle_status``（Ready/Moving/Homing/ATC）再发下一条；
-``dispatch.ProductionTestDispatch`` 把 ``[PROBE:]``、``toolData`` 分给
-``controllers.py``。约 100ms 轮询 ``?``。三轴精度要先开光栅尺串口。
+``dispatch.ProductionTestDispatch`` 把 ``[PROBE:]`` 分给 ``controllers.py``。
+约 100ms 轮询 ``?``。三轴精度要先开光栅尺串口。
 断开时 ``halt_for_serial_disconnect`` 停所有控制器。
 """
 
@@ -253,12 +253,7 @@ class ProductionTestModule:
             CenteringController,
             DrawbarSpindleCycleController,
             HomingAccuracyController,
-            RFIDEraseController,
-            RFIDReadTestController,
-            RFIDWriteReadTestController,
             SpindleProbeCalibrationController,
-            ToolChangeRFIDTestController,
-            ToolProbeTestController,
             TravelSurveyController,
             XAbsG53RepeatController,
             ZCenteringRepeatController,
@@ -288,11 +283,6 @@ class ProductionTestModule:
         self._controllers["xabs"] = XAbsG53RepeatController(self._executor)
         self._controllers["backlash"] = BacklashGapController(self._executor)
         self._controllers["homing"] = HomingAccuracyController(self._executor)
-        self._controllers["probe"] = ToolProbeTestController(self._executor)
-        self._controllers["rfid_rd"] = RFIDReadTestController(self._executor)
-        self._controllers["rfid_wr"] = RFIDWriteReadTestController(self._executor)
-        self._controllers["rfid_erase"] = RFIDEraseController(self._executor)
-        self._controllers["tool_change"] = ToolChangeRFIDTestController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["z_centering"] = ZCenteringRepeatController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
@@ -310,19 +300,6 @@ class ProductionTestModule:
         self._controllers["limit_trigger"].finished.connect(
             self._xyz.on_limit_trigger_finished
         )
-        self._controllers["probe"].finished.connect(
-            lambda r: self._append_log(f"对刀测试完成: {r}")
-        )
-        self._controllers["rfid_rd"].finished.connect(
-            lambda r: self._append_log(f"RFID读取完成: {r}")
-        )
-        self._controllers["rfid_wr"].finished.connect(
-            lambda r: self._append_log(f"RFID读写完成: {r}")
-        )
-        self._controllers["rfid_erase"].finished.connect(self._tool_library.on_rfid_erase_finished)
-        self._controllers["tool_change"].finished.connect(
-            lambda r: self._append_log(f"装取刀RFID完成: {r}")
-        )
         self._controllers["centering"].finished.connect(self._on_centering_finished)
         self._controllers["centering"].z_stats_changed.connect(self._on_centering_z_stats)
         self._controllers["z_centering"].finished.connect(self._on_z_centering_finished)
@@ -332,9 +309,6 @@ class ProductionTestModule:
         self._controllers["z_probe_offset"].finished.connect(self._on_z_probe_offset_finished)
         self._controllers["drawbar"].finished.connect(self._xyz.on_drawbar_finished)
         self._controllers["xabs"].finished.connect(self._xyz.on_xabs_finished)
-        self._controllers["probe"].finished.connect(self._tool_library.on_probe_finished)
-        self._controllers["rfid_wr"].finished.connect(self._tool_library.on_rfid_wr_finished)
-        self._controllers["tool_change"].finished.connect(self._tool_library.on_tool_change_finished)
         self._controllers["backlash"].finished.connect(self._xyz.on_backlash_finished)
         self._controllers["homing"].cell_measured.connect(self._xyz.on_homing_cell)
         self._controllers["xabs"].cell_measured.connect(self._xyz.fill_precision_cell)
@@ -344,11 +318,8 @@ class ProductionTestModule:
         )
 
     def _register_dispatch_handlers(self) -> None:
-        """把探针与 RFID 回包分发给对应控制器。"""
+        """把探针回包分发给对应控制器。"""
         production_test_dispatch.clear()
-        production_test_dispatch.register_probe_z(
-            self._controllers["probe"].on_probe_result
-        )
         production_test_dispatch.register_probe_xyz(
             self._controllers["centering"].on_probe
         )
@@ -360,18 +331,6 @@ class ProductionTestModule:
         )
         production_test_dispatch.register_probe_xyz(
             self._controllers["z_probe"].on_probe
-        )
-        production_test_dispatch.register_rfid(
-            self._controllers["rfid_rd"].on_rfid_result
-        )
-        production_test_dispatch.register_rfid(
-            self._controllers["rfid_wr"].on_rfid_result
-        )
-        production_test_dispatch.register_rfid(
-            self._controllers["rfid_erase"].on_rfid_result
-        )
-        production_test_dispatch.register_tool_change(
-            self._controllers["tool_change"].on_rfid_result
         )
 
     def needs_serial_rx(self, rx: bytes) -> bool:

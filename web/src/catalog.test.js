@@ -106,12 +106,7 @@ test("生产测试子页用标签分开", () => {
     "回零精度",
   ]);
   const tools = page.sections.find((item) => item.title === "刀库");
-  assert.deepEqual((tools.panels || []).map((item) => item.title), [
-    "对刀开盖组合",
-    "RFID写入",
-    "RFID芯片读取",
-    "刀库灯带",
-  ]);
+  assert.deepEqual((tools.panels || []).map((item) => item.title), ["刀库灯带"]);
   const probe = page.sections.find((item) => item.title === "Z轴探针");
   assert.deepEqual((probe.panels || []).map((item) => item.title), [
     "探针XY方向的校准",

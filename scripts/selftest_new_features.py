@@ -352,13 +352,17 @@ def test_wifi_ip_history() -> None:
 
 
 def test_ui_wiring_imports() -> None:
-    """断言擦除/限位仍在生产测试，对刀设置已迁外设。"""
+    """断言生产测试刀库只留灯带，对刀设置已迁外设。"""
     from ui.modules import production_test
     from ui.modules import production_test_tool_library as tl
 
     src = Path(tl.__file__).read_text(encoding="utf-8")
-    assert "_start_rfid_erase" in src
-    assert "on_rfid_erase_finished" in src
+    assert "刀库灯带" in src
+    assert "对刀开盖组合" not in src
+    assert "RFID写入" not in src
+    assert "RFID芯片读取" not in src
+    assert "_start_rfid_erase" not in src
+    assert "on_rfid_erase_finished" not in src
     # 对刀设置 / 开合盖循环已迁至外设测试 → 刀库
     assert "_build_setting_page" not in src
     assert "callback_t_info" not in src
@@ -368,7 +372,7 @@ def test_ui_wiring_imports() -> None:
     pt_file = Path(production_test.__file__)
     text = pt_file.read_text(encoding="utf-8")
     assert "LimitTriggerRepeatController" in text
-    assert "RFIDEraseController" in text
+    assert "RFIDEraseController" not in text
     assert "ToolDoorCycleController" not in text
     assert "tool_library_t_info" not in text
     assert '["limit_trigger"]' in text or "['limit_trigger']" in text
