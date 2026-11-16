@@ -403,10 +403,6 @@ export const PAGES = [
             ],
           },
           {
-            title: "主轴运行",
-            kind: "prod-spindle",
-          },
-          {
             title: "探针/激光",
             layout: "stack",
             groups: [

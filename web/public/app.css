@@ -374,10 +374,9 @@ tr.diff td, tr.diff:hover td { background: var(--danger-soft); }
 .tab-stack { display: flex; flex-direction: column; gap: 8px; }
 
 /* ---------- Page-specific layouts (preserved class names) ---------- */
-.prod-spindle, .prod-cooling, .magazine-ctrl, .toolparams, .rfid-write, .prod-fourth {
+.prod-cooling, .magazine-ctrl, .toolparams, .rfid-write, .prod-fourth {
   display: flex; flex-direction: column; gap: 8px;
 }
-.prod-spindle .actions > label.inline input[type="number"],
 .magazine-ctrl .actions > label input[type="number"] { width: 72px; min-width: 72px; max-width: 72px; }
 .magazine-auto {
   border: 1px solid var(--line);

@@ -167,7 +167,7 @@ function restoreLink() {
 restoreLink();
 
 const WIDE = new Set(["params", "cloud", "push-ota", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
-const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle", "magazine-ctrl", "rfid-write", "toolparams", "prod-spindle", "prod-cooling"]);
+const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle", "magazine-ctrl", "rfid-write", "toolparams", "prod-cooling"]);
 
 function headers() {
   return { "Content-Type": "application/json" };
@@ -634,8 +634,6 @@ function renderSection(section, options = {}) {
     box.appendChild(section.layout === "pad" ? jogPad(section) : section.layout === "xyz" ? xyzPad(section) : jogRow());
   } else if (section.kind === "spindle") {
     box.appendChild(spindleRow(section));
-  } else if (section.kind === "prod-spindle") {
-    box.appendChild(prodSpindlePanel());
   } else if (section.kind === "prod-cooling") {
     box.appendChild(prodCoolingPanel());
   } else if (section.kind === "magazine-ctrl") {
@@ -844,51 +842,6 @@ function spindleRow(section) {
     }));
   }
   return row;
-}
-
-function prodSpindlePanel() {
-  const wrap = document.createElement("div");
-  wrap.className = "prod-spindle";
-  wrap.appendChild(hintText("开始前请用手拨动主轴，确认能正常转动。"));
-  const speed = field("主轴速度", "18000");
-  speed.input.type = "number";
-  speed.input.min = "0";
-  speed.input.max = "18000";
-  speed.input.step = "100";
-  const dir = document.createElement("div");
-  dir.className = "actions";
-  const cw = document.createElement("label");
-  cw.className = "inline";
-  const cwInput = document.createElement("input");
-  cwInput.type = "radio";
-  cwInput.name = "prod-spindle-dir";
-  cwInput.value = "cw";
-  cwInput.checked = true;
-  cw.append(cwInput, document.createTextNode("正转"));
-  const ccw = document.createElement("label");
-  ccw.className = "inline";
-  const ccwInput = document.createElement("input");
-  ccwInput.type = "radio";
-  ccwInput.name = "prod-spindle-dir";
-  ccwInput.value = "ccw";
-  ccw.append(ccwInput, document.createTextNode("反转"));
-  dir.append(
-    speed.label,
-    cw,
-    ccw,
-    button("启动", () => {
-      const rpm = Number(speed.input.value);
-      if (!Number.isFinite(rpm) || rpm < 0) {
-        notify("提示", "主轴速度无效");
-        return;
-      }
-      const cmd = cwInput.checked ? `M03 S${Math.round(rpm)}` : `M04 S${Math.round(rpm)}`;
-      sendCommand(cmd).catch(showErr);
-    }),
-    button("停止转动", () => sendCommand("M05").catch(showErr), "stop"),
-  );
-  wrap.append(dir);
-  return wrap;
 }
 
 function aStepRow(section) {

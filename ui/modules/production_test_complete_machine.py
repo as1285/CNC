@@ -1,10 +1,10 @@
-"""生产测试 → 整机：整机级功能点检（轴运行、主轴、探针/激光、摄像头）。
+"""生产测试 → 整机：整机级功能点检（轴运行、探针/激光、摄像头）。
 
 由 ``ProductionTestModule`` 注入发送与日志。子页首次点开才构建。
 
 固件版本与小屏 SN 在主窗口顶层「固件版本」页，不在本页。
 
-- XYZ 触发运行 / 主轴运行：点动或循环，看状态是否跟上
+- XYZ 触发运行：点动或循环，看状态是否跟上
 - 探针/激光：实时字节 0xB4/0xB5 开关测距激光，对照 LD
 - 摄像头：仅小屏 gRPC，预览 TOPVIEW / OVERALL JPEG
 
@@ -19,15 +19,12 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QRadioButton,
     QSizePolicy,
-    QSlider,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -50,7 +47,7 @@ class _CameraFrameHub(QObject):
 
 
 class CompleteMachinePanel:
-    """整机子 Tab：XYZ/主轴/外设开关等，由 ProductionTestModule 注入发送接口。"""
+    """整机子 Tab：XYZ、探针/激光、摄像头，由 ProductionTestModule 注入发送接口。"""
 
     def __init__(self, host) -> None:
         """保存宿主并初始化整机子页与摄像头状态。"""
@@ -83,7 +80,6 @@ class CompleteMachinePanel:
         self._tabs = tabs
         for title, builder in (
             ("XYZ轴触发运行", self._build_xyz_run),
-            ("主轴运行", self._build_spindle_run),
             ("探针/激光", self._build_spindle_probe),
             ("摄像头", self._build_cameras),
         ):
@@ -215,55 +211,6 @@ class CompleteMachinePanel:
         )
         lay.addWidget(limits)
         lay.addStretch(1)
-
-    def _build_spindle_run(self, page: QWidget) -> None:
-        """创建主轴正反转与调速页。"""
-        lay = QVBoxLayout(page)
-        card, card_lay = self._card(page, "主轴转动")
-        card_lay.addWidget(self._tip(card, "开始前请用手拨动主轴，确认能正常转动。", danger=True))
-        speed_row = QHBoxLayout()
-        speed_row.addWidget(QLabel(page, text="主轴速度"))
-        self.spindle_speed_slider = QSlider(Qt.Orientation.Horizontal)
-        self.spindle_speed_slider.setRange(0, 18000)
-        self.spindle_speed_slider.setSingleStep(100)
-        self.spindle_speed_slider.setPageStep(1000)
-        self.spindle_speed_slider.setValue(18000)
-        self.spindle_speed_label = QLabel(page, text="18000")
-        self.spindle_speed_slider.valueChanged.connect(
-            lambda v: self.spindle_speed_label.setText(str(v))
-        )
-        speed_row.addWidget(self.spindle_speed_slider, 1)
-        speed_row.addWidget(self.spindle_speed_label)
-        card_lay.addLayout(speed_row)
-
-        self.spindle_fwd = QRadioButton("正转", page)
-        self.spindle_rev = QRadioButton("反转", page)
-        self.spindle_fwd.setChecked(True)
-        grp = QButtonGroup(page)
-        grp.setExclusive(True)
-        grp.addButton(self.spindle_fwd)
-        grp.addButton(self.spindle_rev)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self.spindle_fwd)
-        btn_row.addWidget(self.spindle_rev)
-        btn_row.addWidget(
-            QPushButton(page, text="启动", command=self._spindle_start, compact=True)
-        )
-        btn_row.addWidget(
-            QPushButton(page, text="停止转动", command=lambda: self._send("M05"), compact=True)
-        )
-        btn_row.addStretch(1)
-        card_lay.addLayout(btn_row)
-        lay.addWidget(card)
-        lay.addStretch(1)
-
-    def _spindle_start(self) -> None:
-        """按滑条转速发送正转或反转。"""
-        speed = int(self.spindle_speed_slider.value())
-        if self.spindle_fwd.isChecked():
-            self._send(f"M03 S{speed}")
-        else:
-            self._send(f"M04 S{speed}")
 
     def _build_spindle_probe(self, page: QWidget) -> None:
         """创建探针分中与激光测距页。"""

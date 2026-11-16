@@ -87,7 +87,6 @@ test("生产测试子页用标签分开", () => {
   assert.equal(machine.layout, "tabs");
   assert.deepEqual((machine.panels || []).map((item) => item.title), [
     "XYZ轴触发运行",
-    "主轴运行",
     "探针/激光",
     "摄像头",
   ]);

@@ -663,12 +663,12 @@ def test_complete_machine_ui_build(app: QApplication) -> None:
     panel = CompleteMachinePanel(Host())
     root = QWidget()
     tabs = panel.build(root)
-    assert tabs.count() == 4
+    assert tabs.count() == 3
     titles = [tabs.tabText(i) for i in range(tabs.count())]
     assert "固件版本" not in titles, titles
+    assert "主轴运行" not in titles, titles
     for need in (
         "XYZ轴触发运行",
-        "主轴运行",
         "探针/激光",
         "摄像头",
     ):
