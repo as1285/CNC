@@ -33,8 +33,10 @@ BTC_HOUR_URL = "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=BTC
 ETH_HOUR_URL = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=ETH_USDT&interval=1h&limit=30"
 TZ8 = timezone(timedelta(hours=8))
 DEFAULT_PORT = 8765
-REFRESH_MS = 3000
+REFRESH_MS = 2000
 _session_cache = {"at": 0.0, "btc": None, "eth": None}
+_quote_lock = threading.Lock()
+_quote_cache = {"at": 0.0, "data": None}
 _pool = ThreadPoolExecutor(max_workers=4)
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -124,7 +126,7 @@ INDEX_HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="meta" style="text-align:center">
-      <div><span class="dot"></span>每 3 秒自动刷新</div>
+      <div><span class="dot"></span>每 2 秒自动刷新</div>
       <div id="updated">—</div>
       <div>5分钟跌≥1% 弹窗提醒</div>
       <div id="err" class="err" hidden></div>
@@ -263,7 +265,7 @@ INDEX_HTML = """<!DOCTYPE html>
         document.title = fmt(data.btc.last, 1) + " · " + fmt(data.eth.last, 2);
         const t = new Date();
         updatedEl.textContent = "更新于 " + t.toLocaleTimeString("zh-CN");
-        lastOkAt = t.getTime();
+        lastOkAt = data.updated_at ? data.updated_at * 1000 : t.getTime();
         topBarEl.classList.remove("stale");
         refreshAge();
       } catch (e) {
@@ -373,8 +375,8 @@ def _apply_session(quote: dict, session: dict) -> None:
 
 
 def fetch_quotes() -> dict:
-    btc_f = _pool.submit(_get_json, BTC_TICKER_URL, 6, 2)
-    eth_f = _pool.submit(_get_json, ETH_TICKER_URL, 6, 2)
+    btc_f = _pool.submit(_get_json, BTC_TICKER_URL, 4, 1)
+    eth_f = _pool.submit(_get_json, ETH_TICKER_URL, 4, 1)
     btc = btc_f.result()[0]
     eth = eth_f.result()[0]
     if _session_cache["btc"]:
@@ -382,6 +384,19 @@ def fetch_quotes() -> dict:
     if _session_cache["eth"]:
         _apply_session(eth, _session_cache["eth"])
     return {"btc": btc, "eth": eth}
+
+
+def _quote_loop() -> None:
+    while True:
+        started = time.monotonic()
+        try:
+            data = fetch_quotes()
+            with _quote_lock:
+                _quote_cache["data"] = data
+                _quote_cache["at"] = time.time()
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError, KeyError):
+            pass
+        time.sleep(max(0.2, 2 - (time.monotonic() - started)))
 
 
 def pick_port(start: int = DEFAULT_PORT) -> int:
@@ -416,12 +431,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/api/ticker":
-            try:
-                quotes = fetch_quotes()
-                self._send(200, json.dumps(quotes).encode("utf-8"), "application/json; charset=utf-8")
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError, OSError):
-                msg = json.dumps({"error": "行情接口超时，正在重试"}).encode("utf-8")
-                self._send(502, msg, "application/json; charset=utf-8")
+            with _quote_lock:
+                data = _quote_cache["data"]
+                updated_at = _quote_cache["at"]
+            if not data:
+                msg = json.dumps({"error": "行情加载中"}).encode("utf-8")
+                self._send(503, msg, "application/json; charset=utf-8")
+                return
+            payload = {"btc": data["btc"], "eth": data["eth"], "updated_at": updated_at}
+            self._send(200, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
             return
         self._send(404, b"not found", "text/plain")
 
@@ -432,6 +450,7 @@ def main() -> None:
     url = f"http://127.0.0.1:{port}/"
     print(f"Gate BTC 现货 + ETH 永续: {url}")
     threading.Thread(target=_session_loop, daemon=True).start()
+    threading.Thread(target=_quote_loop, daemon=True).start()
     threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
     try:
         server.serve_forever()
