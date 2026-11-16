@@ -26,7 +26,6 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QHBoxLayout,
     QSplitter,
     QTabWidget,
     QVBoxLayout,
@@ -128,18 +127,6 @@ class ProductionTestModule:
         apply_compact_layout(
             root, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
         )
-        tools = QHBoxLayout()
-        tools.setSpacing(6)
-        for label, opener in (
-            ("SN绑定", self._open_sn_binding),
-            ("SN绑定查询", self._open_sn_search),
-            ("填写测试结果", self._open_submit_result),
-        ):
-            btn = QPushButton(tab, text=label, compact=True)
-            btn.clicked.connect(opener)
-            tools.addWidget(btn)
-        tools.addStretch(1)
-        root.addLayout(tools)
 
         split = QSplitter(Qt.Orientation.Vertical)
         root.addWidget(split, 1)
@@ -188,24 +175,6 @@ class ProductionTestModule:
             self.notebook.insertTab(prod_idx + 1, page, "固件版本")
         else:
             self.notebook.addTab(page, "固件版本")
-
-    def _open_sn_binding(self) -> None:
-        """打开整机/部件 SN 绑定窗口。"""
-        from ui.modules.lab_records import SnBindingDialog
-
-        SnBindingDialog(self.parent).exec()
-
-    def _open_sn_search(self) -> None:
-        """打开 SN 绑定查询窗口。"""
-        from ui.modules.lab_records import SnBindingSearchDialog
-
-        SnBindingSearchDialog(self.parent).exec()
-
-    def _open_submit_result(self) -> None:
-        """打开测试结果提交窗口。"""
-        from ui.modules.lab_records import SubmitResultDialog
-
-        SubmitResultDialog(self.parent).exec()
 
     def _finish_production_init(self) -> None:
         """补齐执行器、分发注册并构建当前子页。"""

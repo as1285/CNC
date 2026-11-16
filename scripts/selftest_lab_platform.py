@@ -42,10 +42,10 @@ def test_local_validation() -> None:
 
 
 def test_ui_wire() -> None:
-    """断言生产测试页挂了 SN 绑定和结果提交。"""
+    """生产测试页不再挂 SN 绑定和结果提交。"""
     src = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
-    assert "SN绑定" in src and "填写测试结果" in src
-    _ok("production page lab buttons")
+    assert "SN绑定" not in src and "填写测试结果" not in src
+    _ok("production page has no lab buttons")
 
 
 def main() -> int:
