@@ -187,12 +187,12 @@ def test_ui_wire() -> None:
     assert "vise_cycle_cmds" in peri
     assert "vise_closed_loop" in peri
     for mid in (
-        '"fourth_axis"',
         '"tool_setting"',
         '"vise"',
         '"chip_auger"',
     ):
         assert mid in peri
+    assert '_add_principle_bar(lay, "fourth_axis")' not in peri
     assert '_add_principle_bar(tab_layout, "aux"' not in peri
     assert '_add_principle_bar(lay, "magazine")' not in peri
     _ok("peripheral_test principle bars")

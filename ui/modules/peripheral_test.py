@@ -1329,35 +1329,6 @@ class PeripheralTestModule:
         tip.setWordWrap(True)
         lay.addWidget(tip)
 
-        manual = QGroupBox("第四轴控制")
-        ml = QVBoxLayout(manual)
-        ml.setContentsMargins(8, 14, 8, 8)
-        row = QHBoxLayout()
-        row.addWidget(self._pbtn("A轴回零($HA)", lambda: self._send_show_result("$HA"), max_width=110))
-        row.addWidget(
-            self._pbtn(
-                "正转一步",
-                lambda: self._send_show_result(
-                    f"G91 G1 A{(self._fa_aging_step.text() or '5').strip() or '5'} "
-                    f"F{(self._fa_aging_feed.text() or '20000').strip() or '20000'}"
-                ),
-                max_width=80,
-            )
-        )
-        row.addWidget(
-            self._pbtn(
-                "反转一步",
-                lambda: self._send_show_result(
-                    f"G91 G1 A-{(self._fa_aging_step.text() or '5').strip() or '5'} "
-                    f"F{(self._fa_aging_feed.text() or '20000').strip() or '20000'}"
-                ),
-                max_width=80,
-            )
-        )
-        row.addStretch(1)
-        ml.addLayout(row)
-        lay.addWidget(manual)
-
         aging = QGroupBox("第四轴快速往返 / 丢步检查")
         al = QVBoxLayout(aging)
         al.setContentsMargins(8, 14, 8, 8)
@@ -1400,7 +1371,6 @@ class PeripheralTestModule:
         r2.addStretch(1)
         al.addLayout(r2)
         lay.addWidget(aging)
-        self._add_principle_bar(lay, "fourth_axis")
         lay.addStretch(1)
 
     def _add_principle_bar(
