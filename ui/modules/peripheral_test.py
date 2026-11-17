@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QSizePolicy,
     QSplitter,
     QTabWidget,
@@ -251,6 +252,7 @@ class PeripheralTestModule:
         self._feed_ov_distance = QLineEdit("100")
         self._feed_ov_feed = QLineEdit("300")
         self._feed_ov_cycles = QLineEdit("1")
+        self._override_realtime = False
         # 主轴页统一自动测试：原理回归 / 刀柄 / 探针 / 转速场景
         self._spindle_page_auto_kind = QComboBox()
         self._spindle_page_auto_kind.addItem("原理回归", "principle")
@@ -1219,60 +1221,56 @@ class PeripheralTestModule:
         ov_l.setContentsMargins(8, 14, 8, 8)
         ov_l.setSpacing(8)
 
-        def _pct_button(text: str, on_click) -> QPushButton:
-            """等宽倍率键，随所在列拉满，避免 52px 小键在宽格子里散开。"""
-            btn = QPushButton(text)
-            tune_push_button(btn, role="compact", min_width=44)
-            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            btn.clicked.connect(on_click)
-            return btn
+        channel = QHBoxLayout()
+        channel.setSpacing(8)
+        channel.addWidget(QLabel("发送"))
+        queue_radio = QRadioButton("队列")
+        queue_radio.setChecked(True)
+        queue_radio.setToolTip("进给发 M200–M215，主轴发 M225–M232")
+        realtime_radio = QRadioButton("实时")
+        realtime_radio.setToolTip("进给发 0xC0–0xCF，主轴发 0xD0–0xD7")
+        realtime_radio.toggled.connect(
+            lambda on: setattr(self, "_override_realtime", bool(on))
+        )
+        channel.addWidget(queue_radio)
+        channel.addWidget(realtime_radio)
+        channel.addStretch(1)
+        ov_l.addLayout(channel)
 
-        def _pct_panel(title: str, buttons: list[QPushButton], columns: int = 4) -> QWidget:
-            """一列倍率：标题在上，下面按列对齐。"""
-            panel = QWidget()
-            panel_l = QVBoxLayout(panel)
-            panel_l.setContentsMargins(0, 0, 0, 0)
-            panel_l.setSpacing(4)
-            cap = QLabel(title)
-            cap.setFont(QFont(FONT_UI_SMALL, 9))
-            panel_l.addWidget(cap)
+        def _add_pcts(title: str, pcts: list[int], kind: str, columns: int = 8) -> None:
+            """一套百分比。点按按上方队列/实时通道发送。"""
+            head = QLabel(title)
+            head.setWordWrap(True)
+            ov_l.addWidget(head)
             grid = QGridLayout()
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setHorizontalSpacing(4)
             grid.setVerticalSpacing(4)
-            for index, btn in enumerate(buttons):
+            for index, pct in enumerate(pcts):
+                btn = QPushButton(f"{pct}%")
+                tune_push_button(btn, role="compact", min_width=44)
+                btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                if kind == "feed":
+                    slot = pct // 10
+                    btn.setToolTip(f"队列 M{200 + slot}，实时 0x{0xC0 + slot:02X}")
+                else:
+                    slot = (pct - 50) // 10
+                    btn.setToolTip(f"队列 M{225 + slot}，实时 0x{0xD0 + slot:02X}")
+                btn.clicked.connect(
+                    lambda checked=False, p=pct, k=kind: self._send_override_pct(k, p)
+                )
                 grid.addWidget(btn, index // columns, index % columns)
             for col in range(columns):
                 grid.setColumnStretch(col, 1)
             host = QWidget()
             host.setLayout(grid)
-            panel_l.addWidget(host)
-            panel_l.addStretch(1)
-            return panel
+            ov_l.addWidget(host)
 
-        def _add_pair(queue_btns: list[QPushButton], realtime_btns: list[QPushButton]) -> None:
-            """队列、实时左右并排，同一档在同一行。"""
-            row = QHBoxLayout()
-            row.setSpacing(16)
-            row.addWidget(_pct_panel("队列", queue_btns), 1)
-            row.addWidget(_pct_panel("实时", realtime_btns), 1)
-            ov_l.addLayout(row)
-
-        feed_head = QLabel("进给倍率    队列 M200–M215    实时 0xC0–0xCF")
-        feed_head.setWordWrap(True)
-        ov_l.addWidget(feed_head)
-        feed_q_btns: list[QPushButton] = []
-        feed_rt_btns: list[QPushButton] = []
-        for pct in range(0, 151, 10):
-            mc = 200 + pct // 10
-            feed_q_btns.append(
-                _pct_button(f"{pct}%", lambda checked=False, m=mc: self.send_command(f"M{m}"))
-            )
-            hx = 0xC0 + pct // 10
-            feed_rt_btns.append(
-                _pct_button(f"{pct}%", lambda checked=False, byte=hx: self.send_command(bytes([byte])))
-            )
-        _add_pair(feed_q_btns, feed_rt_btns)
+        _add_pcts(
+            "进给倍率    队列 M200–M215 / 实时 0xC0–0xCF",
+            list(range(0, 151, 10)),
+            "feed",
+        )
 
         feed_auto = QHBoxLayout()
         feed_auto.setSpacing(6)
@@ -1309,21 +1307,11 @@ class PeripheralTestModule:
         )
         ov_l.addWidget(feed_auto_tip)
 
-        spin_head = QLabel("主轴转速倍率    队列 M225–M232    实时 0xD0–0xD7")
-        spin_head.setWordWrap(True)
-        ov_l.addWidget(spin_head)
-        spin_q_btns: list[QPushButton] = []
-        spin_rt_btns: list[QPushButton] = []
-        for pct in range(50, 121, 10):
-            mc = 225 + (pct - 50) // 10
-            spin_q_btns.append(
-                _pct_button(f"{pct}%", lambda checked=False, m=mc: self.send_command(f"M{m}"))
-            )
-            hx = 0xD0 + (pct - 50) // 10
-            spin_rt_btns.append(
-                _pct_button(f"{pct}%", lambda checked=False, byte=hx: self.send_command(bytes([byte])))
-            )
-        _add_pair(spin_q_btns, spin_rt_btns)
+        _add_pcts(
+            "主轴转速倍率    队列 M225–M232 / 实时 0xD0–0xD7",
+            list(range(50, 121, 10)),
+            "spindle",
+        )
         lay.addWidget(ov)
         lay.addStretch()
 
@@ -3934,6 +3922,16 @@ class PeripheralTestModule:
             f"固件上限 {UNCLAMP_PULSE_LIMIT} 脉冲）",
             "INFO",
         )
+
+    def _send_override_pct(self, kind: str, pct: int) -> None:
+        """按倍率区的队列/实时开关发送一档进给或主轴倍率。"""
+        if kind == "feed":
+            slot = pct // 10
+            cmd: str | bytes = bytes([0xC0 + slot]) if self._override_realtime else f"M{200 + slot}"
+        else:
+            slot = (pct - 50) // 10
+            cmd = bytes([0xD0 + slot]) if self._override_realtime else f"M{225 + slot}"
+        self.send_command(cmd)
 
     def _stop_feed_override_auto(self) -> None:
         """停止进给倍率自动测试；工作线程里会发缓停。"""
