@@ -250,6 +250,7 @@ class PeripheralTestModule:
         self._feed_ov_auto_thread = None
         self._feed_ov_distance = QLineEdit("100")
         self._feed_ov_feed = QLineEdit("300")
+        self._feed_ov_cycles = QLineEdit("1")
         # 主轴页统一自动测试：原理回归 / 刀柄 / 探针 / 转速场景
         self._spindle_page_auto_kind = QComboBox()
         self._spindle_page_auto_kind.addItem("原理回归", "principle")
@@ -1261,15 +1262,20 @@ class PeripheralTestModule:
         self._feed_ov_feed.setMaximumWidth(64)
         self._feed_ov_feed.setToolTip("编程进给 mm/min。运动中再按实时倍率缩放")
         feed_auto.addWidget(self._feed_ov_feed)
+        feed_auto.addWidget(QLabel("次数:"))
+        self._feed_ov_cycles.setMaximumWidth(48)
+        self._feed_ov_cycles.setToolTip("来回次数。1 次 = 去程 + 回程，每程都测 10%～150%")
+        feed_auto.addWidget(self._feed_ov_cycles)
         feed_auto.addWidget(self._pbtn("开始", self._start_feed_override_auto, max_width=52))
         feed_auto.addWidget(self._pbtn("停止", self._stop_feed_override_auto, max_width=52))
         feed_auto.addStretch(1)
         ov_l.addLayout(feed_auto)
         feed_auto_tip = QLabel(
-            "先读机械坐标 X 和 $130：向右是 +X（靠近 0），向左是 -X（靠近 -$130）。"
-            "哪边剩余行程够这段距离就往哪边走，最长 200 mm，可以走到机械 0。"
-            "运动中从 10% 到 150% 每档发一次实时倍率（不发 0%），保持 1 秒再换下一档，"
-            "核对状态 FR/FB 和实际进给 FS。一段走不完就换向继续。"
+            "按次数来回：1 次 = 去程 + 回程。去程先读机械坐标 X 和 $130，"
+            "向右是 +X（靠近 0），向左是 -X（靠近 -$130），"
+            "哪边剩余行程够这段距离就往哪边走，最长 200 mm，可以走到机械 0；回程走相反方向。"
+            "每程运动中从 10% 到 150% 每档发一次实时倍率（不发 0%），保持 1 秒再换下一档，"
+            "核对状态 FR/FB 和实际进给 FS。一段走不完就换向把这一程测完。"
         )
         feed_auto_tip.setFont(QFont(FONT_UI_SMALL, 9))
         feed_auto_tip.setWordWrap(True)
@@ -3912,6 +3918,7 @@ class PeripheralTestModule:
     def _start_feed_override_auto(self) -> None:
         """按当前机械坐标 X 选左右方向，运动中改实时进给倍率并校验。"""
         from utils.feed_override_auto import (
+            MAX_CYCLES,
             MAX_DISTANCE_MM,
             response_text,
             run_feed_override_auto,
@@ -3934,8 +3941,13 @@ class PeripheralTestModule:
             feed = float((self._feed_ov_feed.text() or "300").strip())
         except ValueError:
             feed = 300.0
+        try:
+            cycles = int(float((self._feed_ov_cycles.text() or "1").strip()))
+        except ValueError:
+            cycles = 1
         distance = max(10.0, min(abs(distance), MAX_DISTANCE_MM))
         feed = max(50.0, min(feed, 8000.0))
+        cycles = max(1, min(cycles, MAX_CYCLES))
 
         ui_ctx = self._peripheral_result_ui_context()
         tw = ui_ctx[0] if ui_ctx else None
@@ -3943,7 +3955,7 @@ class PeripheralTestModule:
             self.parent._clear_text_widget_safe(tw)
             self.parent.insert_test_result_block(
                 tw,
-                f"=== 进给倍率自动测试（距离 {distance:g} mm，F={feed:g}）===\n\n",
+                f"=== 进给倍率自动测试（距离 {distance:g} mm，F={feed:g}，次数 {cycles}）===\n\n",
             )
         append_line, flush_lines = self._make_result_line_batcher(tw, every_n=4)
         self._feed_ov_auto_stop.clear()
@@ -3982,6 +3994,7 @@ class PeripheralTestModule:
                     query_status=query_status,
                     distance_mm=distance,
                     feed_mm_min=feed,
+                    cycles=cycles,
                 )
                 flush_lines()
                 level = "INFO" if report.ok else "WARNING"
@@ -4003,7 +4016,7 @@ class PeripheralTestModule:
         )
         self._feed_ov_auto_thread.start()
         self.log(
-            f"进给倍率自动测试: 已启动 距离={distance:g} mm F={feed:g}",
+            f"进给倍率自动测试: 已启动 距离={distance:g} mm F={feed:g} 次数={cycles}",
             "INFO",
         )
 

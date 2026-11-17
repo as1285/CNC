@@ -158,10 +158,11 @@ export const SUITE_ITEMS = [
   item("探针自动测试", "外设", ["peripheral"], 15, 300, "反复降下、升起探针，看探针位是否到位", "下移 M122（位=1），上移 M121（位=0）。", {
     params: [param("cycles", "轮", 1, 200, 1)],
   }),
-  item("进给倍率自动测试", "外设", ["peripheral", "feed"], 60, 300, "沿 X 运动中把实时进给倍率从 10% 打到 150%", "先读机械坐标 X 和 $130 决定方向。不含 0%。停止时缓停。", {
+  item("进给倍率自动测试", "外设", ["peripheral", "feed"], 120, 3600, "沿 X 来回，每程把实时进给倍率从 10% 打到 150%", "次数是来回。1 次 = 去程 + 回程。先读机械坐标 X 和 $130 决定去程方向。不含 0%。停止时缓停。", {
     params: [
       param("distance_mm", "距离", 10, 200, 100),
       param("feed_mm_min", "F", 50, 3000, 300),
+      param("cycles", "次", 1, 50, 1),
     ],
   }),
   item("刀库门自动测试", "外设", ["peripheral", "door"], 15, 300, "反复开关刀库门，看门位 TD 是否到位", "开门 M117（TD=1），关门 M118（TD=0）。单侧等待上限 45 秒。", {
@@ -1732,6 +1733,7 @@ async function runChecklistFeedOverride(options) {
     log,
     distanceMm: values.distance_mm,
     feedMmMin: values.feed_mm_min,
+    cycles: values.cycles,
   });
   return feedSuiteResult(report);
 }

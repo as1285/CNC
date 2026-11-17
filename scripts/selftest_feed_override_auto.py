@@ -40,6 +40,10 @@ def test_plan_direction() -> None:
     assert deep.ok and deep.direction == "向右"
     full = plan_x_move(-200.0, 200.0, None)
     assert full.ok and full.direction == "向右" and abs(full.target_x) < 1e-6
+    forced_left = plan_x_move(-150.0, 100.0, 300.0, prefer="向左")
+    assert forced_left.ok and forced_left.direction == "向左"
+    fallback = plan_x_move(0.0, 100.0, 300.0, prefer="向右")
+    assert fallback.ok and fallback.direction == "向左" and "指定向右" in fallback.detail
     _ok("plan x direction")
 
 
@@ -77,6 +81,7 @@ def _run_with(
     fs_scale: float = 1.0,
     feed: float = 300.0,
     idle_after: int = 80,
+    cycles: int = 1,
 ):
     """用脚本状态机跑一遍自动测试。fs_scale=0 时实际进给始终为 0。"""
     from utils.feed_override_auto import run_feed_override_auto
@@ -143,33 +148,69 @@ def _run_with(
         query_status=query,
         distance_mm=100.0,
         feed_mm_min=feed,
+        cycles=cycles,
     )
     return report, sent, logs, holds
 
 
 def test_run_moves_left_and_checks_override() -> None:
-    """X=0、$130=300 时向左 100；10%～150% 每档保持约 1 秒并核对。"""
-    from utils.feed_override_auto import DEFAULT_FEED_OVERRIDE_PCTS
+    """X=0、$130=300 时去程向左 100、回程回到 0；每程 10%～150% 保持约 1 秒。"""
+    from utils.feed_override_auto import DEFAULT_FEED_OVERRIDE_PCTS, coerce_cycles
 
+    assert coerce_cycles(0) == 1
+    assert coerce_cycles("x") == 1
+    assert coerce_cycles(5000) == 999
     report, sent, logs, holds = _run_with(0.0, 300.0)
     assert report.ok, (report.detail, logs)
-    assert report.direction == "向左"
-    assert report.checks_ok == len(DEFAULT_FEED_OVERRIDE_PCTS) + 1
+    assert report.direction == "来回"
+    assert report.cycles == 1
+    assert report.checks_ok == 2 * (len(DEFAULT_FEED_OVERRIDE_PCTS) + 1)
     assert DEFAULT_FEED_OVERRIDE_PCTS[0] == 10
     assert DEFAULT_FEED_OVERRIDE_PCTS[-1] == 150
     assert 0 not in DEFAULT_FEED_OVERRIDE_PCTS
-    assert len(holds) == len(DEFAULT_FEED_OVERRIDE_PCTS)
+    assert len(holds) == 2 * len(DEFAULT_FEED_OVERRIDE_PCTS)
     assert all(0.8 <= sec <= 1.05 for sec in holds)
-    text_cmds = [c for c in sent if isinstance(c, str)]
-    assert any("G53 G90 G1 X-100.0000" in c for c in text_cmds), text_cmds
+    text_cmds = [c for c in sent if isinstance(c, str) and "G53" in c]
+    assert len(text_cmds) == 2, text_cmds
+    assert "G53 G90 G1 X-100.0000" in text_cmds[0]
+    assert "G53 G90 G1 X0.0000" in text_cmds[1]
     blobs = [c for c in sent if isinstance(c, bytes)]
     assert bytes([0xC0]) not in blobs
-    assert bytes([0xC1]) in blobs
-    assert bytes([0xCF]) in blobs
+    assert blobs.count(bytes([0xC1])) == 2
+    assert blobs.count(bytes([0xCF])) == 2
     assert blobs[-1] == bytes([0xCA])
     assert bytes([0x19]) not in blobs
     assert any("向左" in line for line in logs)
+    assert any("回程" in line for line in logs)
     _ok("run left and verify")
+
+
+def test_run_repeats_round_trips() -> None:
+    """次数 2 时去、回各两趟。"""
+    from utils.feed_override_auto import DEFAULT_FEED_OVERRIDE_PCTS
+
+    report, sent, _logs, _holds = _run_with(0.0, 300.0, cycles=2)
+    assert report.ok, report.detail
+    assert report.cycles == 2
+    moves = [c for c in sent if isinstance(c, str) and "G53" in c]
+    assert [round(float(c.split("X", 1)[1].split()[0]), 3) for c in moves] == [
+        -100.0,
+        0.0,
+        -100.0,
+        0.0,
+    ]
+    assert report.checks_ok == 4 * (len(DEFAULT_FEED_OVERRIDE_PCTS) + 1)
+    _ok("two round trips")
+
+
+def test_run_reverses_when_segment_ends() -> None:
+    """一程还没测完就到位时，换向把剩余档位测完。"""
+    report, sent, logs, _holds = _run_with(0.0, 300.0, idle_after=8)
+    assert report.ok, (report.detail, logs[-8:])
+    moves = [c for c in sent if isinstance(c, str) and "G53" in c]
+    assert len(moves) > 2, moves
+    assert any("换向" in line for line in logs)
+    _ok("reverse to finish leg")
 
 
 def test_run_refuses_short_travel() -> None:
@@ -196,8 +237,10 @@ def test_ui_wire() -> None:
     peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
     assert "_start_feed_override_auto" in peri
     assert "_stop_feed_override_auto" in peri
+    assert "_feed_ov_cycles" in peri
     assert "MAX_DISTANCE_MM" in peri
     assert "10% 到 150%" in peri
+    assert "1 次 = 去程 + 回程" in peri
     spec = (ROOT / "CNC4TestTool.spec").read_text(encoding="utf-8")
     assert "utils.feed_override_auto" in spec
     _ok("ui wire")
@@ -208,6 +251,8 @@ def main() -> int:
     test_plan_direction()
     test_parse_status_fields()
     test_run_moves_left_and_checks_override()
+    test_run_repeats_round_trips()
+    test_run_reverses_when_segment_ends()
     test_run_refuses_short_travel()
     test_run_fails_when_feed_does_not_follow()
     test_ui_wire()

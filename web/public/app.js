@@ -2257,13 +2257,15 @@ function feedPanel(text) {
   const wrap = document.createElement("div");
   const distance = field("距离 mm", "100", 72);
   const feed = field("进给", "300", 80);
+  const cycles = field("次数", "1", 56);
+  cycles.input.setAttribute("aria-label", "来回次数");
   const status = document.createElement("p");
   status.className = "note";
   status.textContent = feedRunning ? "进给倍率自动测试运行中" : text;
   const row = document.createElement("div");
   row.className = "row";
-  row.append(distance.label, feed.label);
-  row.appendChild(button("开始", () => startFeedAuto(distance.input.value, feed.input.value, status)));
+  row.append(distance.label, feed.label, cycles.label);
+  row.appendChild(button("开始", () => startFeedAuto(distance.input.value, feed.input.value, cycles.input.value, status)));
   row.appendChild(button("停止", () => {
     feedStop.requested = true;
     appendLog("进给倍率自动测试: 已请求停止", "warning");
@@ -2272,7 +2274,7 @@ function feedPanel(text) {
   return wrap;
 }
 
-async function startFeedAuto(distance, feed, status) {
+async function startFeedAuto(distance, feed, cycles, status) {
   if (suiteState.running || specialRun.name) {
     appendLog(suiteState.running ? "点检测试还在运行" : `${specialRun.name}还在运行`, "warning");
     return;
@@ -2284,11 +2286,12 @@ async function startFeedAuto(distance, feed, status) {
   feedRunning = true;
   feedStop = { requested: false };
   status.textContent = "运行中";
-  appendLog(`进给倍率自动测试: 已启动 距离=${distance} mm F=${feed}`);
+  appendLog(`进给倍率自动测试: 已启动 距离=${distance} mm F=${feed} 次数=${cycles}`);
   try {
     const report = await runFeedOverrideAuto({
       distanceMm: Number(distance),
       feedMmMin: Number(feed),
+      cycles: Number(cycles),
       stop: feedStop,
       send: sendText,
       query: queryMachine,

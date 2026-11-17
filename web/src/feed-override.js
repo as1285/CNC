@@ -1,6 +1,6 @@
 /**
- * 进给倍率自动测试。按机械坐标 X 选向，运动中把实时倍率从 10% 打到 150%。
- * 判定与 utils/feed_override_auto.py 一致。0% 会停住进给，不测。
+ * 进给倍率自动测试。按次数沿 X 来回，每程把实时倍率从 10% 打到 150%。
+ * 1 次 = 去程 + 回程。判定与 utils/feed_override_auto.py 一致。0% 会停住进给，不测。
  */
 
 const DEFAULT_PCTS = Array.from({ length: 15 }, (_, index) => (index + 1) * 10);
@@ -61,7 +61,7 @@ export function mergeStatus(text) {
   return merged;
 }
 
-export function planXMove(mposX, distanceMm, xMaxTravel) {
+export function planXMove(mposX, distanceMm, xMaxTravel, prefer) {
   const distance = Math.abs(Number(distanceMm));
   if (!(distance > 0)) {
     return { ok: false, delta: 0, direction: "", target: mposX, detail: "移动距离须大于 0" };
@@ -84,32 +84,49 @@ export function planXMove(mposX, distanceMm, xMaxTravel) {
   };
   const rightOk = rightRoom + 1e-6 >= distance;
   const leftOk = leftRoom != null && leftRoom + 1e-6 >= distance;
-  if (travel == null) {
+  const want = prefer === "向右" || prefer === "向左" ? prefer : null;
+  const auto = () => {
+    if (travel == null) {
+      if (rightOk) {
+        return finish(distance, "向右", `未读到 $130，向右到机械 0 还有 ${rightRoom.toFixed(1)} mm，向右 ${trim(distance)} mm`);
+      }
+      return finish(-distance, "向左", `未读到 $130，向右剩余 ${Math.max(0, rightRoom).toFixed(1)} mm 不足 ${trim(distance)}，向左 ${trim(distance)} mm`);
+    }
+    if (rightOk && leftOk) {
+      if (rightRoom >= leftRoom) {
+        return finish(distance, "向右", `X=${mposX.toFixed(3)} $130=${trim(travel)} 向右剩余 ${rightRoom.toFixed(1)} mm、向左剩余 ${leftRoom.toFixed(1)} mm，向右 ${trim(distance)} mm`);
+      }
+      return finish(-distance, "向左", `X=${mposX.toFixed(3)} $130=${trim(travel)} 向右剩余 ${rightRoom.toFixed(1)} mm、向左剩余 ${leftRoom.toFixed(1)} mm，向左 ${trim(distance)} mm`);
+    }
     if (rightOk) {
-      return finish(distance, "向右", `未读到 $130，向右到机械 0 还有 ${rightRoom.toFixed(1)} mm，向右 ${trim(distance)} mm`);
+      return finish(distance, "向右", `X=${mposX.toFixed(3)} $130=${trim(travel)} 仅向右剩余 ${rightRoom.toFixed(1)} mm 够 ${trim(distance)} mm`);
     }
-    return finish(-distance, "向左", `未读到 $130，向右剩余 ${Math.max(0, rightRoom).toFixed(1)} mm 不足 ${trim(distance)}，向左 ${trim(distance)} mm`);
-  }
-  if (rightOk && leftOk) {
-    if (rightRoom >= leftRoom) {
-      return finish(distance, "向右", `X=${mposX.toFixed(3)} $130=${trim(travel)} 向右剩余 ${rightRoom.toFixed(1)} mm、向左剩余 ${leftRoom.toFixed(1)} mm，向右 ${trim(distance)} mm`);
+    if (leftOk) {
+      return finish(-distance, "向左", `X=${mposX.toFixed(3)} $130=${trim(travel)} 仅向左剩余 ${leftRoom.toFixed(1)} mm 够 ${trim(distance)} mm`);
     }
-    return finish(-distance, "向左", `X=${mposX.toFixed(3)} $130=${trim(travel)} 向右剩余 ${rightRoom.toFixed(1)} mm、向左剩余 ${leftRoom.toFixed(1)} mm，向左 ${trim(distance)} mm`);
-  }
-  if (rightOk) {
-    return finish(distance, "向右", `X=${mposX.toFixed(3)} $130=${trim(travel)} 仅向右剩余 ${rightRoom.toFixed(1)} mm 够 ${trim(distance)} mm`);
-  }
-  if (leftOk) {
-    return finish(-distance, "向左", `X=${mposX.toFixed(3)} $130=${trim(travel)} 仅向左剩余 ${leftRoom.toFixed(1)} mm 够 ${trim(distance)} mm`);
-  }
-  const leftText = leftRoom == null ? "—" : leftRoom.toFixed(1);
-  return {
-    ok: false,
-    delta: 0,
-    direction: "",
-    target: mposX,
-    detail: `X=${mposX.toFixed(3)} $130=${trim(travel)} 向右剩余 ${Math.max(0, rightRoom).toFixed(1)} mm、向左剩余 ${leftText} mm，都不够 ${trim(distance)} mm`,
+    const leftText = leftRoom == null ? "—" : leftRoom.toFixed(1);
+    return {
+      ok: false,
+      delta: 0,
+      direction: "",
+      target: mposX,
+      detail: `X=${mposX.toFixed(3)} $130=${trim(travel)} 向右剩余 ${Math.max(0, rightRoom).toFixed(1)} mm、向左剩余 ${leftText} mm，都不够 ${trim(distance)} mm`,
+    };
   };
+  if (want === "向右" && rightOk) {
+    return finish(distance, "向右", `按来回向右 ${trim(distance)} mm（向右剩余 ${rightRoom.toFixed(1)} mm）`);
+  }
+  if (want === "向左" && (leftOk || travel == null)) {
+    if (travel == null) {
+      return finish(-distance, "向左", `未读到 $130，按来回向左 ${trim(distance)} mm`);
+    }
+    return finish(-distance, "向左", `按来回向左 ${trim(distance)} mm（向左剩余 ${leftRoom.toFixed(1)} mm）`);
+  }
+  const chosen = auto();
+  if (want && chosen.ok) {
+    return { ...chosen, detail: `指定${want}剩余不够 ${trim(distance)} mm，${chosen.detail}` };
+  }
+  return chosen;
 }
 
 export async function runFeedOverrideAuto(options) {
@@ -121,12 +138,12 @@ export async function runFeedOverrideAuto(options) {
   const distance = clamp(Math.abs(Number(options.distanceMm ?? 100)), 10, 200);
   const feed = clamp(Number(options.feedMmMin ?? 300), 50, 8000);
   const pcts = DEFAULT_PCTS;
+  const cycleCount = coerceCycles(options.cycles ?? 1);
   const clock = createClock(sleepFn);
-  const report = { direction: "", targetX: null, checksOk: 0, checksFail: 0, detail: "" };
-  let segments = 1;
-  let plan = null;
+  const report = { direction: "", targetX: null, checksOk: 0, checksFail: 0, detail: "", cycles: cycleCount };
   let travel = null;
   let changed = false;
+  let moved = false;
 
   const halted = () => Boolean(stop.requested);
   const stopWait = async (ms) => {
@@ -173,53 +190,62 @@ export async function runFeedOverrideAuto(options) {
     }
     const travelResp = await send("$130");
     travel = parseXMaxTravel(travelResp) ?? parseXMaxTravel(await query());
-    plan = planXMove(mposX, distance, travel);
-    log(plan.detail);
-    if (!plan.ok) {
-      report.detail = `FAIL: ${plan.detail}`;
-      return report;
-    }
-    report.direction = plan.direction;
-    report.targetX = plan.target;
-    log(`机械坐标 X=${mposX.toFixed(4)} → ${plan.direction} 目标 X=${plan.target.toFixed(4)} F=${trim(feed)}`);
-    await send("G21 G94");
-    const move = `G53 G90 G1 X${plan.target.toFixed(4)} F${trim(feed)}`;
-    const moveResp = String(await send(move) || "").toLowerCase();
-    log(`移动: ${move}`);
-    if (moveResp.includes("error:")) {
-      report.detail = `FAIL: 移动被拒绝 ${moveResp.trim().slice(0, 120)}`;
-      log(report.detail);
-      return report;
-    }
-    if (!(await waitUntil(query, stopWait, isMovingText, 8000))) {
+    log(`来回 ${cycleCount} 次，每程 ${trim(distance)} mm，F=${trim(feed)}`);
+    let outbound = "";
+    let reuse = { text: status, data };
+
+    const runLeg = async (prefer, title, preset) => {
+      log(title);
       if (halted()) {
         report.detail = "STOPPED";
-        await softStop();
-        return report;
+        if (moved) {
+          await softStop();
+        }
+        return false;
       }
-      const fresh = await query();
-      report.detail = isAlarm(fresh) ? `FAIL: ${alarmDetail(fresh)}` : "FAIL: 发出移动后未进入运动";
-      log(report.detail);
-      return report;
-    }
-
-    const startAnother = async (originX) => {
-      const next = planXMove(originX, distance, travel);
-      log(next.detail);
-      if (!next.ok) {
-        report.detail = `FAIL: ${next.detail}`;
+      const text = preset ? preset.text : await query();
+      const legData = preset ? preset.data : mergeStatus(text);
+      if (isAlarm(text, legData)) {
+        report.detail = `FAIL: ${alarmDetail(text)}`;
         log(report.detail);
         return false;
       }
-      report.direction = next.direction;
-      report.targetX = next.target;
-      plan = next;
-      const cmd = `G53 G90 G1 X${next.target.toFixed(4)} F${trim(feed)}`;
-      const resp = String(await send(cmd) || "").toLowerCase();
-      log(`移动: ${cmd}`);
-      segments += 1;
-      if (resp.includes("error:")) {
-        report.detail = `FAIL: 移动被拒绝 ${resp.trim().slice(0, 120)}`;
+      const originX = parseMposX(legData);
+      if (originX == null) {
+        report.detail = "FAIL: 状态行没有机械坐标 X";
+        log(report.detail);
+        return false;
+      }
+      if (!isIdle(legData)) {
+        const name = String(legData.status || "").trim() || "非空闲";
+        report.detail = `FAIL: 机床不在空闲（${name}），请等运动结束再测`;
+        log(report.detail);
+        return false;
+      }
+      let plan = planXMove(originX, distance, travel, prefer);
+      log(plan.detail);
+      if (!plan.ok) {
+        report.detail = `FAIL: ${plan.detail}`;
+        return false;
+      }
+      if (!outbound) {
+        outbound = plan.direction;
+      }
+      report.direction = "来回";
+      report.targetX = plan.target;
+      let legDir = plan.direction;
+      const firstTarget = plan.target;
+      let segments = 1;
+      log(`机械坐标 X=${originX.toFixed(4)} → ${plan.direction} 目标 X=${plan.target.toFixed(4)} F=${trim(feed)}`);
+      if (!moved) {
+        await send("G21 G94");
+      }
+      const move = `G53 G90 G1 X${plan.target.toFixed(4)} F${trim(feed)}`;
+      const moveResp = String(await send(move) || "").toLowerCase();
+      moved = true;
+      log(`移动: ${move}`);
+      if (moveResp.includes("error:")) {
+        report.detail = `FAIL: 移动被拒绝 ${moveResp.trim().slice(0, 120)}`;
         log(report.detail);
         return false;
       }
@@ -234,113 +260,159 @@ export async function runFeedOverrideAuto(options) {
         log(report.detail);
         return false;
       }
-      return true;
-    };
 
-    const ensureMoving = async () => {
-      if (halted()) {
-        report.detail = "STOPPED";
-        await softStop();
-        return false;
-      }
-      const text = await query();
-      if (isAlarm(text)) {
-        report.detail = `FAIL: ${alarmDetail(text)}`;
-        log(report.detail);
-        return false;
-      }
-      if (isMovingText(text)) {
-        return true;
-      }
-      const origin = parseMposX(mergeStatus(text));
-      if (origin == null) {
-        report.detail = "FAIL: 续走时读不到机械坐标 X";
-        log(report.detail);
-        return false;
-      }
-      log("本段已走完，换向继续");
-      return startAnother(origin);
-    };
-
-    for (const pct of pcts) {
-      if (!(await ensureMoving())) {
-        return report;
-      }
-      const expectFeed = feed * (pct / 100);
-      const payload = feedOverrideCommand(pct);
-      changed = true;
-      const started = clock.now();
-      await send(payload);
-      log(`实时进给倍率 ${pct}% (${payload})`);
-      let [ok, reason] = await waitOverride(query, stopWait, pct, expectFeed);
-      if (reason === "STOPPED") {
-        report.detail = "STOPPED";
-        await softStop();
-        return report;
-      }
-      if (!ok && reason.includes("运动已结束")) {
-        if (!(await ensureMoving())) {
-          return report;
+      const startAnother = async (origin) => {
+        const opposite = legDir === "向右" ? "向左" : "向右";
+        const next = planXMove(origin, distance, travel, opposite);
+        log(next.detail);
+        if (!next.ok) {
+          report.detail = `FAIL: ${next.detail}`;
+          log(report.detail);
+          return false;
         }
+        legDir = next.direction;
+        report.targetX = next.target;
+        plan = next;
+        const cmd = `G53 G90 G1 X${next.target.toFixed(4)} F${trim(feed)}`;
+        const resp = String(await send(cmd) || "").toLowerCase();
+        log(`移动: ${cmd}`);
+        segments += 1;
+        if (resp.includes("error:")) {
+          report.detail = `FAIL: 移动被拒绝 ${resp.trim().slice(0, 120)}`;
+          log(report.detail);
+          return false;
+        }
+        if (!(await waitUntil(query, stopWait, isMovingText, 8000))) {
+          if (halted()) {
+            report.detail = "STOPPED";
+            await softStop();
+            return false;
+          }
+          const fresh = await query();
+          report.detail = isAlarm(fresh) ? `FAIL: ${alarmDetail(fresh)}` : "FAIL: 发出移动后未进入运动";
+          log(report.detail);
+          return false;
+        }
+        return true;
+      };
+
+      const ensureMoving = async () => {
+        if (halted()) {
+          report.detail = "STOPPED";
+          await softStop();
+          return false;
+        }
+        const fresh = await query();
+        if (isAlarm(fresh)) {
+          report.detail = `FAIL: ${alarmDetail(fresh)}`;
+          log(report.detail);
+          return false;
+        }
+        if (isMovingText(fresh)) {
+          return true;
+        }
+        const here = parseMposX(mergeStatus(fresh));
+        if (here == null) {
+          report.detail = "FAIL: 续走时读不到机械坐标 X";
+          log(report.detail);
+          return false;
+        }
+        log("本段已走完，换向继续");
+        return startAnother(here);
+      };
+
+      for (const pct of pcts) {
+        if (!(await ensureMoving())) {
+          return false;
+        }
+        const expectFeed = feed * (pct / 100);
+        const payload = feedOverrideCommand(pct);
+        changed = true;
+        const started = clock.now();
         await send(payload);
-        [ok, reason] = await waitOverride(query, stopWait, pct, expectFeed);
+        log(`实时进给倍率 ${pct}% (${payload})`);
+        let [ok, reason] = await waitOverride(query, stopWait, pct, expectFeed);
         if (reason === "STOPPED") {
           report.detail = "STOPPED";
           await softStop();
-          return report;
+          return false;
+        }
+        if (!ok && reason.includes("运动已结束")) {
+          if (!(await ensureMoving())) {
+            return false;
+          }
+          await send(payload);
+          [ok, reason] = await waitOverride(query, stopWait, pct, expectFeed);
+          if (reason === "STOPPED") {
+            report.detail = "STOPPED";
+            await softStop();
+            return false;
+          }
+        }
+        if (!ok) {
+          report.checksFail += 1;
+          report.detail = `FAIL: ${pct}% ${reason}`;
+          log(report.detail);
+          await softStop();
+          return false;
+        }
+        report.checksOk += 1;
+        log(`  通过 ${reason}`);
+        const remain = 1000 - (clock.now() - started);
+        if (remain > 0 && (await stopWait(remain))) {
+          report.detail = "STOPPED";
+          await softStop();
+          return false;
         }
       }
-      if (!ok) {
-        report.checksFail += 1;
-        report.detail = `FAIL: ${pct}% ${reason}`;
-        log(report.detail);
-        await softStop();
-        return report;
-      }
-      report.checksOk += 1;
-      log(`  通过 ${reason}`);
-      const remain = 1000 - (clock.now() - started);
-      if (remain > 0 && (await stopWait(remain))) {
+
+      const timeout = motionTimeout(distance, feed, pcts);
+      const [reached, endText] = await waitIdle(query, stopWait, timeout);
+      if (halted() || endText === "STOPPED") {
         report.detail = "STOPPED";
         await softStop();
-        return report;
+        return false;
       }
-    }
-
-    const timeout = motionTimeout(distance, feed, pcts);
-    const [reached, endText] = await waitIdle(query, stopWait, timeout);
-    if (halted() || endText === "STOPPED") {
-      report.detail = "STOPPED";
-      await softStop();
-      return report;
-    }
-    if (!reached) {
-      report.checksFail += 1;
-      report.detail = isAlarm(endText) ? `FAIL: ${alarmDetail(endText)}` : `FAIL: 等待到位超时 ${endText}`;
-      log(report.detail);
-      await softStop();
-      return report;
-    }
-    const endData = mergeStatus(endText);
-    const endX = parseMposX(endData);
-    if (endX == null) {
-      report.checksFail += 1;
-      report.detail = "FAIL: 到位后读不到机械坐标 X";
-      log(report.detail);
-      return report;
-    }
-    if (segments === 1) {
-      const err = Math.abs(endX - plan.target);
-      if (err > 2) {
+      if (!reached) {
         report.checksFail += 1;
-        report.detail = `FAIL: 到位 X=${endX.toFixed(4)} 目标 ${plan.target.toFixed(4)} 误差 ${err.toFixed(3)} mm`;
+        report.detail = isAlarm(endText) ? `FAIL: ${alarmDetail(endText)}` : `FAIL: 等待到位超时 ${endText}`;
         log(report.detail);
+        await softStop();
+        return false;
+      }
+      const endData = mergeStatus(endText);
+      const endX = parseMposX(endData);
+      if (endX == null) {
+        report.checksFail += 1;
+        report.detail = "FAIL: 到位后读不到机械坐标 X";
+        log(report.detail);
+        return false;
+      }
+      if (segments === 1) {
+        const err = Math.abs(endX - firstTarget);
+        if (err > 2) {
+          report.checksFail += 1;
+          report.detail = `FAIL: 到位 X=${endX.toFixed(4)} 目标 ${firstTarget.toFixed(4)} 误差 ${err.toFixed(3)} mm`;
+          log(report.detail);
+          return false;
+        }
+        report.checksOk += 1;
+        log(`  到位 X=${endX.toFixed(4)} 误差 ${err.toFixed(3)} mm`);
+      } else {
+        log(`  换向后续走结束 X=${endX.toFixed(4)}`);
+      }
+      return true;
+    };
+
+    for (let index = 1; index <= cycleCount; index += 1) {
+      if (!(await runLeg(outbound || null, `第 ${index}/${cycleCount} 次来回 · 去程`, reuse))) {
         return report;
       }
-      report.checksOk += 1;
-      log(`  到位 X=${endX.toFixed(4)} 误差 ${err.toFixed(3)} mm`);
-    } else {
-      log(`  换向后续走结束 X=${endX.toFixed(4)}`);
+      reuse = null;
+      const back = outbound === "向右" ? "向左" : "向右";
+      if (!(await runLeg(back, `第 ${index}/${cycleCount} 次来回 · 回程`, null))) {
+        return report;
+      }
     }
     report.detail = "完成";
     return report;
@@ -371,7 +443,17 @@ function summary(report) {
   } else if (report.checksFail === 0 && report.checksOk > 0 && report.detail === "完成") {
     state = "OK";
   }
-  return `${state} | 进给倍率自动测试 ${report.direction || "未移动"} 校验=${report.checksOk}/${report.checksOk + report.checksFail}`;
+  const where = report.direction || "未移动";
+  const times = report.cycles && report.direction === "来回" ? ` ${report.cycles}次` : "";
+  return `${state} | 进给倍率自动测试 ${where}${times} 校验=${report.checksOk}/${report.checksOk + report.checksFail}`;
+}
+
+function coerceCycles(value) {
+  const cycles = Math.trunc(Number(value));
+  if (!Number.isFinite(cycles) || cycles < 1) {
+    return 1;
+  }
+  return Math.min(999, cycles);
 }
 
 async function waitUntil(query, stopWait, predicate, timeoutMs) {

@@ -43,6 +43,62 @@ test("进给倍率按剩余行程向右", () => {
   assert.equal(feedOverrideCommand(100), "0xCA");
 });
 
+test("进给倍率来回一次会去再回", async () => {
+  const sent = [];
+  let x = 0;
+  let target = 0;
+  let moving = false;
+  let polls = 0;
+  let fr = 100;
+  const report = await runFeedOverrideAuto({
+    distanceMm: 100,
+    feedMmMin: 300,
+    cycles: 1,
+    sleep: async () => {},
+    send: async (cmd) => {
+      sent.push(String(cmd));
+      const text = String(cmd);
+      const byte = /^0x([0-9A-Fa-f]+)$/.exec(text);
+      if (byte) {
+        const value = Number.parseInt(byte[1], 16);
+        if (value >= 0xc0 && value <= 0xcf) {
+          fr = (value - 0xc0) * 10;
+        }
+        return "ok";
+      }
+      if (text === "$130") {
+        return "$130=300";
+      }
+      const matched = /X([-+]?\d+(?:\.\d+)?)/.exec(text);
+      if (matched && text.includes("G53")) {
+        target = Number(matched[1]);
+        moving = true;
+        polls = 0;
+      }
+      return "ok";
+    },
+    query: async () => {
+      if (moving) {
+        polls += 1;
+        if (polls > 80) {
+          moving = false;
+          x = target;
+        } else {
+          const fs = (300 * fr) / 100;
+          return `<Moving|MPos:${x.toFixed(4)},0,0,0|FR:${fr}|FS:${fs.toFixed(1)},0>`;
+        }
+      }
+      return `<Ready|MPos:${x.toFixed(4)},0,0,0|FR:${fr}|FS:0,0>`;
+    },
+    log: () => {},
+  });
+  assert.equal(report.detail, "完成", report.detail);
+  const moves = sent.filter((cmd) => cmd.includes("G53"));
+  assert.equal(moves.length, 2);
+  assert.match(moves[0], /X-100\.0000/);
+  assert.match(moves[1], /X0\.0000/);
+});
+
 test("报警时进给倍率自动测试不发移动", async () => {
   const sent = [];
   const report = await runFeedOverrideAuto({
