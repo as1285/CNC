@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-Gate.io BTC 现货 + ETH/USDT 永续 — 简易本地网页，每 3 秒刷新。
+Gate.io BTC 现货 + ETH/USDT 永续 — 本地网页，价格跟最新成交。
 运行：python btc_gate_price_web.py
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import socket
+import ssl
+import struct
 import threading
 import time
 import urllib.error
@@ -33,10 +37,12 @@ BTC_HOUR_URL = "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=BTC
 ETH_HOUR_URL = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=ETH_USDT&interval=1h&limit=30"
 TZ8 = timezone(timedelta(hours=8))
 DEFAULT_PORT = 8765
-REFRESH_MS = 2000
+REFRESH_MS = 250
 _session_cache = {"at": 0.0, "btc": None, "eth": None}
 _quote_lock = threading.Lock()
 _quote_cache = {"at": 0.0, "data": None}
+_trade_px = {"btc": None, "eth": None}
+_trade_at = {"btc": 0.0, "eth": 0.0}
 _pool = ThreadPoolExecutor(max_workers=4)
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -126,7 +132,7 @@ INDEX_HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="meta" style="text-align:center">
-      <div><span class="dot"></span>每 2 秒自动刷新</div>
+      <div><span class="dot"></span>跟最新成交更新</div>
       <div id="updated">—</div>
       <div>5分钟跌≥1% 弹窗提醒</div>
       <div id="err" class="err" hidden></div>
@@ -386,17 +392,210 @@ def fetch_quotes() -> dict:
     return {"btc": btc, "eth": eth}
 
 
+def _overlay_trade(key: str, quote: dict) -> None:
+    price = _trade_px[key]
+    if price and time.time() - _trade_at[key] < 5:
+        quote["last"] = price
+        session = _session_cache.get(key)
+        if session:
+            _apply_session(quote, session)
+
+
+def _store_quotes(data: dict) -> None:
+    with _quote_lock:
+        _overlay_trade("btc", data["btc"])
+        _overlay_trade("eth", data["eth"])
+        _quote_cache["data"] = data
+        _quote_cache["at"] = time.time()
+
+
+def _apply_trade(key: str, price: str) -> None:
+    with _quote_lock:
+        _trade_px[key] = price
+        _trade_at[key] = time.time()
+        data = _quote_cache["data"]
+        base = {"btc": {}, "eth": {}} if not data else data
+        quote = dict(base.get(key) or {})
+        quote["last"] = price
+        session = _session_cache.get(key)
+        if session:
+            try:
+                _apply_session(quote, session)
+            except (TypeError, ValueError, KeyError):
+                pass
+        updated = {
+            "btc": dict(base.get("btc") or {}),
+            "eth": dict(base.get("eth") or {}),
+        }
+        updated[key] = quote
+        if not updated["btc"].get("last") or not updated["eth"].get("last"):
+            return
+        _quote_cache["data"] = updated
+        _quote_cache["at"] = time.time()
+
+
 def _quote_loop() -> None:
     while True:
         started = time.monotonic()
         try:
-            data = fetch_quotes()
-            with _quote_lock:
-                _quote_cache["data"] = data
-                _quote_cache["at"] = time.time()
+            _store_quotes(fetch_quotes())
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError, KeyError):
             pass
-        time.sleep(max(0.2, 2 - (time.monotonic() - started)))
+        time.sleep(max(0.2, 3 - (time.monotonic() - started)))
+
+
+def _ws_send(sock, opcode: int, payload: bytes = b"") -> None:
+    mask = os.urandom(4)
+    header = bytearray([0x80 | opcode])
+    size = len(payload)
+    if size < 126:
+        header.append(0x80 | size)
+    elif size < 65536:
+        header.append(0x80 | 126)
+        header += struct.pack("!H", size)
+    else:
+        header.append(0x80 | 127)
+        header += struct.pack("!Q", size)
+    header += mask
+    sock.sendall(bytes(header) + bytes(b ^ mask[i & 3] for i, b in enumerate(payload)))
+
+
+def _ws_connect(host: str, path: str):
+    raw = socket.create_connection((host, 443), timeout=10)
+    sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall(
+        (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+    )
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise ConnectionError("websocket handshake closed")
+        data += chunk
+    status = data.split(b"\r\n", 1)[0]
+    if b" 101 " not in status:
+        raise ConnectionError(status.decode("ascii", "replace"))
+    return sock, bytearray(data.split(b"\r\n\r\n", 1)[1])
+
+
+def _ws_recv(sock, buf: bytearray):
+    while True:
+        if len(buf) >= 2:
+            first = buf[1] & 0x7F
+            offset = 2
+            ready = True
+            if first == 126:
+                if len(buf) < 4:
+                    ready = False
+                else:
+                    first = struct.unpack("!H", buf[2:4])[0]
+                    offset = 4
+            elif first == 127:
+                if len(buf) < 10:
+                    ready = False
+                else:
+                    first = struct.unpack("!Q", buf[2:10])[0]
+                    offset = 10
+            if ready and len(buf) >= offset + first:
+                payload = bytes(buf[offset:offset + first])
+                opcode = buf[0] & 0x0F
+                del buf[:offset + first]
+                return opcode, payload
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise ConnectionError("websocket closed")
+        buf += chunk
+
+
+def _on_spot_trade(message: dict) -> None:
+    if message.get("channel") != "spot.trades" or message.get("event") != "update":
+        return
+    price = (message.get("result") or {}).get("price")
+    if price:
+        _apply_trade("btc", price)
+
+
+def _on_eth_trade(message: dict) -> None:
+    if message.get("channel") != "futures.trades" or message.get("event") != "update":
+        return
+    result = message.get("result") or []
+    if isinstance(result, dict):
+        result = [result]
+    price = None
+    for item in result:
+        if item.get("price"):
+            price = item["price"]
+    if price:
+        _apply_trade("eth", price)
+
+
+def _ws_loop(host: str, path: str, subscribe: dict, ping_channel: str, on_message) -> None:
+    while True:
+        try:
+            sock, buf = _ws_connect(host, path)
+            sock.settimeout(20)
+            _ws_send(sock, 1, json.dumps(subscribe).encode())
+            last_ping = time.monotonic()
+            while True:
+                if time.monotonic() - last_ping > 15:
+                    _ws_send(
+                        sock,
+                        1,
+                        json.dumps({"time": int(time.time()), "channel": ping_channel}).encode(),
+                    )
+                    last_ping = time.monotonic()
+                try:
+                    opcode, payload = _ws_recv(sock, buf)
+                except socket.timeout:
+                    continue
+                if opcode == 0x9:
+                    _ws_send(sock, 0xA, payload)
+                    continue
+                if opcode == 0x8:
+                    break
+                if opcode == 0x1 and payload:
+                    on_message(json.loads(payload.decode()))
+            sock.close()
+        except (OSError, ConnectionError, json.JSONDecodeError, ValueError, TimeoutError, KeyError):
+            time.sleep(1)
+
+
+def _spot_trade_loop() -> None:
+    _ws_loop(
+        "api.gateio.ws",
+        "/ws/v4/",
+        {
+            "time": int(time.time()),
+            "channel": "spot.trades",
+            "event": "subscribe",
+            "payload": ["BTC_USDT"],
+        },
+        "spot.ping",
+        _on_spot_trade,
+    )
+
+
+def _eth_trade_loop() -> None:
+    _ws_loop(
+        "fx-ws.gateio.ws",
+        "/v4/ws/usdt",
+        {
+            "time": int(time.time()),
+            "channel": "futures.trades",
+            "event": "subscribe",
+            "payload": ["ETH_USDT"],
+        },
+        "futures.ping",
+        _on_eth_trade,
+    )
 
 
 def pick_port(start: int = DEFAULT_PORT) -> int:
@@ -451,6 +650,8 @@ def main() -> None:
     print(f"Gate BTC 现货 + ETH 永续: {url}")
     threading.Thread(target=_session_loop, daemon=True).start()
     threading.Thread(target=_quote_loop, daemon=True).start()
+    threading.Thread(target=_spot_trade_loop, daemon=True).start()
+    threading.Thread(target=_eth_trade_loop, daemon=True).start()
     threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()
     try:
         server.serve_forever()
