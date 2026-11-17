@@ -1380,98 +1380,82 @@ class MainWindow(QMainWindow):
         apply_compact_layout(left_l, margins=(0, 0, 0, 0), spacing=4)
 
         config_frame = QGroupBox(left_pane, text="测试配置")
-        cg = compact_group_grid(QGridLayout(config_frame))
-        cg.setHorizontalSpacing(4)
-        cg.setVerticalSpacing(2)
-        align_l = Qt.AlignmentFlag.AlignLeft
-        align_label = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        align_label_top = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        config_frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        cg = QVBoxLayout(config_frame)
+        apply_compact_layout(cg, margins=(8, 12, 8, 8), spacing=6)
 
         self.main_control_message_type_var = QtStringVar(value="队列消息")
         msg_host = QWidget(config_frame)
         msg_row = QHBoxLayout(msg_host)
         msg_row.setContentsMargins(0, 0, 0, 0)
         msg_row.setSpacing(8)
+        msg_row.addWidget(QLabel(msg_host, text="消息类型"))
         msg_row.addWidget(
             QRadioButton(msg_host, text="队列消息", variable=self.main_control_message_type_var, value="队列消息")
         )
         msg_row.addWidget(
             QRadioButton(msg_host, text="实时消息", variable=self.main_control_message_type_var, value="实时消息")
         )
+        msg_row.addSpacing(12)
+        msg_row.addWidget(QLabel(msg_host, text="队列序号"))
+        self.main_control_sequence_var = QtStringVar(value="0")
+        queue_seq_edit = QLineEdit(msg_host, textvariable=self.main_control_sequence_var, width=4)
+        msg_row.addWidget(queue_seq_edit)
+        msg_row.addWidget(QLabel(msg_host, text="实时序号"))
+        self.real_time_sequence_var = QtStringVar(value="0")
+        rt_seq_edit = QLineEdit(msg_host, textvariable=self.real_time_sequence_var, width=4)
+        msg_row.addWidget(rt_seq_edit)
+        msg_row.addStretch(1)
+        cg.addWidget(msg_host)
 
+        cg.addWidget(QLabel(config_frame, text="载荷数据"))
         payload_wrap, payload_text = make_scroll_text(
-            config_frame, height_lines=2, mono_size=9, read_only=False
+            config_frame, height_lines=3, mono_size=9, read_only=False, fixed=True
         )
         payload_text.appendPlainText("$X")
         self.main_control_payload_text = payload_text
+        cg.addWidget(payload_wrap)
 
-        self.main_control_sequence_var = QtStringVar(value="0")
-        queue_seq_edit = QLineEdit(config_frame, textvariable=self.main_control_sequence_var, width=3)
-        tune_form_control(queue_seq_edit, chars=3, fixed=True)
-
-        self.real_time_sequence_var = QtStringVar(value="0")
-        rt_seq_edit = QLineEdit(config_frame, textvariable=self.real_time_sequence_var, width=3)
-        tune_form_control(rt_seq_edit, chars=3, fixed=True)
-
+        cg.addWidget(QLabel(config_frame, text="输入指令"))
         self.main_control_input_var = QtStringVar(value="FE FE 01 00 02 24 58 28 2F FA")
-        input_entry = QLineEdit(config_frame, textvariable=self.main_control_input_var, mono_size=9)
-        tune_form_control(input_entry, chars=28, max_chars=36)
-
-        btn_send = QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command, primary=True)
-        btn_crc = QPushButton(config_frame, text="CRC校验", command=self.check_input_crc, compact=True)
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(6)
-        btn_row.addWidget(btn_send)
-        btn_row.addWidget(btn_crc)
-        btn_host = QWidget(config_frame)
-        btn_host.setLayout(btn_row)
+        input_entry = QLineEdit(config_frame, textvariable=self.main_control_input_var)
+        input_entry.setFont(mono_font(9))
+        input_entry.setFixedHeight(24)
+        input_entry.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        cg.addWidget(input_entry)
 
         self.main_control_send_raw_var = QtBooleanVar(value=True)
         raw_cb = QCheckBox(
             config_frame,
-            text="原样发送（不自动改序号/CRC，发送后不自增序号）",
+            text="原样发送（不改序号和 CRC，发送后不自增序号）",
             variable=self.main_control_send_raw_var,
         )
+        cg.addWidget(raw_cb)
+        send_row = QHBoxLayout()
+        send_row.setContentsMargins(0, 0, 0, 0)
+        send_row.setSpacing(6)
+        send_row.addWidget(
+            QPushButton(config_frame, text="发送指令", command=self.send_main_control_input_command, primary=True)
+        )
+        send_row.addWidget(
+            QPushButton(config_frame, text="CRC校验", command=self.check_input_crc, compact=True)
+        )
+        send_row.addStretch(1)
+        cg.addLayout(send_row)
 
-        cg.addWidget(QLabel(config_frame, text="消息类型:"), 0, 0, align_label)
-        cg.addWidget(msg_host, 0, 1, 1, 3, align_l)
-        cg.addWidget(QLabel(config_frame, text="载荷数据:"), 1, 0, align_label_top)
-        cg.addWidget(payload_wrap, 1, 1, 1, 3)
-        cg.addWidget(QLabel(config_frame, text="队列序号:"), 2, 0, align_label)
-        cg.addWidget(queue_seq_edit, 2, 1, align_l)
-        cg.addWidget(QLabel(config_frame, text="实时序号:"), 2, 2, align_label)
-        cg.addWidget(rt_seq_edit, 2, 3, align_l)
-        cg.addWidget(QLabel(config_frame, text="输入指令:"), 3, 0, align_label)
-        cg.addWidget(input_entry, 3, 1, 1, 2, align_l)
-        cg.addWidget(btn_host, 3, 3, align_l)
-        cg.addWidget(raw_cb, 4, 0, 1, 4, align_l)
-        cg.setColumnStretch(1, 0)
-        cg.setColumnStretch(2, 0)
-        cg.setColumnStretch(3, 1)
-
-        hex_send_frame = QGroupBox(left_pane, text="十六进制载荷 → 封装发送")
+        hex_send_frame = QGroupBox(left_pane, text="十六进制载荷")
         hex_send_frame.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
         )
         hex_send_outer = QVBoxLayout(hex_send_frame)
-        apply_compact_layout(hex_send_outer, margins=(6, 10, 6, 6), spacing=4)
+        apply_compact_layout(hex_send_outer, margins=(8, 12, 8, 8), spacing=6)
         hex_send_hint = QLabel(
             hex_send_frame,
-            text="粘贴载荷十六进制后按队列消息封装 FE FE…FA；已是完整帧则原样发送。",
+            text="按队列消息封装成 FE FE…FA。已经是完整帧就原样发送。",
         )
         hex_send_hint.setWordWrap(True)
-        hex_send_hint.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
-        )
         hex_send_outer.addWidget(hex_send_hint)
-        hex_send_body = QWidget(hex_send_frame)
-        hex_send_outer.addWidget(hex_send_body)
-        hg_send = compact_group_grid(QGridLayout(hex_send_body))
-        hg_send.setVerticalSpacing(4)
-        hg_send.setContentsMargins(0, 0, 0, 0)
-        hg_send.setColumnStretch(1, 1)
-        hg_send.addWidget(QLabel(hex_send_body, text="16进制载荷:"), 0, 0, align_label_top)
+        hex_send_outer.addWidget(QLabel(hex_send_frame, text="16进制载荷"))
         self.main_control_hex_payload_var = QtStringVar(
             value=(
                 "485754443a010801020a000000483031323630363031413030303341"
@@ -1479,47 +1463,45 @@ class MainWindow(QMainWindow):
             )
         )
         hex_in_wrap, hex_in_edit = make_scroll_text(
-            hex_send_body, height_lines=2, mono_size=9, read_only=False, fixed=True
+            hex_send_frame, height_lines=3, mono_size=9, read_only=False, fixed=True
         )
         self.main_control_hex_payload_var._bind_widget(hex_in_edit)
-        hg_send.addWidget(hex_in_wrap, 0, 1)
-        hg_send.addWidget(
+        hex_send_outer.addWidget(hex_in_wrap)
+        hex_btn_row = QHBoxLayout()
+        hex_btn_row.setContentsMargins(0, 0, 0, 0)
+        hex_btn_row.setSpacing(6)
+        hex_btn_row.addWidget(
             QPushButton(
-                hex_send_body,
+                hex_send_frame,
                 text="封装发送",
                 command=self.send_main_control_hex_payload,
                 primary=True,
-                compact=True,
-            ),
-            0,
-            2,
-            align_l,
+            )
         )
-        hg_send.addWidget(QLabel(hex_send_body, text="结果:"), 1, 0, align_label_top)
+        hex_btn_row.addStretch(1)
+        hex_send_outer.addLayout(hex_btn_row)
+        hex_send_outer.addWidget(QLabel(hex_send_frame, text="结果"))
         self.main_control_hex_send_result_var = QtStringVar()
         hex_out_wrap, hex_out_edit = make_scroll_text(
-            hex_send_body, height_lines=2, mono_size=9, read_only=True, fixed=True
+            hex_send_frame, height_lines=2, mono_size=9, read_only=True, fixed=True
         )
         self.main_control_hex_send_result_var._bind_widget(hex_out_edit)
-        hg_send.addWidget(hex_out_wrap, 1, 1, 1, 2)
+        hex_send_outer.addWidget(hex_out_wrap)
 
         actions_frame = QGroupBox(left_pane, text="常用操作")
-        ag = compact_group_grid(QGridLayout(actions_frame))
-        ag.setHorizontalSpacing(6)
-        ag.setVerticalSpacing(4)
-        ag.setContentsMargins(6, 10, 6, 6)
+        actions_frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        action_row = QHBoxLayout(actions_frame)
+        apply_compact_layout(action_row, margins=(8, 12, 8, 8), spacing=6)
         action_specs = [
             ("批量发送", self.batch_send_payloads, True),
             ("解析输入指令", self.parse_main_control_input, False),
             ("测试CRC校验", self.test_main_control_crc, False),
         ]
-        for i, (label, handler, accent) in enumerate(action_specs):
+        for label, handler, accent in action_specs:
             style = "Accent.TButton" if accent else ""
             btn = QPushButton(actions_frame, text=label, command=handler, style=style, compact=True)
-            ag.addWidget(btn, i // 3, i % 3)
-        ag.setColumnStretch(0, 1)
-        ag.setColumnStretch(1, 1)
-        ag.setColumnStretch(2, 1)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            action_row.addWidget(btn, 1)
 
         # 操作列：分组横向填满列宽，底部留白吸收多余高度
         left_l.addWidget(config_frame)
