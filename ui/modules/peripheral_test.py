@@ -302,8 +302,8 @@ class PeripheralTestModule:
         self._fa_aging_thread = None
         self._fa_aging_step = QLineEdit("5")
         self._fa_aging_feed = QLineEdit("20000")
-        self._fa_aging_rounds = QLineEdit("1000")
-        self._fa_aging_dwell_ms = QLineEdit("50")
+        self._fa_aging_rounds = QLineEdit("100")
+        self._fa_aging_dwell_ms = QLineEdit("300")
         self._fa_aging_lost_tol = QLineEdit("0.05")
         self._fa_aging_check_lost = QCheckBox("检查丢步")
         self._fa_aging_check_lost.setChecked(True)
@@ -1588,13 +1588,13 @@ class PeripheralTestModule:
         except ValueError:
             feed = 20000.0
         try:
-            rounds = int(float((self._fa_aging_rounds.text() or "1000").strip()))
+            rounds = int(float((self._fa_aging_rounds.text() or "100").strip()))
         except ValueError:
-            rounds = 1000
+            rounds = 100
         try:
-            dwell_ms = int(float((self._fa_aging_dwell_ms.text() or "50").strip()))
+            dwell_ms = int(float((self._fa_aging_dwell_ms.text() or "300").strip()))
         except ValueError:
-            dwell_ms = 50
+            dwell_ms = 300
         try:
             lost_tol = float((self._fa_aging_lost_tol.text() or "0.05").strip())
         except ValueError:
