@@ -1217,88 +1217,113 @@ class PeripheralTestModule:
         ov = QGroupBox("倍率协议")
         ov_l = QVBoxLayout(ov)
         ov_l.setContentsMargins(8, 14, 8, 8)
-        ov_l.setSpacing(4)
-        ov_l.addWidget(QLabel("进给倍率 (M200–M215 / 0xC0–0xCF):"))
+        ov_l.setSpacing(8)
 
-        def _add_pct_grid(title: str, buttons: list[QPushButton], columns: int = 4) -> None:
-            """倍率按钮按列换行，避免队列/实时并排后右侧被左栏裁掉。"""
-            ov_l.addWidget(QLabel(title))
+        def _pct_button(text: str, on_click) -> QPushButton:
+            """等宽倍率键，随所在列拉满，避免 52px 小键在宽格子里散开。"""
+            btn = QPushButton(text)
+            tune_push_button(btn, role="compact", min_width=44)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.clicked.connect(on_click)
+            return btn
+
+        def _pct_panel(title: str, buttons: list[QPushButton], columns: int = 4) -> QWidget:
+            """一列倍率：标题在上，下面按列对齐。"""
+            panel = QWidget()
+            panel_l = QVBoxLayout(panel)
+            panel_l.setContentsMargins(0, 0, 0, 0)
+            panel_l.setSpacing(4)
+            cap = QLabel(title)
+            cap.setFont(QFont(FONT_UI_SMALL, 9))
+            panel_l.addWidget(cap)
             grid = QGridLayout()
             grid.setContentsMargins(0, 0, 0, 0)
-            grid.setHorizontalSpacing(2)
-            grid.setVerticalSpacing(2)
+            grid.setHorizontalSpacing(4)
+            grid.setVerticalSpacing(4)
+            for index, btn in enumerate(buttons):
+                grid.addWidget(btn, index // columns, index % columns)
+            for col in range(columns):
+                grid.setColumnStretch(col, 1)
             host = QWidget()
             host.setLayout(grid)
-            for i, btn in enumerate(buttons):
-                grid.addWidget(btn, *divmod(i, columns))
-            ov_l.addWidget(host)
+            panel_l.addWidget(host)
+            panel_l.addStretch(1)
+            return panel
 
+        def _add_pair(queue_btns: list[QPushButton], realtime_btns: list[QPushButton]) -> None:
+            """队列、实时左右并排，同一档在同一行。"""
+            row = QHBoxLayout()
+            row.setSpacing(16)
+            row.addWidget(_pct_panel("队列", queue_btns), 1)
+            row.addWidget(_pct_panel("实时", realtime_btns), 1)
+            ov_l.addLayout(row)
+
+        feed_head = QLabel("进给倍率    队列 M200–M215    实时 0xC0–0xCF")
+        feed_head.setWordWrap(True)
+        ov_l.addWidget(feed_head)
         feed_q_btns: list[QPushButton] = []
         feed_rt_btns: list[QPushButton] = []
         for pct in range(0, 151, 10):
             mc = 200 + pct // 10
-            b = QPushButton(f"{pct}%")
-            tune_push_button(b, role="compact")
-            b.setMaximumWidth(52)
-            b.clicked.connect(lambda checked=False, m=mc: self.send_command(f"M{m}"))
-            feed_q_btns.append(b)
+            feed_q_btns.append(
+                _pct_button(f"{pct}%", lambda checked=False, m=mc: self.send_command(f"M{m}"))
+            )
             hx = 0xC0 + pct // 10
-            br = QPushButton(f"{pct}%")
-            tune_push_button(br, role="compact")
-            br.setMaximumWidth(52)
-            br.clicked.connect(lambda checked=False, byte=hx: self.send_command(bytes([byte])))
-            feed_rt_btns.append(br)
-        _add_pct_grid("队列 (0x01)", feed_q_btns)
-        _add_pct_grid("实时 (0x04，单字节)", feed_rt_btns)
+            feed_rt_btns.append(
+                _pct_button(f"{pct}%", lambda checked=False, byte=hx: self.send_command(bytes([byte])))
+            )
+        _add_pair(feed_q_btns, feed_rt_btns)
 
         feed_auto = QHBoxLayout()
         feed_auto.setSpacing(6)
-        feed_auto.addWidget(QLabel("自动:"))
-        feed_auto.addWidget(QLabel("距离(mm):"))
+        feed_auto.addWidget(QLabel("自动来回"))
+        feed_auto.addWidget(QLabel("距离"))
         self._feed_ov_distance.setMaximumWidth(56)
         self._feed_ov_distance.setToolTip("沿 X 移动的距离，10～200 mm，默认 100")
         feed_auto.addWidget(self._feed_ov_distance)
-        feed_auto.addWidget(QLabel("F:"))
+        feed_auto.addWidget(QLabel("mm"))
+        feed_auto.addSpacing(8)
+        feed_auto.addWidget(QLabel("F"))
         self._feed_ov_feed.setMaximumWidth(64)
         self._feed_ov_feed.setToolTip("编程进给 mm/min。运动中再按实时倍率缩放")
         feed_auto.addWidget(self._feed_ov_feed)
-        feed_auto.addWidget(QLabel("次数:"))
+        feed_auto.addSpacing(8)
+        feed_auto.addWidget(QLabel("次数"))
         self._feed_ov_cycles.setMaximumWidth(48)
         self._feed_ov_cycles.setToolTip("来回次数。1 次 = 去程 + 回程，每程都测 10%～150%")
         feed_auto.addWidget(self._feed_ov_cycles)
+        feed_auto.addSpacing(8)
         feed_auto.addWidget(self._pbtn("开始", self._start_feed_override_auto, max_width=52))
         feed_auto.addWidget(self._pbtn("停止", self._stop_feed_override_auto, max_width=52))
         feed_auto.addStretch(1)
         ov_l.addLayout(feed_auto)
-        feed_auto_tip = QLabel(
+        feed_auto_tip = QLabel("1 次 = 去程 + 回程。每程从 10% 测到 150%，一段走不完就换向。")
+        feed_auto_tip.setFont(QFont(FONT_UI_SMALL, 9))
+        feed_auto_tip.setWordWrap(True)
+        feed_auto_tip.setToolTip(
             "按次数来回：1 次 = 去程 + 回程。去程先读机械坐标 X 和 $130，"
             "向右是 +X（靠近 0），向左是 -X（靠近 -$130），"
             "哪边剩余行程够这段距离就往哪边走，最长 200 mm，可以走到机械 0；回程走相反方向。"
             "每程运动中从 10% 到 150% 每档发一次实时倍率（不发 0%），保持 1 秒再换下一档，"
             "核对状态 FR/FB 和实际进给 FS。一段走不完就换向把这一程测完。"
         )
-        feed_auto_tip.setFont(QFont(FONT_UI_SMALL, 9))
-        feed_auto_tip.setWordWrap(True)
         ov_l.addWidget(feed_auto_tip)
 
-        ov_l.addWidget(QLabel("主轴转速倍率 (M225–M232 / 0xD0–0xD7):"))
+        spin_head = QLabel("主轴转速倍率    队列 M225–M232    实时 0xD0–0xD7")
+        spin_head.setWordWrap(True)
+        ov_l.addWidget(spin_head)
         spin_q_btns: list[QPushButton] = []
         spin_rt_btns: list[QPushButton] = []
         for pct in range(50, 121, 10):
             mc = 225 + (pct - 50) // 10
-            bq = QPushButton(f"{pct}%")
-            tune_push_button(bq, role="compact")
-            bq.setMaximumWidth(52)
-            bq.clicked.connect(lambda checked=False, m=mc: self.send_command(f"M{m}"))
-            spin_q_btns.append(bq)
+            spin_q_btns.append(
+                _pct_button(f"{pct}%", lambda checked=False, m=mc: self.send_command(f"M{m}"))
+            )
             hx = 0xD0 + (pct - 50) // 10
-            br = QPushButton(f"{pct}%")
-            tune_push_button(br, role="compact")
-            br.setMaximumWidth(52)
-            br.clicked.connect(lambda checked=False, byte=hx: self.send_command(bytes([byte])))
-            spin_rt_btns.append(br)
-        _add_pct_grid("队列 (0x01)", spin_q_btns)
-        _add_pct_grid("实时 (0x04，单字节)", spin_rt_btns)
+            spin_rt_btns.append(
+                _pct_button(f"{pct}%", lambda checked=False, byte=hx: self.send_command(bytes([byte])))
+            )
+        _add_pair(spin_q_btns, spin_rt_btns)
         lay.addWidget(ov)
         lay.addStretch()
 
