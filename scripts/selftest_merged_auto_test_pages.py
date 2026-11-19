@@ -902,12 +902,12 @@ def test_production_test_tab_list(app: QApplication) -> None:
     for need in (
         "控制台",
         "三模组测试",
-        "光栅尺",
         "XYZ精度",
         "回程间隙",
         "回零精度",
     ):
         assert need in xyz_titles, xyz_titles
+    assert "光栅尺" not in xyz_titles, xyz_titles
     for i in range(xyz_tabs.count()):
         mod._xyz._ensure_built(i)
         nested = xyz_tabs.widget(i)

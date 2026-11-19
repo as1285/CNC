@@ -4,7 +4,6 @@
 
 - 控制台：点动、限位老化/急停冲击 Gcode 生成（``limit_aging``）
 - 三模组测试：软限位 XY 撞击、限位反复触发、拉刀循环、G53 绝对重复
-- 光栅尺：独立串口（``grating.GratingScaleDevice``），XYZ 精度前必须先连
 - XYZ 精度：光栅读数与机械坐标对比
 - 回程间隙 / 回零精度：``BacklashGapController`` / ``HomingAccuracyController``
 
@@ -83,7 +82,6 @@ class XYZAxisPanel:
         for title, builder in (
             ("控制台", self._build_console),
             ("三模组测试", self._build_module),
-            ("光栅尺", self._build_grating),
             ("XYZ精度", self._build_precision),
             ("回程间隙", self._build_backlash),
             ("回零精度", self._build_homing),
