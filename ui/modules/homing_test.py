@@ -1,4 +1,4 @@
-"""专项测试 → 回零测试：单轴/全轴回零、反向预移、反复回零、行程摸底与软限位功能测。
+"""专项测试 → 回零测试：单轴/全轴回零、反向预移、反复回零与行程摸底。
 
 挂载：主窗口「专项测试」子标签。后台线程发令，结果写本页文本框。
 
@@ -145,7 +145,6 @@ class HomingTestModule:
         hint = QLabel(
             "单轴 $HX…$HA / 全轴 $H；可先反向预移（短距或最远行程）再回零，完成后要求 MPos≈0。"
             "行程摸底：回零后以 F50 撞两侧硬限位测行程。"
-            "软限位功能测：开启 $20 后验证 XYZ 行程内能走、超程报 Alarm 2。"
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
@@ -289,59 +288,6 @@ class HomingTestModule:
         travel_l.addLayout(trow)
         body.addWidget(travel)
         self._update_travel_tip()
-
-        soft = QGroupBox("软限位功能测")
-        soft_l = QVBoxLayout(soft)
-        apply_compact_layout(soft_l, margins=(8, 14, 8, 8), spacing=4)
-        tip_s = QLabel(
-            "开启 $20 后测 XYZ 运动（需 $22=1）。未回零会先 $H。"
-            "行程内（相对 $130–$132 留边）应走到且无报警；"
-            "再发超出行程的 G53，应报 Alarm 2 且位置保留。"
-            "与产测「XY软限位撞击」不同，本项只验功能、不反复撞击。"
-        )
-        tip_s.setFont(QFont(FONT_UI_SMALL, 9))
-        tip_s.setWordWrap(True)
-        soft_l.addWidget(tip_s)
-        srow = QHBoxLayout()
-        srow.setSpacing(6)
-        srow.addWidget(QLabel("轴:"))
-        self._sl_axis_x = QCheckBox("X")
-        self._sl_axis_y = QCheckBox("Y")
-        self._sl_axis_z = QCheckBox("Z")
-        self._sl_checks = {"X": self._sl_axis_x, "Y": self._sl_axis_y, "Z": self._sl_axis_z}
-        for cb in self._sl_checks.values():
-            cb.setChecked(True)
-            srow.addWidget(cb)
-        srow.addWidget(QLabel("进给F:"))
-        self._sl_feed = QLineEdit("1000")
-        tune_form_control(self._sl_feed, chars=5, fixed=True)
-        self._sl_feed.setToolTip("行程内/回安全点的 G53 进给")
-        srow.addWidget(self._sl_feed)
-        srow.addWidget(QLabel("留边mm:"))
-        self._sl_margin = QLineEdit("5")
-        tune_form_control(self._sl_margin, chars=4, fixed=True)
-        self._sl_margin.setToolTip("行程内目标 = −(行程−留边)，避免贴着软限位规划")
-        srow.addWidget(self._sl_margin)
-        srow.addWidget(QLabel("超程mm:"))
-        self._sl_overshoot = QLineEdit("2")
-        tune_form_control(self._sl_overshoot, chars=4, fixed=True)
-        self._sl_overshoot.setToolTip("超程目标 = −(行程+超程)，应触发 Alarm 2")
-        srow.addWidget(self._sl_overshoot)
-        self._sl_restore = QCheckBox("测完恢复$20")
-        self._sl_restore.setChecked(True)
-        self._sl_restore.setToolTip("若开始时 $20=0，测完写回 $20=0")
-        srow.addWidget(self._sl_restore)
-        btn_sl = QPushButton("开始软限位测")
-        tune_push_button(btn_sl, role="primary")
-        btn_sl.clicked.connect(self._start_soft_limit_motion)
-        srow.addWidget(btn_sl)
-        btn_sl_stop = QPushButton("停止")
-        tune_push_button(btn_sl_stop, role="compact")
-        btn_sl_stop.clicked.connect(self._stop_auto)
-        srow.addWidget(btn_sl_stop)
-        srow.addStretch(1)
-        soft_l.addLayout(srow)
-        body.addWidget(soft)
 
         result = QGroupBox("测试结果")
         result_l = QVBoxLayout(result)

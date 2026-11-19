@@ -156,17 +156,12 @@ def test_reject_without_homing_enable() -> None:
 
 
 def test_homing_ui_wire() -> None:
-    """断言回零页挂上软限位功能测。"""
+    """断言回零页不再挂软限位功能测。"""
     src = (ROOT / "ui" / "modules" / "homing_test.py").read_text(encoding="utf-8")
-    for needle in (
-        "软限位功能测",
-        "_start_soft_limit_motion",
-        "run_soft_limit_motion_auto",
-        "开始软限位测",
-        "测完恢复$20",
-    ):
-        assert needle in src, needle
-    _ok("homing_test soft-limit UI wired")
+    assert 'QGroupBox("软限位功能测")' not in src
+    assert "开始软限位测" not in src
+    assert 'QCheckBox("测完恢复$20")' not in src
+    _ok("homing_test soft-limit section removed")
 
 
 def main() -> int:

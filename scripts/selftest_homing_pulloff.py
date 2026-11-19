@@ -33,8 +33,8 @@ def test_homing_pulloff_wire() -> None:
     assert "_reverse_to_hard_limits" in src
     assert "far_hard_limit_seek_cmd" in src
     assert "_far_axis_dist" not in src
-    assert "软限位功能测" in src
-    assert "_start_soft_limit_motion" in src
+    assert 'QGroupBox("软限位功能测")' not in src
+    assert "开始软限位测" not in src
     _ok("homing_test travel survey + far prep; pulloff and principle regression removed")
 
 
