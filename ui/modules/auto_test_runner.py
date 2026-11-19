@@ -74,7 +74,6 @@ from suite_registry import (
 
 _OUTSIDE_GROUP_NAMES = frozenset(OUTSIDE_GROUP_ITEMS)
 from ui.qt_style import (
-    CTRL_HEIGHT,
     PAD_PAGE,
     current_palette,
     apply_compact_layout,
@@ -99,6 +98,8 @@ _OLD_PERIPHERAL_ROUNDS: dict[str, tuple[str, int]] = {
     "辅助设备自动测试": ("cycles", 2),
 }
 _QUIET_EXCHANGE_CMDS = frozenset({"?", "$X", "$x"})
+# 点检列表行高。比全局 24px 再矮一档，让外设项在左栏里排得更密。
+_SUITE_ROW_H = 22
 # 旧套件项名 → 合并后的 RFID 读写项（写后读回校验）
 _SUITE_ITEM_ALIASES: dict[str, str] = {
     "RFID读取测试": "RFID读写测试",
@@ -240,7 +241,9 @@ class _CollapsibleGroupBox(QWidget):
         head.setSpacing(4)
         self._cat_check = QCheckBox(self, text="全选")
         self._cat_check.setToolTip("勾选/取消本分类全部项目")
-        self._cat_check.setMinimumHeight(24)
+        self._cat_check.setFixedHeight(_SUITE_ROW_H)
+        # 勾选框默认会把多余宽度吃掉，把标题顶到最右边
+        self._cat_check.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._cat_check.toggled.connect(
             lambda checked: self.category_toggled.emit(title, checked)
         )
@@ -248,24 +251,25 @@ class _CollapsibleGroupBox(QWidget):
         self._btn = QPushButton(self, text=title)
         self._btn.setCheckable(True)
         self._btn.setChecked(expanded)
-        self._btn.setMinimumHeight(24)
+        self._btn.setFixedHeight(_SUITE_ROW_H)
+        self._btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._btn.clicked.connect(self._toggle)
         self._apply_button_style(expanded)
-        head.addWidget(self._btn, 1)
+        head.addWidget(self._btn, 0)
+        head.addStretch(1)
         self._layout.addLayout(head)
 
         self._content = QWidget(self)
         self._content_layout = QVBoxLayout(self._content)
-        self._content_layout.setContentsMargins(6, 4, 6, 4)
-        self._content_layout.setSpacing(2)
+        self._content_layout.setContentsMargins(2, 0, 2, 0)
+        self._content_layout.setSpacing(0)
         self._content.setVisible(expanded)
         self._content.setObjectName("suiteCatBody")
         _p = current_palette()
         self._content.setStyleSheet(
             "QWidget#suiteCatBody {"
             f"  border: 1px solid {_p.border};"
-            "  border-top: none;"
-            "  border-radius: 0 0 3px 3px;"
+            "  border-radius: 3px;"
             f"  background: {_p.surface};"
             "}"
         )
@@ -291,16 +295,13 @@ class _CollapsibleGroupBox(QWidget):
         self._btn.setText(text)
 
     def _apply_button_style(self, checked: bool) -> None:
-        """按展开状态切换标题按钮圆角与底色。"""
-        radius = "3px 3px 0 0" if checked else "3px"
-        bottom = "border-bottom: none; " if checked else ""
+        """标题按钮只包住文字，展开时换底色。"""
         _p = current_palette()
+        bg = _p.hover_bg if checked else _p.control_bg
         self._btn.setStyleSheet(
-            f"QPushButton {{ text-align: left; padding: 3px 8px; "
-            f"border: 1px solid {_p.border}; border-radius: {radius}; "
-            f"background: {_p.control_bg}; font-weight: bold; }}"
-            f"QPushButton:checked {{ {bottom}border-radius: 3px 3px 0 0; "
-            f"background: {_p.hover_bg}; }}"
+            "QPushButton { text-align: left; padding: 0px 6px; "
+            f"border: 1px solid {_p.border}; border-radius: 3px; "
+            f"background: {bg}; font-weight: bold; }}"
         )
 
     def _toggle(self, checked: bool):
@@ -530,9 +531,16 @@ class AutoTestRunner(QObject):
         scroll = QScrollArea(tab)
         scroll.setWidgetResizable(True)
         self._scroll_content = QWidget()
+        self._scroll_content.setObjectName("suiteList")
+        # 比全局 24px 控件再紧一档，只作用在这份列表上
+        self._scroll_content.setStyleSheet(
+            "#suiteList QCheckBox { min-height: 18px; spacing: 3px; }"
+            "#suiteList QLineEdit, #suiteList QComboBox { min-height: 18px; padding: 0px 3px; }"
+            "#suiteList QPushButton { min-height: 18px; padding: 0px 6px; }"
+        )
         self._check_layout = QVBoxLayout(self._scroll_content)
-        self._check_layout.setContentsMargins(4, 4, 4, 4)
-        self._check_layout.setSpacing(6)
+        self._check_layout.setContentsMargins(2, 2, 2, 2)
+        self._check_layout.setSpacing(2)
         self._check_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(self._scroll_content)
         split.addWidget(scroll)
@@ -863,7 +871,9 @@ class AutoTestRunner(QObject):
         """构建单项行：勾选框 + 状态徽标 + 注册表声明的参数 SpinBox。"""
         cb = QCheckBox(parent, text=item.name, command=lambda i=item: self._on_check_toggle(i))
         cb.setChecked(False)
-        cb.setMinimumWidth(220)
+        cb.setFixedHeight(_SUITE_ROW_H)
+        # 按文字宽度排，多余空白留给行尾，避免把参数顶开
+        cb.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         spec = SUITE_BY_NAME.get(item.name)
         est = item_est_sec(item.name)
         tip_parts = []
@@ -880,13 +890,14 @@ class AutoTestRunner(QObject):
         wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         h = QHBoxLayout(wrap)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(4)
+        h.setSpacing(2)
         h.addWidget(cb, 0)
 
         badge = QLabel(wrap, text="")
         badge.setWordWrap(False)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFixedWidth(badge.fontMetrics().horizontalAdvance("运行中") + 14)
+        badge.setFixedWidth(0)
+        badge.hide()
         badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         badge.setToolTip("运行状态：待测 / 运行中 / 通过 / 失败 / 跳过")
         item.badge = badge
@@ -901,6 +912,7 @@ class AutoTestRunner(QObject):
                 selected = set(cg.default)
             for value, title in cg.options:
                 box = QCheckBox(wrap, text=title)
+                box.setFixedHeight(_SUITE_ROW_H)
                 box.setChecked(value in selected)
                 if cg.tooltip:
                     box.setToolTip(cg.tooltip)
@@ -913,8 +925,9 @@ class AutoTestRunner(QObject):
             item.start_kw[cg.key] = [value for value, _title in cg.options if value in selected]
 
         for cs in item_choice_specs(item.name):
-            h.addWidget(QLabel(wrap, text=cs.label), 0)
+            h.addWidget(self._suite_tag(wrap, cs.label), 0)
             combo = QComboBox(wrap)
+            combo.setFixedHeight(_SUITE_ROW_H)
             for value, title in cs.options:
                 combo.addItem(title, value)
             cur = str(item.start_kw.get(cs.key, cs.default))
@@ -931,13 +944,13 @@ class AutoTestRunner(QObject):
             h.addWidget(combo, 0)
 
         for ps in item_param_specs(item.name):
-            h.addWidget(QLabel(wrap, text=ps.label), 0)
+            h.addWidget(self._suite_tag(wrap, ps.label), 0)
             edit = QLineEdit(wrap)
             cur = int(item.start_kw.get(ps.key, ps.default))
             edit.setText(str(cur))
             edit.setValidator(QIntValidator(ps.minimum, ps.maximum, edit))
-            edit.setFixedWidth(max(48, 12 + 10 * max(3, len(str(ps.maximum)))))
-            edit.setFixedHeight(CTRL_HEIGHT)
+            edit.setFixedWidth(max(36, 8 + 8 * max(2, len(str(ps.maximum)))))
+            edit.setFixedHeight(_SUITE_ROW_H)
             edit.setAlignment(Qt.AlignmentFlag.AlignRight)
             tip = ps.tooltip or f"参数 {ps.key}"
             edit.setToolTip(
@@ -950,7 +963,6 @@ class AutoTestRunner(QObject):
             )
             item.param_spins[ps.key] = edit
             h.addWidget(edit, 0)
-        h.addStretch(1)
         detail_btn = QPushButton(
             wrap,
             text="详情",
@@ -958,10 +970,19 @@ class AutoTestRunner(QObject):
             command=lambda n=item.name: self._show_item_detail(n),
         )
         detail_btn.setToolTip("查看这项的实现和步骤")
+        detail_btn.setFixedHeight(_SUITE_ROW_H)
         set_button_intent(detail_btn, "quiet")
         item.detail_button = detail_btn
         h.addWidget(detail_btn, 0)
+        h.addStretch(1)
         return wrap
+
+    @staticmethod
+    def _suite_tag(parent, text: str) -> QLabel:
+        """行内短标签：不换行，避免把这一行撑高。"""
+        lab = QLabel(parent, text=text)
+        lab.setWordWrap(False)
+        return lab
 
     def _show_item_detail(self, name: str) -> None:
         """弹出该项的实现说明和步骤。"""
@@ -1061,41 +1082,41 @@ class AutoTestRunner(QObject):
         self._persist_settings()
 
     def _set_item_badge(self, item: _TestItem, state: str | None) -> None:
-        """更新逐项状态徽标（PENDING/RUNNING 或结果串）。"""
+        """更新逐项状态徽标（PENDING/RUNNING 或结果串）。空闲时不占位。"""
         badge = getattr(item, "badge", None)
         if badge is None:
             return
         if state is None:
             badge.setText("")
             badge.setStyleSheet("")
+            badge.hide()
             return
         _p = current_palette()
+        tip = ""
         if state == "PENDING":
-            badge.setText("待测")
-            badge.setStyleSheet(f"color:{_p.muted_fg};")
-            return
-        if state == "RUNNING":
-            badge.setText("运行中")
-            badge.setStyleSheet(f"color:{_p.base_fg}; font-weight:bold;")
-            return
-        text = str(state)
-        if _suite_result_is_pass(text):
-            badge.setText("通过")
-            badge.setStyleSheet(f"color:{_p.success}; font-weight:bold;")
-        elif text.upper().startswith("SKIP"):
-            badge.setText("跳过")
-            badge.setStyleSheet(f"color:{_p.warning};")
+            text, style = "待测", f"color:{_p.muted_fg};"
+        elif state == "RUNNING":
+            text, style = "运行中", f"color:{_p.base_fg}; font-weight:bold;"
         else:
-            badge.setText("失败")
-            badge.setStyleSheet(f"color:{_p.danger}; font-weight:bold;")
-        badge.setToolTip(text)
+            tip = str(state)
+            if _suite_result_is_pass(tip):
+                text, style = "通过", f"color:{_p.success}; font-weight:bold;"
+            elif tip.upper().startswith("SKIP"):
+                text, style = "跳过", f"color:{_p.warning};"
+            else:
+                text, style = "失败", f"color:{_p.danger}; font-weight:bold;"
+        badge.setText(text)
+        badge.setStyleSheet(style)
+        badge.setToolTip(tip or "运行状态：待测 / 运行中 / 通过 / 失败 / 跳过")
+        badge.setFixedWidth(badge.fontMetrics().horizontalAdvance("运行中") + 8)
+        badge.show()
 
     def _add_items_grid(self, host_layout, parent, items: list[_TestItem], *, cols: int = 1) -> None:
         """单列列表：参数输入对齐，避免双列网格错位。"""
         gl = QGridLayout()
         gl.setContentsMargins(0, 0, 0, 0)
-        gl.setHorizontalSpacing(8)
-        gl.setVerticalSpacing(2)
+        gl.setHorizontalSpacing(4)
+        gl.setVerticalSpacing(0)
         for c in range(cols):
             gl.setColumnStretch(c, 1)
         for i, item in enumerate(items):
@@ -1148,8 +1169,8 @@ class AutoTestRunner(QObject):
             return
         host = QWidget(parent)
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(2)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self._add_items_grid(lay, host, items, cols=1)
         self._check_layout.addWidget(host)
         self._outside_host = host
@@ -1166,10 +1187,12 @@ class AutoTestRunner(QObject):
             return
         host = QWidget(parent)
         lay = QVBoxLayout(host)
-        lay.setContentsMargins(0, 2, 0, 6)
-        lay.setSpacing(2)
+        lay.setContentsMargins(0, 0, 0, 2)
+        lay.setSpacing(0)
         self._screen_hw_label = QLabel(host, text="小屏硬件版本：未读取")
         self._screen_sn_label = QLabel(host, text="SN：未读取")
+        self._screen_hw_label.setWordWrap(False)
+        self._screen_sn_label.setWordWrap(False)
         lay.addWidget(self._screen_hw_label)
         lay.addWidget(self._screen_sn_label)
         self._screen_sn_btn = QPushButton(
@@ -1178,6 +1201,7 @@ class AutoTestRunner(QObject):
             command=self._query_screen_sn_now,
             compact=True,
         )
+        self._screen_sn_btn.setFixedHeight(_SUITE_ROW_H)
         self._screen_sn_btn.setToolTip("立即向小屏读取硬件版本和 SN，不启动整套点检")
         set_button_intent(self._screen_sn_btn, "quiet")
         btn_row = QHBoxLayout()
