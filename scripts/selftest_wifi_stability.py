@@ -266,12 +266,11 @@ def test_ui_module_and_main_window_wiring() -> None:
     _ok("wifi stability tab builds")
 
     mw = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
+    assert "WiFi连断稳定性" not in mw
     for needle in (
-        "_ensure_wifi_stability_module",
         "begin_wifi_stability_session",
         "end_wifi_stability_session",
         "_wifi_stability_hold",
-        "WiFi连断稳定性",
         "_sync_periodic_badge_for_link",
         "_on_grpc_link_lost",
         "set_link_lost_callback",

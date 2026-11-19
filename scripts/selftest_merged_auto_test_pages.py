@@ -343,7 +343,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     special_titles = [special.tabText(i) for i in range(special.count())]
     assert "自动化测试" not in special_titles, special_titles
     assert "回归" in special_titles, special_titles
-    assert "WiFi连断稳定性" in special_titles, special_titles
+    assert "WiFi连断稳定性" not in special_titles, special_titles
     assert "分中Z压测" in special_titles, special_titles
     assert "稳定性测试" not in special_titles, special_titles
     assert "一键自动化" not in special_titles, special_titles
