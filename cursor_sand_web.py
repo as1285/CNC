@@ -91,11 +91,20 @@ _logs: list[dict] = []
 _logs_lock = threading.Lock()
 
 
-def add_log(msg: str, level: str = "info") -> None:
+def add_log(msg: str, level: str = "info", progress: dict | None = None) -> None:
     with _logs_lock:
-        _logs.append(
-            {"time": datetime.now().strftime("%H:%M:%S"), "msg": msg, "level": level}
-        )
+        item = {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "msg": msg,
+            "level": level,
+        }
+        if progress:
+            item["progress"] = {
+                "page": int(progress["page"]),
+                "pages": int(progress["pages"]),
+                "count": int(progress.get("count") or 0),
+            }
+        _logs.append(item)
         if len(_logs) > 200:
             _logs.pop(0)
 
@@ -771,12 +780,18 @@ def _fetch_filtered_usage_events(cookie: str, since: datetime) -> tuple[list, in
             f"每页 {needed_size} 条，共 {pages} 页"
         )
         batches: dict[int, list | None] = {1: first}
-        add_log(f"明细进度 1/{pages} 页，本页 {len(first)} 条")
+        add_log(
+            f"明细进度 1/{pages} 页，本页 {len(first)} 条",
+            progress={"page": 1, "pages": pages, "count": len(first)},
+        )
         for page in range(2, pages + 1):
             st, pg = load(page, needed_size)
             if st == 200:
                 batches[page] = list(pg.get("usageEventsDisplay") or [])
-                add_log(f"明细进度 {page}/{pages} 页，本页 {len(batches[page])} 条")
+                add_log(
+                    f"明细进度 {page}/{pages} 页，本页 {len(batches[page])} 条",
+                    progress={"page": page, "pages": pages, "count": len(batches[page])},
+                )
             else:
                 batches[page] = None
                 detail = pg.get("_httperror", "") if isinstance(pg, dict) else ""
@@ -997,6 +1012,47 @@ body {
   box-shadow: 0 0 0 4px rgba(148,163,184,.18);
 }
 .status-bar.ready .status-dot { background: var(--accent-2); box-shadow: 0 0 0 4px rgba(13,148,136,.16); }
+.status-body { flex: 1 1 280px; min-width: 0; }
+.status-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#account-meta { min-width: 0; }
+.fetch-pct {
+  flex: 0 0 auto; font-family: var(--mono); font-weight: 600; font-size: 12.5px;
+  color: var(--accent); font-variant-numeric: tabular-nums; letter-spacing: -.02em;
+  background: var(--accent-soft); border-radius: 999px; padding: 2px 9px; line-height: 1.45;
+}
+.fetch-pct[hidden] { display: none; }
+.fetch-track { margin-top: 8px; height: 8px; }
+.fetch-track[hidden] { display: none; }
+.fetch-track .bar-fill { position: relative; overflow: hidden; }
+.fetch-track .bar-fill::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.5), transparent);
+  transform: translateX(-120%);
+}
+.fetch-track:not(.indeterminate) .bar-fill::after { animation: fetch-sheen 1.5s ease-in-out infinite; }
+.fetch-track.indeterminate .bar-fill {
+  width: 100%;
+  background-image: linear-gradient(90deg, #d7ebe6 0%, #5eead4 42%, #0f766e 50%, #5eead4 58%, #d7ebe6 100%);
+  background-size: 220% 100%;
+  animation: fetch-indet 1.15s linear infinite;
+}
+.fetch-track.indeterminate .bar-fill::after { animation: none; opacity: 0; }
+.status-bar.loading .status-dot {
+  background: var(--accent-2); box-shadow: 0 0 0 4px rgba(13,148,136,.16);
+  animation: fetch-pulse 1.2s ease-in-out infinite;
+}
+@keyframes fetch-indet {
+  0% { background-position: 100% 0; }
+  100% { background-position: -120% 0; }
+}
+@keyframes fetch-sheen {
+  0% { transform: translateX(-130%); }
+  100% { transform: translateX(220%); }
+}
+@keyframes fetch-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(.82); opacity: .65; }
+}
 .err {
   display: none; margin: 0 0 14px; padding: 12px 14px; border-radius: 12px;
   background: #fff7ed; border: 1px solid #fdba74; color: var(--danger);
@@ -1186,7 +1242,15 @@ tr.row-child td:first-child { padding-left: 28px; }
 
   <div class="status-bar" id="status-bar">
     <span class="status-dot" aria-hidden="true"></span>
-    <div id="account-meta">尚未拉取。请先在 Cursor 客户端登录，再点「拉取并汇总」。</div>
+    <div class="status-body">
+      <div class="status-line">
+        <div id="account-meta">尚未拉取。请先在 Cursor 客户端登录，再点「拉取并汇总」。</div>
+        <div class="fetch-pct" id="fetch-pct" hidden>0%</div>
+      </div>
+      <div class="bar-track fetch-track" id="fetch-track" hidden role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="明细拉取进度">
+        <div class="bar-fill" id="fetch-bar"></div>
+      </div>
+    </div>
   </div>
   <div class="err" id="err"></div>
 
@@ -1595,22 +1659,84 @@ document.getElementById('range').addEventListener('click', e => {
   });
 });
 
+function readProgress(log) {
+  if (!log) return null;
+  const p = log.progress;
+  if (p && Number(p.pages) > 0) {
+    return { page: Number(p.page) || 0, pages: Number(p.pages), count: Number(p.count) || 0 };
+  }
+  const m = String(log.msg || '').match(/明细进度\s+(\d+)\s*\/\s*(\d+)\s*页(?:，本页\s+(\d+)\s*条)?/);
+  if (!m) return null;
+  return { page: Number(m[1]), pages: Number(m[2]), count: m[3] != null ? Number(m[3]) : 0 };
+}
+function paintFetch(logs, fallbackText) {
+  const list = Array.isArray(logs) ? logs : [];
+  const barWrap = document.getElementById('status-bar');
+  const meta = document.getElementById('account-meta');
+  const track = document.getElementById('fetch-track');
+  const fill = document.getElementById('fetch-bar');
+  const pctEl = document.getElementById('fetch-pct');
+  let prog = null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    prog = readProgress(list[i]);
+    if (prog) break;
+  }
+  const last = list.length ? list[list.length - 1] : null;
+  barWrap.classList.add('loading');
+  barWrap.classList.remove('ready');
+  track.hidden = false;
+  if (prog && prog.pages > 0) {
+    const ratio = Math.max(0, Math.min(1, prog.page / prog.pages));
+    const pct = Math.round(ratio * 100);
+    const detail = [prog.page + ' / ' + prog.pages + ' 页'];
+    if (prog.count) detail.push('本页 ' + prog.count + ' 条');
+    meta.textContent = (last && last.level === 'error' && last.msg)
+      ? last.msg
+      : ('正在拉取明细 · ' + detail.join(' · '));
+    pctEl.hidden = false;
+    pctEl.textContent = pct + '%';
+    track.classList.remove('indeterminate');
+    track.setAttribute('aria-valuenow', String(pct));
+    fill.style.width = (ratio * 100) + '%';
+    return;
+  }
+  meta.textContent = (last && last.msg) || fallbackText || '正在拉取用量明细…';
+  pctEl.hidden = true;
+  track.classList.add('indeterminate');
+  track.removeAttribute('aria-valuenow');
+  fill.style.width = '';
+}
+function clearFetch() {
+  const barWrap = document.getElementById('status-bar');
+  const track = document.getElementById('fetch-track');
+  const fill = document.getElementById('fetch-bar');
+  const pctEl = document.getElementById('fetch-pct');
+  barWrap.classList.remove('loading');
+  track.hidden = true;
+  track.classList.remove('indeterminate');
+  track.removeAttribute('aria-valuenow');
+  pctEl.hidden = true;
+  fill.style.width = '0%';
+}
+
 async function loadUsage() {
   const btn = document.getElementById('btn');
   const err = document.getElementById('err');
   const rangeBtns = document.querySelectorAll('.range-btn');
+  const token = {};
+  let fetchToken = token;
   err.textContent = '';
   btn.disabled = true; btn.textContent = '拉取中…';
   rangeBtns.forEach(b => b.disabled = true);
-  document.getElementById('account-meta').textContent = '正在拉取用量明细…';
+  paintFetch([], '正在拉取用量明细…');
   const progressTimer = setInterval(async () => {
     try {
       const lr = await fetch('/api/logs');
       const lj = await lr.json();
+      if (fetchToken !== token) return;
       const logs = lj.logs || [];
       if (!logs.length) return;
-      const last = logs[logs.length - 1];
-      document.getElementById('account-meta').textContent = (last.time || '') + '  ' + (last.msg || '');
+      paintFetch(logs);
     } catch (e) {}
   }, 700);
   try {
@@ -1620,7 +1746,13 @@ async function loadUsage() {
       body: JSON.stringify({ range: RANGE })
     });
     const data = await r.json();
-    if (!data.ok) { err.textContent = data.error || '拉取失败'; return; }
+    fetchToken = null;
+    if (!data.ok) {
+      err.textContent = data.error || '拉取失败';
+      clearFetch();
+      document.getElementById('account-meta').textContent = data.error || '拉取失败';
+      return;
+    }
     USAGE = data;
     document.getElementById('s-member').textContent = data.membership || '—';
     document.getElementById('s-sub').textContent = data.subscription || '—';
@@ -1641,6 +1773,7 @@ async function loadUsage() {
     document.getElementById('adv-billed').textContent = data.billed_cost_usd || '—';
     const ot = data.other || {};
     document.getElementById('adv-other').textContent = (ot.event_count || 0) + ' 条 / ' + (ot.cost_usd || '$0.00');
+    clearFetch();
     document.getElementById('account-meta').textContent =
       '账号：' + (data.email || '—') +
       '　·　' + (data.range_label || '当月') + '自 ' + (data.data_since || '—') +
@@ -1657,7 +1790,10 @@ async function loadUsage() {
     switchPage('pool');
   } catch (e) {
     err.textContent = String(e);
+    clearFetch();
+    document.getElementById('account-meta').textContent = '拉取失败';
   } finally {
+    fetchToken = null;
     clearInterval(progressTimer);
     btn.disabled = false; btn.textContent = '拉取并汇总';
     rangeBtns.forEach(b => b.disabled = false);
