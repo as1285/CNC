@@ -658,14 +658,11 @@ class MainWindow(QMainWindow):
         self._serial_connect_in_progress = False
         self._port_refresh_in_progress = False
         self._wifi_connect_in_progress = False
-        self._wifi_stability_hold = False
         self._wifi_auto_reconnect_tries = 0
         self._wifi_auto_reconnect_gen = 0
         self._wifi_reconnect_after_disconnect = False
         # send_command 失败时写入说明字符串，成功则为 None（供 GCODE 等中止判断）
         self._last_send_command_failure = None
-        # 最近一次已通过协议封装、即将写入串口的完整帧（供稳定性测试日志等）
-        self._last_send_command_frame_bytes: bytes | None = None
         # 中央布局
         self._central = QWidget()
         self.setCentralWidget(self._central)
@@ -937,11 +934,10 @@ class MainWindow(QMainWindow):
         self._last_periodic_status_badge = None
         self._apply_periodic_status_badge("周期: —", "off")
         self._reset_rate_override_toolbar()
-        if not getattr(self, "_wifi_stability_hold", False):
-            self._halt_production_test_for_serial_disconnect()
-            self._halt_auto_test_runner_for_serial_disconnect()
-            self._halt_z_centering_stress_for_serial_disconnect()
-            self._stop_console_pause_resume_cycle()
+        self._halt_production_test_for_serial_disconnect()
+        self._halt_auto_test_runner_for_serial_disconnect()
+        self._halt_z_centering_stress_for_serial_disconnect()
+        self._stop_console_pause_resume_cycle()
         self._refresh_screen_file_transfer_state()
         self._maybe_schedule_wifi_auto_reconnect()
 
@@ -963,8 +959,6 @@ class MainWindow(QMainWindow):
     def _schedule_wifi_auto_reconnect(self, *, from_failure: bool) -> None:
         """10 秒后后台重连小屏；超过 3 次则停止。"""
         if getattr(self, "_closing", False):
-            return
-        if getattr(self, "_wifi_stability_hold", False):
             return
         if not self._connection_mode_is_wifi():
             return
@@ -989,8 +983,6 @@ class MainWindow(QMainWindow):
     def _run_scheduled_wifi_auto_reconnect(self) -> None:
         """定时器到期后发起一次断线重连。"""
         if getattr(self, "_closing", False):
-            return
-        if getattr(self, "_wifi_stability_hold", False):
             return
         if self.serial_comm.is_connected():
             return
@@ -1025,90 +1017,6 @@ class MainWindow(QMainWindow):
         if module is not None:
             module.halt_for_serial_disconnect()
 
-    def begin_wifi_stability_session(self) -> None:
-        """WiFi 连断专项开始：停实时监控、锁定连接栏，避免全局 halt 打断循环。"""
-        self._cancel_wifi_auto_reconnect()
-        self._wifi_stability_hold = True
-        self._stop_serial_realtime_log()
-        btn = getattr(self, "connect_button", None)
-        if btn is not None:
-            btn.setEnabled(False)
-        for w in (
-            getattr(self, "_conn_serial_radio", None),
-            getattr(self, "_conn_wifi_radio", None),
-            getattr(self, "wifi_ip_combo", None),
-            getattr(self, "wifi_password_edit", None),
-            getattr(self, "wifi_port_edit", None),
-        ):
-            if w is not None:
-                w.setEnabled(False)
-        if hasattr(self, "status_bar"):
-            self.status_bar.showMessage("WiFi 连断稳定性测试进行中")
-
-    def sync_wifi_stability_conn_bar(self, *, connected: bool, message: str) -> None:
-        """测试循环中刷新连接按钮、状态栏和周期徽章，按钮保持禁用。"""
-        if not getattr(self, "_wifi_stability_hold", False):
-            return
-        btn = getattr(self, "connect_button", None)
-        if btn is not None:
-            btn.setText("断开" if connected else "连接")
-            btn.setEnabled(False)
-        if hasattr(self, "status_bar"):
-            self.status_bar.showMessage(message or "WiFi 连断稳定性测试进行中")
-        self._sync_periodic_badge_for_link(connected)
-
-    def end_wifi_stability_session(self, *, connected: bool) -> None:
-        """WiFi 连断专项结束：解锁连接栏，按最终连接态恢复监控或断开 UI。"""
-        self._wifi_stability_hold = False
-        for w in (
-            getattr(self, "_conn_serial_radio", None),
-            getattr(self, "_conn_wifi_radio", None),
-            getattr(self, "wifi_ip_combo", None),
-            getattr(self, "wifi_password_edit", None),
-            getattr(self, "wifi_port_edit", None),
-        ):
-            if w is not None:
-                w.setEnabled(True)
-        btn = getattr(self, "connect_button", None)
-        if btn is not None:
-            btn.setEnabled(True)
-        if connected:
-            if btn is not None:
-                btn.setText("断开")
-            ip = ""
-            port = str(DEFAULT_WIFI_SCREEN_PORT)
-            if hasattr(self, "wifi_ip_var"):
-                ip = str(self.wifi_ip_var.get() or "").strip()
-            if hasattr(self, "wifi_port_var"):
-                port = str(self.wifi_port_var.get() or port)
-            if hasattr(self, "status_bar"):
-                self.status_bar.showMessage(f"已连接小屏 {ip}:{port}")
-            self._save_connection_prefs()
-            self._try_start_log_realtime_monitor_if_enabled()
-            self._apply_periodic_status_badge("周期: 等待上报…", "off")
-            self._refresh_screen_file_transfer_state()
-            try:
-                self._refresh_safety_mode_from_device()
-            except Exception:
-                pass
-        else:
-            self._apply_serial_disconnected_ui("WiFi 连断稳定性测试结束，当前未连接")
-
-    def _sync_periodic_badge_for_link(self, connected: bool) -> None:
-        """按实际连接态刷新右上角周期徽章；断开时清掉就绪(Ready)。"""
-        if connected:
-            if not getattr(self, "_last_periodic_status_badge", None):
-                self._apply_periodic_status_badge("周期: 等待上报…", "off")
-            return
-        self._last_periodic_status_badge = None
-        self._pending_periodic_status_badge = None
-        self._last_machine_status_rows_key = None
-        self._last_machine_status_parsed = None
-        self._last_status_rx_line = None
-        self._last_status_rx_mono = 0.0
-        self._apply_periodic_status_badge("周期: —", "off")
-        self._reset_rate_override_toolbar()
-
     def _on_grpc_link_lost(self, reason: str) -> None:
         """小屏 gRPC 流意外结束后，同步顶部连接栏；超时类断流稍后再连。"""
         try:
@@ -1117,10 +1025,7 @@ class MainWindow(QMainWindow):
             report = f"小屏断连诊断失败：{exc}"
         if report:
             self.log(report, level="WARNING")
-        hold = bool(getattr(self, "_wifi_stability_hold", False))
-        self._wifi_reconnect_after_disconnect = (
-            (not hold) and grpc_link_lost_is_transient(reason)
-        )
+        self._wifi_reconnect_after_disconnect = grpc_link_lost_is_transient(reason)
         self._request_serial_disconnect_on_io_error(
             reason or "小屏 gRPC 已断开", "gRPC"
         )
@@ -1135,15 +1040,6 @@ class MainWindow(QMainWindow):
         def _do() -> None:
             """主线程安排后台断开，完成后更新 UI。"""
             self._serial_io_disconnect_pending = False
-            if getattr(self, "_wifi_stability_hold", False):
-                connected = bool(self.serial_comm.is_connected())
-                self.sync_wifi_stability_conn_bar(
-                    connected=connected,
-                    message=(
-                        detail if connected else f"小屏 gRPC 已断开: {detail}"
-                    ),
-                )
-                return
             if not self.serial_comm.is_connected():
                 try:
                     self.serial_comm.disconnect()
@@ -1189,8 +1085,6 @@ class MainWindow(QMainWindow):
     ) -> None:
         """后台刷新串口列表并打开连接，避免启动和点击连接时阻塞 Qt 事件循环。"""
         if self._serial_connect_in_progress or self._closing:
-            return
-        if getattr(self, "_wifi_stability_hold", False):
             return
         if self.serial_comm.is_connected():
             return
@@ -1293,8 +1187,6 @@ class MainWindow(QMainWindow):
     def _begin_wifi_connect(self, *, auto: bool = False, reconnect: bool = False) -> None:
         """后台建立小屏 gRPC 连接，避免主线程阻塞触发看门狗。"""
         if self._wifi_connect_in_progress:
-            return
-        if getattr(self, "_wifi_stability_hold", False):
             return
         if self.serial_comm.is_connected():
             return
@@ -2241,9 +2133,6 @@ class MainWindow(QMainWindow):
 
     def toggle_connection(self):
         """切换连接状态（串口或小屏 gRPC）"""
-        if getattr(self, "_wifi_stability_hold", False):
-            self.log("WiFi 连断稳定性测试进行中，请先停止测试", level="WARNING")
-            return
         if self.serial_comm.is_connected():
             self._cancel_wifi_auto_reconnect()
             if getattr(self, "_disconnect_busy", False):
@@ -7925,7 +7814,6 @@ class MainWindow(QMainWindow):
             wire = command_to_wifi_wire(command)
             wire_log = format_wifi_wire_log(wire)
             self.log(f"发送外设指令(gRPC): {wire_log}", level=log_level)
-            self._last_send_command_frame_bytes = wire
             self._last_peripheral_send_attempt = {"hex": wire_log, "cmd": command}
             try:
                 response = self.serial_comm.write_frame_and_read_raw(wire, **read_kw)
@@ -8047,7 +7935,6 @@ class MainWindow(QMainWindow):
             frame.extend(frame_tail)
 
         sent_mid = frame[2]
-        self._last_send_command_frame_bytes = bytes(frame)
 
         # 记录日志（完整十六进制帧直发，不再二次封装）
         hex_frame = " ".join(f"{b:02X}" for b in frame)
@@ -8264,12 +8151,6 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self._pl_monitor = None
-        wifi_mod = getattr(self, "wifi_stability_module", None)
-        if wifi_mod is not None:
-            try:
-                wifi_mod.stop()
-            except Exception:
-                pass
         stress_mod = getattr(self, "z_centering_stress_module", None)
         if stress_mod is not None:
             try:
