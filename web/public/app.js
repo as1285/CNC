@@ -4424,13 +4424,13 @@ function archivePageData() {
 }
 
 function pageDataPanel(pageId) {
-  const box = document.createElement("section");
-  box.className = "group wide page-data";
-  const title = document.createElement("h2");
+  const box = document.createElement("details");
+  box.className = "page-data";
+  const title = document.createElement("summary");
   title.textContent = "本页记录";
   const hint = document.createElement("p");
   hint.className = "hint";
-  hint.textContent = "这一页发出的指令会自动写入数据库。下面可以再存一条备注。";
+  hint.textContent = "这一页发出的指令会自动写入数据库。展开后可以再存一条备注。";
   const name = field("标题", "");
   const area = document.createElement("textarea");
   area.placeholder = "备注";
@@ -4819,7 +4819,9 @@ function renderPage() {
   if (usesTabs(page)) {
     renderTabbedPage(page);
   } else {
-    pageNode.replaceChildren(...page.sections.map((section) => renderSection(section)));
+    pageNode.replaceChildren(...page.sections
+      .filter((section) => section.kind !== "log")
+      .map((section) => renderSection(section)));
   }
   pageNode.appendChild(pageDataPanel(page.id));
   refreshParams();
