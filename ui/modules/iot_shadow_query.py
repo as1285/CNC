@@ -46,6 +46,7 @@ from core.iot_shadow_query import (
 from ui.qt_style import (
     PAD_PAGE,
     apply_compact_layout,
+    current_palette,
     make_scroll_page,
     mono_font,
     tune_form_control,
@@ -154,6 +155,8 @@ class IotShadowQueryModule:
         scroll, _inner, page = make_scroll_page(tab)
         # 内容比视口宽时仍能滚到按钮，避免关掉横向滚动后点击落在视口外。
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        page.setContentsMargins(PAD_PAGE[0], 0, PAD_PAGE[0], 2)
+        page.setSpacing(2)
         layout.addWidget(scroll, 1)
 
         hint = WrappingLabel("通过 SN 查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。")
@@ -188,7 +191,7 @@ class IotShadowQueryModule:
         self.result_host = QWidget()
         self.result_layout = QVBoxLayout(self.result_host)
         self.result_layout.setContentsMargins(0, 0, 0, 0)
-        self.result_layout.setSpacing(4)
+        self.result_layout.setSpacing(2)
         page.addWidget(self.result_host)
 
         header = QHBoxLayout()
@@ -204,13 +207,15 @@ class IotShadowQueryModule:
         page.addWidget(desc)
 
         metrics = QHBoxLayout()
+        metrics.setSpacing(6)
         self.device_count_value = self._add_metric(metrics, "已处理设备")
+        metrics.addSpacing(12)
         self.page_count_value = self._add_metric(metrics, "已处理页数")
+        metrics.addStretch(1)
         page.addLayout(metrics)
 
         self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(6)
+        self._thin_progress(self.progress)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         page.addWidget(self.progress)
@@ -270,19 +275,16 @@ class IotShadowQueryModule:
         self.stop_batch_button.setEnabled(False)
         self.stop_batch_button.clicked.connect(self.stop_batch)
         row.addWidget(self.stop_batch_button)
-        row.addStretch(1)
-        page.addLayout(row)
-
-        action_row = QHBoxLayout()
         self.use_current_button = QPushButton("设为对比版本")
-        tune_push_button(self.use_current_button, role="compact", min_width=112)
+        tune_push_button(self.use_current_button, role="compact", min_width=96)
         self.use_current_button.setToolTip("用上面最近一次查询成功的设备，填写软件版本")
         self.use_current_button.clicked.connect(self.use_current_as_expected)
-        action_row.addWidget(self.use_current_button)
-        self.include_hardware_check = QCheckBox("设为对比版本时包含硬件版本")
-        action_row.addWidget(self.include_hardware_check)
-        action_row.addStretch(1)
-        page.addLayout(action_row)
+        row.addWidget(self.use_current_button)
+        self.include_hardware_check = QCheckBox("包含硬件版本")
+        self.include_hardware_check.setToolTip("设为对比版本时，把硬件版本一并写入")
+        row.addWidget(self.include_hardware_check)
+        row.addStretch(1)
+        page.addLayout(row)
 
         self._add_version_fields(page, "软件版本", SOFTWARE_VERSION_LABELS)
         self._add_version_fields(page, "硬件版本", HARDWARE_VERSION_LABELS)
@@ -292,8 +294,7 @@ class IotShadowQueryModule:
         self.batch_status = QLabel("")
         page.addWidget(self.batch_status)
         self.batch_progress = QProgressBar()
-        self.batch_progress.setTextVisible(False)
-        self.batch_progress.setFixedHeight(6)
+        self._thin_progress(self.batch_progress)
         self.batch_progress.setRange(0, 100)
         self.batch_progress.setValue(0)
         page.addWidget(self.batch_progress)
@@ -313,8 +314,8 @@ class IotShadowQueryModule:
         self.mismatch_edit.setReadOnly(True)
         self.mismatch_edit.setFont(mono_font())
         self.mismatch_edit.setPlaceholderText("版本不同的 SN 会显示在这里，每行一个。")
-        self.mismatch_edit.setMinimumHeight(96)
-        self.mismatch_edit.setMaximumHeight(160)
+        self.mismatch_edit.setMinimumHeight(64)
+        self.mismatch_edit.setMaximumHeight(120)
         page.addWidget(self.mismatch_edit)
 
         detail_caption = QLabel("差异明细")
@@ -324,33 +325,36 @@ class IotShadowQueryModule:
         self.detail_edit.setReadOnly(True)
         self.detail_edit.setFont(mono_font())
         self.detail_edit.setPlaceholderText("这里说明每个 SN 哪个版本不同，以及读取失败、无影子的设备。")
-        self.detail_edit.setMinimumHeight(96)
-        self.detail_edit.setMaximumHeight(180)
+        self.detail_edit.setMinimumHeight(64)
+        self.detail_edit.setMaximumHeight(120)
         page.addWidget(self.detail_edit)
 
     def _add_version_fields(self, page: QVBoxLayout, title: str, labels: dict[str, str]) -> None:
-        """三列版本输入，标签贴着短输入框。留空表示这一项不参与对比。"""
+        """三列版本输入。每一对标签和输入框单独成组，避免长标签把短标签撑开。"""
         heading = QLabel(title)
         heading.setStyleSheet("font-weight: 700;")
         page.addWidget(heading)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(2)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(1)
         columns = 3
         for index, (name, label) in enumerate(labels.items()):
+            pair = QWidget()
+            pair.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            pair_layout = QHBoxLayout(pair)
+            pair_layout.setContentsMargins(0, 0, 0, 0)
+            pair_layout.setSpacing(4)
             caption = QLabel(label)
-            caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             caption.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             edit = QLineEdit()
             edit.setPlaceholderText("不对比")
-            tune_form_control(edit, chars=10, fixed=True)
-            row = index // columns
-            col = (index % columns) * 2
-            grid.addWidget(caption, row, col)
-            grid.addWidget(edit, row, col + 1)
+            tune_form_control(edit, chars=8, fixed=True)
+            pair_layout.addWidget(caption)
+            pair_layout.addWidget(edit)
+            grid.addWidget(pair, index // columns, index % columns, Qt.AlignmentFlag.AlignLeft)
             self._expected_edits[name] = edit
-        grid.setColumnStretch(columns * 2, 1)
+        grid.setColumnStretch(columns, 1)
         page.addLayout(grid)
 
     def _versions_path(self) -> Path:
@@ -659,16 +663,23 @@ class IotShadowQueryModule:
             timer.stop()
 
     def _add_metric(self, layout: QHBoxLayout, caption: str) -> QLabel:
-        box = QWidget()
-        column = QVBoxLayout(box)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        column.addWidget(QLabel(caption))
+        """统计项横排：标题和数字同一行，不占一整块高度。"""
+        layout.addWidget(QLabel(caption))
         value = QLabel("0")
-        value.setStyleSheet("font-size: 16pt; font-weight: 700;")
-        column.addWidget(value)
-        layout.addWidget(box, 1)
+        value.setStyleSheet("font-weight: 700;")
+        layout.addWidget(value)
         return value
+
+    @staticmethod
+    def _thin_progress(bar: QProgressBar) -> None:
+        """进度条收成一条细线，避免在列表中间占一整行高度。"""
+        mark = current_palette().mark
+        bar.setTextVisible(False)
+        bar.setFixedHeight(4)
+        bar.setStyleSheet(
+            "QProgressBar { border: none; min-height: 4px; max-height: 4px; background: transparent; }"
+            f"QProgressBar::chunk {{ background: {mark}; }}"
+        )
 
     def _render_devices(self, devices: list[DeviceRecord]) -> None:
         while self.result_layout.count():
@@ -679,8 +690,8 @@ class IotShadowQueryModule:
         for index, device in enumerate(devices):
             block = QWidget()
             column = QVBoxLayout(block)
-            column.setContentsMargins(0, 8, 0, 0)
-            column.setSpacing(2)
+            column.setContentsMargins(0, 2, 0, 0)
+            column.setSpacing(1)
             title = QLabel(f"{device.thing_name}    {device.status_text}")
             title.setFont(mono_font())
             column.addWidget(title)
@@ -706,13 +717,22 @@ class IotShadowQueryModule:
 
     @staticmethod
     def _add_rows(layout: QVBoxLayout, title: str, rows) -> None:
+        """版本结果按三列横排，不再一行只放一个版本。"""
         if not rows:
             return
         layout.addWidget(QLabel(title))
-        for row in rows:
-            line = QLabel(f"{row.label}    {row.value}")
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(0)
+        columns = 3
+        for index, row in enumerate(rows):
+            line = QLabel(f"{row.label}  {row.value}")
             line.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            layout.addWidget(line)
+            line.setWordWrap(False)
+            grid.addWidget(line, index // columns, index % columns, Qt.AlignmentFlag.AlignLeft)
+        grid.setColumnStretch(columns, 1)
+        layout.addLayout(grid)
 
     def _show_shadow(self, index: int) -> None:
         if index < 0 or index >= len(self._records):
