@@ -217,3 +217,11 @@ scripts/crawl_tax_images.py
 web/node_modules/
 web/config.json
 web/data/
+
+# 行情页不属于本项目，仅本机使用，勿推 GitLab
+btc_gate_price_web.py
+eth_5m.json
+scripts/_tmp_btc_*.py
+scripts/_tmp_eth*.py
+scripts/_tmp_sup.py
+scripts/_tmp_snap.py
