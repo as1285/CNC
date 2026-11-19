@@ -876,14 +876,14 @@ def test_production_test_tab_list(app: QApplication) -> None:
     expected = (
         "整机",
         "三轴",
-        "刀库",
         "Z轴探针",
         "第四轴",
-        "主轴散热",
         "自动烧录",
     )
     for need in expected:
         assert need in titles, titles
+    assert "刀库" not in titles, titles
+    assert "主轴散热" not in titles, titles
     top_titles = [notebook.tabText(i) for i in range(notebook.count())]
     assert "固件版本" in top_titles, top_titles
     assert mod._firmware_version is not None
@@ -903,11 +903,11 @@ def test_production_test_tab_list(app: QApplication) -> None:
         "控制台",
         "三模组测试",
         "XYZ精度",
-        "回程间隙",
         "回零精度",
     ):
         assert need in xyz_titles, xyz_titles
     assert "光栅尺" not in xyz_titles, xyz_titles
+    assert "回程间隙" not in xyz_titles, xyz_titles
     for i in range(xyz_tabs.count()):
         mod._xyz._ensure_built(i)
         nested = xyz_tabs.widget(i)

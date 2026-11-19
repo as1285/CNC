@@ -1,4 +1,4 @@
-"""生产测试入口：装配整机/三轴/刀库等产测子页，并转发串口回包给各状态机。
+"""生产测试入口：装配整机/三轴等产测子页，并转发串口回包给各状态机。
 
 挂载：主窗口顶层「生产测试」。上半是子标签（首次点开才建控件），下半是共用结果日志。
 
@@ -6,9 +6,8 @@
 - 固件版本在主窗口顶层页签（``production_test_firmware_version``），不在整机子页里
 - 整机 ``production_test_complete_machine``
 - 三轴 ``production_test_xyz``
-- 刀库 ``production_test_tool_library``
 - Z 探针 ``production_test_z_probe``（含仅 Z 轴分中误差）
-- 第四轴 / 虎钳 / 散热 / 烧录 对应 ``production_test_*.py``
+- 第四轴 / 虎钳 / 烧录 对应 ``production_test_*.py``
 - 「芯片类型」一览挂在主窗口顶层（``AutoBurnPanel.build_chip_type_page``），不在产测子页内
 
 运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
@@ -41,7 +40,7 @@ from ui.qt_widget_shims import QPushButton
 
 
 class ProductionTestModule:
-    """生产测试主模块：顶层页对齐独立产测（整机/三轴/刀库/第四轴等）。"""
+    """生产测试主模块：顶层页对齐独立产测（整机/三轴/第四轴等）。"""
 
     _POLL_MS = 100
 
@@ -144,10 +143,8 @@ class ProductionTestModule:
         for title, builder in (
             ("整机", self._build_complete_machine_tab),
             ("三轴", self._build_xyz_tab),
-            ("刀库", self._build_tool_tab),
             ("Z轴探针", self._build_z_probe_tab),
             ("第四轴", self._build_fourth_axis_tab),
-            ("主轴散热", self._build_spindle_cooling_tab),
             ("自动烧录", self._build_auto_burn_tab),
         ):
             placeholder = QWidget()
