@@ -142,19 +142,6 @@ class HomingTestModule:
         body = QVBoxLayout(controls)
         apply_compact_layout(body, spacing=6)
 
-        hint = QLabel(
-            "单轴 $HX…$HA / 全轴 $H；可先反向预移（短距或最远行程）再回零，完成后要求 MPos≈0。"
-            "行程摸底：回零后以 F50 撞两侧硬限位测行程。"
-        )
-        hint.setFont(QFont(FONT_UI_SMALL, 9))
-        hint.setWordWrap(True)
-        hint.setToolTip(
-            "勾选「回零前反向移动」时，先确认 MPos 是否在零位（不在则先回零），"
-            "再离开限位（短距，或沿方向走到硬限位），最后正式回零；"
-            "开始前会探测是否接受 A 轴指令；反复测试会等待结束并检测 Alarm。"
-        )
-        body.addWidget(hint)
-
         prep = QGroupBox("回零前反向移动")
         prep_l = QHBoxLayout(prep)
         apply_compact_layout(prep_l, margins=(8, 14, 8, 8), spacing=6)
