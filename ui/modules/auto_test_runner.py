@@ -80,6 +80,7 @@ from ui.qt_style import (
     apply_compact_layout,
     make_scroll_text,
     scroll_text_to_end,
+    set_button_intent,
     tune_push_button,
     tune_spin_box,
 )
@@ -422,12 +423,24 @@ class AutoTestRunner(QObject):
         )
 
         top_row = QHBoxLayout()
+        top_row.setSpacing(6)
         self.select_all_btn = QPushButton(tab, text="全选", command=self._select_all, compact=True)
         self.deselect_all_btn = QPushButton(tab, text="全不选", command=self._deselect_all, compact=True)
         tune_push_button(self.select_all_btn, role="compact")
         tune_push_button(self.deselect_all_btn, role="compact")
+        set_button_intent(self.select_all_btn, "quiet", segment="left")
+        set_button_intent(self.deselect_all_btn, "quiet", segment="right")
+        select_pair = QWidget(tab)
+        select_lay = QHBoxLayout(select_pair)
+        select_lay.setContentsMargins(0, 0, 0, 0)
+        select_lay.setSpacing(0)
+        select_lay.addWidget(self.select_all_btn)
+        select_lay.addWidget(self.deselect_all_btn)
         self._count_label = QLabel(tab, text="已选 0/0 项")
         self._count_label.setObjectName("hintMuted")
+        self._count_label.setWordWrap(False)
+        self._count_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self._fit_label_line(self._count_label)
         self._preset_combo = QComboBox(tab)
         self._preset_combo.addItem("（场景预设）", "")
         visible_names = None
@@ -455,6 +468,7 @@ class AutoTestRunner(QObject):
         tune_push_button(self.rerun_failed_btn, role="compact")
         self.rerun_failed_btn.setEnabled(False)
         self.rerun_failed_btn.setToolTip("仅勾选上次未通过的项目，便于复测")
+        set_button_intent(self.rerun_failed_btn, "quiet")
         self._fail_fast_cb = QCheckBox(tab, text="失败即停", command=self._on_fail_fast_toggle)
         # 列表还没建，勾选信号会把已保存的项目写成空
         self._fail_fast_cb.blockSignals(True)
@@ -475,26 +489,31 @@ class AutoTestRunner(QObject):
         self._filter_edit.setMaximumWidth(160)
         self._est_label = QLabel(tab, text="预估: —")
         self._est_label.setObjectName("hintMuted")
+        self._est_label.setWordWrap(False)
+        self._est_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self._fit_label_line(self._est_label)
         self.start_btn = QPushButton(tab, text="开始测试", command=self._start_all, primary=True)
+        self.start_btn.setToolTip("请先勾选至少一个测试项")
         self.skip_btn = QPushButton(
             tab, text="跳过当前", command=self._skip_current_test, compact=True
         )
-        tune_push_button(self.skip_btn, role="compact")
+        tune_push_button(self.skip_btn, role="compact", min_width=76)
         self.skip_btn.setEnabled(False)
         self.skip_btn.setToolTip("放弃当前项并继续后续队列（不中断整轮）")
         self.stop_btn = QPushButton(tab, text="停止", command=self._stop_all, compact=True)
+        tune_push_button(self.stop_btn, role="compact", min_width=64)
         self.stop_btn.setEnabled(False)
-        top_row.addWidget(self.select_all_btn)
-        top_row.addWidget(self.deselect_all_btn)
+        self.stop_btn.setToolTip("停止当前项，并结束后面还没跑的项目")
+        top_row.addWidget(select_pair)
         top_row.addWidget(self._count_label)
         top_row.addWidget(self._preset_combo)
-        top_row.addWidget(self.rerun_failed_btn)
         top_row.addWidget(self._fail_fast_cb)
         top_row.addWidget(self._rounds_label)
         top_row.addWidget(self._rounds_spin)
         top_row.addWidget(self._filter_edit)
         top_row.addWidget(self._est_label)
         top_row.addStretch(1)
+        top_row.addWidget(self.rerun_failed_btn)
         top_row.addWidget(self.start_btn)
         top_row.addWidget(self.skip_btn)
         top_row.addWidget(self.stop_btn)
@@ -558,13 +577,16 @@ class AutoTestRunner(QObject):
         self._clear_log_btn = QPushButton(
             tab, text="清空日志", command=self._clear_result_log, compact=True
         )
+        self._clear_log_btn.setToolTip("只清空右侧日志，不影响已生成的汇总")
         for btn in (
             self._export_btn,
             self._clear_log_btn,
         ):
             tune_push_button(btn, role="compact")
+            set_button_intent(btn, "quiet")
             bottom_row.addWidget(btn)
         root.addLayout(bottom_row)
+        self._sync_run_buttons()
 
         self.parent.schedule_ui(0, self._finish_init)
 
@@ -862,7 +884,10 @@ class AutoTestRunner(QObject):
         h.addWidget(cb, 0)
 
         badge = QLabel(wrap, text="")
-        badge.setMinimumWidth(34)
+        badge.setWordWrap(False)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setFixedWidth(badge.fontMetrics().horizontalAdvance("运行中") + 14)
+        badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         badge.setToolTip("运行状态：待测 / 运行中 / 通过 / 失败 / 跳过")
         item.badge = badge
         h.addWidget(badge, 0)
@@ -933,6 +958,7 @@ class AutoTestRunner(QObject):
             command=lambda n=item.name: self._show_item_detail(n),
         )
         detail_btn.setToolTip("查看这项的实现和步骤")
+        set_button_intent(detail_btn, "quiet")
         item.detail_button = detail_btn
         h.addWidget(detail_btn, 0)
         return wrap
@@ -1153,6 +1179,7 @@ class AutoTestRunner(QObject):
             compact=True,
         )
         self._screen_sn_btn.setToolTip("立即向小屏读取硬件版本和 SN，不启动整套点检")
+        set_button_intent(self._screen_sn_btn, "quiet")
         btn_row = QHBoxLayout()
         btn_row.addWidget(self._screen_sn_btn, 0)
         btn_row.addStretch(1)
@@ -1193,6 +1220,7 @@ class AutoTestRunner(QObject):
             return
         self._append_log("开始读取 SN 和小屏硬件版本")
         self._show_screen_sn("读取中", "读取中")
+        self._set_screen_sn_busy(True)
 
         def work() -> None:
             """后台发令并解析回包。"""
@@ -1209,6 +1237,7 @@ class AutoTestRunner(QObject):
                 """主线程刷新标签和日志。"""
                 if self._shutdown:
                     return
+                self._set_screen_sn_busy(False)
                 if parsed:
                     hw, sn = parsed
                     self._show_screen_sn(hw, sn)
@@ -1309,8 +1338,16 @@ class AutoTestRunner(QObject):
             getattr(self, "rerun_failed_btn", None),
             getattr(self, "_screen_sn_btn", None),
         ):
-            if w is not None:
-                w.setEnabled(enabled)
+            if w is None:
+                continue
+            if (
+                w is getattr(self, "_screen_sn_btn", None)
+                and enabled
+                and w.property("intent") == "busy"
+            ):
+                w.setEnabled(False)
+                continue
+            w.setEnabled(enabled)
         for item in self._test_items:
             for sp in (getattr(item, "param_spins", {}) or {}).values():
                 sp.setEnabled(enabled)
@@ -1362,8 +1399,10 @@ class AutoTestRunner(QObject):
             n = sum(1 for i in self._test_items if i.enabled)
             total = len(self._test_items)
             self._count_label.setText(f"已选 {n}/{total} 项")
+            self._fit_label_line(self._count_label)
         self._update_category_headers()
         self._refresh_estimate_label()
+        self._sync_run_buttons()
 
     def _select_all(self):
         """顶部全选；筛选生效时只勾选可见项。"""
@@ -1444,12 +1483,74 @@ class AutoTestRunner(QObject):
         self._set_selection(set(names))
         self._append_log(f"已勾选上次未通过的 {len(names)} 项: {', '.join(names)}")
 
+    def _selected_count(self) -> int:
+        """当前勾选的测试项数量。"""
+        return sum(1 for item in self._test_items if item.enabled)
+
+    def _sync_run_buttons(self) -> None:
+        """按空闲 / 有勾选 / 运行中切换开始、跳过、停止的文案和强调。
+
+        没勾选时「开始测试」保持可点（点下去会提示先勾选），但不做成主按钮。
+        跑起来之后开始键变成不可点的「运行中」，跳过和停止才成为可操作按钮。
+        """
+        start = getattr(self, "start_btn", None)
+        if start is None:
+            return
+        running = self.is_suite_running()
+        picked = self._selected_count() > 0
+        sig = (running, picked)
+        if sig != getattr(self, "_run_button_sig", None):
+            self._run_button_sig = sig
+            skip = getattr(self, "skip_btn", None)
+            stop = getattr(self, "stop_btn", None)
+            if running:
+                start.setText("运行中")
+                start.setEnabled(False)
+                start.setToolTip("测试进行中，可跳过当前项或停止")
+                set_button_intent(start, "busy")
+                if skip is not None:
+                    skip.setEnabled(True)
+                    set_button_intent(skip, "warn")
+                if stop is not None:
+                    stop.setEnabled(True)
+                    set_button_intent(stop, "danger")
+            else:
+                start.setText("开始测试")
+                start.setEnabled(True)
+                start.setToolTip(
+                    "按当前勾选开始串行测试" if picked else "请先勾选至少一个测试项"
+                )
+                set_button_intent(start, "primary" if picked else "quiet")
+                if skip is not None:
+                    skip.setEnabled(False)
+                    set_button_intent(skip, "quiet")
+                if stop is not None:
+                    stop.setEnabled(False)
+                    set_button_intent(stop, "quiet")
+        self._refresh_rerun_button()
+
+    def _set_screen_sn_busy(self, busy: bool) -> None:
+        """单独读 SN 时把按钮改成「读取中」，结束后恢复。"""
+        btn = getattr(self, "_screen_sn_btn", None)
+        if btn is None:
+            return
+        if busy:
+            btn.setText("读取中…")
+            btn.setEnabled(False)
+            set_button_intent(btn, "busy")
+            return
+        btn.setText("获取sn和小屏固件版本")
+        btn.setEnabled(not self.is_suite_running())
+        set_button_intent(btn, "quiet")
+
     def _refresh_rerun_button(self) -> None:
-        """有未通过项且未在跑时才启用「重跑失败项」。"""
+        """有未通过项且未在跑时才启用「重跑失败项」，并亮成警示按钮。"""
         btn = getattr(self, "rerun_failed_btn", None)
         if btn is None:
             return
-        btn.setEnabled(bool(self._failed_item_names()) and not self.is_suite_running())
+        on = bool(self._failed_item_names()) and not self.is_suite_running()
+        btn.setEnabled(on)
+        set_button_intent(btn, "warn" if on else "quiet")
 
     def _apply_item_filter(self, text: str) -> None:
         """按名称/分类/标签过滤显示，空串还原全部。"""
@@ -1510,6 +1611,7 @@ class AutoTestRunner(QObject):
         names = [i.name for i in self._test_items if i.enabled]
         if not names:
             lab.setText("预估: —")
+            self._fit_label_line(lab)
             return
         try:
             rounds = int(self._rounds_spin.value())
@@ -1518,6 +1620,14 @@ class AutoTestRunner(QObject):
         est = estimate_total_sec(names, rounds=rounds)
         suffix = f" × {rounds} 次" if rounds > 1 else ""
         lab.setText(f"预估: 约 {format_duration_cn(est)}{suffix}")
+        self._fit_label_line(lab)
+
+    def _fit_label_line(self, label) -> None:
+        """工具条上的短标签保持单行，宽度跟住文字，避免被挤成两行或裁掉。"""
+        if label is None:
+            return
+        label.setWordWrap(False)
+        label.setMinimumWidth(label.fontMetrics().horizontalAdvance(label.text()) + 8)
 
     def _persist_settings(self) -> None:
         """把勾选、轮次、失败即停和逐项参数写入 QSettings。"""
@@ -2046,10 +2156,7 @@ class AutoTestRunner(QObject):
         self._suite_started_at = time.monotonic()
         self._suite_elapsed_sec = 0.0
         self._reset_stats_ui()
-        self.start_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
-        if getattr(self, "skip_btn", None) is not None:
-            self.skip_btn.setEnabled(True)
+        self._sync_run_buttons()
         self._set_suite_selection_enabled(False)
         self._open_suite_log_file()
         if self._suite_log_path:
@@ -2244,10 +2351,7 @@ class AutoTestRunner(QObject):
             self._suite_elapsed_sec = time.monotonic() - started
         self._suite_active = False
         self._current_ctrl = None
-        self.start_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
-        if getattr(self, "skip_btn", None) is not None:
-            self.skip_btn.setEnabled(False)
+        self._sync_run_buttons()
         self._set_suite_selection_enabled(True)
         self.progress_bar.setValue(self.progress_bar.maximum())
         self._update_progress_ui(finished=True)
@@ -2436,8 +2540,7 @@ class AutoTestRunner(QObject):
             # 断连时 UI 可能已半销毁，至少恢复按钮与运行标志
             self._suite_active = False
             try:
-                self.start_btn.setEnabled(True)
-                self.stop_btn.setEnabled(False)
+                self._sync_run_buttons()
             except Exception:
                 pass
 

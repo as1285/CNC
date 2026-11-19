@@ -49,6 +49,8 @@ def test_qss_uses_tokens() -> None:
     assert f"min-height: {CTRL_HEIGHT}px" in qss
     assert f"min-height: {CTRL_HEIGHT_JOG}px" in qss
     assert "font-size: 10pt" not in qss
+    for intent in ("primary", "danger", "warn", "quiet", "busy"):
+        assert f'QPushButton[intent="{intent}"]' in qss
     _ok("QSS uses FONT_PT_UI / CTRL_HEIGHT")
 
 

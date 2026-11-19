@@ -206,10 +206,15 @@ def test_spot_check_defaults_to_none_selected() -> None:
     runner, _settings = _build_spot_page()
     _check(not any(i.enabled for i in runner._test_items), "点检页无历史时应全不选")
     _check(runner._preset_combo.currentData() in ("", None), "不应自动选中新版本点检")
+    _check(runner.start_btn.isEnabled(), "未勾选时开始仍可点，用来提示先勾选")
+    _check(runner.start_btn.property("intent") == "quiet", "未勾选时开始按钮不强调")
+    _check(not runner.stop_btn.isEnabled(), "未运行时停止不可点")
+    _check(runner.stop_btn.property("intent") == "quiet", "未运行时停止按钮弱化")
 
     runner, settings = _build_spot_page(["RFID读写测试"])
     on = {i.name for i in runner._test_items if i.enabled}
     _check(on == {"RFID读写测试"}, f"用户自己的部分勾选应保留，实际 {on}")
+    _check(runner.start_btn.property("intent") == "primary", "有勾选时开始按钮是主操作")
 
     runner, settings = _build_spot_page(list(VERSION_CHECK_ITEMS))
     _check(not any(i.enabled for i in runner._test_items), "旧的整页点检勾选应清掉")
@@ -287,8 +292,10 @@ def test_category_and_global_buttons_click() -> None:
 
     runner.select_all_btn.click()
     _check(all(i.enabled for i in runner._test_items), "顶部全选应勾满全部项")
+    _check(runner.start_btn.property("intent") == "primary", "全选后开始按钮应强调")
     runner.deselect_all_btn.click()
     _check(not any(i.enabled for i in runner._test_items), "顶部全不选应清空全部勾选")
+    _check(runner.start_btn.property("intent") == "quiet", "全不选后开始按钮应收回强调")
     _ok("分类/顶部 全选·清空 按钮点击生效")
 
 
@@ -560,6 +567,11 @@ def test_queue_run_and_badges() -> None:
     runner._start_all()
     _check(runner.is_suite_running(), "开始后应处于运行态")
     _check(runner.skip_btn.isEnabled(), "运行中应可跳过当前项")
+    _check(runner.start_btn.text() == "运行中", "运行中开始按钮应显示状态")
+    _check(not runner.start_btn.isEnabled(), "运行中不可再次开始")
+    _check(runner.start_btn.property("intent") == "busy", "运行中开始按钮应为进行中样式")
+    _check(runner.stop_btn.isEnabled() and runner.stop_btn.property("intent") == "danger", "运行中停止应为危险操作")
+    _check(runner.skip_btn.property("intent") == "warn", "运行中跳过应为警示操作")
     done = []
     for _ in range(len(names)):
         cur = runner._current_test_name
@@ -575,6 +587,9 @@ def test_queue_run_and_badges() -> None:
         item = next(i for i in runner._test_items if i.name == n)
         _check(item.badge.text() == "通过", f"{n} 应显示通过徽标")
     _check(runner._stat_pass_label.text() == "3", "统计通过数应为 3")
+    _check(runner.start_btn.text() == "开始测试" and runner.start_btn.isEnabled(), "结束后恢复开始")
+    _check(runner.start_btn.property("intent") == "primary", "结束后仍有勾选，开始保持主操作")
+    _check(not runner.stop_btn.isEnabled() and runner.stop_btn.property("intent") == "quiet", "结束后停止不可点")
     _ok("队列执行 + 逐项徽标 + 统计")
 
 
@@ -597,6 +612,7 @@ def test_fail_fast_and_rerun_failed() -> None:
     failed = runner._failed_item_names()
     _check(failed == [second], f"未通过项应为 {second}，实际 {failed}")
     _check(runner.rerun_failed_btn.isEnabled(), "应可重跑失败项")
+    _check(runner.rerun_failed_btn.property("intent") == "warn", "有失败项时重跑按钮应亮起")
     runner._select_failed_only()
     on = {i.name for i in runner._test_items if i.enabled}
     _check(on == {second}, f"重跑失败项应只勾选 {second}，实际 {on}")

@@ -2,7 +2,7 @@
 
 ``apply_app_style`` / ``apply_theme`` 在启动时按配置套用浅/深底色，无强调色。
 各页应使用 ``PAD_PAGE``、``apply_compact_layout``、``make_scroll_text``、
-``tune_push_button`` 等，避免再写死颜色或字号。控件高度看 ``CTRL_HEIGHT``，
+``tune_push_button``、``set_button_intent`` 等，避免再写死颜色或字号。控件高度看 ``CTRL_HEIGHT``，
 界面字号看 ``FONT_PT_UI``。``current_palette()`` 取当前语义色。
 """
 from __future__ import annotations
@@ -125,6 +125,130 @@ def tune_push_button(
         btn.setMinimumWidth(width)
     btn.setSizePolicy(hp, QSizePolicy.Policy.Fixed)
     return btn
+
+
+def set_button_intent(btn: QPushButton, intent: str, *, segment: str = "") -> None:
+    """给按钮打上语义（primary / danger / warn / quiet / busy），样式走主题 QSS。
+
+    ``segment`` 为 ``left`` / ``right`` 时做成连在一起的一对。意图没变则不刷新。
+    """
+    segment = segment or ""
+    if btn.property("intent") == intent and (btn.property("segment") or "") == segment:
+        return
+    btn.setProperty("intent", intent)
+    btn.setProperty("segment", segment)
+    btn.setCursor(
+        Qt.CursorShape.ArrowCursor
+        if intent == "busy"
+        else Qt.CursorShape.PointingHandCursor
+    )
+    style = btn.style()
+    style.unpolish(btn)
+    style.polish(btn)
+    btn.update()
+
+
+def _button_intent_qss(p: Palette) -> str:
+    """主操作 / 危险 / 警示 / 弱化 / 进行中 五套按钮，明暗各一套填充色。"""
+    if p.mode == "dark":
+        primary_bg, primary_fg = "#e8ebf0", "#1c2128"
+        primary_hover, primary_pressed = "#d5dae2", "#c3cad3"
+        danger_bg, danger_fg = "#8a3a36", "#fff5f4"
+        danger_hover, danger_pressed = "#a04640", "#6e2e2b"
+        warn_bg, warn_fg, warn_border = "#4a3c22", "#f6e0a8", "#e0b04a"
+        warn_hover, warn_pressed = "#5c4a2a", "#3d311c"
+    else:
+        primary_bg, primary_fg = "#1f2937", "#f8fafc"
+        primary_hover, primary_pressed = "#374151", "#111827"
+        danger_bg, danger_fg = "#b91c1c", "#ffffff"
+        danger_hover, danger_pressed = "#991b1b", "#7f1d1d"
+        warn_bg, warn_fg, warn_border = "#fff7ed", "#9a3412", "#d97706"
+        warn_hover, warn_pressed = "#ffedd5", "#fed7aa"
+    return f"""
+    QPushButton[intent="primary"] {{
+        background-color: {primary_bg};
+        color: {primary_fg};
+        border: 1px solid {primary_bg};
+        font-weight: 600;
+    }}
+    QPushButton[intent="primary"]:hover {{
+        background-color: {primary_hover};
+        border-color: {primary_hover};
+    }}
+    QPushButton[intent="primary"]:pressed {{
+        background-color: {primary_pressed};
+        border-color: {primary_pressed};
+    }}
+    QPushButton[intent="danger"] {{
+        background-color: {danger_bg};
+        color: {danger_fg};
+        border: 1px solid {danger_bg};
+        font-weight: 600;
+    }}
+    QPushButton[intent="danger"]:hover {{
+        background-color: {danger_hover};
+        border-color: {danger_hover};
+    }}
+    QPushButton[intent="danger"]:pressed {{
+        background-color: {danger_pressed};
+        border-color: {danger_pressed};
+    }}
+    QPushButton[intent="warn"] {{
+        background-color: {warn_bg};
+        color: {warn_fg};
+        border: 1px solid {warn_border};
+        font-weight: 600;
+    }}
+    QPushButton[intent="warn"]:hover {{
+        background-color: {warn_hover};
+    }}
+    QPushButton[intent="warn"]:pressed {{
+        background-color: {warn_pressed};
+    }}
+    QPushButton[intent="quiet"] {{
+        background-color: transparent;
+        color: {p.base_fg};
+        border: 1px solid {p.border};
+        font-weight: 400;
+    }}
+    QPushButton[intent="quiet"]:hover {{
+        background-color: {p.hover_bg};
+        border-color: {p.mark};
+    }}
+    QPushButton[intent="quiet"]:pressed {{
+        background-color: {p.pressed_bg};
+    }}
+    QPushButton[intent="busy"],
+    QPushButton[intent="busy"]:disabled {{
+        background-color: {p.control_bg};
+        color: {p.base_fg};
+        border: 1px solid {p.mark};
+        font-weight: 600;
+    }}
+    QPushButton[intent="primary"]:disabled,
+    QPushButton[intent="danger"]:disabled,
+    QPushButton[intent="warn"]:disabled {{
+        background-color: {p.control_bg};
+        color: {p.disabled_fg};
+        border: 1px solid {p.border};
+        font-weight: 400;
+    }}
+    QPushButton[intent="quiet"]:disabled {{
+        background-color: transparent;
+        color: {p.disabled_fg};
+        border: 1px solid {p.border_soft};
+        font-weight: 400;
+    }}
+    QPushButton[segment="left"] {{
+        border-top-right-radius: 0px;
+        border-bottom-right-radius: 0px;
+    }}
+    QPushButton[segment="right"] {{
+        border-top-left-radius: 0px;
+        border-bottom-left-radius: 0px;
+        border-left: none;
+    }}
+    """
 
 
 def tune_form_control(
@@ -506,6 +630,7 @@ def _palette_for(mode: str) -> Palette:
 
 def build_qss(p: Palette) -> str:
     """按调色板生成全局 QSS（token 化，支持明暗主题）。"""
+    intent = _button_intent_qss(p)
     return f"""
     QMainWindow, QWidget {{
         background-color: {p.window_bg};
@@ -734,6 +859,7 @@ def build_qss(p: Palette) -> str:
     QPushButton#accent:pressed {{
         background-color: {p.pressed_bg};
     }}
+    {intent}
     QCheckBox, QRadioButton {{
         spacing: 6px;
         min-height: {CTRL_HEIGHT}px;
