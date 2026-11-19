@@ -1,17 +1,5 @@
 /** 网页分页。指令与桌面程序经小屏下发的手动按钮对齐，不引用界面代码。 */
 
-function percentButtons(from, to, step, codeAt) {
-  const buttons = [];
-  for (let pct = from; pct <= to; pct += step) {
-    buttons.push({ label: `${pct}%`, command: codeAt(pct) });
-  }
-  return buttons;
-}
-
-function hexByte(value) {
-  return `0x${value.toString(16).toUpperCase()}`;
-}
-
 const REALTIME = [
   {
     title: "基本控制",
@@ -125,35 +113,9 @@ export const PAGES = [
             ],
           },
           {
-            title: "进给倍率",
-            groups: [
-              {
-                title: "队列 M200–M215",
-                buttons: percentButtons(0, 150, 10, (pct) => `M${200 + pct / 10}`),
-              },
-              {
-                title: "实时 0xC0–0xCF",
-                buttons: percentButtons(0, 150, 10, (pct) => hexByte(0xc0 + pct / 10)),
-              },
-            ],
-          },
-          {
-            title: "进给倍率自动测试",
-            kind: "feedauto",
-            note: "按次数沿 X 来回。1 次 = 去程 + 回程，每程把实时进给倍率从 10% 打到 150%，每档保持 1 秒。会移动 X 轴。",
-          },
-          {
-            title: "主轴倍率",
-            groups: [
-              {
-                title: "队列 M225–M232",
-                buttons: percentButtons(50, 120, 10, (pct) => `M${225 + (pct - 50) / 10}`),
-              },
-              {
-                title: "实时 0xD0–0xD7",
-                buttons: percentButtons(50, 120, 10, (pct) => hexByte(0xd0 + (pct - 50) / 10)),
-              },
-            ],
+            title: "倍率",
+            kind: "override",
+            note: "一套百分比。上方选择队列或实时后再点百分比。进给自动来回仍按实时倍率从 10% 打到 150%。",
           },
         ],
       },
@@ -184,6 +146,7 @@ export const PAGES = [
       },
       {
         title: "虎钳",
+        auto: "vise",
         groups: [
           {
             title: "队列",
@@ -205,8 +168,7 @@ export const PAGES = [
       },
       {
         title: "第四轴",
-        kind: "astep",
-        buttons: [{ label: "A轴回零 $HA", command: "$HA" }],
+        kind: "fa-aging",
       },
       {
         title: "副控制器",
@@ -367,7 +329,7 @@ export const PAGES = [
     id: "production",
     title: "生产测试",
     layout: "tabs",
-    blurb: "整机、三轴、刀库、探针、第四轴和主轴散热的手动项。",
+    blurb: "整机、三轴、探针、第四轴和烧录说明。光栅尺和回程间隙仍用桌面程序。",
     sections: [
       {
         title: "整机",
@@ -453,35 +415,14 @@ export const PAGES = [
             note: "行程摸底、限位与软限位循环需桌面控制器与本地文件，请用桌面「生产测试 → 三轴 → 三模组测试」。",
           },
           {
-            title: "光栅尺",
-            kind: "note",
-            note: "光栅尺经本机串口采集，网页端不支持。请用桌面「生产测试 → 三轴 → 光栅尺」。",
-          },
-          {
             title: "XYZ精度",
             kind: "note",
             note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → XYZ精度」。",
           },
           {
-            title: "回程间隙",
-            kind: "note",
-            note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → 回程间隙」。",
-          },
-          {
             title: "回零精度",
             kind: "note",
             note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → 回零精度」。单轴回零可用本页「控制台」。",
-          },
-        ],
-      },
-      {
-        title: "刀库",
-        layout: "tabs",
-        panels: [
-          {
-            title: "刀库灯带",
-            kind: "note",
-            note: "灯带为目视检查项，无下发指令。请在机床侧确认灯带显示。",
           },
         ],
       },
@@ -541,10 +482,6 @@ export const PAGES = [
         buttons: [{ label: "A轴值回零", command: "$HA" }],
       },
       {
-        title: "主轴散热",
-        kind: "prod-cooling",
-      },
-      {
         title: "自动烧录",
         kind: "note",
         note: "J-Link / esptool 烧录仅桌面程序支持。芯片型号见「芯片类型」页；烧录请用桌面「生产测试 → 自动烧录」。",
@@ -555,11 +492,10 @@ export const PAGES = [
     id: "special",
     title: "专项测试",
     layout: "tabs",
-    blurb: "回零、换刀场景、WiFi 连断、分中 Z 压测和原理回归。步骤与桌面专项测试一致。",
+    blurb: "回零、换刀场景、分中 Z 压测和原理回归。回零页含反向预移、反复回零和行程摸底。",
     sections: [
       { title: "回零测试", kind: "homing" },
       { title: "换刀专项测试", kind: "toolchange" },
-      { title: "WiFi连断稳定性", kind: "wifi" },
       { title: "分中Z压测", kind: "zstress" },
       { title: "回归", kind: "regression" },
     ],

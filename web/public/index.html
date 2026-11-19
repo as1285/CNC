@@ -57,15 +57,30 @@
       </main>
       <section class="log-panel">
         <div id="log-resize" title="拖动调整高度"></div>
-        <div class="log-bar">
-          <strong id="statusline">状态：—</strong>
-          <span id="log-file" class="hint"></span>
-          <span class="log-actions">
-            <label><input id="show-status" type="checkbox">记录周期状态</label>
-            <button type="button" id="log-export" class="btn-ghost">导出TXT</button>
-            <button type="button" id="log-clear" class="btn-ghost" title="只清空屏幕，已保存的文本还在">清理日志</button>
-            <button type="button" id="log-toggle" class="btn-ghost">收起日志</button>
-          </span>
+        <div class="log-tools">
+          <div class="log-bar">
+            <input id="log-search" type="search" placeholder="搜索日志，回车应用">
+            <label class="log-filter">类型
+              <select id="log-type">
+                <option value="">全部</option>
+                <option value="错误">错误</option>
+                <option value="成功">成功</option>
+                <option value="警告">警告</option>
+              </select>
+            </label>
+            <button type="button" id="log-apply" class="btn-ghost">应用</button>
+            <button type="button" id="log-reset" class="btn-ghost">重置</button>
+          </div>
+          <div class="log-bar">
+            <strong id="statusline">状态：—</strong>
+            <span id="log-file" class="hint"></span>
+            <span class="log-actions">
+              <label><input id="show-status" type="checkbox">记录周期状态</label>
+              <button type="button" id="log-export" class="btn-ghost">导出TXT</button>
+              <button type="button" id="log-clear" class="btn-ghost" title="只清空屏幕，已保存的文本还在">清理日志</button>
+              <button type="button" id="log-toggle" class="btn-ghost">收起日志</button>
+            </span>
+          </div>
         </div>
         <div id="log"></div>
       </section>

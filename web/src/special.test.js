@@ -144,13 +144,12 @@ test("丢包行能解析，层1极差和层3 ΔZ 有判定", () => {
   assert.equal(regressionView().groups[0].items.length, 9);
 });
 
-test("专项测试页分成五个子页", () => {
+test("专项测试页分成四个子页", () => {
   const page = PAGES.find((item) => item.id === "special");
   assert.equal(page.layout, "tabs");
   assert.deepEqual(page.sections.map((section) => section.title), [
     "回零测试",
     "换刀专项测试",
-    "WiFi连断稳定性",
     "分中Z压测",
     "回归",
   ]);

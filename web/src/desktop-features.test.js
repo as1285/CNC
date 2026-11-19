@@ -4,7 +4,7 @@ import test from "node:test";
 import { commandToWifiWire } from "./wire.js";
 import { applyToolSettingCoords, toolSettingGoZeroCommands, toolSetterWriteParams, toolSlotWriteParams } from "./tool-setting.js";
 import { mcuLine, parseReportSn, parseVersionReport } from "./versions.js";
-import { feedOverrideCommand, planXMove, runFeedOverrideAuto } from "./feed-override.js";
+import { feedOverrideCommand, overrideCommand, planXMove, runFeedOverrideAuto } from "./feed-override.js";
 
 test("固件版本和 SN 回包", () => {
   const versions = parseVersionReport("[main-version:1.2.3, main-hwd:A1, vice-version:9]");
@@ -41,6 +41,10 @@ test("进给倍率按剩余行程向右", () => {
   assert.equal(plan.target, -50);
   assert.equal(feedOverrideCommand(50), "0xC5");
   assert.equal(feedOverrideCommand(100), "0xCA");
+  assert.equal(overrideCommand("feed", 50, false), "M205");
+  assert.equal(overrideCommand("feed", 50, true), "0xC5");
+  assert.equal(overrideCommand("spindle", 100, false), "M230");
+  assert.equal(overrideCommand("spindle", 100, true), "0xD5");
 });
 
 test("进给倍率来回一次会去再回", async () => {

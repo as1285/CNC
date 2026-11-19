@@ -12,14 +12,15 @@ import {
   resultIsPass,
   runScreenSn,
   runSuite,
+  runViseQueueAuto,
   summarizeResults,
 } from "/mod/checklist-suite.js";
-import { runHomeOnce, runHomeRepeat, runSoftLimit, runTravelSurvey } from "/mod/homing.js";
+import { runHomeOnce, runHomeRepeat, runTravelSurvey } from "/mod/homing.js";
+import { runFourthAxisAging } from "/mod/fourth-axis.js";
 import { regressionView, runRegressionItem } from "/mod/regression.js";
 import { TOOL_CATEGORIES, VERDICTS, formatToolReport, parseTriggerCommands, triggerLabel } from "/mod/tool-scenarios.js";
-import { DEFAULT_PROBES, runWifiStability } from "/mod/wifi-stability.js";
 import { parseToolCycle, runZStress } from "/mod/z-stress.js";
-import { runFeedOverrideAuto, mergeStatus } from "/mod/feed-override.js";
+import { mergeStatus, overrideCommand, runFeedOverrideAuto } from "/mod/feed-override.js";
 import {
   OVERSEAS,
   diffOverseas,
@@ -77,6 +78,8 @@ const pageTitle = document.querySelector("#page-title");
 const pageNode = document.querySelector("#page");
 const statusline = document.querySelector("#statusline");
 const showStatus = document.querySelector("#show-status");
+const logSearch = document.querySelector("#log-search");
+const logType = document.querySelector("#log-type");
 const logNode = document.querySelector("#log");
 const logPanel = document.querySelector(".log-panel");
 const notice = document.querySelector("#notice");
@@ -166,26 +169,65 @@ function restoreLink() {
 
 restoreLink();
 
-const WIDE = new Set(["params", "cloud", "push-ota", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "wifi", "zstress", "regression"]);
-const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle", "magazine-ctrl", "rfid-write", "toolparams", "prod-cooling"]);
+const WIDE = new Set(["params", "cloud", "push-ota", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "override", "fa-aging", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "zstress", "regression"]);
+const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "override", "fa-aging", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle", "magazine-ctrl", "rfid-write", "toolparams", "prod-cooling"]);
 
 function headers() {
   return { "Content-Type": "application/json" };
 }
 
+function classifyLog(text, level) {
+  const raw = String(text || "");
+  if (level === "warning" || /\[ERROR\]|错误|失败|超时|NG\b/.test(raw)) {
+    return "错误";
+  }
+  if (/WARNING|警告/.test(raw)) {
+    return "警告";
+  }
+  if (/完成|通过|成功/.test(raw)) {
+    return "成功";
+  }
+  return "";
+}
+
+function lineMatchesLogFilter(line) {
+  const kind = logType?.value || "";
+  if (kind && line.dataset.kind !== kind) {
+    return false;
+  }
+  const query = (logSearch?.value || "").trim().toLowerCase();
+  return !query || line.textContent.toLowerCase().includes(query);
+}
+
+function applyLogFilter() {
+  if (!logNode) {
+    return;
+  }
+  for (const line of logNode.children) {
+    line.hidden = !lineMatchesLogFilter(line);
+  }
+}
+
 function appendLog(text, level) {
   const line = document.createElement("div");
-  if (level === "warning") {
+  const kind = classifyLog(text, level);
+  if (kind) {
+    line.dataset.kind = kind;
+  }
+  if (level === "warning" || kind === "错误" || kind === "警告") {
     line.className = "warn";
   }
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
   const shown = `${stamp}  ${text}`;
   line.textContent = shown;
+  line.hidden = !lineMatchesLogFilter(line);
   logNode.appendChild(line);
   while (logNode.childNodes.length > 500) {
     logNode.removeChild(logNode.firstChild);
   }
-  logNode.scrollTop = logNode.scrollHeight;
+  if (!line.hidden) {
+    logNode.scrollTop = logNode.scrollHeight;
+  }
   fetch("/api/log", {
     method: "POST",
     headers: headers(),
@@ -552,6 +594,21 @@ async function queryMachine() {
   return rxRecent.slice(mark).join("\n") || rxRecent.slice(-4).join("\n");
 }
 
+function setIntent(node, intent) {
+  node.classList.remove("btn-primary", "intent-quiet", "intent-warn", "intent-busy", "stop");
+  if (intent === "primary") {
+    node.classList.add("btn-primary");
+  } else if (intent === "quiet") {
+    node.classList.add("intent-quiet");
+  } else if (intent === "warn") {
+    node.classList.add("intent-warn");
+  } else if (intent === "busy") {
+    node.classList.add("intent-busy");
+  } else if (intent === "danger") {
+    node.classList.add("stop");
+  }
+}
+
 function button(label, onClick, className) {
   const node = document.createElement("button");
   node.type = "button";
@@ -644,6 +701,10 @@ function renderSection(section, options = {}) {
     box.appendChild(toolParamsPanel(section.note));
   } else if (section.kind === "astep") {
     box.appendChild(aStepRow(section));
+  } else if (section.kind === "fa-aging") {
+    box.appendChild(fourthAxisPanel());
+  } else if (section.kind === "override") {
+    box.appendChild(overridePanel(section.note));
   } else if (section.kind === "gcode") {
     box.appendChild(gcodeBox());
   } else if (section.kind === "params") {
@@ -668,8 +729,6 @@ function renderSection(section, options = {}) {
     box.appendChild(homingPanel());
   } else if (section.kind === "toolchange") {
     box.appendChild(toolChangePanel());
-  } else if (section.kind === "wifi") {
-    box.appendChild(wifiPanel());
   } else if (section.kind === "zstress") {
     box.appendChild(zStressPanel());
   } else if (section.kind === "regression") {
@@ -701,6 +760,9 @@ function renderSection(section, options = {}) {
       box.appendChild(hint);
     }
     box.appendChild(buttonRow(group.buttons));
+  }
+  if (section.auto === "vise") {
+    box.appendChild(viseAutoPanel());
   }
   return box;
 }
@@ -2445,9 +2507,26 @@ function paintSuite() {
   ui.groupCheck.checked = visibleGroup.length > 0 && groupOn === visibleGroup.length;
   ui.groupCheck.indeterminate = groupOn > 0 && groupOn < visibleGroup.length;
   ui.groupCheck.disabled = suiteState.running;
-  ui.start.disabled = suiteState.running;
-  ui.stop.disabled = !suiteState.running;
-  ui.skip.disabled = !suiteState.running;
+  const picked = selected.length > 0;
+  if (suiteState.running) {
+    ui.start.textContent = "运行中";
+    ui.start.title = "测试进行中，可跳过当前项或停止";
+    setIntent(ui.start, "busy");
+    ui.start.disabled = true;
+    setIntent(ui.skip, "warn");
+    ui.skip.disabled = false;
+    setIntent(ui.stop, "danger");
+    ui.stop.disabled = false;
+  } else {
+    ui.start.textContent = "开始测试";
+    ui.start.title = picked ? "按当前勾选开始串行测试" : "请先勾选至少一个测试项";
+    setIntent(ui.start, picked ? "primary" : "quiet");
+    ui.start.disabled = false;
+    setIntent(ui.skip, "quiet");
+    ui.skip.disabled = true;
+    setIntent(ui.stop, "quiet");
+    ui.stop.disabled = true;
+  }
   ui.rerun.disabled = suiteState.running || failedSuiteNames().length === 0;
   ui.readSn.disabled = suiteState.running;
   if (ui.log.dataset.len !== String(suiteState.lines.length)) {
@@ -2675,6 +2754,7 @@ function suiteNumber(value, minimum, maximum) {
   input.className = "suite-num";
   input.min = String(minimum);
   input.max = String(maximum);
+  input.step = "any";
   input.value = String(value);
   return input;
 }
@@ -2949,7 +3029,7 @@ function suitePanel() {
     const text = document.createElement("p");
     text.textContent = `${spec.tooltip}。${spec.detail}`;
     detail.append(summary, text);
-    root.append(nameLabel, params, badge, detail);
+    root.append(nameLabel, badge, params, detail);
     enabled.addEventListener("change", () => {
       persistSuitePrefs();
       paintSuite();
@@ -3047,11 +3127,7 @@ function homingPanel() {
   const interval = suiteNumber(2000, 0, 60000);
   const count = suiteNumber(10, 1, 999);
   const travelRounds = suiteNumber(1, 1, 20);
-  const margin = suiteNumber(5, 0, 50);
-  const overshoot = suiteNumber(2, 0.1, 50);
-  const slFeed = suiteNumber(1000, 50, 8000);
   const axes = {};
-  const slAxes = {};
   const prep = document.createElement("div");
   prep.className = "suite-bar";
   const reverseLabel = document.createElement("label");
@@ -3091,25 +3167,7 @@ function homingPanel() {
     io, rounds: travelRounds.value, axes: ["X", "Y", "Z"].filter((axis) => axes[axis].checked),
     log: (line) => specialLog(log, line),
   }))), button("停止", () => { stop.requested = true; }, "stop"));
-  const soft = document.createElement("div");
-  soft.className = "suite-bar";
-  for (const axis of ["X", "Y", "Z"]) {
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.checked = true;
-    slAxes[axis] = box;
-    const label = document.createElement("label");
-    label.className = "suite-check";
-    label.append(box, document.createTextNode(`软限位${axis}`));
-    soft.append(label);
-  }
-  soft.append(document.createTextNode("F"), slFeed, document.createTextNode("留边"), margin, document.createTextNode("超程"), overshoot, button("开始软限位测", () => runSpecial("回零测试", (io) => runSoftLimit({
-    io, feed: slFeed.value, margin: margin.value, overshoot: overshoot.value,
-    axes: ["X", "Y", "Z"].filter((axis) => slAxes[axis].checked),
-    dollars: dollarObject(),
-    log: (line) => specialLog(log, line),
-  }))));
-  wrap.append(hintText("单轴或全轴回零。可先反向预移再回零，完成后要求机械坐标接近 0。行程摸底会回零后以 F50 撞两侧硬限位。软限位测开启 $20，行程内应走到，超程应报 Alarm 2。"), prep, once, repeat, travel, soft, log);
+  wrap.append(prep, once, repeat, travel, log);
   return wrap;
 
   function runSpecial(name, task) {
@@ -3198,80 +3256,207 @@ function toolChangePanel() {
   return wrap;
 }
 
-function wifiPanel() {
+function percentRange(from, to, step) {
+  const values = [];
+  for (let pct = from; pct <= to; pct += step) {
+    values.push(pct);
+  }
+  return values;
+}
+
+function overridePanel(text) {
   const wrap = document.createElement("div");
-  wrap.className = "suite";
+  const queue = document.createElement("input");
+  queue.type = "radio";
+  queue.name = "override-channel";
+  queue.checked = true;
+  const realtime = document.createElement("input");
+  realtime.type = "radio";
+  realtime.name = "override-channel";
+  const queueLabel = document.createElement("label");
+  queueLabel.className = "suite-check";
+  queueLabel.append(queue, document.createTextNode("队列"));
+  const realtimeLabel = document.createElement("label");
+  realtimeLabel.className = "suite-check";
+  realtimeLabel.append(realtime, document.createTextNode("实时"));
+  const channel = document.createElement("div");
+  channel.className = "suite-bar";
+  channel.append(document.createTextNode("发送"), queueLabel, realtimeLabel);
+  wrap.append(channel, ...percentGrid(
+    "进给倍率    队列 M200–M215 / 实时 0xC0–0xCF",
+    percentRange(0, 150, 10),
+    "feed",
+    realtime,
+  ), feedPanel(text || "1 次 = 去程 + 回程。每程从 10% 测到 150%，一段走不完就换向。会移动 X 轴。"), ...percentGrid(
+    "主轴转速倍率    队列 M225–M232 / 实时 0xD0–0xD7",
+    percentRange(50, 120, 10),
+    "spindle",
+    realtime,
+  ));
+  return wrap;
+}
+
+function percentGrid(title, percents, kind, realtime) {
+  const head = document.createElement("p");
+  head.className = "hint";
+  head.textContent = title;
+  const box = document.createElement("div");
+  box.className = "pct-grid";
+  for (const pct of percents) {
+    const node = button(`${pct}%`, () => {
+      sendCommand(overrideCommand(kind, pct, realtime.checked)).catch(showErr);
+    });
+    node.title = `队列 ${overrideCommand(kind, pct, false)}，实时 ${overrideCommand(kind, pct, true)}`;
+    box.appendChild(node);
+  }
+  return [head, box];
+}
+
+function checkLabel(text, checked) {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  const label = document.createElement("label");
+  label.className = "suite-check";
+  label.append(input, document.createTextNode(text));
+  return { label, input };
+}
+
+function fourthAxisPanel() {
+  const wrap = document.createElement("div");
   const stop = { requested: false };
-  const cycles = suiteNumber(20, 1, 10000);
-  const hold = suiteNumber(2, 0, 60);
-  const settle = suiteNumber(0.5, 0, 30);
-  const gap = suiteNumber(1, 0, 60);
-  const probes = document.createElement("input");
-  probes.value = DEFAULT_PROBES;
-  const failFast = document.createElement("input");
-  failFast.type = "checkbox";
-  const log = document.createElement("pre");
-  log.className = "suite-log";
-  const stats = document.createElement("p");
-  stats.className = "hint";
-  const bar = document.createElement("div");
-  bar.className = "suite-bar";
-  const failLabel = document.createElement("label");
-  failLabel.className = "suite-check";
-  failLabel.append(failFast, document.createTextNode("失败即停"));
-  bar.append(
-    document.createTextNode("轮次"), cycles,
-    document.createTextNode("断开保持"), hold,
-    document.createTextNode("稳定"), settle,
-    document.createTextNode("间隔"), gap,
-    probes, failLabel,
-    button("开始", () => startWifi()),
+  const step = suiteNumber(5, 0.1, 360);
+  const feed = suiteNumber(20000, 1, 100000);
+  const rounds = suiteNumber(100, 0, 100000);
+  const dwell = suiteNumber(300, 0, 60000);
+  const tolerance = suiteNumber(0.05, 0.001, 10);
+  const xyStep = suiteNumber(5, 0, 200);
+  const xyFeed = suiteNumber(2000, 1, 20000);
+  const lost = checkLabel("检查丢步", true);
+  const fail = checkLabel("丢步即停", false);
+  const xy = checkLabel("同步XY往返", false);
+  const status = document.createElement("p");
+  status.className = "hint";
+  const row = document.createElement("div");
+  row.className = "suite-bar";
+  row.append(
+    document.createTextNode("步长°"), step,
+    document.createTextNode("F"), feed,
+    document.createTextNode("轮次"), rounds,
+    document.createTextNode("保持ms"), dwell,
+  );
+  const row2 = document.createElement("div");
+  row2.className = "suite-bar";
+  row2.append(lost.label, fail.label, document.createTextNode("容差°"), tolerance);
+  const row3 = document.createElement("div");
+  row3.className = "suite-bar";
+  row3.append(
+    xy.label,
+    document.createTextNode("ΔXY"), xyStep,
+    document.createTextNode("Fxy"), xyFeed,
+    button("开始", () => startAxis()),
     button("停止", () => { stop.requested = true; }, "stop"),
   );
-  wrap.append(hintText("反复断开并重连小屏 gRPC，连通后发探测指令核对有回包。测试期间会占用连接，不要同时跑别的自动项。"), bar, stats, log);
+  wrap.append(
+    hintText("A 轴快速正反往返，到位后读 MPos.A。轮次 0 表示一直跑到停止。默认 100 轮，每步保持 300 ms。"),
+    row, row2, row3, status,
+  );
   return wrap;
 
-  async function startWifi() {
-    if (!beginSpecial("WiFi连断稳定性")) {
+  function startAxis() {
+    if (!beginSpecial("第四轴快速往返")) {
       return;
     }
     stop.requested = false;
-    const host = hostInput.value.trim();
-    const password = passwordInput.value;
-    try {
-      const report = await runWifiStability({
-        cycles: cycles.value,
-        holdSec: hold.value,
-        settleSec: settle.value,
-        intervalSec: gap.value,
-        probes: probes.value,
-        failFast: failFast.checked,
-        keepConnected: true,
-        isConnected: () => linkState.classList.contains("ok"),
-        disconnect: async () => {
-          const data = await post("/api/disconnect");
-          renderState({ connected: false });
-          return { ok: true, message: data.message || "已断开" };
-        },
-        connect: async () => {
-          const data = await post("/api/connect", { host, password, port: SCREEN_PORT });
-          renderState({ connected: true, host, port: SCREEN_PORT });
-          return { ok: true, message: data.message || "已连接" };
-        },
-        send: (command) => collectSpecial(command, (text) => text.trim().length > 0, 1500, stop),
-        sleep,
-        stop,
-        log: (line) => {
-          specialLog(log, line);
-          stats.textContent = line;
-        },
-      });
-      saveRecord({ title: "WiFi连断稳定性", result: report.result === "OK" ? "ok" : "ng", detail: report.detail }).catch(() => {});
-    } catch (err) {
-      specialLog(log, err.message);
-    } finally {
+    status.textContent = "运行中";
+    runFourthAxisAging({
+      io: specialIo(stop),
+      step: step.value,
+      feed: feed.value,
+      rounds: rounds.value,
+      dwellMs: dwell.value,
+      tolerance: tolerance.value,
+      checkLost: lost.input.checked,
+      failOnLost: fail.input.checked,
+      xy: xy.input.checked,
+      xyStep: xyStep.value,
+      xyFeed: xyFeed.value,
+      log: (line) => {
+        appendLog(line);
+        status.textContent = line;
+      },
+    }).then((report) => {
+      status.textContent = report.detail || report.result;
+      saveRecord({
+        title: "第四轴快速往返",
+        result: report.result === "OK" ? "ok" : "ng",
+        detail: report.detail || "",
+      }).catch(() => {});
+    }).catch((err) => {
+      status.textContent = err.message;
+      appendLog(err.message, "warning");
+    }).finally(() => {
       specialRun.name = "";
+    });
+  }
+}
+
+function viseAutoPanel() {
+  const wrap = document.createElement("div");
+  wrap.className = "auto-box";
+  const stop = { requested: false };
+  const interval = suiteNumber(3000, 50, 60000);
+  const count = suiteNumber(0, 0, 100000);
+  const status = document.createElement("p");
+  status.className = "hint";
+  const title = document.createElement("h3");
+  title.textContent = "队列自动测试";
+  const bar = document.createElement("div");
+  bar.className = "suite-bar";
+  bar.append(
+    document.createTextNode("间隔ms"), interval,
+    document.createTextNode("次数"), count,
+    button("开始", () => startVise()),
+    button("停止", () => { stop.requested = true; }, "stop"),
+  );
+  wrap.append(
+    title,
+    hintText("按 MS.VCS 发反向指令（松开 M241 / 夹紧 M242）。只有 0/1 等到位，其余状态按间隔开环发令。次数 0 表示一直跑到停止。"),
+    bar,
+    status,
+  );
+  return wrap;
+
+  function startVise() {
+    if (!beginSpecial("虎钳自动测试")) {
+      return;
     }
+    stop.requested = false;
+    status.textContent = "运行中";
+    const cycles = Number(count.value);
+    appendLog(`虎钳自动测试: 已启动（${cycles > 0 ? `${cycles} 次` : "一直跑到停止"}，间隔 ${interval.value} ms）`);
+    runViseQueueAuto({
+      io: specialIo(stop),
+      cycles,
+      intervalMs: interval.value,
+      log: (line) => {
+        appendLog(line);
+        status.textContent = line;
+      },
+    }).then((report) => {
+      const text = `${report.result || "结束"} ${report.okRounds || 0} 轮`;
+      status.textContent = text;
+      saveRecord({
+        title: "虎钳自动测试",
+        result: report.result === "OK" ? "ok" : "ng",
+        detail: text,
+      }).catch(() => {});
+    }).catch((err) => {
+      status.textContent = err.message;
+      appendLog(err.message, "warning");
+    }).finally(() => {
+      specialRun.name = "";
+    });
   }
 }
 
@@ -3977,6 +4162,25 @@ async function queryCloud(input, queryButton, message, resultHost) {
   }
 }
 
+function versionResult(title, rows) {
+  if (!rows?.length) {
+    return null;
+  }
+  const box = document.createElement("div");
+  const head = document.createElement("div");
+  head.className = "ver-result-title";
+  head.textContent = title;
+  const grid = document.createElement("div");
+  grid.className = "ver-result-grid";
+  for (const row of rows) {
+    const line = document.createElement("span");
+    line.textContent = `${row.label}  ${row.value}`;
+    grid.appendChild(line);
+  }
+  box.append(head, grid);
+  return box;
+}
+
 function paintCloudDevices(host, devices) {
   host.replaceChildren();
   if (!devices.length) {
@@ -3986,21 +4190,21 @@ function paintCloudDevices(host, devices) {
     const block = document.createElement("section");
     const title = document.createElement("h3");
     title.textContent = `${device.thing_name}    ${device.status_text}`;
-    block.append(title, note(`${device.sn}  ${device.reported_at_text || ""}`));
+    block.append(title, note(`SN  ${device.sn}`));
+    const hardware = versionResult("硬件版本", device.hardware_rows);
+    const software = versionResult("版本", device.software_rows);
+    if (hardware) {
+      block.appendChild(hardware);
+    }
+    if (software) {
+      block.appendChild(software);
+    }
     if (device.error_text) {
       block.appendChild(note(device.error_text));
     }
-    const table = document.createElement("table");
-    for (const row of [...(device.software_rows || []), ...(device.hardware_rows || [])]) {
-      const tr = document.createElement("tr");
-      for (const value of [row.label, row.value]) {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        tr.appendChild(cell);
-      }
-      table.appendChild(tr);
+    if (device.reported_at_text) {
+      block.appendChild(note(device.reported_at_text));
     }
-    block.appendChild(table);
     if (device.shadow_text) {
       const details = document.createElement("details");
       const summary = document.createElement("summary");
@@ -4838,6 +5042,20 @@ document.querySelector("#log-resize").addEventListener("pointerdown", (event) =>
 
 document.querySelector("#log-clear").addEventListener("click", () => {
   logNode.replaceChildren();
+});
+
+document.querySelector("#log-apply").addEventListener("click", applyLogFilter);
+document.querySelector("#log-type").addEventListener("change", applyLogFilter);
+logSearch.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    applyLogFilter();
+  }
+});
+logSearch.addEventListener("input", applyLogFilter);
+document.querySelector("#log-reset").addEventListener("click", () => {
+  logSearch.value = "";
+  logType.value = "";
+  applyLogFilter();
 });
 
 document.querySelector("#log-export").addEventListener("click", async () => {

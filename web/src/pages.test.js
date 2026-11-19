@@ -119,7 +119,7 @@ test("每个分页的区块都能渲染，按钮都能下发", () => {
   }
   const production = PAGES.find((page) => page.id === "production");
   assert.equal(production.layout, "tabs");
-  assert.ok(production.sections.length >= 6);
+  assert.ok(production.sections.length >= 5);
   let buttons = 0;
   for (const button of walkButtons()) {
     buttons += 1;

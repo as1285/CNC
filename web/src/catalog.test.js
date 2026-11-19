@@ -54,7 +54,9 @@ test("点检页跑外设套件，外设页保留手动项", () => {
     "辅助设备",
     "实时指令",
   ]);
-  assert.equal(panels.some((item) => item.kind === "feedauto"), true);
+  assert.equal(panels.some((item) => item.kind === "override"), true);
+  assert.equal(peripheral.sections.find((item) => item.title === "虎钳").auto, "vise");
+  assert.equal(peripheral.sections.find((item) => item.title === "第四轴").kind, "fa-aging");
   assert.equal(panels.some((item) => item.kind === "toolsetting"), true);
   assert.equal(PAGES.some((item) => item.id === "board" || item.id === "ota"), false);
 });
@@ -77,10 +79,8 @@ test("生产测试子页用标签分开", () => {
   assert.deepEqual(page.sections.map((item) => item.title), [
     "整机",
     "三轴",
-    "刀库",
     "Z轴探针",
     "第四轴",
-    "主轴散热",
     "自动烧录",
   ]);
   const machine = page.sections.find((item) => item.title === "整机");
@@ -99,13 +99,9 @@ test("生产测试子页用标签分开", () => {
   assert.deepEqual((axes.panels || []).map((item) => item.title), [
     "控制台",
     "三模组测试",
-    "光栅尺",
     "XYZ精度",
-    "回程间隙",
     "回零精度",
   ]);
-  const tools = page.sections.find((item) => item.title === "刀库");
-  assert.deepEqual((tools.panels || []).map((item) => item.title), ["刀库灯带"]);
   const probe = page.sections.find((item) => item.title === "Z轴探针");
   assert.deepEqual((probe.panels || []).map((item) => item.title), [
     "探针XY方向的校准",
@@ -113,7 +109,6 @@ test("生产测试子页用标签分开", () => {
     "Z轴探针持续触发",
   ]);
   assert.equal(page.sections.find((item) => item.title === "第四轴").variant, "prod");
-  assert.equal(page.sections.find((item) => item.title === "主轴散热").kind, "prod-cooling");
 });
 
 test("外设刀库测试有二级标签", () => {

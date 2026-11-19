@@ -15,6 +15,23 @@ export function feedOverrideCommand(pct) {
   return `0x${(0xc0 + pct / 10).toString(16).toUpperCase()}`;
 }
 
+/** 一套百分比。realtime 为真时发单字节，否则发队列 M 指令。 */
+export function overrideCommand(kind, pct, realtime) {
+  const value = Number(pct);
+  if (kind === "spindle") {
+    if (value % 10 !== 0 || value < 50 || value > 120) {
+      throw new Error(`主轴倍率须为 50～120 且为 10 的倍数，收到 ${pct}`);
+    }
+    const slot = (value - 50) / 10;
+    return realtime ? `0x${(0xd0 + slot).toString(16).toUpperCase()}` : `M${225 + slot}`;
+  }
+  if (value % 10 !== 0 || value < 0 || value > 150) {
+    throw new Error(`进给倍率须为 0～150 且为 10 的倍数，收到 ${pct}`);
+  }
+  const slot = value / 10;
+  return realtime ? `0x${(0xc0 + slot).toString(16).toUpperCase()}` : `M${200 + slot}`;
+}
+
 export function parseXMaxTravel(text) {
   const match = String(text || "").match(/\$130\s*=\s*([-+]?\d+(?:\.\d+)?)/);
   if (!match) {

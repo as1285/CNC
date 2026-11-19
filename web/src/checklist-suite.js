@@ -722,6 +722,21 @@ function magazineToolChangeSummary(names, durations, cycleDurations) {
   return lines.join("\n");
 }
 
+export async function runViseQueueAuto(options) {
+  const count = Number(options.cycles);
+  const cycles = Number.isFinite(count) && count > 0 ? Math.min(100000, Math.floor(count)) : 100000;
+  const interval = Number(options.intervalMs);
+  return runMsBitCycle({
+    io: options.io,
+    log: options.log,
+    cycles,
+    spec: {
+      ...MS_SPECS["虎钳自动测试"],
+      intervalMs: Number.isFinite(interval) && interval >= 50 ? interval : 3000,
+    },
+  });
+}
+
 export async function runMsBitCycle(options) {
   if (options.spec?.allowMissingBit) {
     return runOpenMsBitCycle(options);

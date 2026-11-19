@@ -31,6 +31,7 @@ const CLIENT_MODULES = new Set([
   "tool-scenarios.js",
   "wifi-stability.js",
   "homing.js",
+  "fourth-axis.js",
   "z-stress.js",
   "regression.js",
   "machine-info.js",
