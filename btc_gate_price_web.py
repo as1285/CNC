@@ -50,7 +50,7 @@ INDEX_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>— · Gate BTC / ETH</title>
+  <title>— · Gate ETH / BTC</title>
   <style>
     * { box-sizing: border-box; }
     .top-bar {
@@ -103,8 +103,8 @@ INDEX_HTML = """<!DOCTYPE html>
 </head>
 <body>
   <header class="top-bar" id="top-bar">
-    <span class="top-item" id="top-btc">—<span class="top-label">BTC</span></span>
     <span class="top-item" id="top-eth">—<span class="top-label">ETH</span></span>
+    <span class="top-item" id="top-btc">—<span class="top-label">BTC</span></span>
     <span id="top-age" class="top-age"></span>
   </header>
   <div>
@@ -115,19 +115,19 @@ INDEX_HTML = """<!DOCTYPE html>
     </div>
     <div class="board">
       <div class="card">
-        <div id="btc-price" class="price">—</div>
-        <h1>Gate · BTC/USDT 现货</h1>
-        <div class="meta">
-          <div id="btc-change">24h —</div>
-          <div id="btc-range">高低 —</div>
-        </div>
-      </div>
-      <div class="card">
         <div id="eth-price" class="price">—</div>
         <h1>Gate · ETH/USDT 永续</h1>
         <div class="meta">
           <div id="eth-change">24h —</div>
           <div id="eth-range">高低 —</div>
+        </div>
+      </div>
+      <div class="card">
+        <div id="btc-price" class="price">—</div>
+        <h1>Gate · BTC/USDT 现货</h1>
+        <div class="meta">
+          <div id="btc-change">24h —</div>
+          <div id="btc-range">高低 —</div>
         </div>
       </div>
     </div>
@@ -145,7 +145,7 @@ INDEX_HTML = """<!DOCTYPE html>
         top: document.getElementById("top-btc"),
         change: document.getElementById("btc-change"),
         range: document.getElementById("btc-range"),
-        digits: 1,
+        digits: 0,
         name: "BTC 现货",
       },
       eth: {
@@ -268,7 +268,7 @@ INDEX_HTML = """<!DOCTYPE html>
         paint("btc", data.btc);
         paint("eth", data.eth);
         paintRatio(data.btc, data.eth);
-        document.title = fmt(data.btc.last, 1) + " · " + fmt(data.eth.last, 2);
+        document.title = fmt(data.eth.last, 2) + " · " + fmt(data.btc.last, 0);
         const t = new Date();
         updatedEl.textContent = "更新于 " + t.toLocaleTimeString("zh-CN");
         lastOkAt = data.updated_at ? data.updated_at * 1000 : t.getTime();
