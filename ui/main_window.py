@@ -1714,84 +1714,95 @@ class MainWindow(QMainWindow):
         )
 
     def create_log_tab(self):
-        """创建日志标签页（过滤条固定顶栏，日志区自滚动，避免双重滚动）。"""
+        """创建日志页：第一行查找，第二行开关和导出，下面整块是日志。"""
         log_tab = QWidget()
         self.notebook.add(log_tab, text="日志")
         tab_layout = QVBoxLayout(log_tab)
-        apply_compact_layout(tab_layout, spacing=4)
+        apply_compact_layout(tab_layout, spacing=6)
 
-        search_frame = QGroupBox(log_tab, text="搜索和过滤")
-        search_col = QVBoxLayout(search_frame)
-        apply_compact_layout(search_col, margins=(8, 14, 8, 8), spacing=4)
-        search_row = QHBoxLayout()
-        search_row.setSpacing(4)
-        search_row2 = QHBoxLayout()
-        search_row2.setSpacing(4)
-        search_col.addLayout(search_row)
-        search_col.addLayout(search_row2)
-
+        find_row = QHBoxLayout()
+        find_row.setSpacing(6)
         self.search_var = QtStringVar()
-        search_row.addWidget(QLabel(search_frame, text="搜索:"))
-        search_edit = QLineEdit(search_frame, textvariable=self.search_var)
-        tune_form_control(search_edit, chars=14, max_chars=28)
-        search_row.addWidget(search_edit)
-        search_row.addWidget(QPushButton(search_frame, text="搜索", command=self.search_log, compact=True))
+        search_edit = QLineEdit(log_tab, textvariable=self.search_var)
+        search_edit.setPlaceholderText("搜索日志，回车应用")
+        search_edit.setClearButtonEnabled(True)
+        search_edit.setMinimumWidth(180)
+        search_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        search_edit.returnPressed.connect(self.apply_filter)
+        find_row.addWidget(search_edit, 1)
 
+        type_label = QLabel(log_tab, text="类型")
+        type_label.setWordWrap(False)
+        find_row.addWidget(type_label)
         self.filter_var = QtStringVar(value="全部")
-        search_row.addWidget(QLabel(search_frame, text="过滤:"))
         self.log_filter_combo = QComboBox(
-            search_frame, textvariable=self.filter_var, values=["全部", "错误", "成功", "警告"]
+            log_tab, textvariable=self.filter_var, values=["全部", "错误", "成功", "警告"]
         )
         tune_form_control(self.log_filter_combo, chars=6, fixed=True)
-        search_row.addWidget(self.log_filter_combo)
-        search_row.addWidget(QPushButton(search_frame, text="应用过滤", command=self.apply_filter, compact=True))
+        find_row.addWidget(self.log_filter_combo)
 
-        self.log_realtime_save_var = QtBooleanVar(value=False)
-        search_row.addWidget(
-            QCheckBox(
-                search_frame,
-                text="实时日志保存",
-                variable=self.log_realtime_save_var,
-                command=self._on_log_realtime_save_toggle,
-            )
-        )
-
-        self.log_realtime_refresh_var = QtBooleanVar(value=False)
-        self.log_realtime_refresh_checkbox = QCheckBox(
-            search_frame,
-            text="实时刷新",
-            variable=self.log_realtime_refresh_var,
-            command=self._on_log_realtime_refresh_toggle,
-        )
-        self.log_realtime_refresh_checkbox.setToolTip(
-            "关闭（默认）：不刷新下方日志区；开启：按当前搜索/过滤/级别实时刷界面，"
-            "并持续记录 gRPC/串口上报（空闲也不丢弃）"
-        )
-        search_row.addWidget(self.log_realtime_refresh_checkbox)
-        search_row.addStretch(1)
-        self.log_periodic_filter_button = QPushButton(
-            search_frame, text="周期报文设置", command=self._show_periodic_log_filter_settings, compact=True
-        )
-        self.log_periodic_filter_button.setToolTip(
-            "自定义重复上报的最短保留间隔，以及是否过滤 CNC 状态/心跳报文"
-        )
-        search_row2.addWidget(self.log_periodic_filter_button)
-
+        level_label = QLabel(log_tab, text="级别")
+        level_label.setWordWrap(False)
+        find_row.addWidget(level_label)
         self.log_level_var = QtStringVar(value="全部")
-        search_row2.addWidget(QLabel(search_frame, text="日志级别:"))
         self.log_level_combo = QComboBox(
-            search_frame,
+            log_tab,
             textvariable=self.log_level_var,
             values=["全部", "INFO", "ERROR", "WARNING", "DEBUG", "GCODE", "MONITOR"],
             width=10,
         )
         tune_form_control(self.log_level_combo, chars=8, fixed=True)
-        search_row2.addWidget(self.log_level_combo)
-        search_row2.addWidget(
-            QPushButton(search_frame, text="应用级别过滤", command=self.apply_level_filter, compact=True)
+        find_row.addWidget(self.log_level_combo)
+        apply_btn = QPushButton(log_tab, text="应用", command=self.apply_filter, compact=True)
+        apply_btn.setToolTip("按搜索、类型和级别刷新下方日志（需开启实时刷新）")
+        find_row.addWidget(apply_btn)
+        reset_btn = QPushButton(log_tab, text="重置", command=self.reset_log_filters, compact=True)
+        reset_btn.setToolTip("清空搜索，类型和级别都回到全部")
+        find_row.addWidget(reset_btn)
+
+        tool_row = QHBoxLayout()
+        tool_row.setSpacing(8)
+        self.log_realtime_refresh_var = QtBooleanVar(value=False)
+        self.log_realtime_refresh_checkbox = QCheckBox(
+            log_tab,
+            text="实时刷新",
+            variable=self.log_realtime_refresh_var,
+            command=self._on_log_realtime_refresh_toggle,
         )
-        search_row2.addWidget(QPushButton(search_frame, text="重置", command=self.reset_log_filters, compact=True))
-        search_row2.addStretch(1)
+        self.log_realtime_refresh_checkbox.setToolTip(
+            "关闭（默认）：不刷新下方日志区；开启：按当前搜索、类型和级别实时刷界面，"
+            "并持续记录 gRPC/串口上报（空闲也不丢弃）"
+        )
+        tool_row.addWidget(self.log_realtime_refresh_checkbox)
+
+        self.log_realtime_save_var = QtBooleanVar(value=False)
+        save_box = QCheckBox(
+            log_tab,
+            text="实时保存",
+            variable=self.log_realtime_save_var,
+            command=self._on_log_realtime_save_toggle,
+        )
+        save_box.setToolTip("开启后把日志追加写入项目 log/ 目录，每满 50 行落一次盘")
+        tool_row.addWidget(save_box)
+
+        self.log_periodic_filter_button = QPushButton(
+            log_tab, text="周期报文设置", command=self._show_periodic_log_filter_settings, compact=True
+        )
+        self.log_periodic_filter_button.setToolTip(
+            "自定义重复上报的最短保留间隔，以及是否过滤 CNC 状态/心跳报文"
+        )
+        tool_row.addWidget(self.log_periodic_filter_button)
+        tool_row.addStretch(1)
+
+        self._log_refresh_paused = False
+        self.toggle_log_refresh_button = QPushButton(
+            log_tab, text="停止刷新", command=self.toggle_log_refresh, compact=True
+        )
+        self.clear_log_button = QPushButton(log_tab, text="清空日志", command=self.clear_log, compact=True)
+        self.export_log_button = QPushButton(log_tab, text="导出日志", command=self.export_log, compact=True)
+        tool_row.addWidget(self.toggle_log_refresh_button)
+        tool_row.addWidget(self.clear_log_button)
+        tool_row.addWidget(self.export_log_button)
 
         # 下拉变更时自动按当前条件刷新（需已勾选实时刷新）
         try:
@@ -1804,31 +1815,14 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        log_frame = QGroupBox(log_tab, text="日志内容")
-        log_frame_l = QVBoxLayout(log_frame)
-        apply_compact_layout(log_frame_l, margins=(8, 14, 8, 8), spacing=4)
-        _lg, self.log_text = make_scroll_text(log_frame, mono_size=9, height_lines=18)
-        log_frame_l.addWidget(_lg, 1)
+        _lg, self.log_text = make_scroll_text(log_tab, mono_size=9, height_lines=18)
         self.log_text.setReadOnly(True)
         # 由控件自身限制文本块数量，避免每批日志都从文档头逐行删除。
         self.log_text.setMaximumBlockCount(self.log_max_length)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        self._log_refresh_paused = False
-        self.clear_log_button = QPushButton(log_tab, text="清空日志", command=self.clear_log, compact=True)
-        self.export_log_button = QPushButton(log_tab, text="导出日志", command=self.export_log, compact=True)
-        self.toggle_log_refresh_button = QPushButton(
-            log_tab, text="停止刷新", command=self.toggle_log_refresh, compact=True
-        )
-        btn_row.addWidget(self.toggle_log_refresh_button)
-        btn_row.addWidget(self.clear_log_button)
-        btn_row.addWidget(self.export_log_button)
-        btn_row.addStretch(1)
-
-        tab_layout.addWidget(search_frame)
-        tab_layout.addWidget(log_frame, 1)
-        tab_layout.addLayout(btn_row)
+        tab_layout.addLayout(find_row)
+        tab_layout.addLayout(tool_row)
+        tab_layout.addWidget(_lg, 1)
 
     def _transport_label(self) -> str:
         """返回当前连接通道的显示名称。"""
@@ -2768,7 +2762,12 @@ class MainWindow(QMainWindow):
             return
         filtered = self._filter_logs()
         count = self._update_log_display(filtered)
-        self.log(f"应用过滤「{self.filter_var.get()}」完成，显示 {count} 条")
+        search_text = (self.search_var.get() or "").strip()
+        extra = f"，搜索「{search_text}」" if search_text else ""
+        self.log(
+            f"已筛选：类型 {self.filter_var.get()}，级别 {self.log_level_var.get()}"
+            f"{extra}，显示 {count} 条"
+        )
 
     def apply_level_filter(self):
         """应用日志级别过滤并刷新显示。"""
