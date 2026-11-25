@@ -525,24 +525,8 @@ def _kind_label(kind: str) -> str:
     return mapping.get(k, k or "未知")
 
 
-def _is_builtin_pool_model(model: str) -> bool:
-    """内置池只认 default / grok / composer / auto 这类路由模型。"""
-    m = (model or "").strip().lower()
-    if not m:
-        return False
-    # 精确名
-    if m in {"default", "auto", "composer", "grok"}:
-        return True
-    # 常见变体：composer-1、grok-code、grok-2 等
-    if m.startswith("composer") or m.startswith("grok"):
-        return True
-    if m.startswith("default") or m.startswith("auto"):
-        return True
-    return False
-
-
-def _is_bot_model(model: str) -> bool:
-    """模型名按分隔符切开后含独立的 bot，如 grok-bot-default。"""
+def _model_parts(model: str) -> list[str]:
+    """按非字母数字切开，cursor-grok-4.5-high-fast → cursor, grok, 4, 5, high, fast。"""
     parts: list[str] = []
     token: list[str] = []
     for ch in (model or "").strip().lower():
@@ -553,7 +537,24 @@ def _is_bot_model(model: str) -> bool:
             token = []
     if token:
         parts.append("".join(token))
-    return "bot" in parts
+    return parts
+
+
+def _is_builtin_pool_model(model: str) -> bool:
+    """内置池认 default / grok / composer / auto，以及 cursor-grok-4.5-high/low-fast。"""
+    m = (model or "").strip().lower()
+    if not m:
+        return False
+    if m in {"default", "auto", "composer", "grok"}:
+        return True
+    if m.startswith(("composer", "grok", "default", "auto", "cursor-grok")):
+        return True
+    return "grok" in _model_parts(m)
+
+
+def _is_bot_model(model: str) -> bool:
+    """模型名按分隔符切开后含独立的 bot，如 grok-bot-default。"""
+    return "bot" in _model_parts(model)
 
 
 def _event_bucket(event: dict) -> str:
@@ -1528,7 +1529,7 @@ tr.row-child td:first-child { padding-left: 28px; }
       <div class="stat"><div class="label">未计费杂项</div><div class="value sm" id="adv-other">—</div></div>
     </div>
     <div class="card">
-      <div class="note">本页为非 default / grok / composer 的模型（如 claude-opus、gpt、sonnet）。账单口径总费用来自 totalCostCents（实付参考）。</div>
+      <div class="note">本页为非内置模型（如 claude-opus、gpt、sonnet）。cursor-grok-4.5-high-fast 和 cursor-grok-4.5-low-fast 算内置池。账单口径总费用来自 totalCostCents（实付参考）。</div>
     </div>
     <div class="grid2">
       <div class="card tight">
