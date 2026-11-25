@@ -77,15 +77,57 @@ def _event_timestamp_ms(event: dict) -> int | None:
 
 def filter_events_since(events: list, since: datetime) -> list:
     """去掉起始时刻之前的数据。"""
-    cutoff = int(since.timestamp() * 1000)
+    return filter_events_between(events, since, None)
+
+
+def _parse_api_datetime(value) -> datetime | None:
+    """把接口里的 ISO 或时间戳转成本机时区。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        n = float(value)
+        if n > 10_000_000_000:
+            n /= 1000.0
+        return datetime.fromtimestamp(n).astimezone()
+    text = str(value).strip()
+    if text.isdigit():
+        return _parse_api_datetime(int(text))
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if dt.tzinfo is None:
+        return dt.astimezone()
+    return dt.astimezone()
+
+
+def billing_cycle_window(sand: dict) -> tuple[datetime | None, datetime | None]:
+    """订阅周期 [开始, 重置)。对应页面上的「周期开始 / 重置」。"""
+    sand = sand or {}
+    start = _parse_api_datetime(sand.get("currentPeriodStart"))
+    end = _parse_api_datetime(sand.get("nextResetTimestampUtc") or sand.get("nextReset"))
+    return start, end
+
+
+def filter_events_between(events: list, start: datetime, end: datetime | None) -> list:
+    """保留 [start, end) 内的明细。end 为空则不设上界。"""
+    start_ms = int(start.timestamp() * 1000)
+    end_ms = int(end.timestamp() * 1000) if end is not None else None
     kept = []
     for e in events:
         ms = _event_timestamp_ms(e)
-        if ms is None:
+        if ms is None or ms < start_ms:
             continue
-        if ms >= cutoff:
-            kept.append(e)
+        if end_ms is not None and ms >= end_ms:
+            continue
+        kept.append(e)
     return kept
+
+
+def _local_stamp(dt: datetime) -> str:
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 _logs: list[dict] = []
 _logs_lock = threading.Lock()
@@ -587,8 +629,14 @@ def summarize_usage(
     since: datetime,
     range_key: str = "month",
     range_label: str = "当月",
+    bot_events_raw: list | None = None,
+    bot_start: datetime | None = None,
+    bot_end: datetime | None = None,
 ) -> dict:
-    """拆成：非 BOT 内置池 / BOT / 高级模型额度。"""
+    """拆成：非 BOT 内置池 / BOT / 高级模型额度。
+
+    BOT 有独立周期时，只用该周期内直接拉到的明细，不跟当月/近 30 天混在一起。
+    """
     agg = raw.get("aggregated") or {}
     flt = raw.get("filtered") or {}
     sand = raw.get("sand") or {}
@@ -600,9 +648,17 @@ def summarize_usage(
         add_log(f"已过滤 {since_text} 之前的明细 {dropped} 条，保留 {len(events)} 条")
 
     pool_events = [e for e in events if _event_bucket(e) == "pool"]
-    bot_events = [e for e in events if _event_bucket(e) == "bot"]
     advanced_events = [e for e in events if _event_bucket(e) == "advanced"]
     other_events = [e for e in events if _event_bucket(e) == "other"]
+    if bot_start is not None:
+        source = list(bot_events_raw or [])
+        window = filter_events_between(source, bot_start, bot_end)
+        outside = len(source) - len(window)
+        if outside:
+            add_log(f"BOT 周期外去掉 {outside} 条，保留 {len(window)} 条")
+        bot_events = [e for e in window if _event_bucket(e) == "bot"]
+    else:
+        bot_events = [e for e in events if _event_bucket(e) == "bot"]
 
     pool = _summarize_events(pool_events)
     bot = _summarize_events(bot_events)
@@ -637,6 +693,7 @@ def summarize_usage(
         "billed_cost_usd": _fmt_usd(billed_cents),
         "api_period_billed_usd": _fmt_usd(api_period_billed) if api_period_billed is not None else "",
         "period": period,
+        "bot_cycle_direct": bot_start is not None,
         "pool": pool,
         "bot": bot,
         "advanced": advanced,
@@ -732,12 +789,16 @@ def _event_head(event: dict) -> tuple:
     )
 
 
-def _fetch_filtered_usage_events(cookie: str, since: datetime) -> tuple[list, int | None, str]:
-    """从起始日拉明细。复用一条连接顺序翻页。"""
+def _fetch_filtered_usage_events(
+    cookie: str,
+    since: datetime,
+    label: str = "用量",
+) -> tuple[list, int | None, str]:
+    """从起始时刻拉明细。复用一条连接顺序翻页。"""
     page_size = USAGE_PAGE_SIZE
     since_ms = int(since.timestamp() * 1000)
-    since_text = since.strftime("%Y-%m-%d")
-    add_log(f"正在拉取 {since_text} 及之后的用量明细")
+    since_text = _local_stamp(since)
+    add_log(f"正在拉取{label}：{since_text} 及之后")
     conn = _open_usage_conn()
 
     def load(page: int, size: int) -> tuple[int, dict]:
@@ -776,12 +837,12 @@ def _fetch_filtered_usage_events(cookie: str, since: datetime) -> tuple[list, in
             add_log("用量明细为空")
             return [], total, ""
         add_log(
-            f"自 {since_text} 起共 {total or len(first)} 条，"
+            f"{label} 自 {since_text} 起共 {total or len(first)} 条，"
             f"每页 {needed_size} 条，共 {pages} 页"
         )
         batches: dict[int, list | None] = {1: first}
         add_log(
-            f"明细进度 1/{pages} 页，本页 {len(first)} 条",
+            f"{label} 明细进度 1/{pages} 页，本页 {len(first)} 条",
             progress={"page": 1, "pages": pages, "count": len(first)},
         )
         for page in range(2, pages + 1):
@@ -789,7 +850,7 @@ def _fetch_filtered_usage_events(cookie: str, since: datetime) -> tuple[list, in
             if st == 200:
                 batches[page] = list(pg.get("usageEventsDisplay") or [])
                 add_log(
-                    f"明细进度 {page}/{pages} 页，本页 {len(batches[page])} 条",
+                    f"{label} 明细进度 {page}/{pages} 页，本页 {len(batches[page])} 条",
                     progress={"page": page, "pages": pages, "count": len(batches[page])},
                 )
             else:
@@ -869,13 +930,29 @@ def fetch_account_usage(
             {},
         )
         fut_sum = pool.submit(_safe_api, "https://cursor.com/api/usage-summary")
+        s_sand, sand = fut_sand.result()
+        sand_ok = s_sand == 200 and isinstance(sand, dict)
+        cycle_start, cycle_end = billing_cycle_window(sand if sand_ok else {})
+        bot_events_raw: list | None = None
+        bot_fetch_error = ""
+        if cycle_start is not None:
+            end_text = _local_stamp(cycle_end) if cycle_end is not None else "现在"
+            add_log(f"BOT 按当前周期直接拉取 {_local_stamp(cycle_start)} 至 {end_text}")
+            try:
+                bot_events_raw, _, bot_fetch_error = _fetch_filtered_usage_events(
+                    cookie, cycle_start, "BOT周期"
+                )
+            except Exception as e:
+                bot_events_raw = []
+                bot_fetch_error = repr(e)
+        else:
+            add_log("未读到订阅周期，BOT 改按所选时间范围统计", "error")
         try:
-            events, total, flt_error = _fetch_filtered_usage_events(cookie, since)
+            events, total, flt_error = _fetch_filtered_usage_events(cookie, since, "所选范围")
         except Exception as e:
             events, total, flt_error = [], None, repr(e)
         s, me = fut_me.result()
         s_agg, agg = fut_agg.result()
-        s_sand, sand = fut_sand.result()
         s_sum, usage_summary = fut_sum.result()
 
     if s == 200 and isinstance(me, dict) and me.get("email"):
@@ -906,8 +983,18 @@ def fetch_account_usage(
     }
     if flt_error:
         raw["flt_error"] = flt_error
+    if bot_fetch_error:
+        raw["bot_flt_error"] = bot_fetch_error
 
-    summary = summarize_usage(raw, since, range_key, range_label)
+    summary = summarize_usage(
+        raw,
+        since,
+        range_key,
+        range_label,
+        bot_events_raw=bot_events_raw,
+        bot_start=cycle_start,
+        bot_end=cycle_end,
+    )
     summary["quota"] = build_included_quota(raw.get("usage_summary") or {}, raw.get("aggregated") or {})
     summary["ok"] = True
     return summary
@@ -1327,7 +1414,7 @@ tr.row-child td:first-child { padding-left: 28px; }
       <div class="stat"><div class="label">BOT 事件数</div><div class="value" id="bot-events">—</div></div>
     </div>
     <div class="card">
-      <div class="note">模型名里有独立的 bot，例如 grok-bot-default、grok-bot-automation。这些不计入非 BOT 内置池。</div>
+      <div class="note" id="bot-note">BOT 按订阅周期直接拉取当前周期，不跟当月 / 近 30 天 / 近 90 天走。模型名里有独立的 bot，例如 grok-bot-default、grok-bot-automation。这些不计入非 BOT 内置池。</div>
     </div>
     <div class="grid2">
       <div class="card tight">
@@ -1758,6 +1845,12 @@ async function loadUsage() {
     document.getElementById('s-sub').textContent = data.subscription || '—';
     const p = data.period || {};
     document.getElementById('period-text').textContent = '周期开始 ' + fmtIso(p.start) + '　·　重置 ' + fmtIso(p.reset);
+    const botNote = document.getElementById('bot-note');
+    if (data.bot_cycle_direct && p.start) {
+      botNote.textContent = 'BOT 当前周期 ' + fmtIso(p.start) + ' 至 ' + fmtIso(p.reset) + '，只拉这一段。模型名里有独立的 bot，例如 grok-bot-default、grok-bot-automation。这些不计入非 BOT 内置池。';
+    } else {
+      botNote.textContent = '未读到订阅周期，BOT 暂时按上方所选时间范围统计。模型名里有独立的 bot，例如 grok-bot-default、grok-bot-automation。';
+    }
     if (p.usage_percent != null && p.usage_percent !== '') {
       const pct = parseFloat(p.usage_percent);
       document.getElementById('pct-text').textContent = '已用 ' + pct.toFixed(1) + '%';
@@ -1780,6 +1873,7 @@ async function loadUsage() {
       '　·　保留 ' + (data.fetched_events ?? 0) + ' 条' +
       '　·　已去掉更早 ' + (data.dropped_before_cutoff ?? 0) + ' 条' +
       '　·　非BOT ' + ((data.pool||{}).event_count ?? 0) +
+      (data.bot_cycle_direct && p.start ? ('　·　BOT周期 ' + fmtIso(p.start) + ' 起') : '') +
       '　·　BOT ' + ((data.bot||{}).event_count ?? 0) +
       '　·　高级 ' + ((data.advanced||{}).event_count ?? 0) +
       '　·　更新于 ' + new Date().toLocaleString();
