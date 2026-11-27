@@ -631,7 +631,7 @@ export function createApp(config) {
       ws.on("close", () => sockets.delete(ws));
     });
   });
-  return { server, link, store, webLog };
+  return { server, link, store, webLog, wss, sockets };
 }
 
 function isMainModule() {

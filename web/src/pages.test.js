@@ -56,14 +56,62 @@ function listen(config) {
   });
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function closeQuietly(task, ms) {
+  try {
+    await Promise.race([Promise.resolve().then(task), delay(ms)]);
+  } catch {
+    /* 关闭失败不挡住测试进程退出 */
+  }
+}
+
 async function closeApp(app) {
-  await app.link.close();
-  await app.store.close();
-  app.server.closeAllConnections?.();
+  if (!app) {
+    return;
+  }
+  for (const socket of [...(app.sockets || [])]) {
+    try {
+      socket.terminate();
+    } catch {
+      try {
+        socket.close();
+      } catch {
+        /* 套接字可能已经关掉 */
+      }
+    }
+  }
+  try {
+    app.wss?.close();
+  } catch {
+    /* WebSocket 服务可能尚未启动 */
+  }
+  await closeQuietly(() => app.link?.close?.(), 1000);
+  try {
+    app.server?.closeAllConnections?.();
+  } catch {
+    /* 旧运行时可能没有 closeAllConnections */
+  }
   await new Promise((resolve) => {
-    app.server.close(() => resolve());
-    setTimeout(resolve, 1000);
+    const timer = setTimeout(resolve, 1000);
+    try {
+      if (!app.server) {
+        clearTimeout(timer);
+        resolve();
+        return;
+      }
+      app.server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
   });
+  await closeQuietly(() => app.store?.close?.(), 2000);
 }
 
 async function request(base, pathname, { method = "GET", body, token } = {}) {
@@ -149,10 +197,11 @@ test("服务能打开全部分页并走通页面接口", async () => {
 
     const css = await request(app.base, "/app.css");
     assert.equal(css.status, 200);
-    assert.match(css.text, /\.page-tabs\s*\{[^}]*grid-template-columns/);
+    assert.match(css.text, /\.page-tabs\s*\{[^}]*display:\s*flex/);
+    assert.match(css.text, /\.page-tabs\s*\{[^}]*flex-wrap:\s*wrap/);
     assert.match(css.text, /\.row,\s*\.actions\s*\{[^}]*display:\s*flex/);
     assert.match(css.text, /\.btn-grid\s*\{[^}]*display:\s*flex/);
-    assert.match(css.text, /button\s*\{[^}]*min-height:\s*24px/);
+    assert.match(css.text, /button\s*\{[^}]*min-height:\s*26px/);
     assert.match(css.text, /\.jog-pad\s*\{[^}]*minmax\(0,\s*1fr\)/);
     assert.doesNotMatch(css.text, /max-width:\s*760px/);
 

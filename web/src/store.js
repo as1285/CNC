@@ -114,14 +114,47 @@ export function shouldStoreRx(text) {
   return true;
 }
 
+async function endPool(pool) {
+  if (!pool) {
+    return;
+  }
+  const force = () => {
+    const raw = pool.pool || pool;
+    for (const list of [raw._allConnections, raw._freeConnections]) {
+      if (!list) {
+        continue;
+      }
+      for (const conn of [...list]) {
+        try {
+          (conn.connection || conn).destroy();
+        } catch {
+          /* 连接可能已经断开 */
+        }
+      }
+    }
+  };
+  const timer = setTimeout(force, 800);
+  try {
+    await pool.end();
+  } catch {
+    force();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function openStore(options = {}) {
   const settings = normalizeMysql(options);
   let pool = null;
   let pending = null;
   let writes = 0;
   let sessionId = null;
+  let closed = false;
 
   async function ready() {
+    if (closed) {
+      throw new Error("库存已关闭");
+    }
     if (!pending) {
       pending = init().catch((err) => {
         pending = null;
@@ -132,12 +165,26 @@ export function openStore(options = {}) {
   }
 
   async function init() {
-    pool = await openMysqlPool(settings);
+    if (closed) {
+      throw new Error("库存已关闭");
+    }
+    const created = await openMysqlPool(settings);
+    if (closed) {
+      await endPool(created);
+      throw new Error("库存已关闭");
+    }
+    pool = created;
     await pool.query("SET NAMES utf8mb4");
     for (const statement of SCHEMA.split(";").map((item) => item.trim()).filter(Boolean)) {
       await pool.query(statement);
     }
     await ensureColumn(pool, "devices", "sn", "ALTER TABLE devices ADD COLUMN sn VARCHAR(64) NOT NULL DEFAULT ''");
+    if (closed) {
+      const p = pool;
+      pool = null;
+      await endPool(p);
+      throw new Error("库存已关闭");
+    }
   }
 
   async function query(sql, params = []) {
@@ -170,11 +217,13 @@ export function openStore(options = {}) {
     settings,
     ready,
     async close() {
-      if (pool) {
-        await pool.end();
-        pool = null;
-      }
+      closed = true;
       pending = null;
+      const p = pool;
+      pool = null;
+      if (p) {
+        await endPool(p);
+      }
     },
     async saveDevice(input) {
       const host = cleanHost(input.host);
@@ -574,6 +623,8 @@ function mysqlPool(settings) {
     database: settings.database,
     waitForConnections: true,
     connectionLimit: 8,
+    connectTimeout: 3000,
+    enableKeepAlive: false,
     charset: "utf8mb4",
     dateStrings: true,
   });
