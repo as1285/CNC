@@ -215,10 +215,8 @@ class ProductionTestModule:
     def _setup_executor(self) -> None:
         """创建串口执行器并装配各产测控制器。"""
         from controllers import (
-            BacklashGapController,
             CenteringController,
             DrawbarSpindleCycleController,
-            HomingAccuracyController,
             SpindleProbeCalibrationController,
             TravelSurveyController,
             XAbsG53RepeatController,
@@ -247,8 +245,6 @@ class ProductionTestModule:
         self._controllers["travel"] = TravelSurveyController(self._executor)
         self._controllers["limit_trigger"] = LimitTriggerRepeatController(self._executor)
         self._controllers["xabs"] = XAbsG53RepeatController(self._executor)
-        self._controllers["backlash"] = BacklashGapController(self._executor)
-        self._controllers["homing"] = HomingAccuracyController(self._executor)
         self._controllers["z_probe"] = ZProbeStressTestController(self._executor)
         self._controllers["z_centering"] = ZCenteringRepeatController(self._executor)
         self._controllers["centering"] = CenteringController(self._executor)
@@ -275,10 +271,7 @@ class ProductionTestModule:
         self._controllers["z_probe_offset"].finished.connect(self._on_z_probe_offset_finished)
         self._controllers["drawbar"].finished.connect(self._xyz.on_drawbar_finished)
         self._controllers["xabs"].finished.connect(self._xyz.on_xabs_finished)
-        self._controllers["backlash"].finished.connect(self._xyz.on_backlash_finished)
-        self._controllers["homing"].cell_measured.connect(self._xyz.on_homing_cell)
         self._controllers["xabs"].cell_measured.connect(self._xyz.fill_precision_cell)
-        self._controllers["backlash"].cell_measured.connect(self._xyz.fill_backlash_cell)
         self._controllers["soft_limit_xy"].finished.connect(
             self._xyz.on_soft_limit_xy_finished
         )

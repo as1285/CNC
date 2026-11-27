@@ -97,10 +97,8 @@ test("生产测试子页用标签分开", () => {
   const axes = page.sections.find((item) => item.title === "三轴");
   assert.equal(axes.layout, "tabs");
   assert.deepEqual((axes.panels || []).map((item) => item.title), [
-    "控制台",
     "三模组测试",
     "XYZ精度",
-    "回零精度",
   ]);
   const probe = page.sections.find((item) => item.title === "Z轴探针");
   assert.deepEqual((probe.panels || []).map((item) => item.title), [

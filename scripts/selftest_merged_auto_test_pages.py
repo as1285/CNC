@@ -125,13 +125,10 @@ def test_ui_wiring_merged_tabs() -> None:
 
     xyz = (ROOT / "ui" / "modules" / "production_test_xyz.py").read_text(encoding="utf-8")
     for needle in (
-        "控制台",
         "三模组测试",
         "开始XY软限位撞击",
         "开始行程摸底",
         "开始限位触发",
-        "回程间隙",
-        "回零精度",
         "虎钳老化",
         "获取虎钳老化大约时间",
         "提示松紧主轴50次",
@@ -900,10 +897,8 @@ def test_production_test_tab_list(app: QApplication) -> None:
     assert xyz_tabs is not None
     xyz_titles = [xyz_tabs.tabText(i) for i in range(xyz_tabs.count())]
     for need in (
-        "控制台",
         "三模组测试",
         "XYZ精度",
-        "回零精度",
     ):
         assert need in xyz_titles, xyz_titles
     assert "光栅尺" not in xyz_titles, xyz_titles
@@ -921,8 +916,6 @@ def test_production_test_tab_list(app: QApplication) -> None:
         "limit_trigger",
         "soft_limit_xy",
         "xabs",
-        "homing",
-        "probe",
         "centering",
         "z_probe",
         "z_centering",

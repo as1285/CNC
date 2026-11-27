@@ -1,11 +1,9 @@
-"""生产测试 → 三轴：XYZ 行程、精度、限位与回零相关产测子页。
+"""生产测试 → 三轴：XYZ 行程、精度与限位相关产测子页。
 
 由 ``ProductionTestModule`` 注入 executor / 光栅尺。子页首次点开才构建。
 
-- 控制台：点动、限位老化/急停冲击 Gcode 生成（``limit_aging``）
-- 三模组测试：软限位 XY 撞击、限位反复触发、拉刀循环、G53 绝对重复
+- 三模组测试：软限位 XY 撞击、限位反复触发、拉刀循环、G53 绝对重复、限位老化/急停冲击 Gcode 生成（``limit_aging``）
 - XYZ 精度：光栅读数与机械坐标对比
-- 回零精度：``HomingAccuracyController``
 
 控制器完成判定看 ``machstate``，不是「有回包就算过」。
 """
@@ -20,10 +18,8 @@ from PySide6.QtSerialPort import QSerialPortInfo
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
     QMessageBox,
-    QPlainTextEdit,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -32,10 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from common.executor import executor_is_connected
-from common.state import machstate
 from controllers import (
-    BacklashGapController,
-    HomingAccuracyController,
     TravelSurveyController,
     XAbsG53RepeatController,
 )
@@ -59,7 +52,7 @@ class XYZAxisPanel:
     """三轴子 Tab 集合。"""
 
     def __init__(self, host) -> None:
-        """保存宿主并初始化三轴子页与点动状态。"""
+        """保存宿主并初始化三轴子页。"""
         self.host = host
         self._builders: dict[int, Callable[[QWidget], None]] = {}
         self._tabs: QTabWidget | None = None
@@ -69,10 +62,6 @@ class XYZAxisPanel:
         self.travel_stop_btn: QPushButton | None = None
         self.drawbar_start_btn: QPushButton | None = None
         self.drawbar_stop_btn: QPushButton | None = None
-        self._jog_press_timer: QTimer | None = None
-        self._jog_axis: str | None = None
-        self._jog_direction: str | None = None
-        self._jog_long_press = False
         self._x_abs_stat_labels: list[QLabel] = []
 
     def build(self, parent: QWidget) -> QTabWidget:
@@ -80,10 +69,8 @@ class XYZAxisPanel:
         tabs = QTabWidget(parent)
         self._tabs = tabs
         for title, builder in (
-            ("控制台", self._build_console),
             ("三模组测试", self._build_module),
             ("XYZ精度", self._build_precision),
-            ("回零精度", self._build_homing),
         ):
             placeholder = QWidget()
             idx = tabs.addTab(placeholder, title)
@@ -105,198 +92,8 @@ class XYZAxisPanel:
         builder(page)
 
     def halt(self) -> None:
-        """停止点动与长按定时器。"""
-        self._stop_jog_move()
-        if self._jog_press_timer is not None:
-            self._jog_press_timer.stop()
-
-    # ----- 控制台 -----
-
-    def _build_console(self, page: QWidget) -> None:
-        """创建控制台点动与绝对移动页。"""
-        lay = QVBoxLayout(page)
-        jog_box = QGroupBox("XYZ相对移动（支持长按连续移动）")
-        jog_lay = QVBoxLayout(jog_box)
-        self._jog_step_edits: dict[str, QLineEdit] = {}
-        for axis in ("X", "Y", "Z"):
-            row = QHBoxLayout()
-            minus_edit = QLineEdit(page)
-            minus_edit.setPlaceholderText(f"{axis} 步进")
-            minus_edit.setMaximumWidth(80)
-            plus_edit = QLineEdit(page)
-            plus_edit.setPlaceholderText(f"{axis} 步进")
-            plus_edit.setMaximumWidth(80)
-            self._jog_step_edits[f"{axis}-"] = minus_edit
-            self._jog_step_edits[f"{axis}+"] = plus_edit
-            minus_btn = QPushButton(page, text=f"{axis}-", compact=True)
-            plus_btn = QPushButton(page, text=f"{axis}+", compact=True)
-            minus_btn.pressed.connect(lambda a=axis: self._jog_pressed(a, "-"))
-            minus_btn.released.connect(self._jog_released)
-            plus_btn.pressed.connect(lambda a=axis: self._jog_pressed(a, "+"))
-            plus_btn.released.connect(self._jog_released)
-            row.addWidget(minus_edit)
-            row.addWidget(minus_btn)
-            row.addStretch(1)
-            row.addWidget(plus_edit)
-            row.addWidget(plus_btn)
-            jog_lay.addLayout(row)
-        lay.addWidget(jog_box)
-
-        abs_box = QGroupBox("XYZ绝对移动")
-        abs_row = QHBoxLayout(abs_box)
-        self.console_abs_x = QtStringVar()
-        self.console_abs_y = QtStringVar()
-        self.console_abs_z = QtStringVar()
-        x_edit = QLineEdit(page, textvariable=self.console_abs_x, width=10)
-        x_edit.setPlaceholderText("X的绝对坐标")
-        y_edit = QLineEdit(page, textvariable=self.console_abs_y, width=10)
-        y_edit.setPlaceholderText("Y的绝对坐标")
-        z_edit = QLineEdit(page, textvariable=self.console_abs_z, width=10)
-        z_edit.setPlaceholderText("Z的绝对坐标")
-        abs_row.addWidget(x_edit)
-        abs_row.addWidget(y_edit)
-        abs_row.addWidget(z_edit)
-        abs_row.addWidget(
-            QPushButton(
-                page,
-                text="移动到该绝对坐标",
-                command=self._console_absolute_move,
-                compact=True,
-            )
-        )
-        lay.addWidget(abs_box)
-
-        bottom = QHBoxLayout()
-        bottom.addWidget(QLabel(page, text="给进"))
-        self.console_feed = QComboBox(page)
-        self.console_feed.addItems(["0.01mm", "0.1mm", "1mm", "5mm", "10mm", "50mm"])
-        self.console_feed.setCurrentText("5mm")
-        bottom.addWidget(self.console_feed)
-        bottom.addWidget(QLabel(page, text="速率"))
-        self.console_speed = QComboBox(page)
-        self.console_speed.addItems(
-            ["10", "50", "100", "200", "500", "1000", "2000", "3000", "4000"]
-        )
-        self.console_speed.setCurrentText("1000")
-        bottom.addWidget(self.console_speed)
-        bottom.addStretch(1)
-        bottom.addWidget(
-            QPushButton(
-                page,
-                text="XYZ三轴原点复归",
-                command=lambda: self.host._send_simple("$H"),
-                compact=True,
-            )
-        )
-        lay.addLayout(bottom)
-        lay.addStretch(1)
-
-        self._jog_press_timer = QTimer(self.host._timer_parent())
-        self._jog_press_timer.setSingleShot(True)
-        self._jog_press_timer.timeout.connect(self._start_long_press_jog)
-
-    def _console_feed_mm(self) -> str:
-        """读取当前点动给进毫米数。"""
-        return self.console_feed.currentText().replace("mm", "")
-
-    def _console_speed_val(self) -> str:
-        """读取当前点动速率。"""
-        return self.console_speed.currentText()
-
-    def _jog_step_text(self, axis: str, direction: str) -> str:
-        """读取指定轴向点动步进文本。"""
-        edit = self._jog_step_edits.get(f"{axis}{direction}")
-        return edit.text().strip() if edit is not None else ""
-
-    def _jog_pressed(self, axis: str, direction: str) -> None:
-        """按下点动键，短按单步、长按连续走。"""
-        if not self.host.is_connected():
-            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
-            return
-        self._jog_axis = axis
-        self._jog_direction = direction
-        self._jog_long_press = False
-        if self._jog_press_timer is not None:
-            self._jog_press_timer.start(300)
-
-    def _jog_released(self) -> None:
-        """松开点动键，完成单步或停止连续移动。"""
-        timer = self._jog_press_timer
-        if timer is not None and timer.isActive():
-            timer.stop()
-            self._jog_single_step()
-        elif self._jog_long_press:
-            self._stop_jog_move()
-        self._jog_axis = None
-        self._jog_direction = None
-        self._jog_long_press = False
-
-    def _start_long_press_jog(self) -> None:
-        """超时后改为连续点动。"""
-        if self._jog_axis is None or self._jog_direction is None:
-            return
-        self._jog_long_press = True
-        self._start_jog_move(self._jog_axis, self._jog_direction)
-
-    def _jog_single_step(self) -> None:
-        """发送一次相对点动。"""
-        axis, direction = self._jog_axis, self._jog_direction
-        if not axis or not direction:
-            return
-        step = self._jog_step_text(axis, direction)
-        if step:
-            try:
-                float(step)
-            except ValueError:
-                QMessageBox.warning(self.host.parent, "提示", "填写的值必须是数字")
-                return
-        else:
-            step = self._console_feed_mm()
-        sign = "" if direction == "+" else "-"
-        cmd = f"$J=G21G91{axis}{sign}{step}F{self._console_speed_val()}"
-        self.host._append_log(f"单步移动: {cmd}")
-        self.host._send_simple(cmd)
-
-    def _start_jog_move(self, axis: str, direction: str) -> None:
-        """按当前坐标发连续点动到行程边界。"""
-        sign = "" if direction == "+" else "-"
-        pos = {
-            "X": machstate.mpos_x,
-            "Y": machstate.mpos_y,
-            "Z": machstate.mpos_z,
-        }[axis]
-        if axis == "X":
-            max_value = abs(pos) if direction == "+" else abs(-230 - pos)
-        elif axis == "Y":
-            max_value = abs(pos) if direction == "+" else abs(-200 - pos)
-        else:
-            max_value = abs(pos) if direction == "+" else abs(-100 - pos)
-        cmd = f"$J=G21 G91 {axis}{sign}{max_value:g} F{self._console_speed_val()}"
-        self.host._append_log(f"连续移动: {cmd}")
-        self.host._send_simple(cmd)
-
-    def _stop_jog_move(self) -> None:
-        """发送 0x85 停止连续点动。"""
-        if not self._jog_long_press:
-            return
-        self.host._append_log("停止连续移动: 0x85")
-        self.host.send_command_async(bytes([0x85]))
-
-    def _console_absolute_move(self) -> None:
-        """按填写的 XYZ 做 G53 绝对移动。"""
-        if not self.host.is_connected():
-            QMessageBox.warning(self.host.parent, "提示", "请先连接设备")
-            return
-        try:
-            x = float(self.console_abs_x.get())
-            y = float(self.console_abs_y.get())
-            z = float(self.console_abs_z.get())
-        except ValueError:
-            QMessageBox.warning(self.host.parent, "提示", "请填写有效的XYZ绝对坐标")
-            return
-        cmd = f"G53 G90 G0 X{x:g} Y{y:g} Z{z:g} F{self._console_speed_val()}"
-        self.host._append_log(f"绝对坐标移动: {cmd}")
-        self.host._send_simple(cmd)
+        """预留停止入口，供宿主在切页或退出时调用。"""
+        return
 
     # ----- 三模组测试：老化 Gcode + 行程摸底 + 限位触发 + 软限位 -----
 
@@ -774,115 +571,32 @@ class XYZAxisPanel:
         if not self.host._any_test_running():
             self.host._stop_poll()
 
-    # ----- 光栅尺 -----
-
-    def _build_grating(self, page: QWidget) -> None:
-        """创建光栅尺串口与读数页。"""
-        lay = QVBoxLayout(page)
-        row = QHBoxLayout()
-        self.grating_port = QComboBox(page)
-        self._refresh_grating_ports()
-        row.addWidget(
-            QPushButton(page, text="刷新", command=self._refresh_grating_ports, compact=True)
-        )
-        row.addWidget(QPushButton(page, text="打开", command=self._open_grating, compact=True))
-        row.addWidget(QPushButton(page, text="关闭", command=self._close_grating, compact=True))
-        row.addWidget(self.grating_port)
-        lay.addLayout(row)
-        self.grating_status = QLabel(page, text="未连接")
-        self.grating_x_label = QLabel(page, text="X: ---")
-        self.grating_y_label = QLabel(page, text="Y: ---")
-        self.grating_z_label = QLabel(page, text="Z: ---")
-        lay.addWidget(self.grating_status)
-        lay.addWidget(self.grating_x_label)
-        lay.addWidget(self.grating_y_label)
-        lay.addWidget(self.grating_z_label)
-        read_row = QHBoxLayout()
-        read_row.addWidget(
-            QPushButton(page, text="读取XYZ", command=self._read_grating_xyz, compact=True)
-        )
-        for axis in "XYZ":
-            read_row.addWidget(
-                QPushButton(
-                    page,
-                    text=f"{axis}清零",
-                    command=lambda a=axis: self._zero_grating(a),
-                    compact=True,
-                )
-            )
-        read_row.addWidget(
-            QPushButton(page, text="全部清零", command=self._zero_grating_all, compact=True)
-        )
-        read_row.addStretch()
-        lay.addLayout(read_row)
-        self.grating_log = QPlainTextEdit(page)
-        self.grating_log.setReadOnly(True)
-        self.grating_log.setMaximumBlockCount(200)
-        lay.addWidget(self.grating_log, 1)
-
     def _refresh_grating_ports(self) -> None:
-        """刷新光栅尺串口列表。"""
+        """刷新光栅尺串口列表，供 XYZ 精度对照读数。"""
+        if not hasattr(self, "grating_port"):
+            return
         self.grating_port.clear()
         for info in QSerialPortInfo.availablePorts():
             self.grating_port.addItem(info.portName())
 
     def _open_grating(self) -> None:
-        """打开所选光栅尺串口。"""
+        """打开所选光栅尺串口，供 XYZ 精度对照读数。"""
         port = self.grating_port.currentText()
         if not port:
             return
         try:
             self.host._grating.open(port)
             self.grating_status.setText(f"已连接 {port}")
-            self._grating_log(f"已打开串口 {port}")
+            self.host._append_log(f"光栅尺已打开串口 {port}")
         except RuntimeError as exc:
             QMessageBox.warning(self.host.parent, "提示", str(exc))
-
-    def _grating_log(self, message: str) -> None:
-        """把光栅尺日志写入本页日志区。"""
-        if hasattr(self, "grating_log"):
-            self.grating_log.appendPlainText(message)
 
     def _close_grating(self) -> None:
         """关闭光栅尺串口。"""
         self.host._grating.close()
-        self.grating_status.setText("未连接")
-        self.grating_x_label.setText("X: ---")
-        self.grating_y_label.setText("Y: ---")
-        self.grating_z_label.setText("Z: ---")
-        self._grating_log("光栅尺已关闭")
-
-    def _read_grating_xyz(self) -> None:
-        """读取并显示光栅尺 XYZ。"""
-        try:
-            tx, rx, x, y, z = self.host._grating.read_xyz()
-            self.grating_x_label.setText(f"X: {x:.4f} mm")
-            self.grating_y_label.setText(f"Y: {y:.4f} mm")
-            self.grating_z_label.setText(f"Z: {z:.4f} mm")
-            self.grating_status.setText("读取成功")
-            self._grating_log(f"TX={tx.hex()} RX={rx.hex()} X={x:.4f} Y={y:.4f} Z={z:.4f}")
-        except Exception as exc:
-            QMessageBox.warning(self.host.parent, "提示", str(exc))
-
-    def _zero_grating(self, axis: str) -> None:
-        """将指定轴光栅读数清零。"""
-        try:
-            frame = self.host._grating.zero_axis(axis)
-            self._grating_log(f"{axis} 已清零 TX={frame.hex()}")
-            self.host._append_log(f"光栅 {axis} 已清零")
-        except Exception as exc:
-            QMessageBox.warning(self.host.parent, "提示", str(exc))
-
-    def _zero_grating_all(self) -> None:
-        """将光栅尺 XYZ 全部清零。"""
-        for axis in "XYZ":
-            try:
-                frame = self.host._grating.zero_axis(axis)
-                self._grating_log(f"{axis} 全部清零 TX={frame.hex()}")
-            except Exception as exc:
-                QMessageBox.warning(self.host.parent, "提示", str(exc))
-                return
-        self.host._append_log("光栅 XYZ 已全部清零")
+        if hasattr(self, "grating_status"):
+            self.grating_status.setText("未连接")
+        self.host._append_log("光栅尺已关闭")
 
     # ----- XYZ精度 -----
 
@@ -894,11 +608,29 @@ class XYZAxisPanel:
             text=(
                 "G53 单轴行程：X/Y 表头 0～200（步距 25）；Z 表头 0～100。"
                 "5 个来回共 10 行；结束后下方显示负向/正向各四项统计（mm）。"
-                "请先在「光栅尺」页打开串口。"
+                "请先在本页打开光栅尺串口。"
             ),
         )
         hint.setWordWrap(True)
         lay.addWidget(hint)
+        port_row = QHBoxLayout()
+        self.grating_port = QComboBox(page)
+        self._refresh_grating_ports()
+        self.grating_status = QLabel(page, text="未连接")
+        port_row.addWidget(QLabel(page, text="光栅尺"))
+        port_row.addWidget(self.grating_port)
+        port_row.addWidget(
+            QPushButton(page, text="刷新", command=self._refresh_grating_ports, compact=True)
+        )
+        port_row.addWidget(
+            QPushButton(page, text="打开", command=self._open_grating, compact=True)
+        )
+        port_row.addWidget(
+            QPushButton(page, text="关闭", command=self._close_grating, compact=True)
+        )
+        port_row.addWidget(self.grating_status)
+        port_row.addStretch()
+        lay.addLayout(port_row)
         ctrl_row = QHBoxLayout()
         self.precision_axis = QComboBox(page)
         self.precision_axis.addItems(["X", "Y", "Z"])
@@ -950,55 +682,6 @@ class XYZAxisPanel:
         self.host._start_poll()
         self.host._controllers["xabs"].start(axis=axis, feed_mm_min=feed)
 
-    # ----- 回程间隙 -----
-
-    def _build_backlash(self, page: QWidget) -> None:
-        """创建回程间隙测试页。"""
-        lay = QVBoxLayout(page)
-        hint = QLabel(
-            page,
-            text=(
-                "表头刻度与「XYZ精度」G53 行程表一致：X/Y 为 0～200 mm（步距 25）；"
-                "Z 为 0～100 mm。一个来回两行：去程 / 回程。"
-                "请先在「光栅尺」页打开串口。"
-            ),
-        )
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-        ctrl_row = QHBoxLayout()
-        self.backlash_axis = QComboBox(page)
-        self.backlash_axis.addItems(["X", "Y", "Z"])
-        self.backlash_feed = QComboBox(page)
-        self.backlash_feed.addItems(["500", "1500", "3000"])
-        self.backlash_feed.setCurrentText("1500")
-        ctrl_row.addWidget(QLabel(page, text="轴"))
-        ctrl_row.addWidget(self.backlash_axis)
-        ctrl_row.addWidget(QLabel(page, text="F"))
-        ctrl_row.addWidget(self.backlash_feed)
-        ctrl_row.addWidget(
-            QPushButton(page, text="开始回程间隙测量", command=self._start_backlash, compact=True)
-        )
-        ctrl_row.addStretch()
-        lay.addLayout(ctrl_row)
-        self.backlash_table = QTableWidget(page)
-        lay.addWidget(self.backlash_table, 1)
-
-    def _start_backlash(self) -> None:
-        """启动回程间隙测试。"""
-        if not self.host._grating.is_open():
-            QMessageBox.warning(self.host.parent, "提示", "请先打开光栅尺串口")
-            return
-        axis = self.backlash_axis.currentText()
-        feed = float(self.backlash_feed.currentText())
-        self._init_table(
-            self.backlash_table,
-            BacklashGapController.TOTAL_ROWS,
-            BacklashGapController.ROW_LABELS,
-            BacklashGapController.steps_for_axis(axis),
-        )
-        self.host._start_poll()
-        self.host._controllers["backlash"].start(axis=axis, feed_mm_min=feed)
-
     @staticmethod
     def _init_table(table: QTableWidget, rows, row_labels, steps) -> None:
         """按行标签与步距初始化结果表。"""
@@ -1016,12 +699,6 @@ class XYZAxisPanel:
         if not hasattr(self, "precision_table"):
             return
         self._fill_cell(self.precision_table, row, col, value, 4)
-
-    def fill_backlash_cell(self, row: int, col: int, value: float) -> None:
-        """把回程间隙测量值填入表格。"""
-        if not hasattr(self, "backlash_table"):
-            return
-        self._fill_cell(self.backlash_table, row, col, value, 4)
 
     @staticmethod
     def _fill_cell(table: QTableWidget, row: int, col: int, value: float, digits: int) -> None:
@@ -1063,89 +740,5 @@ class XYZAxisPanel:
             v = block.get(mk)
             lab.setText(f"{dcn} {mcn}（mm）：{XAbsG53RepeatController.format_stat_mm(v)}")
         self.host._append_log(f"{axis} G53重复精度完成: {stats}")
-        if not self.host._any_test_running():
-            self.host._stop_poll()
-
-    def on_backlash_finished(self, axis, full, _stats) -> None:
-        """回程间隙结束时填写结果并记日志。"""
-        table = self.backlash_table
-        nrows = min(len(full), BacklashGapController.TOTAL_ROWS)
-        for r in range(nrows):
-            row = full[r]
-            ncols = min(len(row), table.columnCount())
-            for c in range(ncols):
-                v = row[c]
-                txt = "" if v is None else f"{float(v):.4f}"
-                item = table.item(r, c)
-                if item is None:
-                    table.setItem(r, c, QTableWidgetItem(txt))
-                else:
-                    item.setText(txt)
-        self.host._append_log(f"{axis} 回程间隙测试完成")
-        if not self.host._any_test_running():
-            self.host._stop_poll()
-
-    # ----- 回零精度 -----
-
-    def _build_homing(self, page: QWidget) -> None:
-        """创建回零精度测试页。"""
-        lay = QVBoxLayout(page)
-        hint = QLabel(
-            page,
-            text="在下方表格点击按钮，对单刻度执行 $HX/$HY/$HZ 回零并读光栅。请先打开光栅尺。",
-        )
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-        homing_row = QHBoxLayout()
-        self.homing_axis = QComboBox(page)
-        self.homing_axis.addItems(["X", "Y", "Z"])
-        self.homing_axis.currentTextChanged.connect(self._rebuild_homing_table)
-        self.homing_feed = QComboBox(page)
-        self.homing_feed.addItems(["500", "1500", "3000"])
-        self.homing_feed.setCurrentText("1500")
-        homing_row.addWidget(QLabel(page, text="回零轴"))
-        homing_row.addWidget(self.homing_axis)
-        homing_row.addWidget(QLabel(page, text="F"))
-        homing_row.addWidget(self.homing_feed)
-        homing_row.addStretch()
-        lay.addLayout(homing_row)
-        self.homing_table = QTableWidget(page)
-        lay.addWidget(self.homing_table, 1)
-        self._rebuild_homing_table("X")
-
-    def _rebuild_homing_table(self, axis: str) -> None:
-        """按所选轴重建回零结果表。"""
-        steps = HomingAccuracyController.measure_steps_for_axis(axis)
-        self.homing_table.setRowCount(HomingAccuracyController.TOTAL_ROWS)
-        self.homing_table.setColumnCount(len(steps))
-        self.homing_table.setVerticalHeaderLabels(list(HomingAccuracyController.ROW_LABELS))
-        self.homing_table.setHorizontalHeaderLabels([str(s) for s in steps])
-        for c, scale in enumerate(steps):
-            btn = QPushButton(self.homing_table, text=f"回零 {scale}", compact=True)
-            btn.clicked.connect(lambda _=False, col=c: self._run_homing_point(col))
-            self.homing_table.setCellWidget(HomingAccuracyController.ROW_BUTTON, c, btn)
-            self.homing_table.setItem(
-                HomingAccuracyController.ROW_VALUE, c, QTableWidgetItem("")
-            )
-
-    def _run_homing_point(self, col: int) -> None:
-        """对指定列启动回零精度测量。"""
-        if not self.host._grating.is_open():
-            QMessageBox.warning(self.host.parent, "提示", "请先打开光栅尺串口")
-            return
-        axis = self.homing_axis.currentText()
-        feed = float(self.homing_feed.currentText())
-        self.host._start_poll()
-        self.host._controllers["homing"].run_point(col, axis, feed)
-
-    def on_homing_cell(self, row: int, col: int, value: float) -> None:
-        """把回零测量值写入对应单元格。"""
-        if not hasattr(self, "homing_table"):
-            return
-        item = self.homing_table.item(row, col)
-        if item is None:
-            item = QTableWidgetItem("")
-            self.homing_table.setItem(row, col, item)
-        item.setText(f"{value:.6f}")
         if not self.host._any_test_running():
             self.host._stop_poll()

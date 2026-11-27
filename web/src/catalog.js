@@ -329,7 +329,7 @@ export const PAGES = [
     id: "production",
     title: "生产测试",
     layout: "tabs",
-    blurb: "整机、三轴、探针、第四轴和烧录说明。光栅尺和回程间隙仍用桌面程序。",
+    blurb: "整机、三轴、探针、第四轴和烧录说明。XYZ 精度的光栅对照仍用桌面程序。",
     sections: [
       {
         title: "整机",
@@ -399,17 +399,6 @@ export const PAGES = [
         layout: "tabs",
         panels: [
           {
-            title: "控制台",
-            kind: "jog",
-            layout: "xyz",
-            buttons: [
-              { label: "X回零", command: "$HX" },
-              { label: "Y回零", command: "$HY" },
-              { label: "Z回零", command: "$HZ" },
-              { label: "XYZ三轴原点复归", command: "$H" },
-            ],
-          },
-          {
             title: "三模组测试",
             kind: "note",
             note: "行程摸底、限位与软限位循环需桌面控制器与本地文件，请用桌面「生产测试 → 三轴 → 三模组测试」。",
@@ -418,11 +407,6 @@ export const PAGES = [
             title: "XYZ精度",
             kind: "note",
             note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → XYZ精度」。",
-          },
-          {
-            title: "回零精度",
-            kind: "note",
-            note: "依赖光栅尺对照，请用桌面「生产测试 → 三轴 → 回零精度」。单轴回零可用本页「控制台」。",
           },
         ],
       },
