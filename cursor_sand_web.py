@@ -415,6 +415,36 @@ def _fmt_pct(value: float) -> str:
     return f"{value:.1f}%"
 
 
+def estimate_cap(spent_cents: float, percent) -> dict:
+    """总额度 = 已用金额 / 已用比例。用满时只能知道下限，没有占比时推不出。"""
+    spent_usd = _fmt_usd(spent_cents)
+    if percent is None or percent == "":
+        return {
+            "spent_usd": spent_usd,
+            "percent": None,
+            "percent_text": "",
+            "cap_usd": "",
+            "kind": "unknown",
+        }
+    pct = _as_float(percent)
+    if 0 < pct < 100:
+        kind = "estimated"
+        cap_usd = _fmt_usd(float(spent_cents) * 100.0 / pct)
+    elif pct >= 100:
+        kind = "at_least"
+        cap_usd = spent_usd
+    else:
+        kind = "unknown"
+        cap_usd = ""
+    return {
+        "spent_usd": spent_usd,
+        "percent": pct,
+        "percent_text": _fmt_pct(pct),
+        "cap_usd": cap_usd,
+        "kind": kind,
+    }
+
+
 def _cycle_date(iso: str) -> str:
     if not iso:
         return ""
@@ -578,7 +608,7 @@ def _summarize_events(events: list) -> dict:
     for e in events:
         model = (e.get("model") or "unknown").strip() or "unknown"
         kind = _kind_label(e.get("kind") or "")
-        cents = int(e.get("chargedCents") or 0)
+        cents = _as_float(e.get("chargedCents"))
         cost_cents += cents
         by_model[model]["count"] += 1
         by_model[model]["cost_cents"] += cents
@@ -626,6 +656,15 @@ def _summarize_events(events: list) -> dict:
         "by_kind": kind_rows,
         "details": details,
     }
+
+
+def _bot_quota(bot: dict, percent) -> dict:
+    """Grok Bot 计划只给已用比例。总额度 = 本周期 BOT 已用金额 / 该比例。"""
+    quota = estimate_cap((bot or {}).get("cost_cents") or 0, percent)
+    if not (bot or {}).get("event_count") or _as_float((bot or {}).get("cost_cents")) <= 0:
+        quota["kind"] = "unknown"
+        quota["cap_usd"] = ""
+    return quota
 
 
 def summarize_usage(
@@ -694,7 +733,8 @@ def summarize_usage(
         "range_label": range_label,
         "data_since": since_text,
         "data_until": _local_stamp(until) if until is not None else "",
-        "billed_cost_cents": int(billed_cents or 0),
+        "billed_cost_cents": int(round(billed_cents or 0)),
+        "bot_quota": _bot_quota(bot, period.get("usage_percent")),
         "billed_cost_usd": _fmt_usd(billed_cents),
         "api_period_billed_usd": _fmt_usd(api_period_billed) if api_period_billed is not None else "",
         "period": period,
@@ -1387,6 +1427,7 @@ tr.row-child td:first-child { padding-left: 28px; }
           <strong id="pct-text">—</strong>
         </div>
         <div class="bar-track"><div class="bar-fill" id="pct-bar"></div></div>
+        <div class="hint" id="bot-cap">拉取后按本周期 BOT 已用金额 ÷ 上面的已用比例，推算 BOT 总额度。</div>
         <div class="hint">默认把订阅周期的开始和重置时间传给接口，只拉这一段。选当月或近 30/90 天才拉更长明细。模型名带 bot 的在 BOT 页，Claude / GPT 等进高级页。</div>
       </div>
     </div>
@@ -1661,6 +1702,19 @@ function quotaRows(rows, parent) {
   const head = `<tr class="row-total"><td>${esc(parent.label)}</td><td class="num">${esc(parent.tokens_text||'—')}</td><td class="num">${esc(parent.percent_text||'—')}</td></tr>`;
   return head + (body || '');
 }
+function botCapLine(quota) {
+  quota = quota || {};
+  const spent = quota.spent_usd || '$0.00';
+  const pctText = quota.percent_text || '';
+  if (quota.kind === 'estimated' && quota.cap_usd) {
+    return 'BOT 已用 ' + spent + '　·　按 ' + pctText + ' 推算总额度 ' + quota.cap_usd;
+  }
+  if (quota.kind === 'at_least') {
+    return 'BOT 已用 ' + spent + '　·　已用满，总额度至少 ' + spent;
+  }
+  if (!pctText) return '没有已用比例，推不出 BOT 总额度';
+  return '本周期没有 BOT 金额，推不出总额度';
+}
 function capLine(pool) {
   pool = pool || {};
   const spent = pool.basis_spent_usd || pool.spent_usd || '$0.00';
@@ -1885,6 +1939,7 @@ async function loadUsage() {
       document.getElementById('pct-text').textContent = '额度占比 —';
       document.getElementById('pct-bar').style.width = '0%';
     }
+    document.getElementById('bot-cap').textContent = botCapLine(data.bot_quota);
     fillBucket('pool', data.pool);
     fillBucket('bot', data.bot);
     fillBucket('adv', data.advanced);
