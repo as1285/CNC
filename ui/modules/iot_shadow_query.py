@@ -35,6 +35,7 @@ from core.iot_shadow_query import (
     DeviceQueryService,
     DeviceRecord,
     GatewayError,
+    MachineSnLookup,
     QueryResult,
     RefreshProgress,
     ThingRepository,
@@ -159,8 +160,22 @@ class IotShadowQueryModule:
         page.setSpacing(2)
         layout.addWidget(scroll, 1)
 
-        hint = WrappingLabel("通过 SN 查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。")
+        hint = WrappingLabel("通过 SN 或设备号查找设备，查看软件与固件的最近上报版本。版本来自 AWS IoT 默认影子。")
         page.addWidget(hint)
+
+        device_row = QHBoxLayout()
+        device_row.addWidget(QLabel("设备号"))
+        self.device_edit = QLineEdit()
+        self.device_edit.setPlaceholderText("输入设备号，例如 C500F2489EA0A632")
+        tune_form_control(self.device_edit, chars=22, max_chars=28)
+        self.device_edit.returnPressed.connect(self.lookup_machine_sn)
+        device_row.addWidget(self.device_edit)
+        self.lookup_sn_button = QPushButton("查询机器 SN")
+        tune_push_button(self.lookup_sn_button, role="primary", min_width=100)
+        self.lookup_sn_button.clicked.connect(lambda checked=False: self.lookup_machine_sn())
+        device_row.addWidget(self.lookup_sn_button)
+        device_row.addStretch(1)
+        page.addLayout(device_row)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("设备 SN"))
@@ -185,7 +200,8 @@ class IotShadowQueryModule:
         row.addStretch(1)
         page.addLayout(row)
 
-        self.message_label = WrappingLabel("输入 SN 后查询。CSV 不存在或没有该 SN 时，先刷新设备列表。")
+        self.message_label = WrappingLabel("输入设备号可查出机器 SN，或输入 SN 后查询版本。CSV 没有对应记录时，先刷新设备列表。")
+        self.message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         page.addWidget(self.message_label)
 
         self.result_host = QWidget()
@@ -502,8 +518,31 @@ class IotShadowQueryModule:
         self.batch_button.setText("一键查询并对比")
         self.stop_batch_button.setEnabled(False)
 
+    def lookup_machine_sn(self) -> None:
+        """按设备号在本地设备表里查出机器 SN，并填回 SN 输入框。"""
+        if self._query_busy:
+            return
+        device_id = self.device_edit.text().strip()
+        if not device_id:
+            self.message_label.setText("请输入设备号。")
+            return
+        try:
+            found = self._get_service().lookup_machine_sn(device_id)
+        except Exception as exc:
+            self.message_label.setText("查询机器 SN 失败：" + str(exc))
+            return
+        self._apply_machine_sn(found)
+
+    def _apply_machine_sn(self, found: MachineSnLookup) -> None:
+        self.message_label.setText(found.message)
+        if found.status != "ok" or not found.sn or "、" in found.sn:
+            return
+        self.sn_edit.setText(found.sn)
+        self.sn_edit.setFocus()
+        self.sn_edit.selectAll()
+
     def query(self) -> None:
-        """按当前输入的 SN 查询影子版本。"""
+        """按当前输入的 SN 查询影子版本。输入设备号时会先换成机器 SN。"""
         if self._query_busy:
             return
         sn = self.sn_edit.text().strip()
@@ -581,6 +620,10 @@ class IotShadowQueryModule:
     def _show_query_result(self, result: QueryResult) -> None:
         self._set_query_idle()
         self.message_label.setText(result.message)
+        if result.resolved_device:
+            self.device_edit.setText(result.resolved_device)
+        if result.resolved_device and result.sn and "、" not in result.sn:
+            self.sn_edit.setText(result.sn)
         self._records = list(result.devices)
         self._render_devices(result.devices)
 

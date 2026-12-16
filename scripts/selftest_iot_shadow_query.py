@@ -132,6 +132,40 @@ def test_missing_csv_and_sn() -> None:
         _ok("missing csv and sn")
 
 
+def test_lookup_machine_sn_by_device_id() -> None:
+    """设备号能反查机器 SN；查询版本时输入设备号也会先换成 SN。"""
+    import tempfile
+
+    from core.iot_shadow_query import Thing
+
+    with tempfile.TemporaryDirectory() as directory:
+        service, gateway = _service(Path(directory), {"C500F2489EA0A632": {"state": {"reported": {}}}})
+        missing = service.lookup_machine_sn("C500F2489EA0A632")
+        assert missing.status == "csv_missing"
+        service.repository.replace_all(
+            [
+                Thing("C500F2489EA0A632", "PA2610000010207"),
+                Thing("NO-SN", ""),
+            ]
+        )
+        found = service.lookup_machine_sn("c500f2489ea0a632")
+        assert found.status == "ok", found.message
+        assert found.sn == "PA2610000010207"
+        assert found.thing_name == "C500F2489EA0A632"
+        assert "PA2610000010207" in found.message
+        absent = service.lookup_machine_sn("UNKNOWN")
+        assert absent.status == "not_found"
+        empty = service.lookup_machine_sn("no-sn")
+        assert empty.status == "sn_missing"
+        queried = service.query_by_sn("C500F2489EA0A632")
+        assert queried.status == "ok", queried.message
+        assert queried.sn == "PA2610000010207"
+        assert queried.resolved_device == "C500F2489EA0A632"
+        assert gateway.shadow_calls == ["C500F2489EA0A632"]
+        assert "对应机器 SN" in queried.message
+        _ok("lookup machine sn by device id")
+
+
 def test_shadow_errors() -> None:
     """断言没有影子与其它 AWS 错误会分开。"""
     import tempfile
@@ -589,6 +623,7 @@ def main() -> int:
     test_parse_shadow_drops_metadata()
     test_query_splits_hardware_and_software()
     test_missing_csv_and_sn()
+    test_lookup_machine_sn_by_device_id()
     test_shadow_errors()
     test_configured_version_path_and_refresh()
     test_inventory_summary_and_cooldown()

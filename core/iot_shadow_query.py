@@ -129,6 +129,18 @@ class QueryResult:
     sn: str
     devices: list[DeviceRecord] = field(default_factory=list)
     matched_count: int = 0
+    resolved_device: str = ""
+
+
+@dataclass
+class MachineSnLookup:
+    """按设备号在本地 CSV 里查出的机器 SN。"""
+
+    status: str
+    message: str
+    device_id: str
+    sn: str = ""
+    thing_name: str = ""
 
 
 @dataclass
@@ -353,6 +365,19 @@ class ThingRepository:
             things.append(thing)
         return things
 
+    def find_by_thing_name(self, device_id: str) -> list[Thing]:
+        """按设备号（Thing 名）查找。比较时忽略大小写。"""
+        wanted = device_id.strip()
+        if not wanted:
+            raise ValueError("设备号不能为空")
+        needle = wanted.casefold()
+        things: list[Thing] = []
+        for _line_num, thing in self._iter_things():
+            if thing.thing_name.casefold() != needle:
+                continue
+            things.append(thing)
+        return things
+
     def list_by_sn_prefix(self, prefix: str) -> list[Thing]:
         """返回 SN 以前缀开头的设备。比较时忽略大小写，空 SN 跳过。"""
         needle = prefix.strip().casefold()
@@ -544,11 +569,56 @@ class DeviceQueryService:
         self.gateway = gateway
         self._last_refresh_at = 0.0
 
+    def lookup_machine_sn(self, device_id: str) -> MachineSnLookup:
+        """用设备号查本地 CSV，返回对应的机器 SN。不访问 AWS。"""
+        wanted = device_id.strip()
+        if not wanted:
+            raise ValueError("设备号不能为空")
+        try:
+            things = self.repository.find_by_thing_name(wanted)
+        except FileNotFoundError:
+            return MachineSnLookup(
+                status="csv_missing",
+                message="CSV 不存在，请手动刷新设备列表后再查询。",
+                device_id=wanted,
+            )
+        if not things:
+            return MachineSnLookup(
+                status="not_found",
+                message="CSV 中未找到该设备号，请按需手动刷新设备列表后再查询。",
+                device_id=wanted,
+            )
+        thing_name = things[0].thing_name
+        sns: list[str] = []
+        for thing in things:
+            if thing.sn and thing.sn not in sns:
+                sns.append(thing.sn)
+        if not sns:
+            return MachineSnLookup(
+                status="sn_missing",
+                message=f"设备号 {thing_name} 没有对应的机器 SN，请刷新设备列表后再查询。",
+                device_id=wanted,
+                thing_name=thing_name,
+            )
+        sn_text = "、".join(sns)
+        return MachineSnLookup(
+            status="ok",
+            message=f"设备号 {thing_name} 对应机器 SN：{sn_text}",
+            device_id=wanted,
+            sn=sn_text,
+            thing_name=thing_name,
+        )
+
     def query_by_sn(self, sn: str) -> QueryResult:
-        """按 SN 查 CSV，再逐台读默认影子。"""
+        """按 SN 查 CSV，再逐台读默认影子。
+
+        输入不是机器 SN 时，再按设备号查一次。查到机器 SN 后仍读取影子。
+        """
         wanted = sn.strip()
         if not wanted:
             raise ValueError("SN 不能为空")
+        resolved_device = ""
+        machine_sn = wanted
         try:
             things = self.repository.find_by_sn(wanted)
         except FileNotFoundError:
@@ -558,11 +628,37 @@ class DeviceQueryService:
                 sn=wanted,
             )
         if not things:
-            return QueryResult(
-                status="sn_not_found",
-                message="CSV 中未找到该 SN，请按需手动刷新设备列表后重新查询。",
-                sn=wanted,
-            )
+            try:
+                by_device = self.repository.find_by_thing_name(wanted)
+            except FileNotFoundError:
+                return QueryResult(
+                    status="csv_missing",
+                    message="CSV 不存在，请手动刷新设备列表后重新查询。",
+                    sn=wanted,
+                )
+            named = [thing for thing in by_device if thing.sn]
+            if named:
+                things = named
+                resolved_device = named[0].thing_name
+                unique = []
+                for thing in named:
+                    if thing.sn not in unique:
+                        unique.append(thing.sn)
+                machine_sn = unique[0] if len(unique) == 1 else "、".join(unique)
+            elif by_device:
+                thing_name = by_device[0].thing_name
+                return QueryResult(
+                    status="sn_missing",
+                    message=f"设备号 {thing_name} 没有对应的机器 SN，请刷新设备列表后再查询。",
+                    sn=wanted,
+                    resolved_device=thing_name,
+                )
+            else:
+                return QueryResult(
+                    status="sn_not_found",
+                    message="CSV 中未找到该 SN，请按需手动刷新设备列表后重新查询。",
+                    sn=wanted,
+                )
         devices = [self._query_device(thing) for thing in things]
         error_count = sum(1 for device in devices if device.shadow_status == "error")
         if error_count == len(devices):
@@ -574,11 +670,14 @@ class DeviceQueryService:
         result = QueryResult(
             status=status,
             message="",
-            sn=wanted,
+            sn=machine_sn,
             devices=devices,
             matched_count=len(devices),
+            resolved_device=resolved_device,
         )
         result.message = format_query_message(result)
+        if resolved_device:
+            result.message = f"设备号 {resolved_device} 对应机器 SN：{machine_sn}。" + result.message
         return result
 
     def compare_by_sn_prefix(
