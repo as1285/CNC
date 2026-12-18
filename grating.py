@@ -97,16 +97,6 @@ class GratingScaleDevice:
         z_raw = int.from_bytes(rx[16:20], byteorder="big", signed=True)
         return tx, rx, x_raw / 1000.0, y_raw / 1000.0, z_raw / 1000.0
 
-    def zero_axis(self, axis: str) -> bytes:
-        """对指定轴发送清零指令。"""
-        self._ensure_open()
-        payload = bytes([GRATING_DEVICE_ID, 0x42, ord(axis), 0x00])
-        frame = payload + grating_crc_rtu(payload)
-        self.ser.clear(QSerialPort.Direction.Input)
-        self.ser.write(frame)
-        self.ser.flush()
-        return frame
-
     def is_open(self) -> bool:
         """串口已打开时返回 True。"""
         return self.ser is not None and self.ser.isOpen()

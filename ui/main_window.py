@@ -2619,23 +2619,6 @@ class MainWindow(QMainWindow):
         except Exception:
             return 0
 
-    def search_log(self):
-        """按搜索框内容过滤并刷新显示。"""
-        if not self._is_log_realtime_refresh_enabled():
-            QMessageBox.information(self, "提示", "请先勾选「实时刷新」")
-            return
-        if not (hasattr(self, "search_var") and hasattr(self, "log_text") and _widget_alive(self.log_text)):
-            return
-
-        search_text = (self.search_var.get() or "").strip()
-        if not search_text:
-            QMessageBox.information(self, "提示", "请输入搜索内容")
-            return
-
-        filtered = self._filter_logs()
-        count = self._update_log_display(filtered)
-        self.log(f"搜索「{search_text}」显示 {count} 条（后台仍缓存全部）")
-
     def _refresh_log_display_if_enabled(self) -> None:
         """实时刷新开启且未暂停时，按当前过滤条件重刷可见区。"""
         if not self._is_log_realtime_refresh_enabled():
@@ -2657,15 +2640,6 @@ class MainWindow(QMainWindow):
             f"已筛选：类型 {self.filter_var.get()}，级别 {self.log_level_var.get()}"
             f"{extra}，显示 {count} 条"
         )
-
-    def apply_level_filter(self):
-        """应用日志级别过滤并刷新显示。"""
-        if not self._is_log_realtime_refresh_enabled():
-            QMessageBox.information(self, "提示", "请先勾选「实时刷新」")
-            return
-        filtered = self._filter_logs()
-        count = self._update_log_display(filtered)
-        self.log(f"应用级别「{self.log_level_var.get()}」完成，显示 {count} 条")
 
     def reset_log_filters(self):
         """重置日志过滤"""

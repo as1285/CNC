@@ -218,6 +218,11 @@ web/node_modules/
 web/config.json
 web/data/
 
+# 一次性临时脚本，勿入库
+/_tmp_*.py
+/_tmp_*.json
+/scripts/_tmp_*.py
+
 # 行情页不属于本项目，仅本机使用，勿推 GitLab
 btc_gate_price_web.py
 eth_5m.json

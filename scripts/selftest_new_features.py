@@ -352,25 +352,16 @@ def test_wifi_ip_history() -> None:
 
 
 def test_ui_wiring_imports() -> None:
-    """断言生产测试刀库只留灯带，对刀设置已迁外设。"""
+    """断言产测不再挂刀库灯带页，对刀设置在外设。"""
     from ui.modules import production_test
-    from ui.modules import production_test_tool_library as tl
 
-    src = Path(tl.__file__).read_text(encoding="utf-8")
-    assert "刀库灯带" in src
-    assert "对刀开盖组合" not in src
-    assert "RFID写入" not in src
-    assert "RFID芯片读取" not in src
-    assert "_start_rfid_erase" not in src
-    assert "on_rfid_erase_finished" not in src
-    # 对刀设置 / 开合盖循环已迁至外设测试 → 刀库
-    assert "_build_setting_page" not in src
-    assert "callback_t_info" not in src
-    assert "_start_door_cycle" not in src
-    assert "on_door_cycle_finished" not in src
+    assert not (ROOT / "ui" / "modules" / "production_test_tool_library.py").exists()
+    assert not (ROOT / "ui" / "modules" / "production_test_spindle_cooling.py").exists()
 
     pt_file = Path(production_test.__file__)
     text = pt_file.read_text(encoding="utf-8")
+    assert "ToolLibraryPanel" not in text
+    assert "SpindleCoolingPanel" not in text
     assert "LimitTriggerRepeatController" in text
     assert "RFIDEraseController" not in text
     assert "ToolDoorCycleController" not in text

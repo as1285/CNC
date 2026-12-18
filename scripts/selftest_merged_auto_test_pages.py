@@ -1,4 +1,4 @@
-"""离线自测：刚合入的整机 / 自动烧录 / 主轴散热 / XY 软限位（无需真机）。"""
+"""离线自测：整机 / 自动烧录 / XY 软限位（无需真机）。"""
 
 from __future__ import annotations
 
@@ -84,7 +84,6 @@ def test_imports() -> None:
     from ui.modules.production_test_auto_burn import AutoBurnPanel, HandwheelBurnThread
     from ui.modules.production_test_complete_machine import CompleteMachinePanel
     from ui.modules.production_test_fourth_axis import FourthAxisPanel
-    from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
     from ui.modules.production_test_xyz import XYZAxisPanel
     from ui.modules.production_test_z_probe import ZProbePanel
     from ui.modules.production_test import ProductionTestModule
@@ -95,7 +94,6 @@ def test_imports() -> None:
     assert AutoBurnPanel is not None
     assert HandwheelBurnThread is not None
     assert CompleteMachinePanel is not None
-    assert SpindleCoolingPanel is not None
     assert XYZAxisPanel is not None
     assert ZProbePanel is not None
     assert FourthAxisPanel is not None
@@ -110,16 +108,17 @@ def test_ui_wiring_merged_tabs() -> None:
     for needle in (
         "整机",
         "三轴",
-        "主轴散热",
         "自动烧录",
         "SoftLimitXYHitController",
         "_build_complete_machine_tab",
         "_build_xyz_tab",
-        "_build_spindle_cooling_tab",
         "_build_auto_burn_tab",
         "_inject_machine_params_from_rx",
     ):
         assert needle in text, f"missing wiring: {needle}"
+    assert "主轴散热" not in text
+    assert "_build_spindle_cooling_tab" not in text
+    assert "ToolLibraryPanel" not in text
     assert "电动虎钳" not in text
     assert "_build_electric_vise_tab" not in text
 
@@ -456,88 +455,6 @@ def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
     assert done["ok"], f"phase={ctrl.phase} sent={client.sent}"
     ctrl.stop()
     print("[PASS] SoftLimitXYHitController timeout uses default travel")
-
-
-def test_spindle_cooling_gcode() -> None:
-    """断言主轴散热 Gcode 含粗精加工转速与 M30。"""
-    from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
-
-    class Host:
-        """测试替身：空宿主，供散热面板构造。"""
-        _executor = None
-        parent = None
-
-        def _append_log(self, _msg: str) -> None:
-            """测试替身：忽略日志。"""
-            pass
-
-        def _run_gcode_file(self) -> None:
-            """测试替身：忽略 Gcode 下发。"""
-            pass
-
-    panel = SpindleCoolingPanel(Host())
-    lines = panel._build_spindle_cooling_gcode(
-        work_width=40.0,
-        work_depth=30.0,
-        machine_x_min=10.0,
-        machine_x_max=50.0,
-        machine_y_min=5.0,
-        machine_y_max=35.0,
-        machine_surface_z=-2.0,
-    )
-    text = "\n".join(lines)
-    assert "G54" in text
-    assert f"M3 S{panel.ROUGH_SPINDLE_SPEED}" in text
-    assert f"M3 S{panel.FINISH_SPINDLE_SPEED}" in text
-    assert "M5" in text and "M30" in text
-    assert any(ln.startswith("G1 ") for ln in lines)
-    assert "(Rough " in text and "(Finish " in text
-    print("[PASS] SpindleCoolingPanel G-code generate")
-
-
-def test_spindle_cooling_idle_and_zero(app: QApplication) -> None:
-    """断言散热页对刀清零、回零与空转启停指令。"""
-    from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
-
-    client = FakeClient()
-    exe = FakeConnectedExecutor(client)
-
-    class Host:
-        """测试替身：带 FakeExecutor 的散热页宿主。"""
-        parent = None
-        _executor = exe
-
-        def _append_log(self, _msg: str) -> None:
-            """测试替身：忽略日志。"""
-            pass
-
-        def _run_gcode_file(self) -> None:
-            """测试替身：忽略 Gcode 下发。"""
-            pass
-
-    host = Host()
-    panel = SpindleCoolingPanel(host)
-    root = QWidget()
-    panel.build(root)
-
-    panel.left_x_edit.setText("0")
-    panel.right_x_edit.setText("40")
-    panel.front_y_edit.setText("0")
-    panel.back_y_edit.setText("20")
-    panel.surface_z_edit.setText("-1")
-
-    panel.do_set_work_axis_zero("X")
-    assert "G10 L20 P1 X0" in client.sent, client.sent
-
-    panel.do_move_to_work_zero()
-    assert any(c.startswith("G53 G90 G0 X20") for c in client.sent), client.sent
-
-    panel._start_idle_test(2000, 30)
-    assert "M03 S2000" in client.sent
-    panel._stop_idle_test(2000, update_button=True)
-    assert "M05" in client.sent
-    panel.halt()
-    print("[PASS] SpindleCoolingPanel idle + work zero")
 
 
 def test_auto_burn_helpers() -> None:
@@ -945,7 +862,6 @@ def main() -> int:
         test_wifi_wire_unlock_payload_gets_newline,
         test_soft_limit_xy_start_and_params,
         test_soft_limit_xy_inject_from_rx_helper,
-        test_spindle_cooling_gcode,
         test_auto_burn_helpers,
     ]
     for fn in sync_tests:
@@ -960,7 +876,6 @@ def main() -> int:
         test_main_window_startup_shutdown_smoke,
         test_soft_limit_xy_default_on_timeout,
         test_travel_survey_homing_state_machine,
-        test_spindle_cooling_idle_and_zero,
         test_auto_burn_ui_build,
         test_complete_machine_ui_build,
         test_z_centering_table_appends_without_rebuild,

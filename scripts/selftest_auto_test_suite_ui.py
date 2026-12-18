@@ -778,14 +778,15 @@ def main() -> int:
         print(f"\n{len(_FAILS)} 项失败:")
         for f in _FAILS:
             print(f"  - {f}")
-        return 1
-    print("\nAll auto test suite UI selftests passed.")
-    del app
-    return 0
+        code = 1
+    else:
+        print("\nAll auto test suite UI selftests passed.")
+        code = 0
+    # 页内 QTimer 还挂着时销毁 QApplication 会在 Windows 上访问违规。
+    # 在局部对象还活着时直接退出，跳过 Qt 析构。
+    sys.stdout.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":
-    # 页内可能有挂起的 QTimer.singleShot，用 os._exit 避免退出时挂住
-    code = main()
-    sys.stdout.flush()
-    os._exit(code)
+    main()

@@ -1,4 +1,4 @@
-"""离线自测：RF200 编解码 / 虎钳老化 Gcode / 拉刀松紧与 Z 偏差控制器。"""
+"""离线自测：虎钳老化 Gcode / 拉刀松紧与 Z 偏差控制器。"""
 
 from __future__ import annotations
 
@@ -13,69 +13,6 @@ if str(ROOT) not in sys.path:
 def _ok(msg: str) -> None:
     """打印 [PASS] 标记。"""
     print(f"[PASS] {msg}")
-
-
-def test_rf200_codec_and_frames() -> None:
-    """断言 RF200 编解码、EBV 与帧头尾。"""
-    from rf200 import (
-        CMD_SINGLE_READ_DATA,
-        RF200_TOOL_DATA_SIZE,
-        UII_PC,
-        _decode_ebv,
-        _encode_ebv,
-        build_frame,
-        decode_rf200_tool_data,
-        encode_rf200_tool_data,
-        parse_frame,
-    )
-
-    values = {
-        "type": "1 平铣刀",
-        "coating": "1 有涂层",
-        "angle": "90",
-        "flutes": "3",
-        "blade_diameter": "3.175",
-        "hilt_diameter": "3.175",
-        "shoulder_diameter": "3.175",
-        "pitch": "0.5",
-        "blade_length": "10",
-        "use_time": "6000",
-    }
-    blob = encode_rf200_tool_data(values)
-    assert len(blob) == RF200_TOOL_DATA_SIZE
-    decoded = decode_rf200_tool_data(blob)
-    assert decoded["type"] == "1"
-    assert decoded["coating"] == "1"
-    assert decoded["angle"] == "90"
-    assert decoded["flutes"] == "3"
-    assert decoded["blade_diameter"] == "3.175"
-    assert decoded["hilt_diameter"] == "3.175"
-    assert decoded["pitch"] == "0.5"
-    assert decoded["use_time"] == "6000"
-
-    packed = encode_rf200_tool_data({"type": "9", "coating": "0", "angle": "0", "flutes": "1",
-                                    "blade_diameter": "0", "hilt_diameter": "0",
-                                    "shoulder_diameter": "0", "pitch": "0",
-                                    "blade_length": "0", "use_time": "0"})
-    assert packed[0] == 9
-
-    try:
-        encode_rf200_tool_data({**values, "blade_diameter": "100"})
-        raise AssertionError("expected range error")
-    except ValueError as exc:
-        assert "65535" in str(exc)
-
-    assert _encode_ebv(1) == b"\x01"
-    assert _encode_ebv(127) == b"\x7f"
-    assert _decode_ebv(_encode_ebv(200), 0)[0] == 200
-
-    frame = build_frame(CMD_SINGLE_READ_DATA, b"\x01\x01\x09")
-    assert frame[0] == 0xAA and frame[-1] == 0x55
-    cmd, payload = parse_frame(frame)
-    assert cmd == CMD_SINGLE_READ_DATA
-    assert payload == b"\x01\x01\x09"
-    assert UII_PC == 0x4000
-    _ok("RF200 encode/decode/EBV/frame")
 
 
 def test_vise_and_a_axis_gcode() -> None:
@@ -190,39 +127,24 @@ def test_drawbar_and_z_offset(app) -> None:
     assert isinstance(app, QCoreApplication) or app is not None
 
 
-def test_ui_contains_rf200() -> None:
-    """断言 RF200 不再挂在生产测试刀库页，其余产测控制器仍接线。"""
-    tool = (ROOT / "ui" / "modules" / "production_test_tool_library.py").read_text(
-        encoding="utf-8"
-    )
-    assert "刀库灯带" in tool
-    for needle in (
-        "连接RF200",
-        "读取RF200",
-        "写入RF200",
-        "擦除RF200",
-        "RF200Client",
-        "PC 40 00",
-        "对刀开盖组合",
-        "RFID写入",
-        "RFID芯片读取",
-    ):
-        assert needle not in tool, needle
+def test_production_controllers_wired() -> None:
+    """断言拉刀、探针校准和 Z 偏差控制器仍挂在产测。"""
+    assert not (ROOT / "rf200.py").exists()
     prod = (ROOT / "ui" / "modules" / "production_test.py").read_text(encoding="utf-8")
+    assert "RF200Client" not in prod
     assert "DrawbarSpindleCycleController" in prod
     assert "SpindleProbeCalibrationController" in prod
     assert "ZProbeOffsetController" in prod
     assert "ZCenteringRepeatController" in prod
-    _ok("RF200 / controller UI wiring")
+    _ok("production controller wiring")
 
 
 def main() -> int:
     """运行本文件离线自测。"""
     from PySide6.QtWidgets import QApplication
 
-    test_rf200_codec_and_frames()
     test_vise_and_a_axis_gcode()
-    test_ui_contains_rf200()
+    test_production_controllers_wired()
     app = QApplication.instance() or QApplication(sys.argv)
     test_drawbar_and_z_offset(app)
     print("all ok")

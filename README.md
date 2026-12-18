@@ -74,7 +74,7 @@ dispatch.py             # 产测回包分发
 suite_registry.py       # 一键自动化项表
 ```
 
-根目录另有产测配套模块（`soft_limit_xy.py`、`grating.py`、`rf200.py` 等），由 UI / `hiddenimports` 引用，勿随意挪路径。
+根目录另有产测配套模块（`soft_limit_xy.py`、`grating.py` 等），由 UI / `hiddenimports` 引用，勿随意挪路径。
 历史 `auto_test3/` 发布包不在本仓库源码树内。
 
 ---

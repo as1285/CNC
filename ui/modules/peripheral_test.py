@@ -352,14 +352,6 @@ class PeripheralTestModule:
                 self._peripheral_prefetch_started = True
                 sched(200, self._prefetch_next_peripheral_sub_tab)
 
-    def _send_show_result(self, cmd: str) -> None:
-        """按钮发令：右侧测试结果写出「发送了什么 / 返回了什么」。"""
-        rt = getattr(self, "result_text", None)
-        ui_ctx = (rt, False) if rt is not None else None
-        self.send_command(
-            cmd, quick_debug_ui=True, ui_context=ui_ctx, clear_result=True
-        )
-
     def _pbtn(self, text, slot, small=True, max_width=0, min_width=0):
         """创建外设页统一样式按钮并绑定回调。"""
         b = QPushButton(text)

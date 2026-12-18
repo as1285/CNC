@@ -59,11 +59,9 @@ class ProductionTestModule:
         self._gcode_running = False
         self._controllers: dict = {}
         self._xyz = None
-        self._tool_library = None
         self._complete_machine = None
         self._firmware_version = None
         self._auto_burn = None
-        self._spindle_cooling = None
         self._z_probe = None
         self._fourth_axis = None
         self._root_tab: QWidget | None = None
@@ -105,15 +103,11 @@ class ProductionTestModule:
             return
         from ui.modules.production_test_complete_machine import CompleteMachinePanel
         from ui.modules.production_test_fourth_axis import FourthAxisPanel
-        from ui.modules.production_test_spindle_cooling import SpindleCoolingPanel
-        from ui.modules.production_test_tool_library import ToolLibraryPanel
         from ui.modules.production_test_xyz import XYZAxisPanel
         from ui.modules.production_test_z_probe import ZProbePanel
 
         self._xyz = XYZAxisPanel(self)
-        self._tool_library = ToolLibraryPanel(self)
         self._complete_machine = CompleteMachinePanel(self)
-        self._spindle_cooling = SpindleCoolingPanel(self)
         self._z_probe = ZProbePanel(self)
         self._fourth_axis = FourthAxisPanel(self)
 
@@ -415,9 +409,7 @@ class ProductionTestModule:
         self._stop_poll()
         for panel in (
             self._xyz,
-            self._tool_library,
             self._fourth_axis,
-            self._spindle_cooling,
             self._complete_machine,
             self._firmware_version,
         ):
@@ -559,13 +551,6 @@ class ProductionTestModule:
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._xyz.build(page), 1)
 
-    def _build_tool_tab(self, page: QWidget) -> None:
-        """构建刀库产测子页。"""
-        self._ensure_panels()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self._tool_library.build(page), 1)
-
     def _build_z_probe_tab(self, page: QWidget) -> None:
         """构建 Z 轴探针产测子页。"""
         self._ensure_panels()
@@ -579,13 +564,6 @@ class ProductionTestModule:
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._fourth_axis.build(page), 1)
-
-    def _build_spindle_cooling_tab(self, page: QWidget) -> None:
-        """构建主轴散热子页。"""
-        self._ensure_panels()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self._spindle_cooling.build(page), 1)
 
     def _build_auto_burn_tab(self, page: QWidget) -> None:
         """构建自动烧录子页。"""
