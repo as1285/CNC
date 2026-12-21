@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -70,6 +72,7 @@ def _relative_display(path: Path, base: Path) -> str:
 class HandwheelBurnThread(QThread):
     """后台线程：用 esptool 烧录手轮 ESP32 固件。"""
     burn_finished = Signal(bool, str)
+    burn_output = Signal(str)
 
     def __init__(self, args: list[str], port: str, parent=None):
         """保存 esptool 参数与目标串口。"""
@@ -82,6 +85,7 @@ class HandwheelBurnThread(QThread):
         try:
             import esptool
 
+            self.burn_output.emit(f"手轮烧录参数：port={self.port}，baud=921600，目标=ESP32")
             self._run_esptool(esptool, self.args)
         except SystemExit as exc:
             if exc.code not in (0, None):
@@ -116,7 +120,24 @@ class HandwheelBurnThread(QThread):
 
     def _run_esptool(self, esptool, args: list[str]):
         """调用 esptool.main 执行烧录参数。"""
-        esptool.main(args)
+        class _Output(io.TextIOBase):
+            def __init__(self, emit):
+                self.emit = emit
+
+            def write(self, value):
+                text = str(value)
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line:
+                        self.emit(line)
+                return len(text)
+
+            def flush(self):
+                return None
+
+        output = _Output(self.burn_output.emit)
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            esptool.main(args)
 
     def _is_missing_stub_error(self, exc: Exception) -> bool:
         """判断异常是否为缺少 flasher stub。"""
@@ -547,6 +568,7 @@ class AutoBurnPanel:
 
         self._append(f"开始手轮烧录：port={port}")
         self.handwheel_burn_thread = HandwheelBurnThread(args, port, self.host.parent)
+        self.handwheel_burn_thread.burn_output.connect(self._append)
         self.handwheel_burn_thread.burn_finished.connect(self._on_handwheel_burn_finished)
         self.handwheel_burn_thread.finished.connect(
             lambda: setattr(self, "handwheel_burn_thread", None)
