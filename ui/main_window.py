@@ -5352,7 +5352,6 @@ class MainWindow(QMainWindow):
             steps = getattr(self, "_deferred_module_steps", None)
             if not steps:
                 break
-            time.sleep(0.01)
         self._ensure_tool_change_special_module()
         self._ensure_auto_test_runner_module()
         self._ensure_regression_module()
