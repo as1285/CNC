@@ -128,7 +128,7 @@ class ProductionTestModule:
         split.addWidget(self._sub_tabs)
 
         log_wrap, self.result_text = make_scroll_text(tab, height_lines=5, read_only=True)
-        self.result_text.setMaximumBlockCount(500)
+        self.result_text.setMaximumBlockCount(2000)
         split.addWidget(log_wrap)
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)

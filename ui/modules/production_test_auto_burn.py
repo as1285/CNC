@@ -4,7 +4,7 @@
 「芯片类型」一览挂在主窗口顶层页，见 ``build_chip_type_page``。
 固件放 ``hex/<分区>/``（不入库）。
 
-- 主控及多数 MCU：查本机 J-Link，生成临时烧录脚本后 ``subprocess`` 调用
+- 主控及多数 MCU：``JLinkBurnThread`` 后台跑 J-Link，过程输出写到产测日志
 - 手轮：``HandwheelBurnThread`` 后台跑 esptool；缺 flasher stub 时自动加 ``--no-stub``
 
 烧录走 USB/调试器，不走主控串口协议。烧录中勿拔 J-Link 或关页。
@@ -14,9 +14,14 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
+import re
 import subprocess
 import sys
+import threading
+import time
+from ctypes import wintypes
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, Signal
@@ -67,6 +72,416 @@ def _relative_display(path: Path, base: Path) -> str:
         return str(path.resolve().relative_to(base.resolve()))
     except ValueError:
         return "hex"
+
+
+def _format_size(num_bytes: int) -> str:
+    """把字节数写成便于阅读的大小。"""
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / (1024 * 1024):.2f} MB"
+
+
+def _firmware_brief(path: Path) -> str:
+    """固件路径加文件大小，读不到大小时只返回路径。"""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return str(path)
+    return f"{path}（{_format_size(size)}）"
+
+
+def _decode_console_bytes(data: bytes) -> str:
+    """解码 J-Link 控制台字节；优先 UTF-8，失败再试本机代码页。"""
+    for encoding in ("utf-8", "gbk", "mbcs"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _split_console_chunk(buffer: bytearray, chunk: bytes) -> list[str]:
+    """把新增字节并入缓冲，按 \\r / \\n 拆出完整行。"""
+    buffer.extend(chunk)
+    lines: list[str] = []
+    while True:
+        n_pos = buffer.find(b"\n")
+        r_pos = buffer.find(b"\r")
+        if n_pos < 0 and r_pos < 0:
+            break
+        if n_pos < 0:
+            cut = r_pos
+        elif r_pos < 0:
+            cut = n_pos
+        else:
+            cut = min(n_pos, r_pos)
+        raw = bytes(buffer[:cut])
+        del buffer[: cut + 1]
+        if buffer.startswith(b"\n") and cut == r_pos:
+            del buffer[:1]
+        text = _decode_console_bytes(raw).strip()
+        if text:
+            lines.append(text)
+    return lines
+
+
+_JLINK_FAIL_MARKERS = (
+    "could not connect",
+    "cannot connect to j-link",
+    "failed to open",
+    "error occurred",
+    "****** error",
+)
+
+
+def _jlink_output_failed(lines: list[str]) -> bool:
+    """根据 J-Link 输出判断是否烧录失败。"""
+    blob = "\n".join(lines).lower()
+    return any(marker in blob for marker in _JLINK_FAIL_MARKERS)
+
+
+def _handle_value(handle) -> int:
+    """把 ctypes HANDLE 或整型句柄统一成整数，空句柄为 0。"""
+    if handle is None:
+        return 0
+    if isinstance(handle, int):
+        return handle
+    value = getattr(handle, "value", handle)
+    return int(value or 0)
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?(?:\x07|\x1b\\)|\x1b.")
+
+
+def _strip_ansi(text: str) -> str:
+    """去掉伪终端输出里的 VT 控制序列。"""
+    return _ANSI_RE.sub("", text)
+
+
+class _ConsoleLineAssembler:
+    """把控制台碎片拼成完整行。"""
+
+    def __init__(self) -> None:
+        """初始化行缓冲。"""
+        self._buf = ""
+
+    def feed(self, text: str) -> list[str]:
+        """吃进一段文本，返回已经完整的行。"""
+        self._buf += _strip_ansi(text).replace("\r\n", "\n").replace("\r", "\n")
+        lines: list[str] = []
+        while True:
+            pos = self._buf.find("\n")
+            if pos < 0:
+                break
+            line = self._buf[:pos].strip()
+            self._buf = self._buf[pos + 1 :]
+            if line:
+                lines.append(line)
+        return lines
+
+    def flush(self) -> list[str]:
+        """冲出末尾没有换行的残留文本。"""
+        line = self._buf.strip()
+        self._buf = ""
+        return [line] if line else []
+
+
+def _iter_pipe_command(command: list[str], cwd: str):
+    """普通管道启动进程；输出可能被缓冲到进程结束才出现。"""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=creationflags,
+    )
+    assert proc.stdout is not None
+    assembler = _ConsoleLineAssembler()
+    buffer = bytearray()
+    try:
+        while True:
+            chunk = proc.stdout.read(256)
+            if not chunk:
+                break
+            for line in _split_console_chunk(buffer, chunk):
+                yield line
+        leftover = _decode_console_bytes(bytes(buffer))
+        for line in assembler.feed(leftover):
+            yield line
+        for line in assembler.flush():
+            yield line
+        code = proc.wait()
+    except Exception:
+        proc.kill()
+        raise
+    yield code
+
+
+def _iter_conpty_command(command: list[str], cwd: str):
+    """用 Windows 伪终端跑控制台程序，避免 J-Link 把输出整段缓冲。"""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    hpcon_type = wintypes.HANDLE
+    proc_thread_attribute_pseudoconsole = 0x00020016
+    extended_startupinfo_present = 0x00080000
+    startf_usestdhandles = 0x00000100
+
+    class COORD(ctypes.Structure):
+        """伪终端字符宽高。"""
+
+        _fields_ = [("X", wintypes.SHORT), ("Y", wintypes.SHORT)]
+
+    class STARTUPINFOW(ctypes.Structure):
+        """CreateProcess 启动信息。"""
+
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD),
+            ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD),
+            ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD),
+            ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class STARTUPINFOEXW(ctypes.Structure):
+        """带属性列表的启动信息。"""
+
+        _fields_ = [
+            ("StartupInfo", STARTUPINFOW),
+            ("lpAttributeList", ctypes.c_void_p),
+        ]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        """CreateProcess 返回的进程句柄。"""
+
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    kernel32.CreatePipe.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        ctypes.POINTER(wintypes.HANDLE),
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.CreatePipe.restype = wintypes.BOOL
+    kernel32.CreatePseudoConsole.argtypes = [
+        COORD,
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(hpcon_type),
+    ]
+    kernel32.CreatePseudoConsole.restype = ctypes.HRESULT
+    kernel32.ClosePseudoConsole.argtypes = [hpcon_type]
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.BOOL,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(STARTUPINFOEXW),
+        ctypes.POINTER(PROCESS_INFORMATION),
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    in_r = wintypes.HANDLE()
+    in_w = wintypes.HANDLE()
+    out_r = wintypes.HANDLE()
+    out_w = wintypes.HANDLE()
+    hpc = hpcon_type()
+    attr = None
+    pi = PROCESS_INFORMATION()
+    started = False
+    try:
+        if not kernel32.CreatePipe(ctypes.byref(in_r), ctypes.byref(in_w), None, 0):
+            raise OSError(ctypes.get_last_error(), "CreatePipe(in) failed")
+        if not kernel32.CreatePipe(ctypes.byref(out_r), ctypes.byref(out_w), None, 0):
+            raise OSError(ctypes.get_last_error(), "CreatePipe(out) failed")
+        hr = kernel32.CreatePseudoConsole(
+            COORD(200, 50), in_r, out_w, 0, ctypes.byref(hpc)
+        )
+        if hr:
+            raise OSError(hr, "CreatePseudoConsole failed")
+
+        need = ctypes.c_size_t(0)
+        kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(need))
+        attr = ctypes.create_string_buffer(need.value)
+        if not kernel32.InitializeProcThreadAttributeList(
+            attr, 1, 0, ctypes.byref(need)
+        ):
+            raise OSError(ctypes.get_last_error(), "InitializeProcThreadAttributeList failed")
+        if not kernel32.UpdateProcThreadAttribute(
+            attr,
+            0,
+            proc_thread_attribute_pseudoconsole,
+            hpc,
+            ctypes.sizeof(hpc),
+            None,
+            None,
+        ):
+            raise OSError(ctypes.get_last_error(), "UpdateProcThreadAttribute failed")
+
+        startup = STARTUPINFOEXW()
+        startup.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
+        startup.StartupInfo.dwFlags = startf_usestdhandles
+        startup.lpAttributeList = ctypes.cast(attr, ctypes.c_void_p)
+        cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))
+        cwd_w = ctypes.c_wchar_p(cwd) if cwd else None
+        if not kernel32.CreateProcessW(
+            None,
+            cmdline,
+            None,
+            None,
+            False,
+            extended_startupinfo_present,
+            None,
+            cwd_w,
+            ctypes.byref(startup),
+            ctypes.byref(pi),
+        ):
+            raise OSError(ctypes.get_last_error(), "CreateProcessW failed")
+        started = True
+        kernel32.CloseHandle(in_r)
+        kernel32.CloseHandle(out_w)
+        in_r = wintypes.HANDLE()
+        out_w = wintypes.HANDLE()
+
+        chunks: list[bytes] = []
+        reader_error: list[BaseException] = []
+
+        def _reader() -> None:
+            """阻塞读取伪终端输出。"""
+            try:
+                while True:
+                    buf = ctypes.create_string_buffer(4096)
+                    read = wintypes.DWORD(0)
+                    ok = kernel32.ReadFile(out_r, buf, 4096, ctypes.byref(read), None)
+                    if not ok or read.value == 0:
+                        break
+                    chunks.append(buf.raw[: read.value])
+            except BaseException as exc:  # noqa: BLE001
+                reader_error.append(exc)
+
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+        assembler = _ConsoleLineAssembler()
+        seen = 0
+
+        def _drain_chunks() -> list[str]:
+            """把读线程已收到的碎片拼成完整行。"""
+            nonlocal seen
+            lines: list[str] = []
+            while seen < len(chunks):
+                text = _decode_console_bytes(chunks[seen])
+                seen += 1
+                lines.extend(assembler.feed(text))
+            return lines
+
+        while True:
+            for line in _drain_chunks():
+                yield line
+            wait = kernel32.WaitForSingleObject(pi.hProcess, 50)
+            if wait == 0:
+                break
+        # 先关伪终端，读线程才能看到管道结束并退出。
+        if _handle_value(hpc):
+            kernel32.ClosePseudoConsole(hpc)
+            hpc = hpcon_type()
+        reader.join(timeout=2)
+        for line in _drain_chunks():
+            yield line
+        for line in assembler.flush():
+            yield line
+        if reader_error:
+            raise reader_error[0]
+        code = wintypes.DWORD(0)
+        kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(code))
+        yield int(code.value)
+    except Exception:
+        if started and _handle_value(pi.hProcess):
+            kernel32.TerminateProcess(pi.hProcess, 1)
+        raise
+    finally:
+        if _handle_value(hpc):
+            kernel32.ClosePseudoConsole(hpc)
+        if attr is not None:
+            kernel32.DeleteProcThreadAttributeList(attr)
+        for handle in (in_r, in_w, out_r, out_w, pi.hProcess, pi.hThread):
+            value = _handle_value(handle)
+            if value:
+                kernel32.CloseHandle(value)
+
+
+def _iter_console_command(command: list[str], cwd: str):
+    """优先用伪终端实时抓输出；失败时退回普通管道。"""
+    if sys.platform == "win32" and hasattr(ctypes.WinDLL("kernel32"), "CreatePseudoConsole"):
+        produced = False
+        try:
+            for item in _iter_conpty_command(command, cwd):
+                produced = True
+                yield item
+            return
+        except OSError:
+            if produced:
+                raise
+    yield from _iter_pipe_command(command, cwd)
 
 
 class HandwheelBurnThread(QThread):
@@ -157,6 +572,56 @@ class HandwheelBurnThread(QThread):
         return updated_args
 
 
+class JLinkBurnThread(QThread):
+    """后台线程：调用 J-Link Commander，并把过程输出逐行发回界面。"""
+
+    burn_finished = Signal(bool, str)
+    burn_output = Signal(str)
+
+    def __init__(
+        self,
+        command: list[str],
+        cwd: str,
+        partition: str,
+        parent=None,
+    ):
+        """保存 J-Link 命令、工作目录和分区名。"""
+        super().__init__(parent)
+        self.command = command
+        self.cwd = cwd
+        self.partition = partition
+
+    def run(self):
+        """执行 J-Link，实时转发输出，结束后发成功或失败。"""
+        started = time.monotonic()
+        collected: list[str] = []
+        self.burn_output.emit(f"启动命令：{subprocess.list2cmdline(self.command)}")
+        code = 1
+        try:
+            for item in _iter_console_command(self.command, self.cwd):
+                if isinstance(item, int):
+                    code = item
+                    break
+                collected.append(item)
+                self.burn_output.emit(item)
+        except Exception as exc:
+            self.burn_finished.emit(False, f"{self.partition}烧录失败：{exc}")
+            return
+
+        elapsed = time.monotonic() - started
+        failed = code != 0 or _jlink_output_failed(collected)
+        if failed:
+            self.burn_finished.emit(
+                False,
+                f"{self.partition}烧录失败：退出码 {code}，耗时 {elapsed:.1f}s",
+            )
+            return
+        self.burn_finished.emit(
+            True,
+            f"{self.partition}烧录完成：退出码 {code}，耗时 {elapsed:.1f}s",
+        )
+
+
 class AutoBurnPanel:
     """自动烧录页：按分区列出 hex/bin 并调用 J-Link / esptool。"""
 
@@ -208,9 +673,11 @@ class AutoBurnPanel:
         # 固件目录：相对应用根的 hex/（界面只显示相对路径）
         self.bin_root = _hex_root(self.project_root)
         self.file_comboboxes: dict[str, QComboBox] = {}
+        self.burn_buttons: dict[str, QPushButton] = {}
         self.handwheel_port_combobox: QComboBox | None = None
         self.handwheel_burn_btn = None
         self.handwheel_burn_thread: HandwheelBurnThread | None = None
+        self.jlink_burn_thread: JLinkBurnThread | None = None
 
     def build(self, parent: QWidget) -> QWidget:
         """构建「烧录」操作页（芯片一览已挪到主窗口顶层「芯片类型」）。"""
@@ -351,6 +818,7 @@ class AutoBurnPanel:
 
             group_layout = QHBoxLayout()
             burn_btn = QPushButton(groupbox, text="烧录", primary=True)
+            self.burn_buttons[partition] = burn_btn
 
             if partition == "手轮":
                 file_combobox = QComboBox()
@@ -433,88 +901,122 @@ class AutoBurnPanel:
             return
         file_combobox = self.file_comboboxes.get(partition)
         if file_combobox is None or not file_combobox.isEnabled():
-            QMessageBox.warning(self.host.parent, "提示", f"未找到{partition}可烧录文件")
+            self._fail_burn(f"未找到{partition}可烧录文件")
             return
         self._burn_partition(partition, file_combobox.currentText())
 
+    def _fail_burn(self, message: str) -> None:
+        """把烧录失败原因写入日志并弹窗。"""
+        self._append(message)
+        QMessageBox.warning(self.host.parent, "提示", message)
+
+    def _set_mcu_burn_enabled(self, enabled: bool) -> None:
+        """烧录进行中禁用各 MCU 烧录按钮，避免重复启动 J-Link。"""
+        for name, button in self.burn_buttons.items():
+            if name == "手轮":
+                continue
+            button.setEnabled(enabled)
+
     def _burn_partition(self, partition: str, file_name: str):
-        """用 J-Link 先烧 bootloader 再烧 app。"""
+        """用 J-Link 先烧 bootloader 再烧 app，过程输出写到产测日志。"""
+        if self.jlink_burn_thread is not None and self.jlink_burn_thread.isRunning():
+            self._fail_burn("J-Link 正在烧录中，请等待当前任务结束")
+            return
+
         partition_dir = self._partition_dir(partition)
         selected_path = partition_dir / file_name
+        self._append(f"======== 开始{partition}烧录 ========")
+        self._append(f"下拉选择：{file_name}")
+        self._append(f"固件目录：{partition_dir}")
         if not selected_path.is_file():
-            QMessageBox.warning(
-                self.host.parent, "提示", f"未找到{partition}烧录文件：{selected_path}"
-            )
+            self._fail_burn(f"未找到{partition}烧录文件：{selected_path}")
             return
 
         bootloader_path = self._find_bootloader_file(partition_dir)
         if bootloader_path is None:
-            QMessageBox.warning(
-                self.host.parent,
-                "提示",
+            self._fail_burn(
                 "未找到"
                 f"{partition} bootloader 文件，请放到目录："
-                f"{_relative_display(partition_dir, self.project_root)}",
+                f"{_relative_display(partition_dir, self.project_root)}"
             )
             return
 
         app_path = self._find_app_file(partition_dir, selected_path)
         if app_path is None:
-            QMessageBox.warning(
-                self.host.parent,
-                "提示",
+            self._fail_burn(
                 "未找到"
                 f"{partition} app 文件，请放到目录："
-                f"{_relative_display(partition_dir, self.project_root)}",
+                f"{_relative_display(partition_dir, self.project_root)}"
             )
             return
 
         jlink_exe = self._find_jlink_exe()
         if not jlink_exe.is_file():
-            QMessageBox.warning(self.host.parent, "提示", f"未找到 JLink.exe：{jlink_exe}")
+            self._fail_burn(f"未找到 JLink.exe：{jlink_exe}")
             return
 
+        device = self.PARTITION_DEVICES[partition]
+        addr_a, addr_b, addr_note = self.PARTITION_AB_ADDR[partition]
+        script_lines = (
+            "si SWD",
+            "speed 4000",
+            f"device {device}",
+            "connect",
+            "r",
+            "h",
+            "erase",
+            f"loadfile {bootloader_path}",
+            "verify",
+            f"loadfile {app_path}",
+            "verify",
+            "r",
+            "g",
+            "q",
+        )
         script_path = (
             self.project_root / f"jlink_{self.PARTITION_DIRS[partition]}_burn.txt"
         )
-        script_content = "\n".join(
-            (
-                "si SWD",
-                "speed 4000",
-                f"device {self.PARTITION_DEVICES[partition]}",
-                "connect",
-                "r",
-                "h",
-                "erase",
-                f"loadfile {bootloader_path}",
-                "verify",
-                f"loadfile {app_path}",
-                "verify",
-                "r",
-                "g",
-                "q",
-                "",
-            )
-        )
+        script_content = "\n".join((*script_lines, ""))
         script_path.parent.mkdir(parents=True, exist_ok=True)
         script_path.write_text(script_content, encoding="utf-8")
 
-        command = [str(jlink_exe), "-CommanderScript", str(script_path)]
-        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-        try:
-            subprocess.Popen(
-                command,
-                cwd=str(script_path.parent),
-                creationflags=creationflags,
-            )
-        except Exception as exc:
-            QMessageBox.warning(self.host.parent, "提示", f"启动 JLink 烧录失败：{exc}")
-            return
+        self._append(f"芯片：{device}，接口：SWD，速度：4000 kHz")
+        self._append(f"J-Link：{jlink_exe}")
+        self._append(f"Bootloader：{_firmware_brief(bootloader_path)}")
+        self._append(f"App：{_firmware_brief(app_path)}")
+        self._append(f"分区地址：A {addr_a}，B {addr_b}（{addr_note}）")
+        self._append(f"烧录脚本：{script_path}")
+        self._append("脚本步骤：")
+        for index, line in enumerate(script_lines, start=1):
+            self._append(f"  {index}. {line}")
 
-        self._append(
-            f"已启动{partition}烧录：bootloader={bootloader_path}，"
-            f"app={app_path}，脚本：{script_path}"
+        command = [
+            str(jlink_exe),
+            "-CommanderScript",
+            str(script_path),
+            "-ExitOnError",
+            "1",
+            "-NoGui",
+            "1",
+        ]
+        self._set_mcu_burn_enabled(False)
+        self.jlink_burn_thread = JLinkBurnThread(
+            command, str(script_path.parent), partition, self.host.parent
         )
+        self.jlink_burn_thread.burn_output.connect(self._append)
+        self.jlink_burn_thread.burn_finished.connect(self._on_jlink_burn_finished)
+        self.jlink_burn_thread.finished.connect(
+            lambda: setattr(self, "jlink_burn_thread", None)
+        )
+        self.jlink_burn_thread.start()
+
+    def _on_jlink_burn_finished(self, success: bool, message: str):
+        """J-Link 烧录结束时恢复按钮，并把结果写入日志。"""
+        self._set_mcu_burn_enabled(True)
+        self._append(message)
+        self._append("======== 烧录结束 ========")
+        if not success:
+            QMessageBox.warning(self.host.parent, "提示", message)
 
     def _burn_handwheel(self):
         """后台启动手轮 esptool 烧录。"""
@@ -522,7 +1024,7 @@ class AutoBurnPanel:
             self.handwheel_port_combobox is None
             or not self.handwheel_port_combobox.isEnabled()
         ):
-            QMessageBox.warning(self.host.parent, "提示", "未找到手轮烧录串口")
+            self._fail_burn("未找到手轮烧录串口")
             return
 
         firmware_paths = self._find_handwheel_firmware_files()
@@ -530,13 +1032,11 @@ class AutoBurnPanel:
             name for name, path in firmware_paths.items() if not path.is_file()
         ]
         if missing_files:
-            QMessageBox.warning(
-                self.host.parent,
-                "提示",
+            self._fail_burn(
                 "未找到手轮烧录文件："
                 + "、".join(missing_files)
                 + "\n请放到目录："
-                + _relative_display(self._partition_dir("手轮"), self.project_root),
+                + _relative_display(self._partition_dir("手轮"), self.project_root)
             )
             return
 
@@ -560,13 +1060,19 @@ class AutoBurnPanel:
         ]
 
         if self.handwheel_burn_thread is not None and self.handwheel_burn_thread.isRunning():
-            QMessageBox.warning(self.host.parent, "提示", "手轮正在烧录中")
+            self._fail_burn("手轮正在烧录中")
             return
 
         if self.handwheel_burn_btn is not None:
             self.handwheel_burn_btn.setEnabled(False)
 
-        self._append(f"开始手轮烧录：port={port}")
+        self._append("======== 开始手轮烧录 ========")
+        self._append(f"串口：{port}，波特率：921600，芯片：ESP32")
+        self._append(f"Bootloader：{_firmware_brief(firmware_paths['bootloader'])} @ 0x1000")
+        self._append(f"分区表：{_firmware_brief(firmware_paths['partition'])} @ 0x8000")
+        self._append(f"boot_app0：{_firmware_brief(firmware_paths['boot_app0'])} @ 0xe000")
+        self._append(f"App：{_firmware_brief(firmware_paths['app'])} @ 0x10000")
+        self._append("esptool 参数：" + " ".join(args))
         self.handwheel_burn_thread = HandwheelBurnThread(args, port, self.host.parent)
         self.handwheel_burn_thread.burn_output.connect(self._append)
         self.handwheel_burn_thread.burn_finished.connect(self._on_handwheel_burn_finished)
@@ -579,9 +1085,9 @@ class AutoBurnPanel:
         """手轮烧录结束时恢复按钮并提示结果。"""
         if self.handwheel_burn_btn is not None:
             self.handwheel_burn_btn.setEnabled(True)
-        if success:
-            self._append(message)
-        else:
+        self._append(message)
+        self._append("======== 手轮烧录结束 ========")
+        if not success:
             QMessageBox.warning(self.host.parent, "提示", message)
 
     def _find_handwheel_firmware_files(self) -> dict[str, Path]:

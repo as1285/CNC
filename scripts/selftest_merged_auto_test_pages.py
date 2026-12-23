@@ -81,7 +81,11 @@ def test_imports() -> None:
     """断言合入模块与面板均可导入。"""
     from soft_limit_xy import SoftLimitXYHitController
     from win_software import find_software_install_path, list_installed_software
-    from ui.modules.production_test_auto_burn import AutoBurnPanel, HandwheelBurnThread
+    from ui.modules.production_test_auto_burn import (
+        AutoBurnPanel,
+        HandwheelBurnThread,
+        JLinkBurnThread,
+    )
     from ui.modules.production_test_complete_machine import CompleteMachinePanel
     from ui.modules.production_test_fourth_axis import FourthAxisPanel
     from ui.modules.production_test_xyz import XYZAxisPanel
@@ -93,6 +97,7 @@ def test_imports() -> None:
     assert callable(find_software_install_path)
     assert AutoBurnPanel is not None
     assert HandwheelBurnThread is not None
+    assert JLinkBurnThread is not None
     assert CompleteMachinePanel is not None
     assert XYZAxisPanel is not None
     assert ZProbePanel is not None
@@ -519,6 +524,40 @@ def test_auto_burn_helpers() -> None:
         print("[PASS] AutoBurnPanel helpers (no local hex/, skipped dir check)")
 
 
+def test_jlink_output_helpers() -> None:
+    """断言 J-Link 输出拆行、失败关键字和控制台采集。"""
+    from ui.modules.production_test_auto_burn import (
+        _ConsoleLineAssembler,
+        _iter_console_command,
+        _jlink_output_failed,
+        _split_console_chunk,
+    )
+
+    buf = bytearray()
+    lines = _split_console_chunk(buf, b"hello\r\nwor")
+    assert lines == ["hello"], lines
+    lines = _split_console_chunk(buf, b"ld\n")
+    assert lines == ["world"], lines
+
+    assembler = _ConsoleLineAssembler()
+    assert assembler.feed("\x1b[32mOK\x1b[0m\r\nnext") == ["OK"]
+    assert assembler.flush() == ["next"]
+    assert _jlink_output_failed(["Connecting to J-Link via USB...FAILED: Cannot connect to J-Link."])
+    assert not _jlink_output_failed(["Script processing completed."])
+
+    collected: list[str] = []
+    code = None
+    command = [sys.executable, "-c", "print('hello-jlink-capture')"]
+    for item in _iter_console_command(command, str(ROOT)):
+        if isinstance(item, int):
+            code = item
+            break
+        collected.append(item)
+    assert code == 0, code
+    assert any("hello-jlink-capture" in line for line in collected), collected
+    print("[PASS] J-Link output helpers")
+
+
 def test_auto_burn_ui_build(app: QApplication) -> None:
     """断言烧录页构建分区下拉与芯片型号只读框。"""
     from ui.modules.production_test_auto_burn import AutoBurnPanel
@@ -863,6 +902,7 @@ def main() -> int:
         test_soft_limit_xy_start_and_params,
         test_soft_limit_xy_inject_from_rx_helper,
         test_auto_burn_helpers,
+        test_jlink_output_helpers,
     ]
     for fn in sync_tests:
         try:
