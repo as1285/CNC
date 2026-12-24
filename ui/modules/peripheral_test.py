@@ -579,7 +579,13 @@ class PeripheralTestModule:
                 72,
             )
         )
-        light_row.addWidget(
+        light_row.addStretch(1)
+        tab_layout.addLayout(light_row)
+
+        spray_row = QHBoxLayout()
+        spray_row.setSpacing(4)
+        spray_row.setAlignment(Qt.AlignmentFlag.AlignTop)
+        spray_row.addWidget(
             _compact_group(
                 "喷淋",
                 (
@@ -591,8 +597,8 @@ class PeripheralTestModule:
                 100,
             )
         )
-        light_row.addStretch(1)
-        tab_layout.addLayout(light_row)
+        spray_row.addStretch(1)
+        tab_layout.addLayout(spray_row)
 
         auto_gb = QGroupBox("自动测试")
         auto_gb.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
