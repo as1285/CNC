@@ -43,7 +43,7 @@ def test_interlock_simulate() -> None:
         query_status=query,
         tool_no=2,
     )
-    assert "T2" in sent
+    assert "T2 M06" in sent
     assert "M7" in sent and "M234" in sent
     assert any(r[1] == "PASS" for r in report.rows)
     _ok("toolchange interlock simulate")

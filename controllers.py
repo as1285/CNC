@@ -1887,7 +1887,9 @@ class ToolChangeRFIDTestController(QObject):
             self.progress.emit(
                 f"当前刀号为 {machstate.tool_number}，先还刀至 T0"
             )
-            self.executor.enqueue_list(["T0", "$A"])
+            from utils.tool_change_cmd import tool_change_command
+
+            self.executor.enqueue_list([tool_change_command(0), "$A"])
         else:
             self._load_tool()
 
@@ -1903,8 +1905,10 @@ class ToolChangeRFIDTestController(QObject):
         )
 
         # $A 会等待并返回 RFID
+        from utils.tool_change_cmd import tool_change_command
+
         self.executor.enqueue_list([
-            f"T{self.tool_no}",
+            tool_change_command(self.tool_no),
             "$A"
         ])
 
@@ -1919,8 +1923,10 @@ class ToolChangeRFIDTestController(QObject):
             f"[{self.current_count + 1}/{self.total_count}] 还刀"
         )
 
+        from utils.tool_change_cmd import tool_change_command
+
         self.executor.enqueue_list([
-            "T0",
+            tool_change_command(0),
             "$A"
         ])
 
@@ -3070,7 +3076,9 @@ class ZWorkZeroReprobeController(QObject):
             f"层3 第 {self.current}/{self.total} 轮：M121 后换 T{self._target_tool}"
         )
         self.executor.enqueue("M121")
-        self.executor.enqueue(f"T{self._target_tool}")
+        from utils.tool_change_cmd import tool_change_command
+
+        self.executor.enqueue(tool_change_command(self._target_tool))
         self.state = self.State.WAIT_TOOL
         self._tool_wait_started = time.monotonic()
         QTimer.singleShot(80, self._wait_tool)
@@ -3155,7 +3163,9 @@ class ZWorkZeroReprobeController(QObject):
             QTimer.singleShot(50, self._wait_then_return_tool)
             return
         self.progress.emit("层3 先还刀 T0，再下探针探 Z")
-        self.executor.enqueue("T0")
+        from utils.tool_change_cmd import tool_change_command
+
+        self.executor.enqueue(tool_change_command(0))
         self._tool_wait_started = time.monotonic()
         QTimer.singleShot(80, self._wait_return_tool)
 

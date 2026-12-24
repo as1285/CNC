@@ -545,7 +545,7 @@ class SerialCommunication:
         避免 ``$$`` 被心跳拖到总超时。``$A`` 等多帧长间隔不要开，以免半包返回。
         ``stop_on_status_line=True`` 时，缓冲里已有完整状态行则再等约 40ms 就返回。
         若缓冲区末尾仍有未收齐的 FE FE 帧，即使短暂静默也会继续等。
-        ``on_progress`` 仅在业务字节变长时调用，且至少间隔 120ms。
+        ``on_progress`` 在业务字节变长时调用，换刀要靠它在收到 ok 后立刻结束等待。
         """
         if self._io_cancel.wait(POST_SEND_SETTLE_SEC):
             return b""
@@ -589,9 +589,7 @@ class SerialCommunication:
                     if business_len_now > business_len:
                         business_len = business_len_now
                         last_business_rx = now
-                        if on_progress is not None and (
-                            last_progress <= 0.0 or (now - last_progress) >= 0.12
-                        ):
+                        if on_progress is not None:
                             last_progress = now
                             try:
                                 on_progress(bytes(response))

@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.qt_style import FONT_MONO, FONT_UI_SMALL, PAD_PAGE, make_scroll_page, make_scroll_text, tune_push_button
+from utils.tool_change_cmd import tool_change_command
 
 # 从 $T 等回包原始字节中抓取 Grbl 风格 $N=value。
 # 值必须严格匹配数值 token，避免把同一缓冲里紧挨着的其它帧（如 0x06 载荷「R」、CRC、FA）吃进「数值」导致 0.153R 类乱码。
@@ -2699,14 +2700,17 @@ class PeripheralTestModule:
         self.send_command(f"${key}={v}")
     
     def change_tool(self):
-        """换刀"""
+        """换刀：发送 Tn M06。"""
         tool_number = self.tool_number_entry.text()
         if tool_number:
-            self.send_command(f"T{tool_number}")
+            try:
+                self.send_command(tool_change_command(tool_number))
+            except ValueError:
+                QMessageBox.warning(self.parent, "提示", "刀号须为整数")
 
     def return_tool(self):
-        """还刀：发送 T0（主轴刀具归还刀库）。"""
-        self.send_command("T0")
+        """还刀：发送 T0 M06（主轴刀具归还刀库）。"""
+        self.send_command(tool_change_command(0))
 
     def _stop_door_open_close_auto_test(self) -> None:
         """停止开门关门自动测试（后台线程内会尽快退出）。"""
@@ -2964,7 +2968,7 @@ class PeripheralTestModule:
                         self.log(f"反复换刀自动测试: 在第 {i + 1}/{n} 次前已停止", "INFO")
                         break
                     tool = tools[i % len(tools)]
-                    cmd = f"T{tool}"
+                    cmd = tool_change_command(tool)
                     self.log(f"反复换刀自动测试: 第 {i + 1}/{n} 次 — {cmd}", "INFO")
                     if i % len(tools) == 0:
                         cycle_start_ts = time.perf_counter()

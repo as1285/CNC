@@ -369,13 +369,13 @@ def test_layer3_return_tool_before_probe() -> None:
         )
         assert "M122" not in ctrl.executor.cmds
         ctrl._wait_then_return_tool()
-        assert "T0" in ctrl.executor.cmds
+        assert "T0 M06" in ctrl.executor.cmds
         assert "M122" not in ctrl.executor.cmds
         machstate.tool_number = 0
         ctrl._tool_wait_started = time.monotonic()
         ctrl._wait_return_tool()
         assert "M122" in ctrl.executor.cmds
-        assert ctrl.executor.cmds.index("T0") < ctrl.executor.cmds.index("M122")
+        assert ctrl.executor.cmds.index("T0 M06") < ctrl.executor.cmds.index("M122")
         g53_at = next(
             i for i, c in enumerate(ctrl.executor.cmds) if str(c).startswith("G53 G90 G0 Z-10")
         )
@@ -386,7 +386,7 @@ def test_layer3_return_tool_before_probe() -> None:
         assert g53_at < m116_at < z2_at
         assert any(
             str(c).startswith("G53 G90 G0 Z-10")
-            for c in ctrl.executor.cmds[ctrl.executor.cmds.index("T0") : m116_at]
+            for c in ctrl.executor.cmds[ctrl.executor.cmds.index("T0 M06") : m116_at]
         )
 
         ctrl0 = ZWorkZeroReprobeController(_Ex())
@@ -398,7 +398,7 @@ def test_layer3_return_tool_before_probe() -> None:
         assert ctrl0.state == ctrl0.State.WAIT_DEPLOY
         ctrl0._wait_xy_then_deploy()
         assert "M122" in ctrl0.executor.cmds
-        assert "T0" not in ctrl0.executor.cmds
+        assert "T0 M06" not in ctrl0.executor.cmds
     finally:
         machstate.tool_number = saved_tool
         machstate.idle_status = saved_idle

@@ -55,6 +55,7 @@ from ui.qt_style import (
     tune_push_button,
     ui_font,
 )
+from utils.tool_change_cmd import ensure_tool_change_command, tool_change_command
 
 
 class _Verdict(str, Enum):
@@ -90,10 +91,10 @@ _HEX_BYTE_RE = re.compile(r"^0x([0-9A-Fa-f]{1,2})$")
 
 
 def _parse_trigger_cmds(raw: str) -> list[str]:
-    """支持单条，或用 / 、 , 、| 、空白分隔的多条指令。"""
+    """支持单条，或用 / 、 , 、| 分隔的多条指令。空格留给 ``T0 M06`` 这类一行多字。"""
     if not (raw or "").strip():
         return []
-    return [p for p in re.split(r"[/,|\s]+", raw.strip()) if p]
+    return [ensure_tool_change_command(p) for p in re.split(r"[/,|]+", raw.strip()) if p.strip()]
 
 
 def _trigger_button_label(cmd: str) -> str:
@@ -189,7 +190,7 @@ _RETURN_SCENARIOS: list[_Scenario] = [
         "执行 T0 → 发送暂停 → 在 T1 刀位塞刀 → 再恢复还刀",
         "还刀到 T1 前全程检测 T1 是否有刀；若存在则直接报警",
         "T0/!/~",
-        notes="先点「执行触发 (T0)」启动还刀，过程中用「暂停/恢复」再塞刀；恢复后应报警",
+        notes="先点「执行触发 (T0 M06)」启动还刀，过程中用「暂停/恢复」再塞刀；恢复后应报警",
     ),
     _Scenario(
         "R7",
@@ -361,7 +362,7 @@ _SPINDLE_SCENARIOS: list[_Scenario] = [
         "执行换刀/还刀",
         "先收回探针；成功则继续，否则报警",
         "M122/T1",
-        notes="可先点「探针下 (M122)」放下探针，再点「执行触发 (T1)」",
+        notes="可先点「探针下 (M122)」放下探针，再点「执行触发 (T1 M06)」",
     ),
     _Scenario(
         "S3",
@@ -591,7 +592,7 @@ class ToolChangeSpecialTestModule:
         self._tool_edit.setFixedWidth(40)
         tune_form_control(self._tool_edit)
         row1.addWidget(self._tool_edit)
-        for label, cmd in (("还刀 T0", "T0"), ("换刀 Tn", None), ("解锁 $X", "$X")):
+        for label, cmd in (("还刀 T0 M06", tool_change_command(0)), ("换刀 Tn", None), ("解锁 $X", "$X")):
             btn = QPushButton(label)
             tune_push_button(btn, role="compact")
             if cmd is None:
@@ -753,7 +754,7 @@ class ToolChangeSpecialTestModule:
         self.send_command_async(payload, ui_context=(self.result_text, False))
 
     def _send_target_tool(self) -> None:
-        """按输入框刀号发送 Tn 换刀。"""
+        """按输入框刀号发送 Tn M06 换刀。"""
         raw = (self._tool_edit.text() if self._tool_edit else "1").strip()
         try:
             n = int(raw)
@@ -761,7 +762,7 @@ class ToolChangeSpecialTestModule:
             QMessageBox.warning(self.parent, "提示", "目标刀号须为整数")
             return
         n = max(0, min(n, 99))
-        self._send(f"T{n}")
+        self._send(tool_change_command(n))
 
     def _run_scenario_trigger(self, sc: _Scenario, cmd: str) -> None:
         """记录场景前置/预期后下发触发指令。"""

@@ -84,7 +84,9 @@ def run_toolchange_interlock(
     send_log(send, log, "紧刀", "M233")
     stop_wait(1.0)
 
-    send_log(send, log, "换刀", f"T{tool_no}")
+    from utils.tool_change_cmd import tool_change_command
+
+    send_log(send, log, "换刀", tool_change_command(tool_no))
     # 等待进入忙态或直接开始注入
     injected = 0
     t0 = time.time()

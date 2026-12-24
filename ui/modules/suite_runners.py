@@ -668,7 +668,9 @@ class _ToolChangeCycleRunner(_SuiteRunnerBase):
             if self._stop.is_set():
                 break
             tool = self._tools[index % len(self._tools)]
-            cmd = f"T{tool}"
+            from utils.tool_change_cmd import tool_change_command
+
+            cmd = tool_change_command(tool)
             self._log(f"第 {index + 1}/{self._cycles} 次 {cmd}")
             try:
                 resp = self._send_sync(cmd)

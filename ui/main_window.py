@@ -699,7 +699,7 @@ class MainWindow(QMainWindow):
             QPushButton(top_frame, text="设置", command=self._set_top_tool_number, toolbar=True)
         )
         top_row.addWidget(
-            QPushButton(top_frame, text="还刀 T0", command=self._return_top_tool, toolbar=True)
+            QPushButton(top_frame, text="还刀 T0 M06", command=self._return_top_tool, toolbar=True)
         )
         top_row.addSpacing(12)
 
@@ -4528,11 +4528,13 @@ class MainWindow(QMainWindow):
         self._send_command_async(f"$200={n}")
 
     def _return_top_tool(self) -> None:
-        """顶部「还刀」：发送 T0。"""
+        """顶部「还刀」：发送 T0 M06。"""
         if not self.serial_comm.is_connected():
             QMessageBox.warning(self, "提示", "请先连接串口或小屏 gRPC")
             return
-        self._send_command_async("T0")
+        from utils.tool_change_cmd import tool_change_command
+
+        self._send_command_async(tool_change_command(0))
 
     def _send_top_toolbar_command(self) -> None:
         """顶部指令框：直接发送 M/$/G 等指令（小屏 gRPC 模式不经 FE FE 封装）。"""
@@ -7736,6 +7738,19 @@ class MainWindow(QMainWindow):
                     "idle_sec": 0.05,
                     "idle_ignores_status": True,
                 }
+            else:
+                from utils.tool_change_cmd import (
+                    TOOL_CHANGE_RESPONSE_TIMEOUT_SEC,
+                    is_tool_change_command,
+                )
+
+                if is_tool_change_command(command):
+                    # 换刀在固件里同步跑完才回 ok。静默窗口拉到总超时之外，
+                    # 避免 ACK 之后、ATC 状态间隙里提前结束；收到 ok/error 再打断。
+                    read_kw = {
+                        "total_timeout": TOOL_CHANGE_RESPONSE_TIMEOUT_SEC,
+                        "idle_sec": TOOL_CHANGE_RESPONSE_TIMEOUT_SEC + 1.0,
+                    }
 
         rx_preview = None
         if read_kw and self._command_streams_long_settings(command):
@@ -7775,13 +7790,33 @@ class MainWindow(QMainWindow):
                     if request_sn_report_ready(buf):
                         self.serial_comm.interrupt_pending_response()
 
+            from utils.tool_change_cmd import (
+                is_tool_change_command,
+                tool_change_response_complete,
+            )
+
+            tool_change_wait = is_tool_change_command(command)
+
+            def _rx_progress_tool_change(
+                buf: bytes,
+                _inner=_rx_progress,
+                _done=tool_change_response_complete,
+            ) -> None:
+                """换刀等到 ok/error；其它指令仍走原来的预览与收齐判断。"""
+                _inner(buf)
+                if _done(buf):
+                    self.serial_comm.interrupt_pending_response()
+
             if (
                 preview_cb is not None
                 or user_cb is not None
                 or cmd_u == "$PL"
                 or cmd_u.startswith("REQUEST_SN_HWVERSION")
+                or tool_change_wait
             ):
-                read_kw["on_progress"] = _rx_progress
+                read_kw["on_progress"] = (
+                    _rx_progress_tool_change if tool_change_wait else _rx_progress
+                )
 
         if self.serial_comm.is_wifi_mode:
             wire = command_to_wifi_wire(command)

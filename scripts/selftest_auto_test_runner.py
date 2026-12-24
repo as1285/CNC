@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 import time
 from pathlib import Path
@@ -1022,15 +1023,16 @@ def test_tool_change_cycle_follows_selected_tools() -> None:
         """测试替身：T 指令回显目标刀号。"""
         text = str(cmd)
         sent.append(text)
-        if text.startswith("T"):
-            return f"<Idle|T:{text[1:]}>"
+        match = re.match(r"T(\d+)", text)
+        if match:
+            return f"<Idle|T:{match.group(1)}>"
         return "<Idle|T:0>"
 
     runner = _ToolChangeCycleRunner(
         send, tool_numbers=[2, 0, 2], cycles=3, interval_ms=200
     )
     out = runner._run()
-    assert [item for item in sent if item.startswith("T")] == ["T2", "T0", "T2"], sent
+    assert [item for item in sent if item.startswith("T")] == ["T2 M06", "T0 M06", "T2 M06"], sent
     assert out["result"] == "OK", out
     assert out["ok_rounds"] == 3
 
@@ -1044,8 +1046,32 @@ def test_tool_change_cycle_follows_selected_tools() -> None:
     bad = _ToolChangeCycleRunner(reject, tool_numbers=[1], cycles=1, interval_ms=200)
     failed = bad._run()
     assert failed["result"] == "NG", failed
-    assert rejected == ["T1"], rejected
+    assert rejected == ["T1 M06"], rejected
     _ok("tool change cycle follows selected tools")
+
+
+def test_tool_change_command_uses_m06() -> None:
+    """换刀指令补上 M06，执行器行号和完成应答也能识别。"""
+    from ui.modules.tool_change_special_test import _parse_trigger_cmds
+    from utils.tool_change_cmd import (
+        ensure_tool_change_command,
+        is_tool_change_command,
+        tool_change_command,
+        tool_change_response_complete,
+    )
+
+    assert tool_change_command(1) == "T1 M06"
+    assert tool_change_command("T0") == "T0 M06"
+    assert ensure_tool_change_command("T2") == "T2 M06"
+    assert is_tool_change_command("T0 M06")
+    assert is_tool_change_command("N1 T1 M06")
+    assert not is_tool_change_command("T1")
+    assert _parse_trigger_cmds("T0/!/~") == ["T0 M06", "!", "~"]
+    assert _parse_trigger_cmds("M122/T1") == ["M122", "T1 M06"]
+    assert tool_change_response_complete(b"ok\r\n")
+    assert tool_change_response_complete(b"error:20")
+    assert not tool_change_response_complete(b"<ATC|MPos:0,0,0>")
+    _ok("tool change command uses M06")
 
 
 def main() -> int:
@@ -1072,6 +1098,7 @@ def main() -> int:
     test_fail_fast_logic()
     test_screen_sn_hw_parse_and_runner()
     test_tool_change_cycle_follows_selected_tools()
+    test_tool_change_command_uses_m06()
     print("\nAll auto_test_runner selftests passed.")
     return 0
 
