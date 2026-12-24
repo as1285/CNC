@@ -9,7 +9,7 @@
 - 虎钳：松紧、队列自动测试
 - 第四轴：使能、点动、往返丢步、第四轴原理回归
 - 副控：排渣螺杆多场景（启停/换向/阶梯/并发）与原理回归
-- 辅助：照明、风扇、吸盘与自动开/关循环。不含喷淋、吹渣、主轴喷气；原理回归在专项回归套件
+- 辅助：照明、风扇、吸盘、喷淋手动发令，以及风扇/吸盘/照明自动开/关循环。自动循环不含喷淋、吹渣、主轴喷气；原理回归在专项回归套件
 - 实时指令：0x04 单字节（点动停、缓停、喷淋、吹渣、刀柄、灯）。应答写到本页右侧结果框
 
 「单板测试」由 ``single_board_test.py`` 挂在本页 notebook 下，走另一套 CRC/帧格式。
@@ -512,7 +512,7 @@ class PeripheralTestModule:
         return grid
 
     def create_auxiliary_tab(self, page=None):
-        """创建风扇、吸盘、照明和状态灯控制页。不含喷淋、吹渣、主轴喷气。"""
+        """创建风扇、吸盘、照明、状态灯和喷淋控制页。自动循环不含喷淋、吹渣、主轴喷气。"""
         _inner, tab_layout = self._scroll_tab("辅助设备", page)
         tab_layout.setSpacing(4)
         tab_layout.setContentsMargins(4, 4, 4, 4)
@@ -579,6 +579,18 @@ class PeripheralTestModule:
                 72,
             )
         )
+        light_row.addWidget(
+            _compact_group(
+                "喷淋",
+                (
+                    ("左喷淋开 M7", "M7"),
+                    ("右喷淋开 M8", "M8"),
+                    ("喷淋关 M9", "M9"),
+                ),
+                3,
+                100,
+            )
+        )
         light_row.addStretch(1)
         tab_layout.addLayout(light_row)
 
@@ -589,7 +601,7 @@ class PeripheralTestModule:
         auto_l.setSpacing(2)
         auto_hint = QLabel(
             "每轮：风扇/吸盘/照明开→关、状态灯红→蓝→绿、主轴灯开→关。"
-            "不含喷淋、吹渣和主轴喷气。"
+            "自动循环不含喷淋、吹渣和主轴喷气。"
         )
         auto_hint.setWordWrap(True)
         auto_l.addWidget(auto_hint)
