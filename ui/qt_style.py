@@ -36,7 +36,7 @@ FONT_PT_UI = 9
 FONT_PT_MONO = 9
 CTRL_HEIGHT = 24
 CTRL_HEIGHT_JOG = 28
-CTRL_PAD_X = 8
+CTRL_PAD_X = 10
 
 BTN_HEIGHT = CTRL_HEIGHT
 BTN_HEIGHT_TOOLBAR = CTRL_HEIGHT
@@ -62,9 +62,9 @@ FONT_MONO = "Consolas"
 # 仍被各页 import 的别名（取值均指向上面两族）
 FONT_UI_SMALL = FONT_STATUS = FONT_UI
 
-PAD_PAGE = (6, 4)
-SPACING_COMPACT = 4
-SPACING_SECTION = 6
+PAD_PAGE = (10, 8)
+SPACING_COMPACT = 6
+SPACING_SECTION = 10
 
 
 def apply_compact_layout(
@@ -83,8 +83,8 @@ def apply_compact_layout(
 
 def compact_group_grid(grid: QGridLayout) -> QGridLayout:
     """分组框内网格：小边距、对齐列宽。"""
-    grid.setContentsMargins(8, 14, 8, 8)
-    grid.setHorizontalSpacing(8)
+    grid.setContentsMargins(12, 18, 12, 12)
+    grid.setHorizontalSpacing(12)
     grid.setVerticalSpacing(SPACING_COMPACT)
     return grid
 
@@ -559,29 +559,29 @@ class Palette:
 # 浅色：中性灰白，无品牌强调色
 LIGHT = Palette(
     mode="light",
-    window_bg="#f4f6f8",
-    base_fg="#1f2937",
+    window_bg="#eef2f6",
+    base_fg="#172033",
     surface="#ffffff",
     surface_fg="#111827",
-    border="#d5dae0",
-    border_soft="#e3e8ee",
-    button_bg="#eef1f4",
-    button_fg="#1f2937",
-    button_border="#cdd3da",
-    hover_bg="#e3e8ee",
-    control_bg="#eef1f4",
-    pressed_bg="#dce2e8",
-    disabled_fg="#9aa3ad",
-    muted_fg="#6b7280",
+    border="#cbd5e1",
+    border_soft="#dbe3ec",
+    button_bg="#f8fafc",
+    button_fg="#263449",
+    button_border="#c5d0dd",
+    hover_bg="#e6eef8",
+    control_bg="#f1f5f9",
+    pressed_bg="#dbeafe",
+    disabled_fg="#94a3b8",
+    muted_fg="#64748b",
     disabled_mark="#b8c0c8",
-    mark="#5b6470",
-    selection_bg="#e5e7eb",
-    tab_bg="#eef1f4",
-    tab_fg="#4b5563",
+    mark="#2563eb",
+    selection_bg="#dbeafe",
+    tab_bg="#e8eef5",
+    tab_fg="#526176",
     tab_selected_bg="#ffffff",
-    tab_hover_bg="#e7ebef",
-    tab_hover_fg="#1f2937",
-    tooltip_bg="#1f2937",
+    tab_hover_bg="#dbeafe",
+    tab_hover_fg="#1d4ed8",
+    tooltip_bg="#172033",
     tooltip_fg="#f9fafb",
     tooltip_border="#111827",
     success="#15803d",
@@ -638,6 +638,14 @@ def build_qss(p: Palette) -> str:
         font-family: "{UI_FAMILY}";
         font-size: {FONT_PT_UI}pt;
     }}
+    QMainWindow {{
+        background-color: {p.window_bg};
+    }}
+    QWidget#topToolbarFrame {{
+        background-color: {p.surface};
+        border: 1px solid {p.border_soft};
+        border-radius: 10px;
+    }}
     QToolTip {{
         background-color: {p.tooltip_bg};
         color: {p.tooltip_fg};
@@ -648,23 +656,25 @@ def build_qss(p: Palette) -> str:
         font-weight: bold;
         font-size: {FONT_PT_UI}pt;
         border: 1px solid {p.border_soft};
-        border-radius: 4px;
+        border-radius: 8px;
         margin-top: 6px;
-        padding-top: 6px;
+        padding-top: 8px;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin;
         left: 6px;
         padding: 0 3px;
+        color: {p.base_fg};
     }}
     QPushButton {{
         background-color: {p.button_bg};
         color: {p.button_fg};
         border: 1px solid {p.button_border};
-        border-radius: 4px;
+        border-radius: 6px;
         padding: 0px {CTRL_PAD_X}px;
         min-height: {CTRL_HEIGHT}px;
         font-size: {FONT_PT_UI}pt;
+        font-weight: 500;
     }}
     QPushButton[ctrl="jog"] {{
         min-height: {CTRL_HEIGHT_JOG}px;
@@ -687,7 +697,7 @@ def build_qss(p: Palette) -> str:
         background-color: {p.surface};
         color: {p.surface_fg};
         border: 1px solid {p.border};
-        border-radius: 4px;
+        border-radius: 6px;
         padding: 0px 6px;
         min-height: {CTRL_HEIGHT}px;
         font-size: {FONT_PT_UI}pt;
@@ -734,6 +744,10 @@ def build_qss(p: Palette) -> str:
         selection-color: {p.surface_fg};
         outline: none;
     }}
+    QAbstractItemView {{
+        outline: none;
+        padding: 4px;
+    }}
     QSpinBox::up-button, QSpinBox::down-button {{
         subcontrol-origin: border;
         width: 18px;
@@ -777,15 +791,16 @@ def build_qss(p: Palette) -> str:
         border: 1px solid {p.border};
         background: {p.window_bg};
         top: -1px;
+        border-radius: 0 0 8px 8px;
     }}
     QTabBar::tab {{
-        padding: 4px 10px;
+        padding: 7px 14px;
         font-size: {FONT_PT_UI}pt;
         margin-right: 2px;
         border: 1px solid {p.border};
         border-bottom: none;
-        border-top-left-radius: 4px;
-        border-top-right-radius: 4px;
+        border-top-left-radius: 7px;
+        border-top-right-radius: 7px;
         background: {p.tab_bg};
         color: {p.tab_fg};
     }}
@@ -842,7 +857,10 @@ def build_qss(p: Palette) -> str:
     }}
     QStatusBar {{
         font-size: {FONT_PT_UI}pt;
-        padding-left: 4px;
+        padding: 5px 10px;
+        background-color: {p.surface};
+        color: {p.muted_fg};
+        border-top: 1px solid {p.border_soft};
     }}
     QStatusBar::item {{
         border: none;
@@ -898,6 +916,12 @@ def build_qss(p: Palette) -> str:
         min-height: 28px;
         border-radius: 6px;
         margin: 2px;
+    }}
+    QSplitter::handle {{
+        background-color: {p.border_soft};
+    }}
+    QSplitter::handle:hover {{
+        background-color: {p.mark};
     }}
     QScrollBar::handle:vertical:hover {{
         background: {p.mark};

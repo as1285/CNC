@@ -603,8 +603,10 @@ class MainWindow(QMainWindow):
         self._periodic_report_interval_cached = 1.0
         self._periodic_status_filter_enabled_cached = True
         # 日志批处理参数
-        self.log_batch_size = 20  # 每批处理的日志数量
-        self.log_batch_interval = 0.05  # 批处理间隔（秒）
+        # 日志属于高频路径：提高批量大小，减少主线程调度和文本控件重排次数。
+        # 实时刷新仍保持百毫秒级，不影响用户观察测试过程。
+        self.log_batch_size = 80  # 每批处理的日志数量
+        self.log_batch_interval = 0.10  # 批处理间隔（秒）
         # 启动日志处理线程
         self.log_thread = threading.Thread(
             target=self._process_log_queue,
@@ -668,7 +670,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._central)
         self._central_layout = QVBoxLayout(self._central)
         self._central_layout.setContentsMargins(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1])
-        self._central_layout.setSpacing(4)
+        self._central_layout.setSpacing(10)
         # 主控页等会把 minimumSizeHint 顶到约 989，125% 缩放下连标题栏会超出工作区
         self._central_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         mw_layout = self.layout()
@@ -676,13 +678,14 @@ class MainWindow(QMainWindow):
             mw_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         top_frame = QWidget(self._central)
+        top_frame.setObjectName("topToolbarFrame")
         self._top_toolbar_frame = top_frame
         top_col = QVBoxLayout(top_frame)
         # 左右边距由中央布局统一提供，避免与连接条双重缩进
-        top_col.setContentsMargins(0, 2, 0, 2)
-        top_col.setSpacing(4)
+        top_col.setContentsMargins(10, 8, 10, 8)
+        top_col.setSpacing(7)
         top_row = QHBoxLayout()
-        top_row.setSpacing(4)
+        top_row.setSpacing(6)
         top_col.addLayout(top_row)
 
         top_row.addWidget(QLabel(top_frame, text="设置刀号"))
@@ -740,7 +743,7 @@ class MainWindow(QMainWindow):
 
         # 开关和实时倍率单独一行，避免和急停挤在同一行里把文字裁掉。
         status_row = QHBoxLayout()
-        status_row.setSpacing(4)
+        status_row.setSpacing(6)
         self._toolbar_status_row = status_row
         top_col.addLayout(status_row)
 
@@ -804,7 +807,8 @@ class MainWindow(QMainWindow):
         self.create_main_control_test_tab()
         
         # 外设/OTA/生产测试等：等首帧绘出后再分帧构建，避免窗口出现后立刻卡死
-        self.schedule_ui(50, self.init_test_modules)
+        # 首屏优先：测试模块分帧初始化，避免启动阶段集中创建大量控件。
+        self.schedule_ui(300, self.init_test_modules)
         
         self.load_config()
         
@@ -2347,7 +2351,7 @@ class MainWindow(QMainWindow):
 
     def _flush_log_ui_pending(self) -> None:
         """主线程分片追加已合并的日志，避免一次写入过多卡住心跳。"""
-        max_chunk = 80
+        max_chunk = 240
         with self._log_ui_lock:
             batch_logs = self._log_ui_pending[:max_chunk]
             del self._log_ui_pending[:max_chunk]
@@ -5595,7 +5599,8 @@ class MainWindow(QMainWindow):
         from ui.modules.iot_ota_push import IotOtaPushModule
 
         self.iot_ota_push_module = IotOtaPushModule(self, self.iot_shadow_query_module.sub_notebook)
-        self.iot_ota_push_module.start()
+        # 云端刷新不是首屏依赖，延后执行，避免启动时初始化网络服务并查询分组。
+        self.schedule_ui(5000, self.iot_ota_push_module.start)
 
     def _init_console_module(self) -> None:
         """延迟创建控制台页（点动 / GCODE / 日志）。"""
