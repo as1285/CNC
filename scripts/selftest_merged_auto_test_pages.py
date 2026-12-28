@@ -67,7 +67,7 @@ class FakeConnectedExecutor:
 def _patch_connected() -> None:
     """把 executor_is_connected 打成恒真，避免要真机。"""
     import common.executor as ex
-    import soft_limit_xy as soft
+    import core.soft_limit_xy as soft
 
     def _yes(_executor) -> bool:
         """测试替身：恒返回已连接。"""
@@ -79,8 +79,8 @@ def _patch_connected() -> None:
 
 def test_imports() -> None:
     """断言合入模块与面板均可导入。"""
-    from soft_limit_xy import SoftLimitXYHitController
-    from win_software import find_software_install_path, list_installed_software
+    from core.soft_limit_xy import SoftLimitXYHitController
+    from utils.win_software import find_software_install_path, list_installed_software
     from ui.modules.production_test_auto_burn import (
         AutoBurnPanel,
         HandwheelBurnThread,
@@ -387,7 +387,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
 
 def test_soft_limit_xy_start_and_params() -> None:
     """断言软限位启动查 $$、回零顺序与停止发 0x85。"""
-    from soft_limit_xy import SoftLimitXYHitController
+    from core.soft_limit_xy import SoftLimitXYHitController
     from common.state import machstate
 
     logs: list[str] = []
@@ -432,7 +432,7 @@ def test_soft_limit_xy_inject_from_rx_helper() -> None:
 
 def test_soft_limit_xy_default_on_timeout(app: QCoreApplication) -> None:
     """断言 $$ 超时后改用默认行程并进入回零。"""
-    from soft_limit_xy import SoftLimitXYHitController
+    from core.soft_limit_xy import SoftLimitXYHitController
     from common.state import machstate
 
     client = FakeClient()
@@ -670,9 +670,9 @@ def test_wifi_wire_unlock_payload_gets_newline() -> None:
 
 def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
     """行程摸底：发 $H 后不卡在 send_home；见过忙状态再回 Ready 才进入测行程。"""
-    from controllers import TravelSurveyController
+    from core.controllers import TravelSurveyController
     from common.state import machstate
-    import controllers as ctrl_mod
+    import core.controllers as ctrl_mod
 
     ctrl_mod.executor_is_connected = lambda _e: True  # type: ignore[assignment]
 
@@ -740,7 +740,7 @@ def test_travel_survey_homing_state_machine(app: QCoreApplication) -> None:
 
 def test_z_centering_table_appends_without_rebuild(app: QApplication) -> None:
     """断言 Z 分中表只追加新行，导出能从控制器 values 取数。"""
-    from controllers import compute_z_centering_stats
+    from core.controllers import compute_z_centering_stats
     from ui.modules.production_test_z_probe import ZProbePanel
 
     class _Host:

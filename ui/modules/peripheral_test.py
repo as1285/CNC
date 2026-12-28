@@ -2508,7 +2508,7 @@ class PeripheralTestModule:
 
     def _build_rfid_write_line(self) -> str:
         """组 RFID 数据写入行：$|N|…|T|…| 与协议表一致。"""
-        from controllers import build_rfid_write_command
+        from core.controllers import build_rfid_write_command
 
         tool_no, profile = self._rfid_profile_from_fields()
         return build_rfid_write_command(tool_no, profile)
@@ -2522,7 +2522,7 @@ class PeripheralTestModule:
 
     def _rfid_write_line_for_tool(self, tool_no: int, template: str | None = None) -> str:
         """按指定刀号替换指令行中的 N；无 N 则按参数生成。"""
-        from controllers import build_rfid_write_command, substitute_rfid_write_tool_no
+        from core.controllers import build_rfid_write_command, substitute_rfid_write_tool_no
 
         raw = (template if template is not None else self._rfid_write_line_text()).strip()
         tool_no = max(1, min(int(tool_no), 5))
@@ -2535,7 +2535,7 @@ class PeripheralTestModule:
 
     def _rfid_tool_and_profile_for_write(self) -> tuple[int, dict[str, str], str]:
         """结合指令行与参数框，得到预览刀号、校验用 profile、指令行模板。"""
-        from controllers import parse_rfid_write_command
+        from core.controllers import parse_rfid_write_command
 
         line = self._rfid_write_line_text()
         parsed_no, parsed_prof = parse_rfid_write_command(line)

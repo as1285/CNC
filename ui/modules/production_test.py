@@ -12,7 +12,7 @@
 
 运动不靠「发完即成功」：``SerialCommandClient`` → ``CommandExecutor`` 按
 ``machstate.idle_status``（Ready/Moving/Homing/ATC）再发下一条；
-``dispatch.ProductionTestDispatch`` 把 ``[PROBE:]`` 分给 ``controllers.py``。
+``core.dispatch.ProductionTestDispatch`` 把 ``[PROBE:]`` 分给 ``core/controllers.py``。
 约 100ms 轮询 ``?``。三轴精度要先开光栅尺串口。
 断开时 ``halt_for_serial_disconnect`` 停所有控制器。
 """
@@ -33,8 +33,8 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
-from controllers import format_z_centering_report_lines
-from dispatch import production_test_dispatch
+from core.controllers import format_z_centering_report_lines
+from core.dispatch import production_test_dispatch
 from ui.qt_style import PAD_PAGE, apply_compact_layout, make_scroll_text
 from ui.qt_widget_shims import QPushButton
 
@@ -208,7 +208,7 @@ class ProductionTestModule:
 
     def _setup_executor(self) -> None:
         """创建串口执行器并装配各产测控制器。"""
-        from controllers import (
+        from core.controllers import (
             CenteringController,
             DrawbarSpindleCycleController,
             SpindleProbeCalibrationController,
@@ -219,9 +219,9 @@ class ProductionTestModule:
             ZProbeStressTestController,
             set_grating_scale_reader,
         )
-        from grating import GratingScaleDevice
-        from limit_trigger_repeat import LimitTriggerRepeatController
-        from soft_limit_xy import SoftLimitXYHitController
+        from core.grating import GratingScaleDevice
+        from core.limit_trigger_repeat import LimitTriggerRepeatController
+        from core.soft_limit_xy import SoftLimitXYHitController
 
         self._ensure_panels()
         if self._grating is None:

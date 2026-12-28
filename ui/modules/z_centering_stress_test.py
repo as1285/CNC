@@ -34,13 +34,13 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
-from controllers import (
+from core.controllers import (
     CenteringController,
     ZCenteringRepeatController,
     ZWorkZeroReprobeController,
     format_z_centering_report_lines,
 )
-from dispatch import ProductionTestDispatch
+from core.dispatch import ProductionTestDispatch
 from ui.qt_style import (
     CTRL_HEIGHT,
     FONT_UI_SMALL,
@@ -540,7 +540,7 @@ class ZCenteringStressTestModule:
         """层间空闲轮询。"""
         if self._user_stop or not self._suite_active:
             return
-        from controllers import executor_has_pending, machstate_is_alarm
+        from core.controllers import executor_has_pending, machstate_is_alarm
 
         if machstate_is_alarm():
             self._append("层间检测到报警，停止压测")
@@ -575,7 +575,7 @@ class ZCenteringStressTestModule:
         if self._user_stop or not self._suite_active:
             return
         from common.state import machstate
-        from controllers import mpos_z_is_usable
+        from core.controllers import mpos_z_is_usable
 
         xyz = (
             float(getattr(machstate, "mpos_x", 0.0) or 0.0),

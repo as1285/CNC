@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from win_software import find_software_install_path, list_installed_software
+from utils.win_software import find_software_install_path, list_installed_software
 from ui.qt_widget_shims import QPushButton
 
 

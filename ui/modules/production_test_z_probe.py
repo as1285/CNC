@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from controllers import (
+from core.controllers import (
     compute_z_centering_stats,
     format_z_centering_report_lines,
     iter_z_centering_sample_rows,

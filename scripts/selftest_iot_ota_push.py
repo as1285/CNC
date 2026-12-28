@@ -304,7 +304,7 @@ def test_page_builds() -> None:
     assert module.push_button.isEnabled() is False
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_init_iot_ota_push_module" in source
-    assert "iot_ota_push_module.start()" in source
+    assert "self.schedule_ui(5000, self.iot_ota_push_module.start)" in source
     _ok("page builds")
 
 

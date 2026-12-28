@@ -383,7 +383,7 @@ class CompleteMachinePanel:
 
     def show_centering_result(self, result: dict) -> None:
         """把整机分中结束结果刷到探针页状态行（重点展示 Z 轴误差统计）。"""
-        from controllers import format_z_centering_report_lines
+        from core.controllers import format_z_centering_report_lines
 
         self._last_centering_result = dict(result or {})
         status = getattr(self, "centering_status_label", None)
@@ -428,7 +428,7 @@ class CompleteMachinePanel:
 
     def show_centering_z_stats(self, z_stats: dict) -> None:
         """分中进行中：每测完一次上表面，把逐次 Z 误差刷到上方统计区。"""
-        from controllers import format_z_centering_report_lines
+        from core.controllers import format_z_centering_report_lines
 
         zlab = getattr(self, "centering_z_stats_label", None)
         if zlab is None:

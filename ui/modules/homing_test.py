@@ -1279,7 +1279,7 @@ class HomingTestModule:
         """按勾选轴和次数刷新行程摸底提示。"""
         if self._travel_tip is None:
             return
-        from controllers import TravelSurveyController
+        from core.controllers import TravelSurveyController
 
         axes = self._travel_selected_axes()
         if not axes:
@@ -1303,7 +1303,7 @@ class HomingTestModule:
             return self._travel_ctrl
         from common.executor import CommandExecutor
         from common.port import SerialCommandClient
-        from controllers import TravelSurveyController
+        from core.controllers import TravelSurveyController
 
         send_async = getattr(self.parent, "_send_command_async", None)
         if not callable(send_async):

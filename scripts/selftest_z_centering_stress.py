@@ -61,7 +61,7 @@ def test_delta_and_layers() -> None:
 
 def test_probe_echo_ignored_after_finish() -> None:
     """快探后短窗口内的重复回包丢掉；同一表面的真慢探（窗口外）仍要收下。"""
-    from controllers import (
+    from core.controllers import (
         CenteringController,
         ZCenteringRepeatController,
         probe_event_is_echo,
@@ -115,7 +115,7 @@ def test_probe_echo_ignored_after_finish() -> None:
     ctrl.on_probe(0.0, -110.4, -74.0)
     after = [c for c in ctrl.executor.cmds if "G38.2" in str(c)]
     assert after == before
-    src = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    src = (ROOT / "core" / "controllers.py").read_text(encoding="utf-8")
     assert "_accepting_probe" in src and "_recover_probe_alarm" in src
     assert "PROBE_ECHO_WINDOW_S" in src
 
@@ -135,7 +135,7 @@ def test_probe_echo_ignored_after_finish() -> None:
 
 def test_g53_lift_uses_surface_not_zero() -> None:
     """起点 Z0（未刷到 ?）时抬刀必须按慢探表面，不能发 G53 Z6。"""
-    from controllers import (
+    from core.controllers import (
         CenteringController,
         ZCenteringRepeatController,
         adopt_start_z_from_probe,
@@ -199,7 +199,7 @@ def test_g53_lift_uses_surface_not_zero() -> None:
 
 def test_excel_and_median_g54() -> None:
     """断言 Excel 写出，以及层2 中位数 Z 会进 G54。"""
-    from controllers import (
+    from core.controllers import (
         CenteringController,
         compute_z_centering_stats,
     )
@@ -226,7 +226,7 @@ def test_excel_and_median_g54() -> None:
     ctrl.zero_z = -50.02
     center = ctrl._compute_detected_center()
     assert center[2] == -50.02
-    from controllers import _median
+    from core.controllers import _median
 
     med = _median(ctrl.slow_probe_history["z"])
     assert abs(med + 50.01) < 1e-9
@@ -275,7 +275,7 @@ def test_excel_and_median_g54() -> None:
 
 def test_layer3_controller_probe_row() -> None:
     """断言层3 慢探会算出 ΔZ 行。"""
-    from controllers import ZWorkZeroReprobeController
+    from core.controllers import ZWorkZeroReprobeController
     from common.state import machstate
 
     class _Client:
@@ -330,7 +330,7 @@ def test_layer3_controller_probe_row() -> None:
 def test_layer3_return_tool_before_probe() -> None:
     """取刀后先 G53 离刀库；还刀后再 M122；接近 Z2 必须在探针下到位之后。"""
     from common.state import machstate
-    from controllers import ZWorkZeroReprobeController
+    from core.controllers import ZWorkZeroReprobeController
 
     class _Client:
         def send_text(self, cmd: str) -> None:
@@ -456,7 +456,7 @@ def test_ui_tab_and_wiring() -> None:
     spec = (ROOT / "CNC4TestTool.spec").read_text(encoding="utf-8")
     assert "ui.modules.z_centering_stress_test" in spec
     assert "utils.z_centering_stress" in spec
-    src = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    src = (ROOT / "core" / "controllers.py").read_text(encoding="utf-8")
     assert "use_median_z" in src
     assert "class ZWorkZeroReprobeController" in src
     zs = (ROOT / "ui" / "modules" / "z_centering_stress_test.py").read_text(
@@ -473,7 +473,7 @@ def test_ui_tab_and_wiring() -> None:
 def test_z_probe_strokes_before_each_fast_probe() -> None:
     """伸缩次数为 2 时，回到起点后做两轮 M121+M122，再快探。"""
     from common.state import machstate
-    from controllers import ZCenteringRepeatController
+    from core.controllers import ZCenteringRepeatController
 
     class _Client:
         def send_text(self, cmd: str) -> None:

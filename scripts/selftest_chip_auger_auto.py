@@ -80,7 +80,7 @@ def test_peripheral_and_runner_wire() -> None:
     assert "quick_debug_ui=False" in aux_fn
 
     runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    registry = (ROOT / "suite_registry.py").read_text(encoding="utf-8")
+    registry = (ROOT / "utils" / "suite_registry.py").read_text(encoding="utf-8")
     assert 'build_chip_auger_steps("full_suite")' in runner
     assert '排渣螺杆自动测试", "外设测试", {"cycles": 1}' in registry or (
         '"cycles": 1' in registry and "排渣螺杆自动测试" in registry

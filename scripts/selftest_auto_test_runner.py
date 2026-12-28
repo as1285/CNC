@@ -21,7 +21,7 @@ def _ok(name: str) -> None:
 
 def test_soft_limit_max_cycles_api() -> None:
     """断言 SoftLimitXYHitController.start 接受 max_cycles。"""
-    from soft_limit_xy import SoftLimitXYHitController
+    from core.soft_limit_xy import SoftLimitXYHitController
 
     sig = inspect.signature(SoftLimitXYHitController.start)
     assert "max_cycles" in sig.parameters, sig
@@ -30,7 +30,7 @@ def test_soft_limit_max_cycles_api() -> None:
 
 def test_dispatch_rfid_and_probe() -> None:
     """断言 PROBE / toolData 分发到探针与 RFID 回调。"""
-    from dispatch import ProductionTestDispatch
+    from core.dispatch import ProductionTestDispatch
 
     d = ProductionTestDispatch()
     seen: dict[str, object] = {}
@@ -82,7 +82,7 @@ def test_dispatch_rfid_and_probe() -> None:
 
 def test_suite_registry() -> None:
     """断言套件注册表项、分类、预设与去重规则。"""
-    from suite_registry import (
+    from utils.suite_registry import (
         CATEGORY_EXPAND_DEFAULT,
         CATEGORY_ORDER,
         HEADER_ITEMS,
@@ -229,7 +229,7 @@ def test_registry_wiring_in_runner() -> None:
     # 外设接线表驱动（位号/指令与外设测试页一致）
     assert "_MS_CYCLE_SPECS" in src and "_AUX_DEVICE_STEPS" in src
     assert "左喷淋开" not in src and "前吹渣开" not in src
-    assert "from suite_registry import" in src
+    assert "from utils.suite_registry import" in src
     assert "SUITE_ITEMS" in src
     assert "MAGAZINE_SUBGROUPS" in src
     assert "CATEGORY_EXPAND_DEFAULT" in src
@@ -262,7 +262,7 @@ def test_registry_wiring_in_runner() -> None:
     assert "run_on_ui" in src and "_flush_pending_log_ui" in src
     assert "_persist_settings" in src
     assert "default_run_order" in src
-    assert '"tool_no": 2' in (ROOT / "suite_registry.py").read_text(
+    assert '"tool_no": 2' in (ROOT / "utils" / "suite_registry.py").read_text(
         encoding="utf-8"
     )
     # 逐项参数改为注册表驱动（item_param_specs），不再逐项硬编码
@@ -278,7 +278,7 @@ def test_registry_wiring_in_runner() -> None:
 
 def test_registry_timeout_est_params() -> None:
     """每项超时/预估/参数元数据完整且自洽。"""
-    from suite_registry import (
+    from utils.suite_registry import (
         ITEM_PARAM_SPECS,
         SUITE_ITEM_NAMES,
         estimate_total_sec,
@@ -300,7 +300,7 @@ def test_registry_timeout_est_params() -> None:
             assert ps.minimum <= ps.default <= ps.maximum
     keys = [p.key for p in item_param_specs("RFID读写测试")]
     assert keys == ["round_count", "reads_per_round"]
-    from suite_registry import SUITE_BY_NAME, item_check_specs
+    from utils.suite_registry import SUITE_BY_NAME, item_check_specs
 
     checks = item_check_specs("RFID读写测试")
     assert [c.key for c in checks] == ["tool_numbers"]
@@ -348,7 +348,7 @@ def test_runner_execution_hardening() -> None:
 
 def test_centering_g54_from_probe_center() -> None:
     """断言主轴 XY 按 $33/$34 移到中心，Z0 按 $35 写入且不降到探针表面以下。"""
-    from controllers import (
+    from core.controllers import (
         CenteringController,
         PROBE_LEFT_OFFSET_X,
         format_g54_l20_axis_zero,
@@ -409,22 +409,22 @@ def test_centering_g54_from_probe_center() -> None:
         i for i, c in enumerate(ctrl.executor.cmds) if c.startswith("G53 G90 G0 X-60.0000")
     )
     assert xy_at < x0_at
-    src = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    src = (ROOT / "core" / "controllers.py").read_text(encoding="utf-8")
     assert "work_coord_cmd" in src and "G10 L20 P1" in src
     ctrl.use_median_z = True
     ctrl.slow_probe_history = {"z": [-49.40, -49.50, -49.60]}
-    from controllers import _median
+    from core.controllers import _median
 
     med = _median(ctrl.slow_probe_history["z"])
     assert abs(med + 49.50) < 1e-9
-    src2 = (ROOT / "controllers.py").read_text(encoding="utf-8")
+    src2 = (ROOT / "core" / "controllers.py").read_text(encoding="utf-8")
     assert "use_median_z" in src2
     _ok("centering sets work zero via G10 L20 at spindle center")
 
 
 def test_centering_z_error_stats() -> None:
     """断言多次分中汇总时附带 Z 轴误差统计（均值/极差/3σ）。"""
-    from controllers import CenteringController
+    from core.controllers import CenteringController
 
     class _Ex:
         def __init__(self) -> None:
@@ -476,7 +476,7 @@ def test_centering_z_error_stats() -> None:
 
 def test_z_centering_repeat_stats() -> None:
     """断言 Z 轴分中误差：极差/均值判定与停止收尾。"""
-    from controllers import ZCenteringRepeatController, compute_z_centering_stats
+    from core.controllers import ZCenteringRepeatController, compute_z_centering_stats
 
     ok = compute_z_centering_stats([-10.001, -10.003, -10.002], 0.005, expected_count=3)
     assert ok["result"] == "OK"
@@ -511,7 +511,7 @@ def test_z_centering_repeat_stats() -> None:
     assert lean["samples"] == []
     assert lean["values"] == [-10.001, -10.003, -10.002]
 
-    from controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
+    from core.controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
 
     summary = format_z_centering_report_lines(lean, include_samples=False)
     assert all(not ln.startswith("第") for ln in summary)
@@ -583,7 +583,7 @@ def test_z_centering_excel_export() -> None:
 
     from openpyxl import load_workbook
 
-    from controllers import compute_z_centering_stats
+    from core.controllers import compute_z_centering_stats
     from utils.z_centering_excel import (
         write_machine_centering_excel,
         write_z_centering_excel,
@@ -655,7 +655,7 @@ def test_z_centering_excel_export() -> None:
 
 def test_zprobe_controller_reports_result() -> None:
     """Z 轴探针往复补 finished，避免假 PASS 且缺席统计。"""
-    from controllers import ZProbeStressTestController
+    from core.controllers import ZProbeStressTestController
 
     assert hasattr(ZProbeStressTestController, "finished")
     assert hasattr(ZProbeStressTestController, "stop")
@@ -730,7 +730,7 @@ def test_stroke_waits_for_probe_status() -> None:
     from PySide6.QtWidgets import QApplication
 
     from common.state import machstate
-    from controllers import ZProbeStressTestController
+    from core.controllers import ZProbeStressTestController
 
     QApplication.instance() or QApplication([])
     saved = machstate.ms_bits
@@ -809,7 +809,7 @@ def test_stroke_waits_for_probe_status() -> None:
 
 def test_limit_trigger_stop_emits_finished() -> None:
     """限位触发停止也回报 finished，套件不再等到超时。"""
-    src = (ROOT / "limit_trigger_repeat.py").read_text(encoding="utf-8")
+    src = (ROOT / "core" / "limit_trigger_repeat.py").read_text(encoding="utf-8")
     stop_body = src.split("def stop(self):", 1)[1].split("def _client", 1)[0]
     assert "finished.emit" in stop_body
     assert '"STOPPED"' in stop_body
@@ -862,7 +862,7 @@ def test_ms_bit_runner_api() -> None:
     assert "排渣螺杆堵转保护" not in (
         ROOT / "ui" / "modules" / "auto_test_runner.py"
     ).read_text(encoding="utf-8")
-    assert "排渣螺杆堵转保护" not in (ROOT / "suite_registry.py").read_text(encoding="utf-8")
+    assert "排渣螺杆堵转保护" not in (ROOT / "utils" / "suite_registry.py").read_text(encoding="utf-8")
     assert _suite_result_is_pass("OK")
     assert not _suite_result_is_pass("NG")
     assert not _suite_result_is_pass("TIMEOUT")

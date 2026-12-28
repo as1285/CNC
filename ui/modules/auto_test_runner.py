@@ -2,14 +2,14 @@
 
 挂载：顶层「点检测试」放外设（含 RFID 读写）；「专项测试 → 回归」放原理回归。模块分三层：
 
-- ``suite_registry.py``：测试项 / 预设 / 超时与预估（纯数据注册表）
+- ``utils/suite_registry.py``：测试项 / 预设 / 超时与预估（纯数据注册表）
 - ``ui/modules/suite_runners.py``：单项后台 Runner（MS 位循环、步骤序列、
   主轴转速、原理回归），线程骨架统一在 ``_SuiteRunnerBase``
 - 本文件：套件页 UI、勾选与逐项参数、队列调度、统计与导出
 
 执行路径：
 1. 勾选项按 ``default_run_order`` 入队，可多轮、失败即停、跳过当前、重跑失败。
-2. ``_init_controllers`` 按表接线：RFID/分中走 ``controllers.py``（依赖 RX 分发），
+2. ``_init_controllers`` 按表接线：RFID/分中走 ``core/controllers.py``（依赖 RX 分发），
    外设循环见 ``_MS_CYCLE_SPECS`` / ``_AUX_DEVICE_STEPS``，进给倍率、反复换刀、
    第四轴往返和原理回归走对应 Runner。
 3. 运行中约 100ms 发 ``?`` 刷新 ``machstate``；``$PL`` / ``$T`` 等长回包项暂停轮询。
@@ -47,8 +47,8 @@ from PySide6.QtWidgets import (
 
 from common.executor import CommandExecutor
 from common.port import SerialCommandClient
-from dispatch import ProductionTestDispatch
-from suite_registry import (
+from core.dispatch import ProductionTestDispatch
+from utils.suite_registry import (
     CATEGORY_EXPAND_DEFAULT,
     CATEGORY_ORDER,
     MAGAZINE_SUBGROUPS,
@@ -657,8 +657,8 @@ class AutoTestRunner(QObject):
         return lambda msg: self._append_log(f"[{tag}] {msg}")
 
     def _wire_dispatch_controllers(self) -> None:
-        """RFID：controllers.py 状态机，依赖串口 RX 分发 toolData。"""
-        from controllers import RFIDWriteReadTestController
+        """RFID：core.controllers 状态机，依赖串口 RX 分发 toolData。"""
+        from core.controllers import RFIDWriteReadTestController
 
         parent_w = self._root_tab or self.parent
         for name, cls in (

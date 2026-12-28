@@ -17,7 +17,7 @@ def _ok(msg: str) -> None:
 
 def test_vise_and_a_axis_gcode() -> None:
     """断言虎钳/A 轴老化 Gcode 与耗时格式。"""
-    from limit_aging import (
+    from utils.limit_aging import (
         estimate_vise_time_seconds,
         format_hms,
         generate_a_axis_gcode,
@@ -42,7 +42,7 @@ def test_drawbar_and_z_offset(app) -> None:
     from PySide6.QtCore import QCoreApplication
 
     from common.state import machstate, update_machstate_from_parsed
-    from controllers import DrawbarSpindleCycleController, ZProbeOffsetController
+    from core.controllers import DrawbarSpindleCycleController, ZProbeOffsetController
 
     class FakeClient:
         """测试替身：记录 send_text 发出的指令。"""
@@ -80,7 +80,7 @@ def test_drawbar_and_z_offset(app) -> None:
             self.queue.clear()
 
     import common.executor as ex
-    import controllers as ctrl_mod
+    import core.controllers as ctrl_mod
 
     ex.executor_is_connected = lambda _e: True  # type: ignore[assignment]
     ctrl_mod.executor_is_connected = lambda _e: True  # type: ignore[assignment]

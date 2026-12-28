@@ -2978,7 +2978,7 @@ class MainWindow(QMainWindow):
         # 预解析串口模式 payload，提前报错
         payloads: list[bytes] | None = None
         if not is_wifi:
-            from send_serial_payload import parse_hwtd
+            from core.send_serial_payload import parse_hwtd
 
             payloads = []
             for cmd in commands:

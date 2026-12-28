@@ -28,11 +28,11 @@ from PySide6.QtWidgets import (
 )
 
 from common.executor import executor_is_connected
-from controllers import (
+from core.controllers import (
     TravelSurveyController,
     XAbsG53RepeatController,
 )
-from limit_aging import (
+from utils.limit_aging import (
     default_filename,
     estimate_vise_time_seconds,
     format_hms,
@@ -44,7 +44,7 @@ from limit_aging import (
     parse_cycles,
     write_gcode_file,
 )
-from limit_trigger_repeat import LimitTriggerRepeatController
+from core.limit_trigger_repeat import LimitTriggerRepeatController
 from ui.qt_widget_shims import QCheckBox, QLabel, QLineEdit, QPushButton, QtStringVar
 
 

@@ -9,7 +9,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
-from controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
+from core.controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
 
 
 _MM_FORMAT = "0.0000"

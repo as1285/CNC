@@ -24,7 +24,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtWidgets import QApplication, QTabWidget
 
-from suite_registry import (
+from utils.suite_registry import (
     HEADER_ITEMS,
     PRESETS,
     SCREEN_SN_ITEM_NAME,
@@ -154,7 +154,7 @@ def test_page_build() -> None:
     _check(len(runner._test_items) == len(SUITE_ITEMS), "测试项数量应与注册表一致")
     _check(len(runner._controllers) == len(SUITE_ITEMS), "每项都应有控制器")
     _check(bool(getattr(runner, "_category_groups", None)), "应建立分类分组映射")
-    from suite_registry import item_detail
+    from utils.suite_registry import item_detail
 
     for item in runner._test_items:
         _check(item.badge is not None, f"{item.name} 应有状态徽标")
@@ -392,7 +392,7 @@ def test_peripheral_rounds_default_to_one() -> None:
 
 def test_choice_param_scenario() -> None:
     """场景下拉：写回 start_kw 且随启动参数下传。"""
-    from suite_registry import item_choice_specs
+    from utils.suite_registry import item_choice_specs
 
     runner, _p, _nb = _build_page()
     for name in ("主轴转速自动测试", "排渣螺杆自动测试"):
@@ -452,7 +452,7 @@ def test_real_runners_accept_registry_kw() -> None:
 
 def test_param_spin_writes_start_kw() -> None:
     """断言参数框改动写回 start_kw 并传入控制器。"""
-    from suite_registry import item_param_specs
+    from utils.suite_registry import item_param_specs
 
     runner, _p, _nb = _build_page()
     item = next(i for i in runner._test_items if i.name == "RFID读写测试")

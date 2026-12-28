@@ -6,7 +6,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = _ROOT / "config" / "auto_test.json"
 TEMPLATE_PATH = _ROOT / "config" / "auto_test.template.json"
 

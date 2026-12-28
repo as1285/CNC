@@ -1,6 +1,6 @@
 """全局 Qt 样式：明暗主题色板、字体、紧凑布局，以及各页共用的控件微调。
 
-``apply_app_style`` / ``apply_theme`` 在启动时按配置套用浅/深底色，无强调色。
+``apply_app_style`` / ``apply_theme`` 在启动时按配置套用浅/深底色。
 各页应使用 ``PAD_PAGE``、``apply_compact_layout``、``make_scroll_text``、
 ``tune_push_button``、``set_button_intent`` 等，避免再写死颜色或字号。控件高度看 ``CTRL_HEIGHT``，
 界面字号看 ``FONT_PT_UI``。``current_palette()`` 取当前语义色。
@@ -556,7 +556,7 @@ class Palette:
     danger: str
 
 
-# 浅色：中性灰白，无品牌强调色
+# 浅色：灰白底，选中与悬停用蓝色强调
 LIGHT = Palette(
     mode="light",
     window_bg="#eef2f6",

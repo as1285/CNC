@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 
 from common.executor import CommandExecutor
 from common.state import machstate
-from controllers import (
+from core.controllers import (
     RFIDEraseController,
     build_rfid_erase_command,
     discover_rfid_slots,
@@ -22,7 +22,7 @@ from controllers import (
     rfid_slot_is_empty_tool,
     rfid_slot_is_erased,
 )
-from limit_trigger_repeat import LimitTriggerRepeatController
+from core.limit_trigger_repeat import LimitTriggerRepeatController
 
 
 class FakeClient:
@@ -84,8 +84,8 @@ class FakeConnectedExecutor(CommandExecutor):
 def _patch_connected() -> None:
     """把各模块 executor_is_connected 打成恒真。"""
     import common.executor as ex
-    import controllers as ctrl
-    import limit_trigger_repeat as lim
+    import core.controllers as ctrl
+    import core.limit_trigger_repeat as lim
 
     def _yes(_executor) -> bool:
         """测试替身：恒返回已连接。"""
@@ -131,7 +131,7 @@ def test_rfid_discovery_helpers() -> None:
 
 def test_tool_change_load_checks_tool_and_slot() -> None:
     """取刀成功要同时满足：当前刀号正确，且目标刀槽 RFID 为空。"""
-    from controllers import ToolChangeRFIDTestController
+    from core.controllers import ToolChangeRFIDTestController
 
     ctrl = ToolChangeRFIDTestController(None)
     ctrl.tool_no = 1

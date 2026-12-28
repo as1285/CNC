@@ -4,7 +4,7 @@
 配套 ``ui/modules/auto_test_runner.py``（套件页 / 队列调度）使用；本文件不建 Qt
 控件，只依赖 QObject/Signal，可离线自测。
 
-与 ``controllers.py`` 中的控制器遵守同一调度协议（AutoTestRunner 按此驱动）：
+与 ``core/controllers.py`` 中的控制器遵守同一调度协议（AutoTestRunner 按此驱动）：
 
 - ``start(**kw)``：接收注册表 ``start_kw``，未知键忽略；重复 start 直接返回
 - ``running``：执行中标志；``stop()``：置停止事件，线程尽快收尾

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from config_loader import LIMIT_AGING_CYCLES, LIMIT_AGING_FILENAMES
+from config.config_loader import LIMIT_AGING_CYCLES, LIMIT_AGING_FILENAMES
 
 EMERGENCY_IMPACT_FEED_X = 5000
 EMERGENCY_IMPACT_FEED_Y = 5000

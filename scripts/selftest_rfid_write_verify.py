@@ -32,7 +32,7 @@ def test_parse_tool_data_matrix() -> None:
 
 def test_parse_rfid_write_command() -> None:
     """断言写入指令解析、重建与换刀号。"""
-    from controllers import (
+    from core.controllers import (
         build_rfid_write_command,
         parse_rfid_write_command,
         substitute_rfid_write_tool_no,
@@ -140,7 +140,7 @@ def test_run_rfid_write_verify_manual_command() -> None:
 
 def test_wires() -> None:
     """断言套件项、外设页与 runner 已接写入读回。"""
-    from suite_registry import SUITE_BY_NAME
+    from utils.suite_registry import SUITE_BY_NAME
 
     spec = SUITE_BY_NAME["RFID读写测试"]
     assert spec.category == "外设"
