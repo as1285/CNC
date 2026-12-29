@@ -1,3 +1,6 @@
+import { accessToken, apiFetch, post } from "./api.js";
+import { appendLog } from "./log-view.js";
+import { RxBuffer } from "/mod/rx-buffer.js";
 import {
   buildRfidWriteCommand,
   parseRfidWriteCommand,
@@ -66,6 +69,9 @@ const hostInput = document.querySelector("#host");
 const savedHost = document.querySelector("#saved-host");
 const passwordInput = document.querySelector("#password");
 const linkState = document.querySelector("#link-state");
+const connectBtn = document.querySelector("#connect");
+const disconnectBtn = document.querySelector("#disconnect");
+const needsLink = document.querySelectorAll("[data-needs-link]");
 const softLimitBtn = document.querySelector("#soft-limit");
 const safetyModeBtn = document.querySelector("#safety-mode");
 const packetLossBtn = document.querySelector("#packet-loss");
@@ -78,15 +84,15 @@ const pageTitle = document.querySelector("#page-title");
 const pageNode = document.querySelector("#page");
 const statusline = document.querySelector("#statusline");
 const showStatus = document.querySelector("#show-status");
-const logSearch = document.querySelector("#log-search");
-const logType = document.querySelector("#log-type");
-const logNode = document.querySelector("#log");
-const logPanel = document.querySelector(".log-panel");
 const notice = document.querySelector("#notice");
 
 const AUTO_UNLOCK_KEY = "screen-web-auto-unlock";
 const toolbarState = {
   connected: false,
+  connecting: false,
+  online: true,
+  host: "",
+  port: 0,
   softLimit: null,
   safetyMode: null,
   packetLossOn: false,
@@ -100,7 +106,7 @@ const toolbarState = {
 };
 
 const dollars = new Map();
-const rxRecent = [];
+const rxRecent = new RxBuffer();
 const toolPositions = {};
 const toolLabels = new Map();
 const openTabs = new Map();
@@ -124,6 +130,7 @@ const suiteState = {
   running: false,
   stop: { requested: false, skip: false, itemAbort: false },
   lines: [],
+  logVersion: 0,
   badges: {},
   results: [],
   progress: 0,
@@ -172,69 +179,6 @@ restoreLink();
 const WIDE = new Set(["params", "cloud", "push-ota", "firmware", "machine-info", "gcode", "efficiency", "checklist", "chips", "log", "feedauto", "override", "fa-aging", "toolsetting", "note", "archive-devices", "archive-records", "archive-events", "archive-cloud-queries", "archive-cloud-compares", "archive-page-data", "suite", "homing", "toolchange", "zstress", "regression"]);
 const SKIP_BUTTONS = new Set(["firmware", "machine-info", "cloud", "toolsetting", "feedauto", "override", "fa-aging", "note", "log", "checklist", "chips", "efficiency", "gcode", "spindle", "magazine-ctrl", "rfid-write", "toolparams", "prod-cooling"]);
 
-function headers() {
-  return { "Content-Type": "application/json" };
-}
-
-function classifyLog(text, level) {
-  const raw = String(text || "");
-  if (level === "warning" || /\[ERROR\]|错误|失败|超时|NG\b/.test(raw)) {
-    return "错误";
-  }
-  if (/WARNING|警告/.test(raw)) {
-    return "警告";
-  }
-  if (/完成|通过|成功/.test(raw)) {
-    return "成功";
-  }
-  return "";
-}
-
-function lineMatchesLogFilter(line) {
-  const kind = logType?.value || "";
-  if (kind && line.dataset.kind !== kind) {
-    return false;
-  }
-  const query = (logSearch?.value || "").trim().toLowerCase();
-  return !query || line.textContent.toLowerCase().includes(query);
-}
-
-function applyLogFilter() {
-  if (!logNode) {
-    return;
-  }
-  for (const line of logNode.children) {
-    line.hidden = !lineMatchesLogFilter(line);
-  }
-}
-
-function appendLog(text, level) {
-  const line = document.createElement("div");
-  const kind = classifyLog(text, level);
-  if (kind) {
-    line.dataset.kind = kind;
-  }
-  if (level === "warning" || kind === "错误" || kind === "警告") {
-    line.className = "warn";
-  }
-  const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  const shown = `${stamp}  ${text}`;
-  line.textContent = shown;
-  line.hidden = !lineMatchesLogFilter(line);
-  logNode.appendChild(line);
-  while (logNode.childNodes.length > 500) {
-    logNode.removeChild(logNode.firstChild);
-  }
-  if (!line.hidden) {
-    logNode.scrollTop = logNode.scrollHeight;
-  }
-  fetch("/api/log", {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify({ line: shown.slice(0, 8000) }),
-  }).catch(() => {});
-}
-
 function notify(title, body) {
   document.querySelector("#notice-title").textContent = title;
   document.querySelector("#notice-body").textContent = body;
@@ -257,18 +201,56 @@ function paintToolbar() {
   paintToggle(autoUnlockBtn, "自动解锁", toolbarState.autoUnlock);
 }
 
+function paintLink() {
+  const { connected, connecting, online } = toolbarState;
+  let text = "未连接";
+  if (!online) {
+    text = "网页服务已断开，正在重连…";
+  } else if (connecting) {
+    text = "连接中…";
+  } else if (connected) {
+    text = `已连接 ${toolbarState.host}:${toolbarState.port}`;
+  }
+  linkState.textContent = text;
+  linkState.classList.toggle("ok", connected && online);
+  linkState.classList.toggle("busy", connecting && online);
+  linkState.classList.toggle("bad", !online);
+  connectBtn.hidden = connected;
+  connectBtn.disabled = connecting;
+  connectBtn.textContent = connecting ? "连接中…" : "连接";
+  disconnectBtn.hidden = !connected;
+  for (const node of [hostInput, savedHost, passwordInput]) {
+    node.disabled = connected || connecting;
+  }
+  // 急停不在此列，任何时候都能点
+  for (const node of needsLink) {
+    node.disabled = !connected;
+  }
+}
+
 function renderState(state) {
   const connected = Boolean(state.connected);
-  linkState.textContent = connected ? `已连接 ${state.host}:${state.port}` : "未连接";
-  linkState.classList.toggle("ok", connected);
   const wasConnected = toolbarState.connected;
   toolbarState.connected = connected;
+  if (connected) {
+    toolbarState.host = state.host;
+    toolbarState.port = state.port;
+    // 别的浏览器连上时也跟着显示，本页存的记录才会记在对的机器上
+    if (hostInput.value.trim() !== state.host) {
+      hostInput.value = state.host;
+      passwordInput.value = "";
+      savedHost.value = [...savedHost.options].find((option) => option.dataset.host === state.host)?.value || "";
+    }
+  }
+  paintLink();
   if (!connected) {
     stopPacketLossMonitor(false);
     toolbarState.softLimit = null;
     toolbarState.safetyMode = null;
     toolbarState.prevStatus = "";
     toolbarState.prevAlarmCode = null;
+    statusline.textContent = "状态：—";
+    statusline.title = "";
     paintToolbar();
     return;
   }
@@ -428,6 +410,7 @@ function rememberDollars(text) {
     syncToolbarFromDollars();
     syncToolCoords();
     scheduleParamSnapshot();
+    refreshParams();
     if (overseasCheck) {
       scheduleOverseasCheck();
     }
@@ -484,33 +467,15 @@ function rememberVersions(text) {
 
 function noteRx(text) {
   rxRecent.push(text);
-  if (rxRecent.length > 200) {
-    rxRecent.shift();
-  }
   rememberDollars(text);
   rememberMotion(text);
   rememberVersions(text);
   notePacketLoss(text);
   const periodic = text.includes("MPos:") || /<(Ready|Idle|Moving|Homing|Alarm|Run|Hold)/i.test(text);
   if (periodic && !showStatus.checked) {
-    refreshParams();
     return;
   }
   appendLog(text, "info");
-  refreshParams();
-}
-
-async function post(url, body) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify(body || {}),
-  });
-  const data = await response.json();
-  if (!response.ok || data.ok === false) {
-    throw new Error(data.message || "请求失败");
-  }
-  return data;
 }
 
 async function sendCommand(command) {
@@ -567,31 +532,31 @@ function sleep(ms) {
 }
 
 async function sendText(command) {
-  const mark = rxRecent.length;
+  const mark = rxRecent.mark();
   await sendCommand(command);
   const deadline = Date.now() + 700;
   while (Date.now() < deadline) {
-    if (rxRecent.length > mark) {
+    if (rxRecent.mark() > mark) {
       await sleep(120);
       break;
     }
     await sleep(40);
   }
-  return rxRecent.slice(mark).join("\n");
+  return rxRecent.since(mark);
 }
 
 async function queryMachine() {
-  const mark = rxRecent.length;
+  const mark = rxRecent.mark();
   await sendCommand("?");
   const deadline = Date.now() + 1200;
   while (Date.now() < deadline) {
-    const chunk = rxRecent.slice(mark).join("\n");
+    const chunk = rxRecent.since(mark);
     if (/<[^>]*MPos:/.test(chunk) || /<Alarm/i.test(chunk)) {
       return chunk;
     }
     await sleep(80);
   }
-  return rxRecent.slice(mark).join("\n") || rxRecent.slice(-4).join("\n");
+  return rxRecent.since(mark) || rxRecent.last(4);
 }
 
 function setIntent(node, intent) {
@@ -1199,7 +1164,7 @@ async function refreshToolParamStatus() {
     return;
   }
   try {
-    const response = await fetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`, { headers: headers() });
+    const response = await apiFetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`);
     if (seq !== toolParamStatusSeq || el !== toolParamStatusEl || !el.isConnected) {
       return;
     }
@@ -1487,7 +1452,7 @@ function toolParamsPanel(noteText) {
       notify("提示", "请先在顶部填写小屏 IP，再还原这台设备的刀库坐标。");
       return;
     }
-    const response = await fetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`, { headers: headers() });
+    const response = await apiFetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       notify("提示", `设备 ${host} 还没有校准刀库。\n请先「从设备读取 ($T)」再「保存到本地」。`);
@@ -2467,6 +2432,7 @@ function suiteLog(line, mirror = false) {
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
   const shown = `${stamp}  ${line}`;
   suiteState.lines.push(shown);
+  suiteState.logVersion += 1;
   if (suiteState.lines.length > 2000) {
     suiteState.lines.shift();
   }
@@ -2529,9 +2495,10 @@ function paintSuite() {
   }
   ui.rerun.disabled = suiteState.running || failedSuiteNames().length === 0;
   ui.readSn.disabled = suiteState.running;
-  if (ui.log.dataset.len !== String(suiteState.lines.length)) {
+  // 不能比行数：存满后行数不变，新日志就不显示了
+  if (ui.log.dataset.version !== String(suiteState.logVersion)) {
     ui.log.textContent = suiteState.lines.join("\n");
-    ui.log.dataset.len = String(suiteState.lines.length);
+    ui.log.dataset.version = String(suiteState.logVersion);
     ui.log.scrollTop = ui.log.scrollHeight;
   }
 }
@@ -2553,20 +2520,20 @@ function rememberSuiteSn(report) {
 }
 
 async function collectAfterSend(command, until, timeoutMs) {
-  const mark = rxRecent.length;
+  const mark = rxRecent.mark();
   await sendCommand(command);
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (suiteState.running && (suiteState.stop.requested || suiteState.stop.skip || suiteState.stop.itemAbort)) {
       break;
     }
-    const chunk = rxRecent.slice(mark).join("\n");
+    const chunk = rxRecent.since(mark);
     if (until(chunk)) {
       return chunk;
     }
     await sleep(40);
   }
-  return rxRecent.slice(mark).join("\n");
+  return rxRecent.since(mark);
 }
 
 function suiteIo() {
@@ -2587,26 +2554,10 @@ function suiteIo() {
     sleep(ms) {
       return sleep(ms);
     },
-    mark: () => rxRecent.length,
-    cachedStatus() {
-      for (let index = rxRecent.length - 1; index >= 0; index -= 1) {
-        if (/MS:\d/.test(rxRecent[index]) || /MPos:/.test(rxRecent[index])) {
-          return rxRecent[index];
-        }
-      }
-      return "";
-    },
-    cachedStatusSince(mark) {
-      for (let index = rxRecent.length - 1; index >= mark; index -= 1) {
-        if (/MS:\d/.test(rxRecent[index])) {
-          return rxRecent[index];
-        }
-      }
-      return "";
-    },
-    since(mark) {
-      return rxRecent.slice(Math.max(0, mark)).join("\n");
-    },
+    mark: () => rxRecent.mark(),
+    cachedStatus: () => rxRecent.findLast((text) => /MS:\d|MPos:/.test(text)),
+    cachedStatusSince: (mark) => rxRecent.findLast((text) => /MS:\d/.test(text), mark),
+    since: (mark) => rxRecent.since(mark),
   };
 }
 
@@ -2883,6 +2834,7 @@ function suitePanel() {
     }),
     button("清空记录", () => {
       suiteState.lines = [];
+      suiteState.logVersion += 1;
       paintSuite();
     }),
   );
@@ -3078,31 +3030,31 @@ function specialIo(stop) {
       return collectSpecial("?", (text) => /MS:\d|MPos:|\|M:|\|S:|PROBE:|Alarm/i.test(text), 1200, gate);
     },
     sleep: (ms) => sleep(ms),
-    mark: () => rxRecent.length,
-    since: (mark) => rxRecent.slice(mark).join("\n"),
+    mark: () => rxRecent.mark(),
+    since: (mark) => rxRecent.since(mark),
   };
 }
 
 async function collectSpecial(command, until, timeoutMs, stop) {
-  const mark = rxRecent.length;
+  const mark = rxRecent.mark();
   await sendCommand(command);
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (stop?.requested || stop?.skip || stop?.itemAbort) {
       break;
     }
-    const chunk = rxRecent.slice(mark).join("\n");
+    const chunk = rxRecent.since(mark);
     if (until(chunk)) {
       return chunk;
     }
     await sleep(40);
   }
-  return rxRecent.slice(mark).join("\n");
+  return rxRecent.since(mark);
 }
 
 function specialLog(node, line) {
   const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-  node.textContent += `${node.textContent ? "\n" : ""}${stamp}  ${line}`;
+  node.append(`${node.hasChildNodes() ? "\n" : ""}${stamp}  ${line}`);
   node.scrollTop = node.scrollHeight;
   appendLog(line);
 }
@@ -4101,7 +4053,7 @@ function cloudPanel() {
 
 async function loadCloudMeta(prefixInput, message, batchMessage, listMessage, pathLine, software, hardware) {
   const view = ++cloudView;
-  const data = await fetch("/api/cloud/meta", { headers: headers() }).then(async (response) => {
+  const data = await apiFetch("/api/cloud/meta").then(async (response) => {
     const body = await response.json();
     if (!response.ok) {
       throw new Error(body.message || "云端配置读取失败");
@@ -4301,7 +4253,7 @@ async function startRefresh(listMessage, progress, pathLine) {
 async function pollCloud(id, onTick) {
   const gen = ++cloudPoll;
   while (gen === cloudPoll) {
-    const response = await fetch(`/api/cloud/job?id=${encodeURIComponent(id)}`, { headers: headers() });
+    const response = await apiFetch(`/api/cloud/job?id=${encodeURIComponent(id)}`);
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.message || "任务失败");
@@ -4361,7 +4313,7 @@ async function saveToolCoords() {
 
 async function restoreToolCoords() {
   const host = currentHost();
-  const response = await fetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`, { headers: headers() });
+  const response = await apiFetch(`/api/store/snapshots?host=${encodeURIComponent(host)}&kind=tool_coords`);
   const data = await response.json();
   if (!response.ok) {
     throw new Error(data.message || "没有已保存的刀库坐标");
@@ -4436,7 +4388,7 @@ function pageDataPanel(pageId) {
   area.placeholder = "备注";
   const list = document.createElement("div");
   async function load() {
-    const response = await fetch(`/api/store/page-data?page=${encodeURIComponent(pageId)}&limit=8`, { headers: headers() });
+    const response = await apiFetch(`/api/store/page-data?page=${encodeURIComponent(pageId)}&limit=8`);
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.ok === false) {
       list.replaceChildren(note(data.message || "本页记录读取失败"));
@@ -4467,7 +4419,12 @@ function pageDataPanel(pageId) {
     await load();
   }));
   box.append(title, hint, row, area, list);
-  load().catch(showErr);
+  // 展开才读，切页时不查数据库
+  box.addEventListener("toggle", () => {
+    if (box.open) {
+      load().catch(showErr);
+    }
+  });
   return box;
 }
 
@@ -4506,7 +4463,7 @@ function pagedTable(url, key, heads, cells) {
     const mine = ++ticket;
     const offset = (page - 1) * ARCHIVE_PAGE_SIZE;
     const joiner = url.includes("?") ? "&" : "?";
-    const response = await fetch(`${url}${joiner}limit=${ARCHIVE_PAGE_SIZE}&offset=${offset}`, { headers: headers() });
+    const response = await apiFetch(`${url}${joiner}limit=${ARCHIVE_PAGE_SIZE}&offset=${offset}`);
     const data = await response.json();
     if (mine !== ticket) {
       return;
@@ -4568,7 +4525,7 @@ function simpleTable(heads, rows) {
 }
 
 async function loadSavedDevices() {
-  const response = await fetch("/api/connections", { headers: headers() });
+  const response = await apiFetch("/api/connections");
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.ok === false) {
     appendLog(data.message || "已存连接读取失败", "warning");
@@ -4604,7 +4561,7 @@ async function loadSavedDevices() {
 }
 
 async function removeSavedDevice(id) {
-  const response = await fetch(`/api/connections?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: headers() });
+  const response = await apiFetch(`/api/connections?id=${encodeURIComponent(id)}`, { method: "DELETE" });
   const data = await response.json();
   if (!response.ok) {
     throw new Error(data.message || "删除失败");
@@ -4830,10 +4787,22 @@ function renderPage() {
 
 function selectPage(page) {
   currentPage = page;
+  // 刷新后停在原来那页，前进后退也能用
+  if (location.hash !== `#${page.id}`) {
+    history[location.hash ? "pushState" : "replaceState"](null, "", `#${page.id}`);
+  }
+  document.querySelector(".workspace").classList.toggle("log-full", page.id === "log");
   cloudPoll += 1;
   cloudView += 1;
   for (const node of nav.querySelectorAll("button")) {
-    node.classList.toggle("active", node.dataset.id === page.id);
+    const active = node.dataset.id === page.id;
+    node.classList.toggle("active", active);
+    if (active) {
+      node.setAttribute("aria-current", "page");
+      node.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else {
+      node.removeAttribute("aria-current");
+    }
   }
   renderPage();
 }
@@ -4861,28 +4830,39 @@ function renderNav() {
 
 document.querySelector("#link").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (toolbarState.connecting) {
+    return;
+  }
   rememberLink();
+  toolbarState.connecting = true;
+  paintLink();
   try {
     const data = await post("/api/connect", {
       host: hostInput.value.trim(),
       password: passwordInput.value,
       port: SCREEN_PORT,
     });
-    appendLog(data.message, "info");
-    if (data.saveError) {
-      appendLog(`连接已成功，但未写入数据库: ${data.saveError}`, "warning");
-    }
     renderState({ connected: true, host: hostInput.value.trim(), port: SCREEN_PORT });
     loadSavedDevices().catch(() => {});
   } catch (err) {
-    appendLog(err.message, "warning");
+    notify("连接失败", err.message);
+  } finally {
+    toolbarState.connecting = false;
+    paintLink();
   }
+});
+
+const showPasswordBtn = document.querySelector("#password-show");
+showPasswordBtn.addEventListener("click", () => {
+  const shown = passwordInput.type === "password";
+  passwordInput.type = shown ? "text" : "password";
+  showPasswordBtn.textContent = shown ? "隐藏" : "显示";
+  showPasswordBtn.setAttribute("aria-pressed", String(shown));
 });
 
 document.querySelector("#disconnect").addEventListener("click", async () => {
   try {
-    const data = await post("/api/disconnect");
-    appendLog(data.message, "info");
+    await post("/api/disconnect");
     renderState({ connected: false });
   } catch (err) {
     appendLog(err.message, "warning");
@@ -4891,8 +4871,7 @@ document.querySelector("#disconnect").addEventListener("click", async () => {
 
 document.querySelector("#estop").addEventListener("click", async () => {
   try {
-    const data = await post("/api/estop");
-    appendLog(data.message, "warning");
+    await post("/api/estop");
   } catch (err) {
     appendLog(err.message, "warning");
   }
@@ -4900,8 +4879,7 @@ document.querySelector("#estop").addEventListener("click", async () => {
 
 document.querySelector("#soft-stop").addEventListener("click", async () => {
   try {
-    const data = await post("/api/soft-stop");
-    appendLog(data.message, "warning");
+    await post("/api/soft-stop");
   } catch (err) {
     appendLog(err.message, "warning");
   }
@@ -4951,7 +4929,26 @@ function sendQuickCommand() {
   if (!requireConnected("发送指令")) {
     return;
   }
+  if (quickHistory.at(-1) !== quickCmdInput.value) {
+    quickHistory.push(quickCmdInput.value);
+    if (quickHistory.length > 50) {
+      quickHistory.shift();
+    }
+  }
+  quickIndex = quickHistory.length;
+  quickCmdInput.select();
   sendCommand(parsed.command).catch(showErr);
+}
+
+const quickHistory = [];
+let quickIndex = 0;
+
+function browseQuickHistory(step) {
+  if (!quickHistory.length) {
+    return;
+  }
+  quickIndex = Math.min(quickHistory.length, Math.max(0, quickIndex + step));
+  quickCmdInput.value = quickHistory[quickIndex] ?? "";
 }
 
 document.querySelector("#set-tool-no").addEventListener("click", setTopToolNumber);
@@ -4967,6 +4964,9 @@ quickCmdInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();
     sendQuickCommand();
+  } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    event.preventDefault();
+    browseQuickHistory(event.key === "ArrowUp" ? -1 : 1);
   }
 });
 
@@ -5013,81 +5013,18 @@ autoUnlockBtn.addEventListener("click", () => {
 });
 
 paintToolbar();
+paintLink();
 
-const LOG_HEIGHT_KEY = "screen-web-log-height";
-const savedLogHeight = Number(localStorage.getItem(LOG_HEIGHT_KEY));
-if (savedLogHeight >= 120) {
-  logPanel.style.height = `${savedLogHeight}px`;
-}
-
-document.querySelector("#log-resize").addEventListener("pointerdown", (event) => {
-  if (logPanel.classList.contains("collapsed")) {
-    return;
-  }
-  event.preventDefault();
-  const startY = event.clientY;
-  const startHeight = logPanel.getBoundingClientRect().height;
-  const handle = event.currentTarget;
-  function move(ev) {
-    const next = Math.min(window.innerHeight * 0.72, Math.max(120, startHeight - (ev.clientY - startY)));
-    logPanel.style.height = `${Math.round(next)}px`;
-  }
-  function up() {
-    handle.removeEventListener("pointermove", move);
-    handle.removeEventListener("pointerup", up);
-    localStorage.setItem(LOG_HEIGHT_KEY, String(Math.round(logPanel.getBoundingClientRect().height)));
-  }
-  handle.setPointerCapture(event.pointerId);
-  handle.addEventListener("pointermove", move);
-  handle.addEventListener("pointerup", up);
-});
-
-document.querySelector("#log-clear").addEventListener("click", () => {
-  logNode.replaceChildren();
-});
-
-document.querySelector("#log-apply").addEventListener("click", applyLogFilter);
-document.querySelector("#log-type").addEventListener("change", applyLogFilter);
-logSearch.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") {
-    applyLogFilter();
-  }
-});
-logSearch.addEventListener("input", applyLogFilter);
-document.querySelector("#log-reset").addEventListener("click", () => {
-  logSearch.value = "";
-  logType.value = "";
-  applyLogFilter();
-});
-
-document.querySelector("#log-export").addEventListener("click", async () => {
-  try {
-    const response = await fetch("/api/log/export", { headers: headers() });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.message || "导出失败");
-    }
-    const blob = await response.blob();
-    const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "")?.[1] || "web-log.txt";
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(url);
-  } catch (err) {
-    appendLog(err.message, "warning");
-  }
-});
-
-document.querySelector("#log-toggle").addEventListener("click", () => {
-  logPanel.classList.toggle("collapsed");
-  document.querySelector("#log-toggle").textContent = logPanel.classList.contains("collapsed") ? "展开日志" : "收起日志";
-});
+let socketRetryMs = 1000;
 
 function openSocket() {
   const protocol = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${protocol}://${location.host}/ws`);
+  const socket = new WebSocket(`${protocol}://${location.host}/ws?token=${encodeURIComponent(accessToken())}`);
+  socket.addEventListener("open", () => {
+    socketRetryMs = 1000;
+    toolbarState.online = true;
+    paintLink();
+  });
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (message.type === "state") {
@@ -5102,19 +5039,26 @@ function openSocket() {
       appendLog(message.text, message.level);
     }
   });
-  socket.addEventListener("close", () => setTimeout(openSocket, 1500));
+  socket.addEventListener("close", () => {
+    toolbarState.online = false;
+    paintLink();
+    setTimeout(openSocket, socketRetryMs);
+    socketRetryMs = Math.min(socketRetryMs * 2, 8000);
+  });
 }
 
-fetch("/api/log", { headers: headers() }).then((response) => response.json()).then((data) => {
-  if (data.ok && data.hint) {
-    document.querySelector("#log-file").textContent = `实时保存 ${data.hint}`;
-  }
-}).catch(() => {});
-const catalog = await fetch("/api/pages").then((response) => response.json());
+const catalog = await apiFetch("/api/pages").then((response) => response.json());
 pages = catalog.pages;
 groups = catalog.groups || [{ title: "页面", ids: pages.map((page) => page.id) }];
 renderNav();
-selectPage(pages[0]);
+const pageFromHash = () => pages.find((page) => `#${page.id}` === location.hash);
+selectPage(pageFromHash() || pages[0]);
+window.addEventListener("hashchange", () => {
+  const page = pageFromHash();
+  if (page && page !== currentPage) {
+    selectPage(page);
+  }
+});
 loadSavedDevices().catch(() => {});
 savedHost.addEventListener("change", () => {
   const option = savedHost.selectedOptions[0];
@@ -5131,7 +5075,7 @@ for (const input of [hostInput, passwordInput]) {
 }
 hostInput.addEventListener("change", () => refreshToolParamStatus());
 
-fetch("/api/session", { headers: headers() }).then(async (response) => {
+apiFetch("/api/session").then(async (response) => {
   if (!response.ok) {
     return;
   }

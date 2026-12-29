@@ -2,6 +2,7 @@
  * 小屏网页服务。只监听本目录配置，不导入桌面程序。
  * 同一进程同时只保持一条小屏 gRPC。
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -10,10 +11,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { WebSocketServer } from "ws";
 
+import { createBackgroundWrites } from "./background-writes.js";
 import { NAV_GROUPS, PAGES } from "./catalog.js";
 import { createCloudJobs } from "./cloud.js";
 import { createOtaPush } from "./ota-push.js";
 import { ScreenLink } from "./screen-link.js";
+import { sendFile } from "./static-files.js";
 import { openStore, shouldStoreRx } from "./store.js";
 import { convertTool } from "./tools.js";
 import { openWebLog } from "./web-log.js";
@@ -36,7 +39,13 @@ const CLIENT_MODULES = new Set([
   "regression.js",
   "machine-info.js",
   "toolbar.js",
+  "rx-buffer.js",
 ]);
+const LOG_LINES_PER_POST = 1000;
+const LOG_LINE_LIMIT = 8000;
+const SOCKET_PING_MS = 30000;
+/** 某个浏览器收不动时，积压超过这个量就断开它，由页面自己重连。 */
+const SOCKET_BACKLOG_LIMIT = 8 * 1024 * 1024;
 
 export function loadConfig() {
   const example = JSON.parse(fs.readFileSync(path.join(ROOT, "config.example.json"), "utf8"));
@@ -134,30 +143,50 @@ function openFolder(folder) {
 function serveModule(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   const name = path.basename(url.pathname);
-  const file = path.join(ROOT, "src", name);
-  if (!CLIENT_MODULES.has(name) || !fs.existsSync(file)) {
+  if (!CLIENT_MODULES.has(name) || !sendFile(req, res, path.join(ROOT, "src", name))) {
     sendJson(res, 404, { ok: false, message: "模块不存在" });
-    return;
   }
-  res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
-  fs.createReadStream(file).pipe(res);
 }
 
 function serveStatic(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   const name = url.pathname === "/" ? "index.html" : path.basename(url.pathname);
-  const file = path.join(PUBLIC, name);
-  if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  if (!sendFile(req, res, path.join(PUBLIC, name))) {
     sendJson(res, 404, { ok: false, message: "页面不存在" });
+  }
+}
+
+/** 请求头只能放 ASCII，网页把口令编码后再发。 */
+function decoded(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** 比较口令；耗时不随猜中的位数变化。 */
+function sameToken(given, expected) {
+  const digest = (text) => crypto.createHash("sha256").update(String(text)).digest();
+  return crypto.timingSafeEqual(digest(given), digest(expected));
+}
+
+/**
+ * 急停和缓停：不进指令队列，立即写给小屏。
+ * 记账放到后台，数据库没起来也不影响回应速度。
+ */
+function sendStop(res, ctx, command, name) {
+  let wire;
+  try {
+    wire = ctx.link.sendText(command);
+  } catch (err) {
+    sendJson(res, 400, { ok: false, message: err.message || `${name}发送失败` });
     return;
   }
-  const type = name.endsWith(".js")
-    ? "text/javascript; charset=utf-8"
-    : name.endsWith(".css")
-      ? "text/css; charset=utf-8"
-      : "text/html; charset=utf-8";
-  res.writeHead(200, { "Content-Type": type });
-  fs.createReadStream(file).pipe(res);
+  sendJson(res, 200, { ok: true, message: `已发送${name}` });
+  ctx.broadcast({ type: "log", level: "warning", text: `已发送${name} ${wire.replace(/\n/g, "\\n")}` });
+  const { host } = ctx.link.snapshot();
+  ctx.writes.add(() => ctx.store.addEvent({ host, page: "header", kind: "tx", level: "warning", text: command }));
 }
 
 async function handleApi(req, res, ctx) {
@@ -188,26 +217,28 @@ async function handleApi(req, res, ctx) {
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/log") {
-    const body = await readJson(req);
-    const line = String(body.line || "").replace(/\s+/g, " ").trim();
-    if (!line) {
+    const body = await readJson(req, 4 * 1024 * 1024);
+    const source = Array.isArray(body.lines) ? body.lines : [body.line];
+    const lines = source.map((line) => String(line || "").replace(/\s+/g, " ").trim()).filter(Boolean);
+    if (!lines.length) {
       sendJson(res, 400, { ok: false, message: "日志为空" });
       return;
     }
-    if (line.length > 8000) {
+    if (lines.length > LOG_LINES_PER_POST || lines.some((line) => line.length > LOG_LINE_LIMIT)) {
       sendJson(res, 400, { ok: false, message: "日志过长" });
       return;
     }
-    ctx.webLog.append(line);
+    await ctx.webLog.append(lines);
     sendJson(res, 200, { ok: true });
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/log/export") {
+    await ctx.webLog.flush();
     res.writeHead(200, {
       "Content-Type": "text/plain; charset=utf-8",
       "Content-Disposition": `attachment; filename="${ctx.webLog.name}"`,
     });
-    fs.createReadStream(ctx.webLog.file).pipe(res);
+    fs.createReadStream(ctx.webLog.file).on("error", () => res.destroy()).pipe(res);
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/cloud/meta") {
@@ -312,6 +343,8 @@ async function handleApi(req, res, ctx) {
       port: body.port || 65002,
     }));
     ctx.broadcast({ type: "log", level: result.ok ? "info" : "warning", text: result.message });
+    // 先让所有页面看到连接结果，再写数据库
+    ctx.broadcastState();
     if (result.ok) {
       try {
         result.connection = await ctx.store.recordConnection({
@@ -326,13 +359,12 @@ async function handleApi(req, res, ctx) {
         ctx.broadcast({ type: "log", level: "warning", text: `连接已成功，但未写入数据库: ${result.saveError}` });
       }
     }
-    ctx.broadcastState();
     sendJson(res, result.ok ? 200 : 400, result);
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/disconnect") {
     await ctx.enqueue(() => ctx.link.close());
-    await ctx.store.endSession();
+    ctx.writes.add(() => ctx.store.endSession());
     ctx.broadcast({ type: "log", level: "info", text: "小屏 gRPC 已断开" });
     ctx.broadcastState();
     sendJson(res, 200, { ok: true, message: "小屏 gRPC 已断开" });
@@ -356,55 +388,30 @@ async function handleApi(req, res, ctx) {
       sendJson(res, 400, { ok: false, message: err.message || "发送失败" });
       return;
     }
-    try {
-      const host = ctx.link.snapshot().host;
-      for (const line of lines) {
-        await ctx.store.addEvent({ host, page: body.page, kind: "tx", text: line });
-        await ctx.store.savePageData({
-          page: body.page || "command",
-          host,
-          kind: "command",
-          title: line.slice(0, 120),
-          body: { command: line },
-        });
-      }
-    } catch {
-      /* 指令已经发出，记账失败不再改回包 */
-    }
     for (const wire of sent) {
       ctx.broadcast({ type: "log", level: "info", text: `已发送 ${wire.replace(/\n/g, "\\n")}` });
     }
     sendJson(res, 200, { ok: true, sent });
+    const { host } = ctx.link.snapshot();
+    // 状态查询 ? 由自动测试成批发出，和周期状态一样不入库
+    for (const line of lines.filter((item) => item !== "?")) {
+      ctx.writes.add(() => ctx.store.addEvent({ host, page: body.page, kind: "tx", text: line }));
+      ctx.writes.add(() => ctx.store.savePageData({
+        page: body.page || "command",
+        host,
+        kind: "command",
+        title: line.slice(0, 120),
+        body: { command: line },
+      }));
+    }
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/estop") {
-    try {
-      const wire = await ctx.enqueue(() => ctx.link.sendText("0x18"));
-      try {
-        await ctx.store.addEvent({ host: ctx.link.snapshot().host, page: "header", kind: "tx", level: "warning", text: "0x18" });
-      } catch {
-        /* 急停已发出 */
-      }
-      ctx.broadcast({ type: "log", level: "warning", text: `已发送急停 ${wire.replace(/\n/g, "\\n")}` });
-      sendJson(res, 200, { ok: true, message: "已发送急停" });
-    } catch (err) {
-      sendJson(res, 400, { ok: false, message: err.message || "急停发送失败" });
-    }
+    sendStop(res, ctx, "0x18", "急停");
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/soft-stop") {
-    try {
-      const wire = await ctx.enqueue(() => ctx.link.sendText("0x19"));
-      try {
-        await ctx.store.addEvent({ host: ctx.link.snapshot().host, page: "header", kind: "tx", level: "warning", text: "0x19" });
-      } catch {
-        /* 缓停已发出 */
-      }
-      ctx.broadcast({ type: "log", level: "warning", text: `已发送缓停 ${wire.replace(/\n/g, "\\n")}` });
-      sendJson(res, 200, { ok: true, message: "已发送缓停" });
-    } catch (err) {
-      sendJson(res, 400, { ok: false, message: err.message || "缓停发送失败" });
-    }
+    sendStop(res, ctx, "0x19", "缓停");
     return;
   }
   sendJson(res, 404, { ok: false, message: "接口不存在" });
@@ -525,6 +532,7 @@ export function createApp(config) {
   const link = new ScreenLink();
   const store = openStore(config.mysql || {});
   const webLog = openWebLog(config.logDir || path.resolve(ROOT, "..", "log"));
+  const writes = createBackgroundWrites();
   const sockets = new Set();
   let chain = Promise.resolve();
 
@@ -537,9 +545,14 @@ export function createApp(config) {
   function broadcast(message) {
     const raw = JSON.stringify(message);
     for (const socket of sockets) {
-      if (socket.readyState === 1) {
-        socket.send(raw);
+      if (socket.readyState !== 1) {
+        continue;
       }
+      if (socket.bufferedAmount > SOCKET_BACKLOG_LIMIT) {
+        socket.terminate();
+        continue;
+      }
+      socket.send(raw);
     }
   }
 
@@ -555,25 +568,19 @@ export function createApp(config) {
     if (!config.accessToken) {
       return true;
     }
-    return tokenOf(req) === config.accessToken;
+    const given = tokenOf(req);
+    return sameToken(given, config.accessToken) || sameToken(decoded(given), config.accessToken);
   }
 
   link.onRx = (text) => {
     broadcast({ type: "rx", text });
     if (shouldStoreRx(text)) {
-      try {
-        store.addEvent({ host: link.snapshot().host, kind: "rx", text }).catch(() => {});
-      } catch {
-        /* 尚未连接时的杂包不阻断收发 */
-      }
+      const { host } = link.snapshot();
+      writes.add(() => store.addEvent({ host, kind: "rx", text }));
     }
   };
   link.onLost = (message) => {
-    try {
-      store.endSession().catch(() => {});
-    } catch {
-      /* 断开记录失败不影响掉线提示 */
-    }
+    writes.add(() => store.endSession());
     broadcast({ type: "log", level: "warning", text: message });
     broadcastState();
   };
@@ -590,6 +597,7 @@ export function createApp(config) {
     otaPush: createOtaPush(),
     store,
     webLog,
+    writes,
   };
   const server = http.createServer(async (req, res) => {
     try {
@@ -599,6 +607,11 @@ export function createApp(config) {
         return;
       }
       if (url.pathname.startsWith("/api/")) {
+        // 只收 JSON：别的网站借操作员浏览器发来的跨站请求带不了这个类型
+        if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+          sendJson(res, 415, { ok: false, message: "请求类型须为 application/json" });
+          return;
+        }
         await handleApi(req, res, ctx);
         return;
       }
@@ -627,11 +640,29 @@ export function createApp(config) {
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
       sockets.add(ws);
+      ws.alive = true;
+      ws.on("pong", () => {
+        ws.alive = true;
+      });
+      ws.on("error", () => ws.terminate());
       ws.send(JSON.stringify({ type: "state", ...publicState() }));
       ws.on("close", () => sockets.delete(ws));
     });
   });
-  return { server, link, store, webLog, wss, sockets };
+  // 断网或合盖的浏览器不会正常关闭，靠心跳清掉
+  const pingTimer = setInterval(() => {
+    for (const ws of sockets) {
+      if (!ws.alive) {
+        ws.terminate();
+        continue;
+      }
+      ws.alive = false;
+      ws.ping();
+    }
+  }, SOCKET_PING_MS);
+  pingTimer.unref();
+  server.on("close", () => clearInterval(pingTimer));
+  return { server, link, store, webLog, wss, sockets, writes };
 }
 
 function isMainModule() {
@@ -644,7 +675,7 @@ function isMainModule() {
 
 if (isMainModule()) {
   const config = loadConfig();
-  const { server, link, store } = createApp(config);
+  const { server, link, store, webLog, writes } = createApp(config);
   server.listen(config.listenPort, config.listenHost, () => {
     const where = `http://${config.listenHost}:${config.listenPort}`;
     console.log(`小屏网页服务已启动 ${where}`);
@@ -658,7 +689,21 @@ if (isMainModule()) {
       console.warn("当前监听非本机且未设置 accessToken，车间网内可直接下发指令");
     }
   });
-  process.on("SIGINT", () => {
-    store.close().finally(() => link.close().finally(() => process.exit(0)));
-  });
+  let stopping = false;
+  async function shutdown() {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    // 数据库没响应时也要按时退出
+    setTimeout(() => process.exit(0), 3000).unref();
+    await link.close();
+    writes.add(() => store.endSession());
+    await Promise.allSettled([writes.idle(), webLog.flush()]);
+    await store.close().catch(() => {});
+    process.exit(0);
+  }
+  // docker compose down 发的是 SIGTERM
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }

@@ -8,6 +8,8 @@ const RECORD_KEEP = 2000;
 const TEXT_LIMIT = 4000;
 const DETAIL_LIMIT = 8000;
 const JSON_LIMIT = 200000;
+/** 连不上数据库后，这段时间内直接报错，不再每次都等一轮连接超时。 */
+const RETRY_AFTER_MS = 5000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS devices (
@@ -150,14 +152,21 @@ export function openStore(options = {}) {
   let writes = 0;
   let sessionId = null;
   let closed = false;
+  let failed = null;
+  let failedAt = 0;
 
   async function ready() {
     if (closed) {
       throw new Error("库存已关闭");
     }
     if (!pending) {
+      if (failed && Date.now() - failedAt < RETRY_AFTER_MS) {
+        throw failed;
+      }
       pending = init().catch((err) => {
         pending = null;
+        failed = err;
+        failedAt = Date.now();
         throw err;
       });
     }
