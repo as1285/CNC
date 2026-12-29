@@ -27,6 +27,7 @@ from collections import deque
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QFrame,
     QApplication,
     QComboBox as QtComboBox,
     QDialog,
@@ -109,7 +110,11 @@ from core.wifi_wire import (
     format_wifi_wire_log,
     wifi_response_decode_candidates,
 )
+from ui.log_highlighter import LogHighlighter
+from ui.nav_sidebar import NavSidebar, NavTabWidget
 from ui.qt_style import (
+    set_button_intent,
+    set_switch_state,
     FONT_STATUS,
     PAD_PAGE,
     ElideLabel,
@@ -676,19 +681,30 @@ class MainWindow(QMainWindow):
         if mw_layout is not None:
             mw_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
+        # 顶部一张卡片：连接 / 指令与机器动作 / 开关与实时状态
         top_frame = QWidget(self._central)
         top_frame.setObjectName("topToolbarFrame")
         self._top_toolbar_frame = top_frame
         top_col = QVBoxLayout(top_frame)
-        # 左右边距由中央布局统一提供，避免与连接条双重缩进
-        top_col.setContentsMargins(10, 8, 10, 8)
-        top_col.setSpacing(7)
+        self._top_card_layout = top_col
+        top_col.setContentsMargins(12, 10, 12, 10)
+        top_col.setSpacing(8)
         top_row = QHBoxLayout()
         top_row.setSpacing(6)
-        top_col.addLayout(top_row)
 
-        top_row.addWidget(QLabel(top_frame, text="设置刀号"))
-        top_row.addWidget(QLabel(top_frame, text="$200="))
+        self._top_cmd_var = QtStringVar(value="")
+        self._top_cmd_edit = QLineEdit(top_frame, textvariable=self._top_cmd_var, width=28)
+        self._top_cmd_edit.setPlaceholderText("输入 G / M / $ 指令，回车发送")
+        tune_form_control(self._top_cmd_edit, chars=16, max_chars=60)
+        self._top_cmd_edit.returnPressed.connect(self._send_top_toolbar_command)
+        top_row.addWidget(self._top_cmd_edit, 4)
+        send_btn = QPushButton(
+            top_frame, text="发送", command=self._send_top_toolbar_command, toolbar=True
+        )
+        top_row.addWidget(send_btn)
+        top_row.addSpacing(16)
+
+        top_row.addWidget(QLabel(top_frame, text="刀号"))
         self._top_tool_no_var = QtStringVar(value="0")
         self._top_tool_no_edit = QLineEdit(
             top_frame, textvariable=self._top_tool_no_var, width=4
@@ -697,24 +713,16 @@ class MainWindow(QMainWindow):
         self._top_tool_no_edit.setToolTip("设置当前刀号（发送 $200=N）")
         self._top_tool_no_edit.returnPressed.connect(self._set_top_tool_number)
         top_row.addWidget(self._top_tool_no_edit)
-        top_row.addWidget(
-            QPushButton(top_frame, text="设置", command=self._set_top_tool_number, toolbar=True)
+        set_tool_btn = QPushButton(
+            top_frame, text="设置", command=self._set_top_tool_number, toolbar=True
         )
-        top_row.addWidget(
-            QPushButton(top_frame, text="还刀 T0 M06", command=self._return_top_tool, toolbar=True)
+        set_tool_btn.setToolTip("只改当前刀号（$200=N），不会换刀")
+        top_row.addWidget(set_tool_btn)
+        return_tool_btn = QPushButton(
+            top_frame, text="还刀", command=self._return_top_tool, toolbar=True
         )
-        top_row.addSpacing(12)
-
-        self._top_cmd_var = QtStringVar(value="")
-        self._top_cmd_edit = QLineEdit(top_frame, textvariable=self._top_cmd_var, width=28)
-        self._top_cmd_edit.setPlaceholderText("输入指令")
-        tune_form_control(self._top_cmd_edit, chars=12, max_chars=64)
-        self._top_cmd_edit.returnPressed.connect(self._send_top_toolbar_command)
-        top_row.addWidget(self._top_cmd_edit)
-        top_row.addWidget(
-            QPushButton(top_frame, text="发送", command=self._send_top_toolbar_command, toolbar=True)
-        )
-        top_row.addSpacing(12)
+        return_tool_btn.setToolTip("发送 T0 M06，机器会动作")
+        top_row.addWidget(return_tool_btn)
         top_row.addStretch(1)
 
         self.unlock_status_var = QtStringVar("")
@@ -729,22 +737,30 @@ class MainWindow(QMainWindow):
         top_row.addWidget(_estop_lbl)
         top_row.addSpacing(8)
 
-        for label, handler in (
-            ("解锁", self.unlock_machine),
-            ("急停", self.send_main_control_emergency_stop),
-            ("缓停", self.send_main_control_soft_stop),
-            ("回零", lambda: self._send_command_async("$H")),
+        # 未连接时这些操作都不可用；急停始终可点
+        self._device_action_buttons = [send_btn, set_tool_btn, return_tool_btn]
+        for label, handler, intent, tip in (
+            ("解锁", self.unlock_machine, "", "解除报警锁定"),
+            ("回零", lambda: self._send_command_async("$H"), "", "发送 $H，机器会动作"),
+            ("缓停", self.send_main_control_soft_stop, "warn", "实时 0x19：缓停，不报警"),
+            ("急停", self.send_main_control_emergency_stop, "danger", "立即停止"),
         ):
             btn = QPushButton(top_frame, text=label, command=handler, toolbar=True)
-            if label == "缓停":
-                btn.setToolTip("实时 0x19：缓停，不报警")
+            btn.setToolTip(tip)
+            if intent:
+                set_button_intent(btn, intent)
+            if label == "急停":
+                btn.setMinimumWidth(76)
+                top_row.addSpacing(10)
+            else:
+                btn.setMinimumWidth(56)
+                self._device_action_buttons.append(btn)
             top_row.addWidget(btn)
 
         # 开关和实时倍率单独一行，避免和急停挤在同一行里把文字裁掉。
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self._toolbar_status_row = status_row
-        top_col.addLayout(status_row)
 
         self._soft_limit_on = False
         self._soft_limit_btn = QPushButton(
@@ -786,19 +802,38 @@ class MainWindow(QMainWindow):
         )
         status_row.addWidget(self._auto_unlock_btn)
         status_row.addStretch(1)
+        self._device_action_buttons += [
+            self._soft_limit_btn,
+            self._safety_btn,
+            self._pl_monitor_btn,
+        ]
+        set_switch_state(self._soft_limit_btn, None)
+        set_switch_state(self._safety_btn, None)
+        set_switch_state(self._pl_monitor_btn, False)
+        set_switch_state(self._auto_unlock_btn, self._auto_unlock_enabled)
 
-        # 连接配置常驻顶部（原「串口配置」页），置于指令栏之上
+        # 连接配置常驻卡片第一行（原「串口配置」页）
         self.create_connection_bar()
-
+        divider = QFrame(top_frame)
+        divider.setObjectName("cardDivider")
+        divider.setFixedHeight(1)
+        top_col.addWidget(divider)
+        top_col.addLayout(top_row)
+        top_col.addLayout(status_row)
         self._central_layout.addWidget(top_frame)
 
-        self.notebook = QTabWidget(self._central)
+        self.notebook = NavTabWidget(self._central)
         self.notebook.setDocumentMode(True)
         self.notebook.setMovable(False)
         self.notebook.setElideMode(Qt.TextElideMode.ElideRight)
         self._active_main_tab_name = ""
         self.notebook.currentChanged.connect(self._on_main_tab_changed)
-        self._central_layout.addWidget(self.notebook, 1)
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        self._nav_sidebar = NavSidebar(self.notebook, self._central)
+        body.addWidget(self._nav_sidebar)
+        body.addWidget(self.notebook, 1)
+        self._central_layout.addLayout(body, 1)
         
         # 创建日志标签页
         self.create_log_tab()
@@ -832,11 +867,67 @@ class MainWindow(QMainWindow):
         # 主线程心跳：须在事件循环运行后启动；延后 + 加长 grace，避免首屏 layout 误报
         self.schedule_ui(3000, self._start_ui_watchdog)
 
-        # 自动连接串口（延后，避免阻塞 __init__ 导致首帧前长时间无心跳）
-        self.schedule_ui(500, self.auto_connect_serial)
+        # 连接状态由多处改变（手动、自动重连、对端断开），统一定时对照，避免漏刷。
+        self._connection_ui_state = None
+        self._connection_ui_timer = QTimer(self)
+        self._connection_ui_timer.setInterval(250)
+        self._connection_ui_timer.timeout.connect(self._sync_connection_ui)
+        self._connection_ui_timer.start()
+        self._sync_connection_ui()
+        # 初始焦点放在连接按钮上，避免误按回车改刀号
+        self.connect_button.setFocus()
 
         # 控件都建完后再套尺寸：此时才知道 sizeHint，也能压住布局把窗口顶出屏幕
         self._apply_startup_geometry(*self._startup_client_size)
+
+    def _sync_connection_ui(self) -> None:
+        """按实际连接状态刷新状态标签、按钮配色和可用性；状态没变就不动。"""
+        if self._closing:
+            return
+        connected = bool(self.serial_comm.is_connected())
+        busy = bool(
+            self._wifi_connect_in_progress
+            or self._serial_connect_in_progress
+            or getattr(self, "_disconnect_busy", False)
+        )
+        state = (connected, busy)
+        if state == self._connection_ui_state:
+            return
+        self._connection_ui_state = state
+        if busy:
+            text, kind = "处理中…", "hold"
+        elif connected:
+            text, kind = "已连接", "ok"
+        else:
+            text, kind = "未连接", "off"
+        self._connection_pill.setText(text)
+        self._connection_pill.setStyleSheet(status_badge_qss(kind))
+        set_button_intent(self.connect_button, "quiet" if connected else "primary")
+        for btn in self._device_action_buttons:
+            btn.setEnabled(connected)
+        # 连接期间锁住参数，避免界面显示的地址和实际连接的不一致
+        editable = not connected and not busy
+        for widget in (
+            self._conn_serial_radio,
+            self._conn_wifi_radio,
+            self._wifi_settings_frame,
+            self._serial_settings_frame,
+            self._serial_advanced_btn,
+        ):
+            widget.setEnabled(editable)
+        if not connected and not busy:
+            set_switch_state(self._soft_limit_btn, None)
+            set_switch_state(self._safety_btn, None)
+            self._soft_limit_btn.setText("软限位:—")
+            self._safety_btn.setText("安全模式:—")
+
+    def _toggle_wifi_password_visible(self) -> None:
+        """切换小屏密码明文 / 掩码。"""
+        hidden = self.wifi_password_edit.echoMode() == QtLineEdit.EchoMode.Password
+        self.wifi_password_edit.setEchoMode(
+            QtLineEdit.EchoMode.Normal if hidden else QtLineEdit.EchoMode.Password
+        )
+        self._wifi_password_eye.setText("隐藏" if hidden else "显示")
 
     def _window_frame_extra(self) -> tuple[int, int]:
         """客户区外的边框宽高；show 前 frameGeometry 不可靠时用典型值。"""
@@ -1435,10 +1526,11 @@ class MainWindow(QMainWindow):
 
     def create_connection_bar(self):
         """顶部常驻连接条：串口 / 小屏 gRPC + 连接按钮（替代原「串口配置」页）。"""
-        bar = QWidget(self._central)
+        bar = QWidget(self._top_toolbar_frame)
+        bar.setObjectName("plainRow")
         self._connection_bar = bar
         root = QVBoxLayout(bar)
-        root.setContentsMargins(0, 0, 0, 4)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(2)
 
         row = QHBoxLayout()
@@ -1466,6 +1558,8 @@ class MainWindow(QMainWindow):
 
         # —— 小屏 gRPC ——
         wifi_host = QWidget(bar)
+        wifi_host.setObjectName("plainRow")
+        wifi_host.setMinimumHeight(28)
         self._wifi_settings_frame = wifi_host
         wifi_row = QHBoxLayout(wifi_host)
         wifi_row.setContentsMargins(0, 0, 0, 0)
@@ -1483,7 +1577,7 @@ class MainWindow(QMainWindow):
         self._wifi_ip_editing = False
         self.wifi_ip_edit = self.wifi_ip_combo
         self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
-        self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Normal)
+        self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Password)
         self.wifi_password_edit.setPlaceholderText("Access Code")
         tune_form_control(self.wifi_password_edit, chars=8, max_chars=16)
         self.wifi_port_edit = QLineEdit(wifi_host, textvariable=self.wifi_port_var, width=6)
@@ -1492,12 +1586,19 @@ class MainWindow(QMainWindow):
         wifi_row.addWidget(self.wifi_ip_combo)
         wifi_row.addWidget(QLabel(wifi_host, text="密码"))
         wifi_row.addWidget(self.wifi_password_edit)
+        self._wifi_password_eye = QPushButton(
+            wifi_host, text="显示", command=self._toggle_wifi_password_visible, compact=True
+        )
+        set_button_intent(self._wifi_password_eye, "quiet")
+        wifi_row.addWidget(self._wifi_password_eye)
         wifi_row.addWidget(QLabel(wifi_host, text="端口"))
         wifi_row.addWidget(self.wifi_port_edit)
         row.addWidget(wifi_host)
 
         # —— 串口 ——
         serial_host = QWidget(bar)
+        serial_host.setObjectName("plainRow")
+        serial_host.setMinimumHeight(28)
         self._serial_settings_frame = serial_host
         serial_row = QHBoxLayout(serial_host)
         serial_row.setContentsMargins(0, 0, 0, 0)
@@ -1531,7 +1632,7 @@ class MainWindow(QMainWindow):
         self.timeout_var = QtStringVar(value="3")
         timeout_entry = QLineEdit(bar, textvariable=self.timeout_var)
         tune_form_control(timeout_entry, chars=3, fixed=True)
-        row.addWidget(QLabel(bar, text="超时"))
+        row.addWidget(QLabel(bar, text="超时(秒)"))
         row.addWidget(timeout_entry)
 
         self._serial_advanced_btn = QPushButton(
@@ -1564,9 +1665,12 @@ class MainWindow(QMainWindow):
         self.connect_button = QPushButton(
             bar, text="连接", command=self.toggle_connection, primary=True, width=8
         )
+        self._connection_pill = QLabel(bar, text="未连接")
+        self._connection_pill.setWordWrap(False)
+        row.addWidget(self._connection_pill)
         row.addWidget(self.connect_button)
         root.addLayout(row)
-        self._central_layout.addWidget(bar)
+        self._top_card_layout.addWidget(bar)
         self._on_connection_mode_changed()
 
     def _open_serial_advanced_dialog(self) -> None:
@@ -1621,11 +1725,18 @@ class MainWindow(QMainWindow):
         find_row.setSpacing(6)
         self.search_var = QtStringVar()
         search_edit = QLineEdit(log_tab, textvariable=self.search_var)
-        search_edit.setPlaceholderText("搜索日志，回车应用")
+        search_edit.setPlaceholderText("搜索日志，边输入边筛选")
         search_edit.setClearButtonEnabled(True)
         search_edit.setMinimumWidth(180)
         search_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         search_edit.returnPressed.connect(self.apply_filter)
+        self._log_search_edit = search_edit
+        # 停止输入片刻再筛选，避免每敲一个字都重排日志
+        self._log_search_timer = QTimer(self)
+        self._log_search_timer.setSingleShot(True)
+        self._log_search_timer.setInterval(250)
+        self._log_search_timer.timeout.connect(self._refresh_log_display_if_enabled)
+        search_edit.textChanged.connect(lambda _text: self._log_search_timer.start())
         find_row.addWidget(search_edit, 1)
 
         type_label = QLabel(log_tab, text="类型")
@@ -1650,9 +1761,6 @@ class MainWindow(QMainWindow):
         )
         tune_form_control(self.log_level_combo, chars=8, fixed=True)
         find_row.addWidget(self.log_level_combo)
-        apply_btn = QPushButton(log_tab, text="应用", command=self.apply_filter, compact=True)
-        apply_btn.setToolTip("按搜索、类型和级别刷新下方日志（需开启实时刷新）")
-        find_row.addWidget(apply_btn)
         reset_btn = QPushButton(log_tab, text="重置", command=self.reset_log_filters, compact=True)
         reset_btn.setToolTip("清空搜索，类型和级别都回到全部")
         find_row.addWidget(reset_btn)
@@ -1693,7 +1801,7 @@ class MainWindow(QMainWindow):
 
         self._log_refresh_paused = False
         self.toggle_log_refresh_button = QPushButton(
-            log_tab, text="停止刷新", command=self.toggle_log_refresh, compact=True
+            log_tab, text="暂停滚动", command=self.toggle_log_refresh, compact=True
         )
         self.clear_log_button = QPushButton(log_tab, text="清空日志", command=self.clear_log, compact=True)
         self.export_log_button = QPushButton(log_tab, text="导出日志", command=self.export_log, compact=True)
@@ -1714,6 +1822,11 @@ class MainWindow(QMainWindow):
 
         _lg, self.log_text = make_scroll_text(log_tab, mono_size=9, height_lines=18)
         self.log_text.setReadOnly(True)
+        self.log_text.setPlaceholderText(
+            "实时刷新已关闭，日志仍在后台记录。\n勾选左上方「实时刷新」即可查看。"
+        )
+        self._log_highlighter = LogHighlighter(self.log_text.document())
+        self.toggle_log_refresh_button.setEnabled(False)
         # 由控件自身限制文本块数量，避免每批日志都从文档头逐行删除。
         self.log_text.setMaximumBlockCount(self.log_max_length)
 
@@ -2218,6 +2331,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+Q", self.close),
             ("Ctrl+7", self.toggle_connection),
             ("Ctrl+8", self.refresh_ports),
+            ("Ctrl+F", self._focus_log_search),
         )
         self._shortcuts = []
         for key, handler in shortcuts:
@@ -2408,11 +2522,15 @@ class MainWindow(QMainWindow):
             self._log_refresh_paused = False
             btn = getattr(self, "toggle_log_refresh_button", None)
             if btn is not None:
-                btn.setText("停止刷新")
+                btn.setText("暂停滚动")
+                btn.setEnabled(True)
             filtered = self._filter_logs() or []
             count = self._update_log_display(filtered)
             self.log(f"实时刷新已开启，按当前过滤显示 {count} 条（后台仍缓存全部）")
         else:
+            btn = getattr(self, "toggle_log_refresh_button", None)
+            if btn is not None:
+                btn.setEnabled(False)
             with self._log_ui_lock:
                 self._log_ui_pending.clear()
             try:
@@ -2526,6 +2644,12 @@ class MainWindow(QMainWindow):
                 raise
         return wrote
 
+    def _focus_log_search(self) -> None:
+        """跳到日志页并聚焦搜索框。"""
+        if self._switch_main_tab("日志"):
+            self._log_search_edit.setFocus()
+            self._log_search_edit.selectAll()
+
     def clear_log(self):
         """清空日志"""
         # 添加安全检查，确保log_text组件仍然存在
@@ -2544,7 +2668,7 @@ class MainWindow(QMainWindow):
         self._log_refresh_paused = not getattr(self, "_log_refresh_paused", False)
         btn = getattr(self, "toggle_log_refresh_button", None)
         if btn is not None:
-            btn.setText("继续刷新" if self._log_refresh_paused else "停止刷新")
+            btn.setText("继续滚动" if self._log_refresh_paused else "暂停滚动")
         if not self._log_refresh_paused and self._is_log_realtime_refresh_enabled():
             self._update_log_display(self._filter_logs() or [])
 
@@ -2635,8 +2759,8 @@ class MainWindow(QMainWindow):
     def apply_filter(self):
         """应用类型过滤（错误/成功/警告）并刷新显示。"""
         if not self._is_log_realtime_refresh_enabled():
-            QMessageBox.information(self, "提示", "请先勾选「实时刷新」")
-            return
+            # 主动筛选就是想看日志，直接打开刷新，不再弹窗让人去勾选
+            self.log_realtime_refresh_checkbox.setChecked(True)
         filtered = self._filter_logs()
         count = self._update_log_display(filtered)
         search_text = (self.search_var.get() or "").strip()
@@ -2671,7 +2795,8 @@ class MainWindow(QMainWindow):
 
         if file_path:
             try:
-                log_content = self.log_text.toPlainText()
+                # 从后台缓存导出：没开实时刷新时界面是空的，但日志一直在记
+                log_content = "".join(message for message, _level in self._filter_logs())
                 
                 # 写入文件
                 with open(file_path, "w", encoding="utf-8") as f:
@@ -4166,6 +4291,7 @@ class MainWindow(QMainWindow):
         if btn is None:
             return
         btn.setText(f"安全模式:{'开' if self._safety_mode_on else '关'}")
+        set_switch_state(btn, self._safety_mode_on)
 
     @staticmethod
     def _dollar_value_as_on(raw: str | None) -> bool | None:
@@ -4274,6 +4400,7 @@ class MainWindow(QMainWindow):
         if btn is None:
             return
         btn.setText(f"软限位:{'开' if self._soft_limit_on else '关'}")
+        set_switch_state(btn, self._soft_limit_on)
 
     def _sync_soft_limit_from_dollar_settings(self, values: dict[int, str] | None) -> None:
         """从 ``$$`` / ``$N=`` 解析结果同步顶部软限位（$20）。"""
@@ -4303,6 +4430,7 @@ class MainWindow(QMainWindow):
         if btn is None:
             return
         btn.setText(self._auto_unlock_toggle_label())
+        set_switch_state(btn, self._auto_unlock_enabled)
 
     def _toggle_auto_unlock(self) -> None:
         """顶部「自动解锁」开关：开=小屏软急停后自动发解锁。"""
@@ -4396,6 +4524,7 @@ class MainWindow(QMainWindow):
             path = mon.stop()
             self._pl_monitor = None
             self._pl_monitor_btn.setText("丢包率:关")
+            set_switch_state(self._pl_monitor_btn, False)
             if path:
                 QMessageBox.information(
                     self,
@@ -4419,6 +4548,7 @@ class MainWindow(QMainWindow):
         )
         self._pl_monitor.start()
         self._pl_monitor_btn.setText("丢包率:开")
+        set_switch_state(self._pl_monitor_btn, True)
 
     def send_main_control_emergency_stop(self):
         """急停：实时消息 0x04，载荷 0x18（后台线程发令，避免阻塞 UI）。"""
@@ -5380,6 +5510,8 @@ class MainWindow(QMainWindow):
             schedule=self.schedule_ui,
             log=self.log,
             after_step=self._cap_window_minimum_to_screen,
+            # 页面建完再连接，避免连接和建页同时抢资源。
+            on_done=lambda: self.schedule_ui(200, self.auto_connect_serial),
         )
         # 自测按这个列表是否为空判断页面是否建完，与加载器共用同一个列表。
         self._deferred_module_steps = self._page_loader.pending

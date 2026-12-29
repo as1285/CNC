@@ -7,12 +7,14 @@
 """
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -158,8 +160,8 @@ def _button_intent_qss(p: Palette) -> str:
         warn_bg, warn_fg, warn_border = "#4a3c22", "#f6e0a8", "#e0b04a"
         warn_hover, warn_pressed = "#5c4a2a", "#3d311c"
     else:
-        primary_bg, primary_fg = "#1f2937", "#f8fafc"
-        primary_hover, primary_pressed = "#374151", "#111827"
+        primary_bg, primary_fg = "#2563eb", "#ffffff"
+        primary_hover, primary_pressed = "#1d4ed8", "#1e40af"
         danger_bg, danger_fg = "#b91c1c", "#ffffff"
         danger_hover, danger_pressed = "#991b1b", "#7f1d1d"
         warn_bg, warn_fg, warn_border = "#fff7ed", "#9a3412", "#d97706"
@@ -504,7 +506,8 @@ def make_scroll_page(parent: QWidget) -> tuple[QScrollArea, QWidget, QVBoxLayout
     scroll = QScrollArea(parent)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    # 窗口窄到放不下时可以横向滚动，避免右侧按钮看不见也点不到
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     inner = QWidget()
     inner_layout = QVBoxLayout(inner)
     apply_compact_layout(inner_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]))
@@ -628,9 +631,56 @@ def _palette_for(mode: str) -> Palette:
     return DARK if str(mode).strip().lower() == "dark" else LIGHT
 
 
+def set_switch_state(btn: QPushButton, on: bool | None) -> None:
+    """开关按钮着色：开为强调色，关为普通，None 表示还没读到设备状态。"""
+    state = "unknown" if on is None else ("on" if on else "off")
+    if btn.property("switch") == state:
+        return
+    btn.setProperty("switch", state)
+    style = btn.style()
+    style.unpolish(btn)
+    style.polish(btn)
+
+
+def _glyph_url(kind: str, color: str) -> str:
+    """画出箭头 / 对勾小图并返回路径。
+
+    Qt 样式表不支持用边框拼三角形，那样会显示成一个色块，所以必须用图片。
+    """
+    folder = os.path.join(tempfile.gettempdir(), "cnc4_test_tool_ui")
+    os.makedirs(folder, exist_ok=True)
+    base = os.path.join(folder, f"{kind}_{color.lstrip('#')}")
+    shapes = {
+        "down": ((3, 4.5), (6, 7.5), (9, 4.5)),
+        "up": ((3, 7.5), (6, 4.5), (9, 7.5)),
+        "check": ((2.5, 6.2), (5, 8.7), (9.5, 3.5)),
+    }
+    for scale, suffix in ((1, ""), (2, "@2x")):
+        path = f"{base}{suffix}.png"
+        if os.path.exists(path):
+            continue
+        image = QImage(12 * scale, 12 * scale, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(color), 1.6 * scale)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawPolyline([QPointF(x * scale, y * scale) for x, y in shapes[kind]])
+        painter.end()
+        image.save(path)
+    return f"{base}.png".replace("\\", "/")
+
+
 def build_qss(p: Palette) -> str:
     """按调色板生成全局 QSS（token 化，支持明暗主题）。"""
     intent = _button_intent_qss(p)
+    accent = "#2563eb" if p.mode == "light" else "#5b8def"
+    arrow_down = _glyph_url("down", p.muted_fg)
+    arrow_up = _glyph_url("up", p.muted_fg)
+    arrow_off = _glyph_url("down", p.disabled_mark)
+    check = _glyph_url("check", "#ffffff")
     return f"""
     QMainWindow, QWidget {{
         background-color: {p.window_bg};
@@ -646,6 +696,13 @@ def build_qss(p: Palette) -> str:
         border: 1px solid {p.border_soft};
         border-radius: 10px;
     }}
+    QLabel, QCheckBox, QRadioButton, QWidget#plainRow {{
+        background-color: transparent;
+    }}
+    QFrame#cardDivider {{
+        background-color: {p.border_soft};
+        border: none;
+    }}
     QToolTip {{
         background-color: {p.tooltip_bg};
         color: {p.tooltip_fg};
@@ -657,8 +714,8 @@ def build_qss(p: Palette) -> str:
         font-size: {FONT_PT_UI}pt;
         border: 1px solid {p.border_soft};
         border-radius: 8px;
-        margin-top: 6px;
-        padding-top: 8px;
+        margin-top: 9px;
+        padding-top: 9px;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin;
@@ -706,8 +763,8 @@ def build_qss(p: Palette) -> str:
         subcontrol-origin: padding;
         subcontrol-position: top right;
         width: 22px;
-        border-left: 1px solid {p.border};
-        background-color: {p.control_bg};
+        border: none;
+        background-color: transparent;
         border-top-right-radius: 4px;
         border-bottom-right-radius: 4px;
     }}
@@ -718,23 +775,12 @@ def build_qss(p: Palette) -> str:
         background-color: {p.pressed_bg};
     }}
     QComboBox::down-arrow {{
-        image: none;
-        width: 0;
-        height: 0;
-        border-left: 5px solid transparent;
-        border-right: 5px solid transparent;
-        border-top: 6px solid {p.mark};
-        margin-right: 1px;
-    }}
-    QComboBox::down-arrow:on {{
-        border-top: none;
-        border-bottom: 6px solid {p.mark};
+        image: url("{arrow_down}");
+        width: 12px;
+        height: 12px;
     }}
     QComboBox::down-arrow:disabled {{
-        border-top-color: {p.disabled_mark};
-    }}
-    QComboBox::down-arrow:disabled:on {{
-        border-bottom-color: {p.disabled_mark};
+        image: url("{arrow_off}");
     }}
     QComboBox QAbstractItemView {{
         background-color: {p.surface};
@@ -761,24 +807,14 @@ def build_qss(p: Palette) -> str:
         background-color: {p.pressed_bg};
     }}
     QSpinBox::up-arrow {{
-        image: none;
-        width: 0;
-        height: 0;
-        border-left: 4px solid transparent;
-        border-right: 4px solid transparent;
-        border-bottom: 5px solid {p.mark};
+        image: url("{arrow_up}");
+        width: 10px;
+        height: 10px;
     }}
     QSpinBox::down-arrow {{
-        image: none;
-        width: 0;
-        height: 0;
-        border-left: 4px solid transparent;
-        border-right: 4px solid transparent;
-        border-top: 5px solid {p.mark};
-    }}
-    QSpinBox::up-arrow:disabled, QSpinBox::down-arrow:disabled {{
-        border-bottom-color: {p.disabled_mark};
-        border-top-color: {p.disabled_mark};
+        image: url("{arrow_down}");
+        width: 10px;
+        height: 10px;
     }}
     QPlainTextEdit {{
         background-color: {p.surface};
@@ -788,33 +824,53 @@ def build_qss(p: Palette) -> str:
         border: 1px solid {p.border};
     }}
     QTabWidget::pane {{
-        border: 1px solid {p.border};
+        border: none;
+        border-top: 1px solid {p.border_soft};
         background: {p.window_bg};
-        top: -1px;
-        border-radius: 0 0 8px 8px;
+    }}
+    QTabWidget#mainPages::pane {{
+        border: none;
     }}
     QTabBar::tab {{
-        padding: 7px 14px;
+        padding: 6px 14px;
         font-size: {FONT_PT_UI}pt;
         margin-right: 2px;
-        border: 1px solid {p.border};
-        border-bottom: none;
-        border-top-left-radius: 7px;
-        border-top-right-radius: 7px;
-        background: {p.tab_bg};
+        border: none;
+        border-bottom: 2px solid transparent;
+        background: transparent;
         color: {p.tab_fg};
     }}
     QTabBar::tab:selected {{
-        background: {p.tab_selected_bg};
-        color: {p.surface_fg};
+        color: {accent};
         font-weight: 600;
-        border: 1px solid {p.border};
-        border-bottom: 1px solid {p.tab_selected_bg};
-        margin-bottom: -1px;
+        border-bottom: 2px solid {accent};
     }}
     QTabBar::tab:!selected:hover {{
-        background: {p.tab_hover_bg};
         color: {p.tab_hover_fg};
+        border-bottom: 2px solid {p.border};
+    }}
+    QListWidget#navSidebar {{
+        background-color: {p.surface};
+        border: 1px solid {p.border_soft};
+        border-radius: 8px;
+        padding: 4px;
+    }}
+    QListWidget#navSidebar::item {{
+        border-radius: 6px;
+        padding-left: 10px;
+        margin: 1px 0px;
+        color: {p.base_fg};
+    }}
+    QListWidget#navSidebar::item:disabled {{
+        color: {p.muted_fg};
+        padding-left: 4px;
+    }}
+    QListWidget#navSidebar::item:hover:enabled {{
+        background-color: {p.hover_bg};
+    }}
+    QListWidget#navSidebar::item:selected {{
+        background-color: {accent};
+        color: #ffffff;
     }}
     QTreeWidget {{
         font-family: "{FONT_MONO}";
@@ -878,6 +934,21 @@ def build_qss(p: Palette) -> str:
         background-color: {p.pressed_bg};
     }}
     {intent}
+    QPushButton[switch="on"] {{
+        background-color: {p.selection_bg};
+        color: {accent if p.mode == "light" else p.base_fg};
+        border: 1px solid {accent};
+        font-weight: 600;
+    }}
+    QPushButton[switch="unknown"] {{
+        color: {p.muted_fg};
+    }}
+    QPushButton[switch]:disabled {{
+        background-color: transparent;
+        color: {p.disabled_fg};
+        border: 1px solid {p.border_soft};
+        font-weight: 400;
+    }}
     QCheckBox, QRadioButton {{
         spacing: 6px;
         min-height: {CTRL_HEIGHT}px;
@@ -886,6 +957,45 @@ def build_qss(p: Palette) -> str:
     QCheckBox::indicator, QRadioButton::indicator {{
         width: 14px;
         height: 14px;
+    }}
+    QCheckBox::indicator {{
+        border: 1px solid {p.border};
+        border-radius: 3px;
+        background-color: {p.surface};
+    }}
+    QCheckBox::indicator:hover {{
+        border-color: {accent};
+    }}
+    QCheckBox::indicator:checked {{
+        image: url("{check}");
+        background-color: {accent};
+        border-color: {accent};
+    }}
+    QCheckBox::indicator:disabled {{
+        background-color: {p.control_bg};
+        border-color: {p.border_soft};
+    }}
+    QCheckBox::indicator:checked:disabled {{
+        background-color: {p.disabled_mark};
+    }}
+    QRadioButton::indicator {{
+        border: 1px solid {p.border};
+        border-radius: 8px;
+        background-color: {p.surface};
+    }}
+    QRadioButton::indicator:hover {{
+        border-color: {accent};
+    }}
+    QRadioButton::indicator:checked {{
+        width: 8px;
+        height: 8px;
+        border: 4px solid {accent};
+    }}
+    QRadioButton::indicator:disabled {{
+        border-color: {p.border_soft};
+    }}
+    QRadioButton::indicator:checked:disabled {{
+        border-color: {p.disabled_mark};
     }}
     QMenu {{
         background-color: {p.surface};

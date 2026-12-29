@@ -29,9 +29,34 @@ _silence_legacy_bitmap_font_warning()
 
 from PySide6.QtWidgets import QApplication
 
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLabel
+
 from core.gui_diagnostic_log import install_exception_logging, record_process_exit
-from ui.main_window import MainWindow
-from ui.qt_style import apply_app_style
+
+
+def _show_splash(app: QApplication) -> QLabel:
+    """先给出启动提示，再加载主窗口代码，避免双击后长时间没有反应。"""
+    splash = QLabel("CNC4 测试工具正在启动…")
+    splash.setWindowFlags(Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint)
+    splash.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    splash.setFixedSize(320, 90)
+    splash.show()
+    app.processEvents()
+    return splash
+
+
+def _preload_grpc_for_wifi(window) -> None:
+    """上次用小屏连接时，在主窗口出现前加载 grpc。
+
+    放到窗口出现后再加载，Windows 上会和界面抢资源，表现为刚打开就卡住。
+    """
+    if not window._connection_mode_is_wifi():
+        return
+    try:
+        import core.grpc_screen_bridge  # noqa: F401
+    except Exception as exc:
+        window.log(f"预加载 gRPC 失败: {exc}", "WARNING")
 
 
 def main() -> int:
@@ -39,10 +64,16 @@ def main() -> int:
     install_exception_logging()
 
     app = QApplication(sys.argv)
+    splash = _show_splash(app)
+    from ui.main_window import MainWindow
+    from ui.qt_style import apply_app_style
+
     apply_app_style(app)
 
     window = MainWindow()
+    _preload_grpc_for_wifi(window)
     window.show()
+    splash.close()
     code = app.exec()
     record_process_exit(code)
     return code

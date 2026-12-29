@@ -477,6 +477,7 @@ class AutoTestRunner(QObject):
         self._fail_fast_cb.blockSignals(False)
         self._fail_fast_cb.setToolTip("任一项 FAIL/NG/TIMEOUT 后停止后续项")
         self._rounds_label = QLabel(tab, text="次数:")
+        self._rounds_label.setWordWrap(False)
         self._rounds_spin = QSpinBox(tab)
         self._rounds_spin.setRange(1, 9999)
         self._rounds_spin.setValue(1)

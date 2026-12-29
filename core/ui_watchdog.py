@@ -12,7 +12,6 @@
 """
 from __future__ import annotations
 
-import io
 import sys
 import threading
 import time
@@ -37,21 +36,8 @@ def classify_heartbeat_gap(idle: float, stall_seconds: float) -> str:
 
 
 def _dump_thread_stacks() -> str:
-    """合并 faulthandler 与 sys._current_frames，并附带主线程/派发队列摘要。"""
+    """导出全部 Python 线程当前的调用栈。"""
     parts: list[str] = []
-
-    try:
-        import faulthandler
-
-        buf = io.StringIO()
-        faulthandler.dump_traceback(file=buf, all_threads=True)
-        fh = buf.getvalue().strip()
-        if fh:
-            parts.append("--- faulthandler ---\n")
-            parts.append(fh)
-            parts.append("\n")
-    except Exception as exc:
-        parts.append(f"--- faulthandler unavailable: {exc} ---\n")
 
     parts.append("--- sys._current_frames ---\n")
     try:

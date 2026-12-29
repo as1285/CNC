@@ -29,11 +29,13 @@ class PageLoader:
         schedule: Callable[[int, Callable[[], None]], object],
         log: Callable[[str, str], None],
         after_step: Callable[[], None] | None = None,
+        on_done: Callable[[], None] | None = None,
     ) -> None:
         self.pending = list(steps)
         self._schedule = schedule
         self._log = log
         self._after_step = after_step
+        self._on_done = on_done
         self._total_ms = 0.0
         self._count = 0
 
@@ -58,3 +60,5 @@ class PageLoader:
             self._schedule(next_gap_ms(elapsed), self.run_next)
         else:
             self._log(f"页面加载完成：{self._count} 步，共 {self._total_ms:.0f} ms", "INFO")
+            if self._on_done is not None:
+                self._on_done()

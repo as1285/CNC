@@ -27,6 +27,8 @@ main.py → MainWindow
 
 - 发令：`_send_command_async`（后台线程写端口，勿在 UI 线程直接发）
 - 启动：首屏只建日志/主控；其余页分帧创建并让出绘制。`pyserial`、产测控制器、自动化 Runner、OTA 库在用到时再加载
+- 导航：左侧分组侧栏（`ui/nav_sidebar.py`）；新加的页按标题归组，没归到组的落在「其他」
+- 未连接时发令按钮置灰，急停始终可点；连接后参数锁定（`_sync_connection_ui`）
 - 完成判定：看 `machstate`（Ready / Moving / Homing），不是「有回包就算成功」
 - 自动化：点检测试跑外设与刀库套件，原理回归在专项测试 → 回归（项表在 `utils/suite_registry.py`）
 - 两套 CRC：主控 `cnc4_protocol` ≠ 单板 `single_board_protocol`，勿混用
@@ -90,7 +92,7 @@ python scripts/run_all_selftests.py --list     # 只列出脚本
 .\build_exe_fast.ps1                           # 日常增量
 ```
 
-分发整个 `dist\CNC4TestTool` 文件夹（含 `_internal`）。快捷键：`Ctrl+Q` 退出，`Ctrl+T` 主题，`Ctrl+7` 连接，`Ctrl+8` 刷新串口。
+分发整个 `dist\CNC4TestTool` 文件夹（含 `_internal`）。快捷键：`Ctrl+Q` 退出，`Ctrl+T` 主题，`Ctrl+7` 连接，`Ctrl+8` 刷新串口，`Ctrl+F` 搜索日志。
 
 ---
 

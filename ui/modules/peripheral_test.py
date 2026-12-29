@@ -337,10 +337,9 @@ class PeripheralTestModule:
             return
         if tw <= 1:
             return
-        min_right = 520
-        right_w = max(min_right, int(tw * 0.55))
-        left_w = max(int(tw * 0.38), tw - right_w)
-        splitter.setSizes([left_w, right_w])
+        # 左侧控件较多，优先让它放得下；窗口宽了再把多出来的给结果区
+        left_w = min(max(620, int(tw * 0.42)), int(tw * 0.62))
+        splitter.setSizes([left_w, tw - left_w])
 
     def _on_main_tab_changed(self, _index: int) -> None:
         """切换到外设测试页时重新应用结果区分隔比例，并按需空闲预取子页。"""
@@ -363,7 +362,9 @@ class PeripheralTestModule:
         if min_width > 0:
             b.setMinimumWidth(int(min_width))
         if max_width > 0:
-            b.setMaximumWidth(int(max_width))
+            # 上限只防止被拉宽，不能小于文字本身，否则按钮字会被截掉
+            b.ensurePolished()
+            b.setMaximumWidth(max(int(max_width), b.sizeHint().width()))
         b.clicked.connect(lambda checked=False: slot())
         return b
 

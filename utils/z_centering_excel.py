@@ -5,9 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font
-from openpyxl.utils import get_column_letter
+from utils.openpyxl_light import load_openpyxl
 
 from core.controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
 
@@ -19,7 +17,7 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
     """写出两个工作表：逐次数据、汇总统计。返回写出路径。"""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    wb = Workbook()
+    wb = load_openpyxl().Workbook()
 
     ws = wb.active
     ws.title = "逐次数据"
@@ -34,7 +32,7 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
     )
     ws.append(headers)
     for cell in ws[1]:
-        cell.font = Font(bold=True)
+        cell.font = load_openpyxl().styles.Font(bold=True)
     count = int(result.get("count") or len(result.get("values") or []))
     format_cells = count <= 2000
     for row in iter_z_centering_sample_rows(result):
@@ -57,8 +55,8 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
 
     summary = wb.create_sheet("汇总统计")
     summary.append(("项目", "数值"))
-    summary["A1"].font = Font(bold=True)
-    summary["B1"].font = Font(bold=True)
+    summary["A1"].font = load_openpyxl().styles.Font(bold=True)
+    summary["B1"].font = load_openpyxl().styles.Font(bold=True)
     planned = result.get("planned_count")
     count = result.get("count") or 0
     rows = [
@@ -97,7 +95,7 @@ def write_z_centering_excel(path: str | Path, result: dict) -> Path:
         summary.append((line,))
     _autosize(summary, (22, 28))
     for cell in summary["B"]:
-        cell.alignment = Alignment(wrap_text=True)
+        cell.alignment = load_openpyxl().styles.Alignment(wrap_text=True)
 
     wb.save(out)
     return out
@@ -116,15 +114,13 @@ def write_machine_centering_excel(path: str | Path, result: dict) -> Path:
 
     # 先写 Z 两表，再追加「各面极差」「分中信息」
     write_z_centering_excel(out, z_stats)
-    from openpyxl import load_workbook
-
-    wb = load_workbook(out)
+    wb = load_openpyxl().load_workbook(out)
     faces = result.get("faces") or {}
     face_labels = {"z": "上", "xl": "左", "xr": "右", "yu": "前", "yd": "后"}
     face_ws = wb.create_sheet("各面极差")
     face_ws.append(("面", "次数", "最小(mm)", "最大(mm)", "极差(mm)", "判定", "逐次慢探(mm)"))
     for cell in face_ws[1]:
-        cell.font = Font(bold=True)
+        cell.font = load_openpyxl().styles.Font(bold=True)
     for key, label in face_labels.items():
         info = faces.get(key) or {}
         values = list(info.get("values") or [])
@@ -148,8 +144,8 @@ def write_machine_centering_excel(path: str | Path, result: dict) -> Path:
 
     info_ws = wb.create_sheet("分中信息")
     info_ws.append(("项目", "数值"))
-    info_ws["A1"].font = Font(bold=True)
-    info_ws["B1"].font = Font(bold=True)
+    info_ws["A1"].font = load_openpyxl().styles.Font(bold=True)
+    info_ws["B1"].font = load_openpyxl().styles.Font(bold=True)
     mode = result.get("mode") or "fixed"
     mode_label = "随机位置" if mode == "random" else "固定位置"
     center = result.get("center")
@@ -181,4 +177,4 @@ def write_machine_centering_excel(path: str | Path, result: dict) -> Path:
 def _autosize(ws, widths: tuple[int, ...]) -> None:
     """按预设列宽设置工作表。"""
     for idx, width in enumerate(widths, start=1):
-        ws.column_dimensions[get_column_letter(idx)].width = width
+        ws.column_dimensions[load_openpyxl().utils.get_column_letter(idx)].width = width

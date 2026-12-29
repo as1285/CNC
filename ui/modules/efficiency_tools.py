@@ -16,7 +16,7 @@ import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from ui.qt_style import PAD_PAGE, apply_compact_layout, compact_group_grid, make_scroll_text
+from ui.qt_style import apply_compact_layout, compact_group_grid, make_scroll_page, make_scroll_text
 from ui.qt_widget_shims import QGroupBox, QLabel, QLineEdit, QPushButton, QtStringVar
 from utils.crc_utils import calculate_crc
 from utils.vfd_freq_rpm import (
@@ -43,10 +43,12 @@ class EfficiencyToolsModule:
         """创建效率页：格式转换 + 主控 CRC 计算。"""
         tool_tab = QWidget(self.notebook)
         self.notebook.addTab(tool_tab, "效率")
-        tab_layout = QVBoxLayout(tool_tab)
-        apply_compact_layout(
-            tab_layout, margins=(PAD_PAGE[0], PAD_PAGE[1], PAD_PAGE[0], PAD_PAGE[1]), spacing=4
-        )
+        # 窗口矮时整页滚动，不把输入框压扁
+        scroll, page, tab_layout = make_scroll_page(tool_tab)
+        outer = QVBoxLayout(tool_tab)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        tool_tab = page
         tab_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         hex_ascii_frame = QGroupBox(tool_tab, text="16进制、10进制与ASCII码转换")
@@ -264,7 +266,7 @@ class EfficiencyToolsModule:
         QLabel(host, text=label).grid(row=row, column=0, padx=2, pady=2, sticky="nw")
         var = QtStringVar()
         setattr(self, var_attr, var)
-        in_wrap, in_edit = make_scroll_text(host, height_lines=3, read_only=False, mono_size=10)
+        in_wrap, in_edit = make_scroll_text(host, height_lines=2, read_only=False, mono_size=10, fixed=True)
         var._bind_widget(in_edit)
         in_wrap.setMinimumWidth(320)
         in_wrap.grid(row=row, column=1, padx=2, pady=2, sticky="ew")
@@ -274,10 +276,13 @@ class EfficiencyToolsModule:
         QLabel(host, text="结果:").grid(row=row + 1, column=0, padx=2, pady=2, sticky="nw")
         rvar = QtStringVar()
         setattr(self, result_var_attr, rvar)
-        out_wrap, out_edit = make_scroll_text(host, height_lines=2, read_only=True, mono_size=10)
+        out_wrap, out_edit = make_scroll_text(host, height_lines=2, read_only=True, mono_size=10, fixed=True)
         rvar._bind_widget(out_edit)
         out_wrap.setMinimumWidth(320)
         out_wrap.grid(row=row + 1, column=1, columnspan=2, padx=2, pady=2, sticky="ew")
+        # grid 兼容层的 ew 只靠左不拉伸，这里让输入框和结果框占满整行
+        for wrap in (in_wrap, out_wrap):
+            host._qt_grid.setAlignment(wrap, Qt.AlignmentFlag.AlignTop)
 
     @staticmethod
     def _parse_hex_bytes(raw: str) -> bytes:

@@ -7,9 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font
-from openpyxl.utils import get_column_letter
+from utils.openpyxl_light import load_openpyxl
 
 from core.controllers import format_z_centering_report_lines, iter_z_centering_sample_rows
 
@@ -115,7 +113,7 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
     """写出层1逐次、层2极差、层3闭环与汇总。返回路径。"""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    wb = Workbook()
+    wb = load_openpyxl().Workbook()
 
     ws3 = wb.active
     ws3.title = "层3闭环"
@@ -132,7 +130,7 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
     )
     ws3.append(headers3)
     for cell in ws3[1]:
-        cell.font = Font(bold=True)
+        cell.font = load_openpyxl().styles.Font(bold=True)
     layer3 = suite.get("layer3") or {}
     for row in layer3.get("rows") or []:
         ws3.append(
@@ -160,7 +158,7 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
         ("序号", "慢探Z(mm)", "相对均值(mm)", "相对首次(mm)", "绝对偏差(mm)", "标记", "单次判定")
     )
     for cell in ws1[1]:
-        cell.font = Font(bold=True)
+        cell.font = load_openpyxl().styles.Font(bold=True)
     if layer1:
         for row in iter_z_centering_sample_rows(layer1):
             ws1.append(
@@ -182,7 +180,7 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
     ws2 = wb.create_sheet("层2-整机分中")
     ws2.append(("项目", "数值"))
     for cell in ws2[1]:
-        cell.font = Font(bold=True)
+        cell.font = load_openpyxl().styles.Font(bold=True)
     layer2 = suite.get("layer2") or {}
     faces = layer2.get("faces") or {}
     face_names = {"z": "上", "xl": "左", "xr": "右", "yu": "前", "yd": "后"}
@@ -208,7 +206,7 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
     summary = wb.create_sheet("汇总")
     summary.append(("项目", "数值"))
     for cell in summary[1]:
-        cell.font = Font(bold=True)
+        cell.font = load_openpyxl().styles.Font(bold=True)
     summary.append(("导出时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
     summary.append(("总判定", suite.get("result") or "—"))
     summary.append(("层1判定", (layer1.get("result") if layer1 else "未跑")))
@@ -236,7 +234,7 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
             summary.append((line,))
     _autosize(summary, (22, 36))
     for cell in summary["B"]:
-        cell.alignment = Alignment(wrap_text=True)
+        cell.alignment = load_openpyxl().styles.Alignment(wrap_text=True)
 
     wb.save(out)
     return out
@@ -245,4 +243,4 @@ def write_z_centering_stress_excel(path: str | Path, suite: dict[str, Any]) -> P
 def _autosize(ws, widths: tuple[int, ...]) -> None:
     """按预设列宽设置工作表。"""
     for idx, width in enumerate(widths, start=1):
-        ws.column_dimensions[get_column_letter(idx)].width = width
+        ws.column_dimensions[load_openpyxl().utils.get_column_letter(idx)].width = width

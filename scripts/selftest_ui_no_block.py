@@ -82,6 +82,22 @@ def test_first_import_is_light() -> None:
     _ok("grpc and boto3 are not loaded for first screen")
 
 
+def test_excel_does_not_pull_numpy() -> None:
+    code = (
+        "import sys, tempfile, os\n"
+        "import ui.modules.production_test_z_probe, utils.z_centering_stress\n"
+        "assert 'openpyxl' not in sys.modules, 'openpyxl 在建页时就被加载'\n"
+        "from utils.openpyxl_light import load_openpyxl\n"
+        "load_openpyxl().Workbook().save(os.path.join(tempfile.mkdtemp(), 'a.xlsx'))\n"
+        "assert 'numpy' not in sys.modules\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60
+    )
+    assert out.returncode == 0, out.stderr
+    _ok("excel support is lazy and skips numpy")
+
+
 def test_main_thread_never_waits() -> None:
     from PySide6.QtWidgets import QApplication
 
@@ -142,6 +158,7 @@ def main() -> int:
     test_page_loader()
     test_config_atomic()
     test_first_import_is_light()
+    test_excel_does_not_pull_numpy()
     test_main_thread_never_waits()
     return 0
 
