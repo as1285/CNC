@@ -51,6 +51,7 @@ class IotOtaPushModule:
         self.notebook = notebook
         self._service: OtaPushService | None = None
         self._busy = False
+        self._started = False
         self._groups: list[str] = []
         self._selected = ""
         self._filter = ""
@@ -173,6 +174,16 @@ class IotOtaPushModule:
         bottom.addLayout(actions)
         layout.addLayout(bottom)
         self._sync_buttons()
+
+    def start_when_opened(self) -> None:
+        """第一次切到本页时才执行 ``start``，不打开就不访问 AWS。"""
+        self.notebook.currentChanged.connect(self._on_tab_changed)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self._started or index < 0 or self.notebook.widget(index) is not self._tab:
+            return
+        self._started = True
+        self.start()
 
     def start(self) -> None:
         """页面挂上之后再去列分组，避免建页时访问 AWS。"""

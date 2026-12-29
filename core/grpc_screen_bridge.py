@@ -176,6 +176,7 @@ class GrpcScreenBridge:
         self._stream_ready = threading.Event()
         self._stream_thread: threading.Thread | None = None
         self._heartbeat_thread: threading.Thread | None = None
+        self._heartbeat_stream: Any = None
         self._heartbeat_watch_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
         self._hb_lock = threading.Lock()
@@ -390,6 +391,9 @@ class GrpcScreenBridge:
 
         try:
             stream = self._stub.Heartbeat(_iter(), metadata=self._metadata)
+            self._heartbeat_stream = stream
+            if self._closing:
+                stream.cancel()
             for _resp in stream:
                 self._note_heartbeat_rx()
                 if self._heartbeat_stop.is_set():
@@ -969,6 +973,14 @@ class GrpcScreenBridge:
         self._open = False
         self._heartbeat_stop.set()
         self._request_queue.put(None)
+        # 心跳流阻塞在等对端回包上，不取消的话每次关闭都要等满 1 秒。
+        heartbeat_stream = self._heartbeat_stream
+        self._heartbeat_stream = None
+        if heartbeat_stream is not None:
+            try:
+                heartbeat_stream.cancel()
+            except Exception:
+                pass
         if self._heartbeat_watch_thread and self._heartbeat_watch_thread.is_alive():
             self._heartbeat_watch_thread.join(timeout=1.0)
         self._heartbeat_watch_thread = None

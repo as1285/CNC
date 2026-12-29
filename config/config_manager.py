@@ -96,8 +96,11 @@ class ConfigManager:
     def save_config(self):
         """保存配置文件"""
         try:
-            with open(self.config_file, "w", encoding="utf-8") as f:
+            # 先写临时文件再替换，中途崩溃或强制结束不会留下半截配置。
+            tmp_file = f"{self.config_file}.tmp"
+            with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(self.config, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_file, self.config_file)
             return True
         except Exception as e:
             print(f"保存配置文件失败: {str(e)}")

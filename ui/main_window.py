@@ -73,7 +73,6 @@ from utils.grbl_errors import (
 )
 
 from core.serial_communication import SerialCommunication
-from core.grpc_screen_bridge import grpc_link_lost_is_transient
 from core.cnc4_protocol import (
     main_ctrl_message_id_brief,
     main_ctrl_frame_error_string_for_test_result,
@@ -918,9 +917,10 @@ class MainWindow(QMainWindow):
             return
         self._ui_watchdog = UIWatchdog(
             widget=self,
-            stall_seconds=18.0,
-            startup_grace_seconds=60.0,
-            min_pulses_before_stall_check=25,
+            # 现场反馈的卡死多在几秒到十几秒，且常在刚打开时出现，阈值过大会漏记。
+            stall_seconds=5.0,
+            startup_grace_seconds=5.0,
+            min_pulses_before_stall_check=5,
         )
 
     def _apply_serial_disconnected_ui(self, log_message: str) -> None:
@@ -1029,6 +1029,9 @@ class MainWindow(QMainWindow):
             report = f"小屏断连诊断失败：{exc}"
         if report:
             self.log(report, level="WARNING")
+        # grpc 较重，只在真正用到小屏连接后才加载，不拖慢首屏。
+        from core.grpc_screen_bridge import grpc_link_lost_is_transient
+
         self._wifi_reconnect_after_disconnect = grpc_link_lost_is_transient(reason)
         self._request_serial_disconnect_on_io_error(
             reason or "小屏 gRPC 已断开", "gRPC"
@@ -1044,17 +1047,15 @@ class MainWindow(QMainWindow):
         def _do() -> None:
             """主线程安排后台断开，完成后更新 UI。"""
             self._serial_io_disconnect_pending = False
-            if not self.serial_comm.is_connected():
-                try:
-                    self.serial_comm.disconnect()
-                except Exception:
-                    pass
-                self._apply_serial_disconnected_ui(f"连接已断开: {detail}")
-                return
+            # 对端先断时 is_connected() 已为假，但 disconnect() 仍要等 gRPC 线程和端口锁，
+            # 一律放后台做，不能在主线程直接调用。
+            already_down = not self.serial_comm.is_connected()
 
             def on_done(success, message, _was_wifi):
                 """串口异常断开完成后更新 UI 或记录失败。"""
-                if success:
+                if already_down:
+                    self._apply_serial_disconnected_ui(f"连接已断开: {detail}")
+                elif success:
                     self._apply_serial_disconnected_ui(
                         f"串口异常，主动断开: {detail} — {message}"
                     )
@@ -3692,14 +3693,13 @@ class MainWindow(QMainWindow):
             return
         if len(data) >= 9 and data[:2] == b"\xFE\xFE" and data[-1] == 0xFA:
             hex_cmd = " ".join(f"{b:02X}" for b in data)
-            try:
-                self.send_command(hex_cmd)
-            except Exception as e:
-                result_var.set(f"发送失败: {e}")
-                self.log(f"十六进制整帧发送失败: {e}")
-                return
-            result_var.set(f"已原样发送完整帧（{len(data)} 字节）:\n{hex_cmd}")
-            self.log(f"十六进制整帧已发送: {hex_cmd}")
+            self._send_hex_in_background(
+                hex_cmd,
+                result_var,
+                done_text=f"已原样发送完整帧（{len(data)} 字节）:\n{hex_cmd}",
+                done_log=f"十六进制整帧已发送: {hex_cmd}",
+                fail_label="十六进制整帧发送失败",
+            )
             return
         try:
             seq = self._get_queue_sequence_value() & 0xFF
@@ -3710,20 +3710,45 @@ class MainWindow(QMainWindow):
         except Exception as e:
             result_var.set(f"组帧失败: {e}")
             return
-        try:
-            self.send_command(data)
-        except Exception as e:
-            result_var.set(f"发送失败: {e}")
-            self.log(f"十六进制载荷发送失败: {e}")
-            return
         frame_hex = " ".join(f"{b:02X}" for b in preview)
         payload_hex = " ".join(f"{b:02X}" for b in data)
-        result_var.set(
-            f"已封装发送 载荷{len(data)}字节 / 预览帧{len(preview)}字节\n"
-            f"载荷: {payload_hex}\n"
-            f"预览帧(序号0x{seq:02X}): {frame_hex}"
+        self._send_hex_in_background(
+            data,
+            result_var,
+            done_text=(
+                f"已封装发送 载荷{len(data)}字节 / 预览帧{len(preview)}字节\n"
+                f"载荷: {payload_hex}\n"
+                f"预览帧(序号0x{seq:02X}): {frame_hex}"
+            ),
+            done_log=f"十六进制载荷已封装发送: payload_len={len(data)} preview={frame_hex}",
+            fail_label="十六进制载荷发送失败",
         )
-        self.log(f"十六进制载荷已封装发送: payload_len={len(data)} preview={frame_hex}")
+
+    def _send_hex_in_background(
+        self, command, result_var, *, done_text: str, done_log: str, fail_label: str
+    ) -> None:
+        """后台发送并等回包，避免主线程陪着等超时；结果回主线程显示。"""
+        # 当前页的结果框只能在主线程取，先取好再交给后台线程。
+        ui_context = (
+            self._resolve_test_result_widget_for_send_command(),
+            self._active_tab_is_single_board_test(),
+        )
+
+        def worker() -> None:
+            """后台发送十六进制指令并回填结果。"""
+            try:
+                self.send_command(command, _ui_context=ui_context)
+            except Exception as e:
+                self.run_on_ui(result_var.set, f"发送失败: {e}")
+                self.log(f"{fail_label}: {e}")
+                return
+            self.run_on_ui(result_var.set, done_text)
+            self.log(done_log)
+
+        if self._start_mainctl_io_worker("MainCtrlHexSend", worker):
+            result_var.set("发送中…")
+        else:
+            result_var.set("上一条指令还没发完，请稍候再试")
     
     def test_main_control_crc(self):
         """测试CRC校验"""
@@ -5334,20 +5359,31 @@ class MainWindow(QMainWindow):
 
     def init_test_modules(self):
         """分帧初始化测试模块，避免首 tick 长时间占满主线程。"""
-        self._deferred_module_steps = [
+        from ui.page_loader import PageLoader
+
+        steps = [
             self._init_peripheral_module,
             self._init_single_board_module,
             self._init_machine_modules,
             self._init_machine_params_module,
             self._init_ota_module,
             self._init_iot_shadow_module,
+            self._init_iot_ota_push_module,
             self._init_console_module,
             self._init_efficiency_module,
             self._init_production_module,
             self._init_chip_type_page,
             self._init_special_test_shell,
         ]
-        self._run_next_deferred_module_step()
+        self._page_loader = PageLoader(
+            steps,
+            schedule=self.schedule_ui,
+            log=self.log,
+            after_step=self._cap_window_minimum_to_screen,
+        )
+        # 自测按这个列表是否为空判断页面是否建完，与加载器共用同一个列表。
+        self._deferred_module_steps = self._page_loader.pending
+        self._page_loader.run_next()
 
     def ensure_all_test_modules_ready(self) -> None:
         """自测/脚本用：等待分帧初始化完成并构建全部惰性子页。"""
@@ -5380,21 +5416,6 @@ class MainWindow(QMainWindow):
                     ensure_sub(i)
                     if app is not None:
                         app.processEvents()
-
-    def _run_next_deferred_module_step(self) -> None:
-        """弹出并执行下一步延迟模块初始化，余下步骤让出事件循环以免首屏卡顿。"""
-        steps = getattr(self, "_deferred_module_steps", None)
-        if not steps:
-            return
-        step = steps.pop(0)
-        try:
-            step()
-        except Exception as exc:
-            self.log(f"初始化测试模块失败 ({step.__name__}): {exc}", "ERROR")
-        self._cap_window_minimum_to_screen()
-        if steps:
-            # 约一帧间隔，让出绘制与输入，窗口不会在加载期假死
-            self.schedule_ui(16, self._run_next_deferred_module_step)
 
     def _init_special_test_shell(self) -> None:
         """专项测试外壳 + 回零页，以及顶层点检测试占位（换刀/分中Z/点检首次进入再构建）。"""
@@ -5592,15 +5613,14 @@ class MainWindow(QMainWindow):
         from ui.modules.iot_shadow_query import IotShadowQueryModule
 
         self.iot_shadow_query_module = IotShadowQueryModule(self, self.notebook)
-        self._init_iot_ota_push_module()
 
     def _init_iot_ota_push_module(self) -> None:
         """推送 OTA 挂在云端版本页里，不单独占顶层标签。"""
         from ui.modules.iot_ota_push import IotOtaPushModule
 
         self.iot_ota_push_module = IotOtaPushModule(self, self.iot_shadow_query_module.sub_notebook)
-        # 云端刷新不是首屏依赖，延后执行，避免启动时初始化网络服务并查询分组。
-        self.schedule_ui(5000, self.iot_ota_push_module.start)
+        # 第一次进入「推送」子页才加载 boto3 并查询分组，不打开就不访问 AWS。
+        self.iot_ota_push_module.start_when_opened()
 
     def _init_console_module(self) -> None:
         """延迟创建控制台页（点动 / GCODE / 日志）。"""
