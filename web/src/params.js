@@ -17,8 +17,6 @@ export const OVERSEAS = [
   { num: 255, prod: "2", summary: "主轴电机厂商" },
 ];
 
-export const HOMING_PULLBACK_PARAM = 27;
-
 export function magazineXyParamNums() {
   const nums = [];
   for (const start of [210, 228]) {

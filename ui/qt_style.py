@@ -40,9 +40,6 @@ CTRL_HEIGHT = 24
 CTRL_HEIGHT_JOG = 28
 CTRL_PAD_X = 10
 
-BTN_HEIGHT = CTRL_HEIGHT
-BTN_HEIGHT_TOOLBAR = CTRL_HEIGHT
-BTN_HEIGHT_PRIMARY = CTRL_HEIGHT
 BTN_CHAR_WIDTH = 7
 
 
@@ -546,10 +543,7 @@ class Palette:
     disabled_mark: str
     mark: str
     selection_bg: str
-    tab_bg: str
     tab_fg: str
-    tab_selected_bg: str
-    tab_hover_bg: str
     tab_hover_fg: str
     tooltip_bg: str
     tooltip_fg: str
@@ -579,10 +573,7 @@ LIGHT = Palette(
     disabled_mark="#b8c0c8",
     mark="#2563eb",
     selection_bg="#dbeafe",
-    tab_bg="#e8eef5",
     tab_fg="#526176",
-    tab_selected_bg="#ffffff",
-    tab_hover_bg="#dbeafe",
     tab_hover_fg="#1d4ed8",
     tooltip_bg="#172033",
     tooltip_fg="#f9fafb",
@@ -612,10 +603,7 @@ DARK = Palette(
     disabled_mark="#6a7280",
     mark="#c0c6d0",
     selection_bg="#515967",
-    tab_bg="#383e48",
     tab_fg="#c5cad3",
-    tab_selected_bg="#3a404b",
-    tab_hover_bg="#454c59",
     tab_hover_fg="#eef0f3",
     tooltip_bg="#3a404b",
     tooltip_fg="#f2f4f7",

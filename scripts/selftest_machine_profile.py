@@ -1,4 +1,4 @@
-"""离线自测：machine_profile 解析行程与版本。"""
+"""离线自测：machine_profile 解析参数与版本。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from utils.machine_profile import (
-    build_machine_profile,
-    fallback_profile,
     parse_dollar_settings_numeric,
     parse_version_report,
 )
@@ -61,25 +59,6 @@ def test_parse_report_sn_hwversion() -> None:
     _ok("parse REPORT_SN_HWVERSION")
 
 
-def test_travel_and_summary() -> None:
-    """断言 $$ 行程、$27 与摘要。"""
-    p = build_machine_profile(
-        dollar_text="$27=5\n$130=240\n$131=206\n$132=127\n",
-        version_text="[main-version:1.0.17],[vice-version:1.0.0]",
-    )
-    assert abs(p.travel_mm("X") - 240.0) < 1e-6
-    assert abs(p.travel_mm("Y") - 206.0) < 1e-6
-    assert abs(p.travel_mm("Z") - 127.0) < 1e-6
-    assert abs(p.homing_pulloff_mm - 5.0) < 1e-6
-    text = p.summary()
-    assert "$27=5" in text and "$130=240" in text
-    assert p.main_version == "1.0.17"
-    fb = fallback_profile()
-    assert fb.travel_mm("Z") > 0
-    assert "pulloff_expect_mm" not in dir(p)
-    _ok("travel, $27 and summary")
-
-
 def test_pulloff_helpers_removed() -> None:
     """回抽验证已从回零页和 5.3 回归里拿掉。"""
     b53 = (ROOT / "utils" / "branch53_regression_auto.py").read_text(encoding="utf-8")
@@ -109,7 +88,6 @@ def main() -> int:
     test_parse_dollar()
     test_parse_version()
     test_parse_report_sn_hwversion()
-    test_travel_and_summary()
     test_pulloff_helpers_removed()
     test_homing_ui_wire()
     print("all ok")

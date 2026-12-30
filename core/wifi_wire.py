@@ -32,7 +32,6 @@ def extract_frame_payload(data: bytes) -> bytes:
 
 
 def _is_realtime_wire_command(command: str | bytes) -> bool:
-    """???????????????????"""
     if isinstance(command, bytes):
         return len(command) == 1
     if isinstance(command, str):
@@ -74,7 +73,6 @@ def _encode_text_payload(command: str, *, realtime: bool) -> bytes:
 
 
 def _try_parse_hex_frame_string(command: str) -> bytes | None:
-    """???????????????????"""
     compact = "".join(command.strip().split())
     if len(compact) < 18 or len(compact) % 2:
         return None
@@ -129,7 +127,6 @@ def command_to_wifi_wire(command: str | bytes) -> bytes:
 
 
 def format_wifi_wire_log(data: bytes) -> str:
-    """? WiFi ??????????????????"""
     if not data:
         return ""
     if len(data) == 1:
@@ -144,7 +141,6 @@ def format_wifi_wire_log(data: bytes) -> str:
 
 
 def _decode_display_text(data: bytes) -> str | None:
-    """???????????? UTF-8 ???"""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -155,7 +151,6 @@ def _decode_display_text(data: bytes) -> str | None:
 
 
 def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
-    """??? ASCII ???????????"""
     text = _decode_display_text(data)
     if not text:
         return None
@@ -171,7 +166,6 @@ def _decode_ascii_hex_dump(data: bytes) -> bytes | None:
 
 
 def _embedded_ascii_hex_blobs(data: bytes) -> list[bytes]:
-    """????????????????"""
     text = _decode_display_text(data)
     if not text:
         return []
@@ -259,7 +253,6 @@ def wifi_response_decode_candidates(data: bytes) -> list[bytes]:
 
 
 def _iter_fe_fe_payloads(data: bytes):
-    """???????? FE FE ?????"""
     index = 0
     while index + 8 <= len(data):
         if data[index : index + 2] != FRAME_HEADER:

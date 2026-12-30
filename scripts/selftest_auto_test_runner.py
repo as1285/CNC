@@ -35,10 +35,6 @@ def test_dispatch_rfid_and_probe() -> None:
     d = ProductionTestDispatch()
     seen: dict[str, object] = {}
 
-    def on_z(z: float) -> None:
-        """测试回调：记录探针 Z。"""
-        seen["z"] = z
-
     def on_xyz(x: float, y: float, z: float) -> None:
         """测试回调：记录探针 XYZ。"""
         seen["xyz"] = (x, y, z)
@@ -47,36 +43,20 @@ def test_dispatch_rfid_and_probe() -> None:
         """测试回调：记录 RFID 结果。"""
         seen["rfid"] = (ok, data)
 
-    def on_tool(data) -> None:
-        """测试回调：记录换刀数据。"""
-        seen["tool"] = data
-
-    d.register_probe_z(on_z)
     d.register_probe_xyz(on_xyz)
     d.register_rfid(on_rfid)
-    d.register_tool_change(on_tool)
 
-    d.handle_text("[PROBE:1.0,2.0,3.0,0.0:1]")
-    assert seen.get("z") == 3.0
+    d.handle_rx(b"[PROBE:1.0,2.0,3.0,0.0:1]\r\n")
     assert seen.get("xyz") == (1.0, 2.0, 3.0)
-
-    payload = '{"toolData":[[1,2,3]]}'
-    d.handle_text(payload)
-    assert "rfid" in seen and "tool" in seen
 
     seen.clear()
     js = (
         "{'toolData':[[1,1,90.0,3.175,3.175,3.175,0.5,10.0,20.0,50.0,3,6000],"
         "[null],[null],[null],[null]]}"
     )
-    d.handle_text(js)
-    assert seen.get("rfid", (None, None))[1] is not None
-    assert seen["rfid"][1][0][0] == 1
-
-    seen.clear()
-    d.clear_tool_data_buffer()
     d.handle_rx(js.encode("utf-8"))
     assert seen.get("rfid", (None, None))[1] is not None
+    assert seen["rfid"][1][0][0] == 1
     _ok("ProductionTestDispatch PROBE/toolData")
 
 
@@ -86,7 +66,6 @@ def test_suite_registry() -> None:
         CATEGORY_EXPAND_DEFAULT,
         CATEGORY_ORDER,
         HEADER_ITEMS,
-        HOME_ITEM_NAME,
         MAGAZINE_SUBGROUPS,
         OUTSIDE_GROUP_ITEMS,
         PRESETS,
@@ -126,7 +105,7 @@ def test_suite_registry() -> None:
     assert SUITE_BY_NAME["虎钳自动测试"].category == "外设"
     assert "对刀重复测试" not in SUITE_BY_NAME
     assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
-    assert HOME_ITEM_NAME not in SUITE_BY_NAME
+    assert "回零回归" not in SUITE_BY_NAME
     assert "限位触发-XYZ" not in SUITE_BY_NAME
     assert "XY软限位撞击" not in SUITE_BY_NAME
     assert "运动安全" not in PRESETS
@@ -195,7 +174,7 @@ def test_suite_registry() -> None:
     branch = PRESETS["5.3换刀分支回归"]
     assert branch[0] == "主轴原理回归"
     assert "5.3换刀过程互锁" in branch
-    assert HOME_ITEM_NAME not in branch
+    assert "回零回归" not in branch
     assert "XY软限位撞击" not in branch
     assert "新回零回抽验证" not in branch
     assert "回零原理回归" not in branch

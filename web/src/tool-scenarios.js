@@ -88,10 +88,6 @@ export function triggerLabel(command) {
   return `执行触发 (${key})`;
 }
 
-export function allScenarios() {
-  return TOOL_CATEGORIES.flatMap(([, items]) => items);
-}
-
 export function formatToolReport(verdicts) {
   const lines = ["换刀专项测试"];
   const counts = { 未测: 0, 通过: 0, 失败: 0, 跳过: 0 };

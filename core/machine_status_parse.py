@@ -246,7 +246,6 @@ def merge_machine_status_snapshots(
 
 
 def _meaning_for_ms_field(field: str, val: Any) -> str:
-    """?? MS ??????????????"""
     idx = _MS_FIELDS.index(field) if field in _MS_FIELDS else -1
     if 0 <= idx < len(_MS_STATUS_DECODE_SPEC):
         _name, mapping = _MS_STATUS_DECODE_SPEC[idx]
@@ -258,7 +257,6 @@ def _meaning_for_ms_field(field: str, val: Any) -> str:
 
 
 def _split_coords(prefix: str, raw: Any, axes: tuple[str, ...]) -> list[tuple[str, str, str]]:
-    """?????????????????"""
     text = str(raw or "")
     parts = [p.strip() for p in text.split(",")]
     while len(parts) < len(axes):

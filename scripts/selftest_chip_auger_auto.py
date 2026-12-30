@@ -17,10 +17,10 @@ def _ok(msg: str) -> None:
 
 def test_scenario_catalog() -> None:
     """断言排渣螺杆场景目录含 full_suite 等项。"""
-    from utils.chip_auger_auto_scenarios import SCENARIO_IDS, SCENARIO_META, SCENARIO_TITLE
+    from utils.chip_auger_auto_scenarios import SCENARIO_META, SCENARIO_TITLE
 
     assert len(SCENARIO_META) >= 6
-    assert "full_suite" in SCENARIO_IDS
+    assert "full_suite" in SCENARIO_TITLE
     assert "dir_switch_safe" in SCENARIO_TITLE
     _ok(f"scenario catalog count={len(SCENARIO_META)}")
 

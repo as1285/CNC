@@ -87,11 +87,9 @@ def _response_buffer_has_incomplete_fe_fe(data: bytes) -> bool:
 class SerialCommunication:
     """串口/WiFi 双通道命令发送与响应读取。"""
     def __init__(self):
-        """???????????????????"""
         self.serial_port = None
         self.queue_sequence = 0
         self.realtime_sequence = 0
-        self._response_data = None
         self.log_callback = None
         self._buffer_lock = threading.Lock()
         self._response_buffer = bytearray()
@@ -137,11 +135,9 @@ class SerialCommunication:
 
     @property
     def is_wifi_mode(self) -> bool:
-        """??????????? gRPC ?????"""
         return self.connection_mode == "wifi"
 
     def _not_connected_message(self) -> str:
-        """????????????????"""
         return "小屏 gRPC 未连接" if self.is_wifi_mode else "串口未连接"
 
     @property
@@ -236,7 +232,6 @@ class SerialCommunication:
             return True
 
     def _notify_io_failure(self, exc: BaseException, source: str) -> None:
-        """?? UI ??????????????"""
         cb = self._io_failure_callback
         if cb is None:
             return
@@ -556,7 +551,6 @@ class SerialCommunication:
         last_rx = start
         last_business_rx = start
         business_len = 0
-        last_progress = 0.0
         status_ready_at = 0.0
         total = float(total_timeout) if total_timeout is not None else RESPONSE_TOTAL_TIMEOUT_SEC
         idle = float(idle_sec) if idle_sec is not None else RESPONSE_RX_IDLE_SEC
@@ -590,7 +584,6 @@ class SerialCommunication:
                         business_len = business_len_now
                         last_business_rx = now
                         if on_progress is not None:
-                            last_progress = now
                             try:
                                 on_progress(bytes(response))
                             except Exception:

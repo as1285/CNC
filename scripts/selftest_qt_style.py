@@ -12,9 +12,6 @@ if str(ROOT) not in sys.path:
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QSpinBox
 
 from ui.qt_style import (
-    BTN_HEIGHT,
-    BTN_HEIGHT_PRIMARY,
-    BTN_HEIGHT_TOOLBAR,
     CTRL_HEIGHT,
     CTRL_HEIGHT_JOG,
     FONT_PT_MONO,
@@ -36,7 +33,6 @@ def _ok(msg: str) -> None:
 def test_tokens() -> None:
     """断言控件高度 / 字号 token 取值一致。"""
     assert CTRL_HEIGHT == 24
-    assert BTN_HEIGHT == BTN_HEIGHT_PRIMARY == BTN_HEIGHT_TOOLBAR == CTRL_HEIGHT
     assert CTRL_HEIGHT_JOG > CTRL_HEIGHT
     assert FONT_PT_UI == FONT_PT_MONO == 9
     _ok("control size / font tokens")

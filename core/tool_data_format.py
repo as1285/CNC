@@ -48,7 +48,6 @@ def _extract_braced_blob(s: str) -> str | None:
 
 
 def _jsish_literals_to_python(blob: str) -> str:
-    """?? JavaScript ??????? Python ??????"""
     out = re.sub(r"\bnull\b", "None", blob, flags=re.IGNORECASE)
     out = re.sub(r"\btrue\b", "True", out, flags=re.IGNORECASE)
     out = re.sub(r"\bfalse\b", "False", out, flags=re.IGNORECASE)
@@ -57,7 +56,6 @@ def _jsish_literals_to_python(blob: str) -> str:
 
 
 def _format_cell(v: Any) -> str:
-    """?????????????????"""
     if v is None:
         return "—"
     if isinstance(v, float):

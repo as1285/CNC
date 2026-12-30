@@ -96,7 +96,6 @@ SCENARIO_META: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-SCENARIO_IDS = tuple(s[0] for s in SCENARIO_META)
 SCENARIO_TITLE = {s[0]: s[1] for s in SCENARIO_META}
 SCENARIO_HINT = {s[0]: s[2] for s in SCENARIO_META}
 

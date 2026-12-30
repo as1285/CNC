@@ -23,7 +23,6 @@ from core.ota_rollback import (
     response_looks_rejected,
     rollback_auto_item_by_key,
     rollback_target_by_key,
-    rollback_target_by_rev_id,
     unexpected_zone_changes,
 )
 
@@ -56,12 +55,10 @@ def test_build_rev_command() -> None:
 
 def test_target_map() -> None:
     """断言回退编号与升级命令码不是同一套。"""
-    assert rollback_target_by_rev_id(0)["label"] == "主控"
-    assert rollback_target_by_rev_id(1)["label"] == "刀库"
-    assert rollback_target_by_rev_id(6)["label"] == "副控制器"
-    assert rollback_target_by_rev_id(4)["label"] == "第四轴"
-    assert rollback_target_by_rev_id(5)["label"] == "虎钳"
-    assert rollback_target_by_rev_id(2) is None
+    labels = {t["rev_id"]: t["label"] for t in OTA_ROLLBACK_TARGETS}
+    assert labels[0] == "主控" and labels[1] == "刀库" and labels[6] == "副控制器"
+    assert labels[4] == "第四轴" and labels[5] == "虎钳"
+    assert 2 not in labels
     mag = rollback_target_by_key("magazine_tool")
     assert mag["rev_id"] == 1
     assert mag["rev_id"] != 6

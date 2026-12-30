@@ -65,15 +65,6 @@ def rollback_target_by_key(key: str | None) -> dict:
     return OTA_ROLLBACK_TARGETS[0]
 
 
-def rollback_target_by_rev_id(rev_id: int) -> dict | None:
-    """按协议 id 查找回退目标；未定义则 None。"""
-    rid = int(rev_id)
-    for target in OTA_ROLLBACK_TARGETS:
-        if target["rev_id"] == rid:
-            return target
-    return None
-
-
 def build_rev_command(rev_id: int, zone: str) -> str:
     """生成 ``$REV=id=A`` / ``$REV=id=B``。"""
     rid = int(rev_id)

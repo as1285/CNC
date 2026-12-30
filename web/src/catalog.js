@@ -77,8 +77,6 @@ const REALTIME = [
   },
 ];
 
-const TOOLS = [0, 1, 2, 3, 4, 5].map((n) => ({ label: `T${n}`, command: `T${n}` }));
-
 export const PAGES = [
   {
     id: "log",

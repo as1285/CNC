@@ -1,5 +1,5 @@
-/** 回零测试：单次/反复回零、行程摸底、软限位功能测。 */
-import { alarmCode, isIdle, parseDollars, parseMpos, stopped, waitIdle, waitSec } from "./motion.js";
+/** 回零测试：单次/反复回零、行程摸底。 */
+import { alarmCode, isIdle, parseMpos, stopped, waitIdle, waitSec } from "./motion.js";
 
 const HOME = { X: "$HX", Y: "$HY", Z: "$HZ", A: "$HA", ALL: "$H" };
 const FAR_SEEK_MM = 3000;
@@ -179,69 +179,4 @@ export async function runTravelSurvey(options) {
     }
   }
   return { result: "OK", detail: travels.map((item) => `${item.axis}${item.sign}=${item.travel.toFixed(2)}`).join(" "), travels };
-}
-
-export async function runSoftLimit(options) {
-  const io = options.io;
-  const log = options.log || (() => {});
-  const axes = (options.axes || ["X", "Y", "Z"]).filter((axis) => ["X", "Y", "Z"].includes(axis));
-  const feed = Math.max(50, Number(options.feed) || 1000);
-  const margin = Math.max(0, Number(options.margin) || 5);
-  const overshoot = Math.max(0.1, Number(options.overshoot) || 2);
-  const restore = options.restore !== false;
-  if (!axes.length) {
-    return { result: "NG", detail: "请至少选一个轴" };
-  }
-  const settingsText = await io.send("$$");
-  const dollars = { ...parseDollars(settingsText), ...(options.dollars || {}) };
-  const wasOff = Number(dollars[20]) === 0;
-  const travels = { X: Math.abs(Number(dollars[130]) || 0), Y: Math.abs(Number(dollars[131]) || 0), Z: Math.abs(Number(dollars[132]) || 0) };
-  if (axes.some((axis) => !(travels[axis] > 1))) {
-    return { result: "NG", detail: "缺少 $130/$131/$132 行程" };
-  }
-  log("开启软限位 $20=1");
-  await io.send("$20=1");
-  await io.send("$22=1");
-  const homed = await runHomeOnce({ io, log, axis: "ALL", reverse: false });
-  if (homed.result !== "OK") {
-    return homed;
-  }
-  try {
-    for (const axis of axes) {
-      const inside = -(travels[axis] - margin);
-      const outside = -(travels[axis] + overshoot);
-      log(`${axis} 行程内 G53 ${inside}`);
-      await io.send(`G53 G90 G1 ${axis}${inside} F${feed}`);
-      const moved = await waitIdle(io, 60);
-      if (!moved.ok) {
-        return { result: moved.detail === "已停止" ? "STOPPED" : "NG", detail: `${axis} 行程内失败: ${moved.detail}` };
-      }
-      log(`${axis} 超程 G53 ${outside}，应 Alarm 2`);
-      await io.send(`G53 G90 G0 ${axis}${outside}`);
-      const start = typeof io.now === "function" ? io.now() : Date.now();
-      let code = null;
-      while (((typeof io.now === "function" ? io.now() : Date.now()) - start) / 1000 < 8) {
-        const text = await io.query();
-        code = alarmCode(text);
-        if (code === 2) {
-          break;
-        }
-        if (await waitSec(io, 0.2)) {
-          return { result: "STOPPED", detail: "已停止" };
-        }
-      }
-      if (code !== 2) {
-        return { result: "NG", detail: `${axis} 超程未报 Alarm 2（得到 ${code ?? "无报警"}）` };
-      }
-      log(`${axis} Alarm 2，符合预期`);
-      await io.send("$X");
-      await waitSec(io, 0.3);
-    }
-    return { result: "OK", detail: `${axes.join("")} 行程内可走，超程 Alarm 2` };
-  } finally {
-    if (restore && wasOff) {
-      await io.send("$20=0");
-      log("恢复 $20=0");
-    }
-  }
 }

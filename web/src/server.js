@@ -32,7 +32,6 @@ const CLIENT_MODULES = new Set([
   "checklist-suite.js",
   "motion.js",
   "tool-scenarios.js",
-  "wifi-stability.js",
   "homing.js",
   "fourth-axis.js",
   "z-stress.js",

@@ -6,8 +6,7 @@ import { parseMpos } from "./motion.js";
 import { runHomeOnce } from "./homing.js";
 import { parsePacketLoss, regressionView, runRegressionItem } from "./regression.js";
 import { formatToolReport, parseTriggerCommands, triggerLabel } from "./tool-scenarios.js";
-import { commResponseOk, parseProbeCommands, runWifiStability } from "./wifi-stability.js";
-import { deltaVerdict, layer1Verdict, parseToolCycle, runLayer1 } from "./z-stress.js";
+import { deltaVerdict, layer1Verdict, parseToolCycle } from "./z-stress.js";
 
 function clocked(extra = {}) {
   let now = 0;
@@ -37,60 +36,6 @@ test("换刀场景能拆触发指令并汇总人工结论", () => {
   const text = formatToolReport({ R1: "通过", R2: "失败" });
   assert.match(text, /R1\t通过/);
   assert.match(text, /失败 1/);
-});
-
-test("WiFi 连断成功一轮，失败即停不再继续", async () => {
-  let connected = true;
-  const sent = [];
-  const ok = await runWifiStability({
-    cycles: 2,
-    holdSec: 0,
-    settleSec: 0,
-    intervalSec: 0,
-    probes: "?, $I",
-    isConnected: () => connected,
-    disconnect: async () => {
-      connected = false;
-      return { ok: true, message: "已断开" };
-    },
-    connect: async () => {
-      connected = true;
-      return { ok: true, message: "已连接" };
-    },
-    send: async (command) => {
-      sent.push(command);
-      return "<Ready>";
-    },
-    sleep: async () => {},
-    stop: { requested: false },
-    log: () => {},
-    now: () => Date.now(),
-  });
-  assert.equal(ok.result, "OK");
-  assert.deepEqual(sent, ["?", "$I", "?", "$I"]);
-  assert.deepEqual(parseProbeCommands("?, $I"), ["?", "$I"]);
-  assert.equal(commResponseOk("").ok, false);
-
-  let connects = 0;
-  const failed = await runWifiStability({
-    cycles: 3,
-    holdSec: 0,
-    settleSec: 0,
-    intervalSec: 0,
-    failFast: true,
-    isConnected: () => false,
-    disconnect: async () => ({ ok: true, message: "已断开" }),
-    connect: async () => {
-      connects += 1;
-      return { ok: false, message: "超时" };
-    },
-    send: async () => "",
-    sleep: async () => {},
-    stop: { requested: false },
-    log: () => {},
-  });
-  assert.equal(failed.result, "NG");
-  assert.equal(connects, 1);
 });
 
 test("回零等到空闲且 MPos 接近 0", async () => {

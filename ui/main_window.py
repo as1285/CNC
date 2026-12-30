@@ -1528,7 +1528,6 @@ class MainWindow(QMainWindow):
         """顶部常驻连接条：串口 / 小屏 gRPC + 连接按钮（替代原「串口配置」页）。"""
         bar = QWidget(self._top_toolbar_frame)
         bar.setObjectName("plainRow")
-        self._connection_bar = bar
         root = QVBoxLayout(bar)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(2)
@@ -1575,7 +1574,6 @@ class MainWindow(QMainWindow):
         tune_form_control(self.wifi_ip_combo, chars=14, max_chars=18)
         self.wifi_ip_combo.activated.connect(self._on_wifi_ip_picked)
         self._wifi_ip_editing = False
-        self.wifi_ip_edit = self.wifi_ip_combo
         self.wifi_password_edit = QLineEdit(wifi_host, textvariable=self.wifi_password_var, width=10)
         self.wifi_password_edit.setEchoMode(QtLineEdit.EchoMode.Password)
         self.wifi_password_edit.setPlaceholderText("Access Code")
@@ -3302,10 +3300,6 @@ class MainWindow(QMainWindow):
         popup.show_at_cursor()
         self._request_machine_status_refresh(silent=True)
 
-    def _on_machine_status_popup_closed(self) -> None:
-        """机器状态弹窗关闭时清理。"""
-        pass
-
     def _on_machine_status_popup_polling_changed(self, enabled: bool) -> None:
         """轮询按钮改为手动刷新：点击即发一次 ?。"""
         if enabled:
@@ -3771,11 +3765,12 @@ class MainWindow(QMainWindow):
 
                     self._mc_ui(apply_ui)
                 except Exception as e:
-                    self.log(f"批量发送失败: {str(e)}")
+                    err_text = f"批量发送失败: {str(e)}"
+                    self.log(err_text)
 
                     def show_err():
                         """主线程弹出批量发送失败对话框。"""
-                        QMessageBox.critical(self, "错误", f"批量发送失败: {str(e)}")
+                        QMessageBox.critical(self, "错误", err_text)
 
                     self._mc_ui(show_err)
 
@@ -4111,11 +4106,12 @@ class MainWindow(QMainWindow):
 
                     self._mc_ui(apply_ui)
                 except Exception as e:
-                    self.log(f"发送输入指令失败: {str(e)}")
+                    err_text = f"发送输入指令失败: {str(e)}"
+                    self.log(err_text)
 
                     def show_err():
                         """主线程弹出输入指令发送失败对话框。"""
-                        QMessageBox.critical(self, "错误", f"发送输入指令失败: {str(e)}")
+                        QMessageBox.critical(self, "错误", err_text)
 
                     self._mc_ui(show_err)
 
@@ -4663,11 +4659,12 @@ class MainWindow(QMainWindow):
                 self._mc_set_var(self.estop_status_var, f"{title}失败（重试超限）")
 
         except Exception as e:
-            self.log(f"{title}发送失败: {str(e)}")
+            err_text = f"{title}发送失败: {str(e)}"
+            self.log(err_text)
 
             def show_err():
                 """主线程弹出停机发送失败提示。"""
-                QMessageBox.critical(self, "错误", f"{title}发送失败: {str(e)}")
+                QMessageBox.critical(self, "错误", err_text)
 
             self._mc_ui(show_err)
 
@@ -4775,11 +4772,12 @@ class MainWindow(QMainWindow):
                 return
 
         except Exception as e:
-            self.log(f"发送解锁指令失败: {str(e)}")
+            err_text = f"发送解锁指令失败: {str(e)}"
+            self.log(err_text)
 
             def show_err():
                 """主线程弹出解锁发送失败提示。"""
-                QMessageBox.critical(self, "错误", f"发送解锁指令失败: {str(e)}")
+                QMessageBox.critical(self, "错误", err_text)
 
             self._mc_ui(show_err)
     

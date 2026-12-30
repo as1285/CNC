@@ -6,7 +6,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-HOME_ITEM_NAME = "回零回归"
 
 
 @dataclass(frozen=True)

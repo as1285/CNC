@@ -37,7 +37,6 @@ from ui.qt_style import (
 )
 from ui.qt_widget_shims import QComboBox, QGroupBox, QLabel, QLineEdit, QPushButton, QtStringVar
 
-_ALLOWED_SUFFIXES = (".nc", ".gcode", ".txt", ".cnc", ".ngc")
 _LARGE_CONFIRM_BYTES = 8 * 1024 * 1024
 
 
@@ -57,7 +56,6 @@ class ScreenFileTransferModule:
         self._wrap_combo: QComboBox | None = None
         self._send_btn: QPushButton | None = None
         self._log_text = None
-        self._hint_label: QLabel | None = None
 
     def create_tab(self, notebook) -> None:
         """在控制台子 notebook 上创建「小屏文件」页。"""
@@ -75,7 +73,6 @@ class ScreenFileTransferModule:
         )
         hint.setFont(QFont(FONT_UI_SMALL, 9))
         hint.setWordWrap(True)
-        self._hint_label = hint
         root.addWidget(hint)
 
         file_gb = QGroupBox(tab, text="文件")
@@ -286,13 +283,14 @@ class ScreenFileTransferModule:
 
                 self.parent.run_on_ui(done)
             except Exception as e:
-                self._append_log(f"异常: {e}")
+                err_text = str(e)
+                self._append_log(f"异常: {err_text}")
 
                 def fail() -> None:
                     """主线程处理发送异常并恢复空闲状态。"""
                     self._busy = False
                     self.refresh_connection_state()
-                    QMessageBox.critical(self.parent, "错误", str(e))
+                    QMessageBox.critical(self.parent, "错误", err_text)
 
                 self.parent.run_on_ui(fail)
 

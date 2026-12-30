@@ -1,59 +1,14 @@
-"""从 ``$$`` / ``$V`` 解析机台行程、版本与 $27，供软限位等专项测试使用。"""
+"""解析 ``$$`` 参数、``$V`` 版本和小屏上报的硬件版本 / SN。"""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 
 from core.machine_param_settings import (
     parse_dollar_settings_from_lines,
     parse_dollar_settings_from_rx as parse_dollar_settings_str_from_rx,
 )
 
-DEFAULT_HOMING_PULLOFF_MM = 5.0
-DEFAULT_TRAVEL = {"X": 240.0, "Y": 206.0, "Z": 127.0}
-
-
-@dataclass
-class MachineProfile:
-    """机台参数快照（一次 ``$$``/``$V`` 查询结果）。"""
-
-    settings: dict[int, float] = field(default_factory=dict)
-    main_version: str = ""
-    vice_version: str = ""
-    extended_axis_version: str = ""
-    raw_v: str = ""
-    source: str = ""  # "$$+$V" / "$$" / "fallback"
-
-    @property
-    def homing_pulloff_mm(self) -> float:
-        """读取 $27 回抽量，缺省用默认 5mm。"""
-        v = self.settings.get(27)
-        if v is None or v <= 0:
-            return DEFAULT_HOMING_PULLOFF_MM
-        return float(v)
-
-    def travel_mm(self, axis: str) -> float:
-        """按轴读取 $130–$133 行程，缺省用内置默认。"""
-        key = {"X": 130, "Y": 131, "Z": 132, "A": 133}.get((axis or "").upper())
-        if key is None:
-            return DEFAULT_TRAVEL.get((axis or "X").upper(), 200.0)
-        v = self.settings.get(key)
-        if v is None or abs(v) < 1e-6:
-            return DEFAULT_TRAVEL.get((axis or "X").upper(), 200.0)
-        return abs(float(v))
-
-    def summary(self) -> str:
-        """一行摘要 $27/行程与主副控版本。"""
-        return (
-            f"$27={self.homing_pulloff_mm:g} "
-            f"$130={self.travel_mm('X'):g} "
-            f"$131={self.travel_mm('Y'):g} "
-            f"$132={self.travel_mm('Z'):g} "
-            f"main={self.main_version or '?'} "
-            f"vice={self.vice_version or '?'} "
-            f"src={self.source or '?'}"
-        )
 
 
 def _settings_to_float(raw: dict[int, str | float]) -> dict[int, float]:
@@ -123,44 +78,3 @@ def parse_report_sn_hwversion(text: str) -> tuple[str, str] | None:
     if not hw and not sn:
         return None
     return hw, sn
-
-
-def build_machine_profile(
-    *,
-    dollar_text: str | bytes | None = None,
-    version_text: str | None = None,
-    settings: dict[int, float] | None = None,
-) -> MachineProfile:
-    """合并 ``$$`` 与 ``$V`` 结果为 MachineProfile。"""
-    parsed = dict(settings or {})
-    if dollar_text is not None:
-        parsed.update(parse_dollar_settings_numeric(dollar_text))
-    vers = parse_version_report(version_text or "")
-    src_parts = []
-    if parsed:
-        src_parts.append("$$")
-    if vers.get("main-version") or vers.get("vice-version"):
-        src_parts.append("$V")
-    if not src_parts:
-        src_parts.append("fallback")
-    return MachineProfile(
-        settings=parsed,
-        main_version=vers.get("main-version", ""),
-        vice_version=vers.get("vice-version", ""),
-        extended_axis_version=vers.get("extended-axis-version", ""),
-        raw_v=vers.get("raw", ""),
-        source="+".join(src_parts),
-    )
-
-
-def fallback_profile() -> MachineProfile:
-    """无固件回包时的默认 profile（与历史 AXIS_SOFT 量级接近）。"""
-    return MachineProfile(
-        settings={
-            27: DEFAULT_HOMING_PULLOFF_MM,
-            130: DEFAULT_TRAVEL["X"],
-            131: DEFAULT_TRAVEL["Y"],
-            132: DEFAULT_TRAVEL["Z"],
-        },
-        source="fallback",
-    )

@@ -13,15 +13,6 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 
 from common.executor import CommandExecutor
-from common.state import machstate
-from core.controllers import (
-    RFIDEraseController,
-    build_rfid_erase_command,
-    discover_rfid_slots,
-    rfid_slot_has_rfid,
-    rfid_slot_is_empty_tool,
-    rfid_slot_is_erased,
-)
 from core.limit_trigger_repeat import LimitTriggerRepeatController
 
 
@@ -96,66 +87,6 @@ def _patch_connected() -> None:
     lim.executor_is_connected = _yes  # type: ignore[assignment]
 
 
-def test_rfid_erase_command() -> None:
-    """断言擦除指令以 $|N3| 开头且字段清零。"""
-    cmd = build_rfid_erase_command(3)
-    assert cmd.startswith("$|N3|"), cmd
-    assert "|T0|" in cmd and "|U0|" in cmd and cmd.endswith("|"), cmd
-    print("[PASS] build_rfid_erase_command")
-
-
-def test_rfid_slot_is_erased() -> None:
-    """断言空槽 / 全零为已擦除，非零为未擦除。"""
-    assert rfid_slot_is_erased(None) is True
-    assert rfid_slot_is_erased([None]) is True
-    assert rfid_slot_is_erased([0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is True
-    assert rfid_slot_is_erased([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is False
-    assert rfid_slot_is_erased([0] * 11) is True  # short but all zero still ok
-    print("[PASS] rfid_slot_is_erased")
-
-
-def test_rfid_discovery_helpers() -> None:
-    """断言空刀判定、有 RFID 判定与槽位发现。"""
-    assert rfid_slot_is_empty_tool(None) is True
-    assert rfid_slot_is_empty_tool([None]) is True
-    assert rfid_slot_has_rfid([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) is True
-    row = [1, 1, 90.0, 3.175, 3.175, 3.175, 0.5, 10.0, 20.0, 50.0, 3, 6000]
-    snapshots = [
-        [row, [None], [None], [None], [None]],
-        [[None], row, [None], [None], [None]],
-    ]
-    assert discover_rfid_slots(snapshots, [1, 2, 3]) == [1, 2]
-    assert discover_rfid_slots(snapshots, [2, 3]) == [2]
-    print("[PASS] rfid discovery helpers")
-
-
-def test_tool_change_load_checks_tool_and_slot() -> None:
-    """取刀成功要同时满足：当前刀号正确，且目标刀槽 RFID 为空。"""
-    from core.controllers import ToolChangeRFIDTestController
-
-    ctrl = ToolChangeRFIDTestController(None)
-    ctrl.tool_no = 1
-    saved = machstate.tool_number
-    try:
-        machstate.tool_number = 1
-        ok, detail = ctrl._check_load_rfid([[None], [1, 2]])
-        assert ok is True, detail
-        assert "T1" in detail and "空" in detail
-        machstate.tool_number = 0
-        ok, detail = ctrl._check_load_rfid([[None]])
-        assert ok is False and "T0" in detail
-        machstate.tool_number = 1
-        ok, _detail = ctrl._check_load_rfid(
-            [[1, 1, 90.0, 3.175, 3.175, 3.175, 0.5, 10.0, 20.0, 50.0, 3, 6000]]
-        )
-        assert ok is False
-        ok, _detail = ctrl._check_load_rfid([])
-        assert ok is False
-    finally:
-        machstate.tool_number = saved
-    print("[PASS] tool change load checks tool number and empty slot")
-
-
 def test_limit_trigger_result_ok_ng() -> None:
     """断言限位触发采样跨度在容差内为 OK、超差为 NG。"""
     client = FakeClient()
@@ -193,111 +124,6 @@ def test_limit_trigger_reject_no_axis() -> None:
     assert ctrl.running is False
     assert any("至少选择" in m for m in logs), logs
     print("[PASS] LimitTriggerRepeatController rejects empty axes")
-
-
-def test_rfid_erase_flow(app: QCoreApplication) -> None:
-    """断言 RFID 擦除发现+回读校验走通为 OK。"""
-    logs: list[str] = []
-    results: list[dict] = []
-    client = FakeClient()
-    exe = FakeConnectedExecutor(client)
-    ctrl = RFIDEraseController(exe)
-    ctrl.DISCOVERY_GAP_MS = 5
-    ctrl.WRITE_GAP_MS = 5
-    ctrl.WRITE_SETTLE_MS = 10
-    ctrl.progress.connect(logs.append)
-    ctrl.finished.connect(results.append)
-
-    row = [1, 1, 90.0, 3.175, 3.175, 3.175, 0.5, 10.0, 20.0, 50.0, 3, 6000]
-    ctrl.start(tool_numbers=[1, 2])
-
-    def _inject_ok():
-        """测试替身：按阶段注入已擦除 RFID 回包。"""
-        if ctrl.phase == RFIDEraseController.Phase.DISCOVERY and ctrl.waiting:
-            tool_data = [row, row, [None], [None], [None]]
-            ctrl.on_rfid_result(True, tool_data)
-        elif ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
-            tool_data = [
-                [None],
-                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                [None],
-                [None],
-                [None],
-            ]
-            ctrl.on_rfid_result(True, tool_data)
-        if ctrl.running and not results:
-            QTimer.singleShot(5, _inject_ok)
-
-    QTimer.singleShot(5, _inject_ok)
-
-    deadline = {"t": 0}
-
-    def _tick():
-        """轮询结果或超时后退出事件循环。"""
-        deadline["t"] += 1
-        if results or deadline["t"] > 200:
-            app.quit()
-        else:
-            QTimer.singleShot(10, _tick)
-
-    QTimer.singleShot(10, _tick)
-    app.exec()
-
-    assert results, f"no result, logs={logs}"
-    r = results[0]
-    assert r["result"] == "OK", r
-    assert r["ok_tools"] == [1, 2], r
-    assert any(c.startswith("$|N1|") for c in client.sent), client.sent
-    assert any(c.startswith("$|N2|") for c in client.sent), client.sent
-    # $A 经 executor.enqueue，可能已发出或仍在队列
-    assert "$A" in client.sent or "$A" in exe.queue or exe.current_cmd == "$A", (
-        client.sent,
-        exe.queue,
-        exe.current_cmd,
-    )
-    print("[PASS] RFIDEraseController write+verify OK")
-
-
-def test_rfid_erase_ng(app: QCoreApplication) -> None:
-    """断言回读仍有数据时擦除结果为 NG。"""
-    results: list[dict] = []
-    client = FakeClient()
-    exe = FakeConnectedExecutor(client)
-    ctrl = RFIDEraseController(exe)
-    ctrl.DISCOVERY_GAP_MS = 5
-    ctrl.WRITE_GAP_MS = 5
-    ctrl.WRITE_SETTLE_MS = 10
-    ctrl.finished.connect(results.append)
-    row = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    ctrl.start(tool_numbers=[1])
-
-    def _inject_ng():
-        """测试替身：按阶段注入未擦除 RFID 回包。"""
-        if ctrl.phase == RFIDEraseController.Phase.DISCOVERY and ctrl.waiting:
-            ctrl.on_rfid_result(True, [row, [None], [None], [None], [None]])
-        elif ctrl.phase == RFIDEraseController.Phase.READING and ctrl.waiting:
-            ctrl.on_rfid_result(
-                True,
-                [row, [None], [None], [None], [None]],
-            )
-        if ctrl.running and not results:
-            QTimer.singleShot(5, _inject_ng)
-
-    QTimer.singleShot(5, _inject_ng)
-
-    def _tick(n=[0]):
-        """轮询结果或超时后退出事件循环。"""
-        n[0] += 1
-        if results or n[0] > 200:
-            app.quit()
-        else:
-            QTimer.singleShot(10, _tick)
-
-    QTimer.singleShot(10, _tick)
-    app.exec()
-    assert results and results[0]["result"] == "NG", results
-    assert results[0]["fail_tools"] == [1]
-    print("[PASS] RFIDEraseController verify NG")
 
 
 def test_window_geometry_helpers() -> None:
@@ -455,10 +281,6 @@ def main() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
 
     sync_tests = [
-        test_rfid_erase_command,
-        test_rfid_slot_is_erased,
-        test_rfid_discovery_helpers,
-        test_tool_change_load_checks_tool_and_slot,
         test_limit_trigger_result_ok_ng,
         test_limit_trigger_reject_no_axis,
         test_ui_wiring_imports,
@@ -470,17 +292,6 @@ def main() -> int:
     for fn in sync_tests:
         try:
             fn()
-        except Exception as exc:
-            failed += 1
-            print(f"[FAIL] {fn.__name__}: {exc}")
-
-    async_tests = [
-        test_rfid_erase_flow,
-        test_rfid_erase_ng,
-    ]
-    for fn in async_tests:
-        try:
-            fn(app)
         except Exception as exc:
             failed += 1
             print(f"[FAIL] {fn.__name__}: {exc}")

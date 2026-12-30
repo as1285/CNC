@@ -51,11 +51,6 @@ export function parseHexBytes(text) {
   return Buffer.from(compact, "hex");
 }
 
-export const MOTOR_LABELS = {
-  jst_hxl: "JST/HXL（2极）",
-  dc: "德磁DC（4极）",
-};
-
 const DC_HZ_CLAMP = 599.0;
 const DC_RPM_CLAMP_FROM = 17970.0;
 
@@ -141,61 +136,6 @@ export function convertTool(op, input, options = {}) {
     return `${formatRpm(hzToRpm(number, motor))} rpm`;
   }
   throw new Error("未知换算");
-}
-
-export function buildJog(axis, sign, distance, feed) {
-  const name = String(axis || "").toUpperCase();
-  if (!["X", "Y", "Z", "A"].includes(name)) {
-    throw new Error("轴无效");
-  }
-  const dist = Number(distance);
-  const rate = Number(feed);
-  if (!(dist > 0) || !(rate > 0)) {
-    throw new Error("距离和速度须大于 0");
-  }
-  const signed = sign < 0 ? `-${dist}` : String(dist);
-  return `$J=G21G91${name}${signed}F${rate}`;
-}
-
-export function buildAStep(sign, step, feed) {
-  const amount = Number(step);
-  const rate = Number(feed);
-  if (!(amount > 0) || !(rate > 0)) {
-    throw new Error("步长和速度须大于 0");
-  }
-  const signed = sign < 0 ? `-${amount}` : String(amount);
-  return `G91 G1 A${signed} F${rate}`;
-}
-
-export function buildSpindle(direction, speed) {
-  if (direction === "stop") {
-    return "M05";
-  }
-  const value = Number(speed);
-  if (!(value >= 0)) {
-    throw new Error("转速无效");
-  }
-  if (direction === "ccw") {
-    return `M04 S${value}`;
-  }
-  return `M03 S${value}`;
-}
-
-export function parseStatusLine(text) {
-  const matched = String(text || "").match(/<([^>\n]+)>/);
-  return matched ? matched[1] : "";
-}
-
-export function isPeriodicStatus(text) {
-  return /MPos:/.test(text) || /<(Ready|Idle|Moving|Homing|Alarm|Run|Hold)/i.test(text);
-}
-
-export function parseDollarLine(text) {
-  const matched = String(text || "").match(/\$(\d+)\s*=\s*([^\s<]+)/);
-  if (!matched) {
-    return null;
-  }
-  return { num: Number(matched[1]), value: matched[2] };
 }
 
 function hexByte(value) {

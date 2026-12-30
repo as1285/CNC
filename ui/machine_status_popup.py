@@ -108,7 +108,6 @@ class MachineStatusPopup(QWidget):
         self._host = host
         self._all_rows: list[tuple[str, str, str]] = []
         self._drag_offset: QPoint | None = None
-        self._polling_enabled = True
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         outer = QVBoxLayout(self)
@@ -260,14 +259,6 @@ class MachineStatusPopup(QWidget):
         if event.type() == QEvent.Type.MouseButtonRelease:
             self._drag_offset = None
         return super().eventFilter(obj, event)
-
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        """关闭弹窗时通知宿主窗口清理引用。"""
-        host = self._host
-        on_closed = getattr(host, "_on_machine_status_popup_closed", None)
-        if callable(on_closed):
-            on_closed()
-        super().closeEvent(event)
 
     def show_at_cursor(self) -> None:
         """在鼠标附近显示状态弹窗并限制在屏幕可用区域内。"""

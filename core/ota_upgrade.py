@@ -48,7 +48,6 @@ def serial_data_is_ota_active_report(data: bytes) -> bool:
 
 
 def _hex_spaced(raw: bytes) -> str:
-    """??????????????????????"""
     return " ".join(f"{b:02X}" for b in raw)
 
 
@@ -124,12 +123,8 @@ def format_serial_chunk_with_parse(label: str, raw: bytes, *, max_hex_chars: int
 class OTAUpgrade:
     """经串口进入 Bootloader/Ymodem 完成固件升级。"""
     def __init__(self, serial_comm):
-        """???????????? OTA ???"""
         self.serial_comm = serial_comm
         self.current_mode = "APP"  # APP, Bootloader, Ymodem
-        self.ymodem = None
-        self.transfer_in_progress = False
-        self.transfer_progress = 0
         self.transfer_callback = None
         self.log_callback = None
         self.sequence = 0  # 序列号，0-255循环
@@ -380,8 +375,6 @@ class OTAUpgrade:
     def ymodem_send_file(self, file_path):
         """使用Ymodem协议发送文件"""
         # 去除模式校验，直接开始传输
-        self.transfer_in_progress = True
-        self.transfer_progress = 0
         ymodem_log_handler = None
 
         try:
@@ -390,7 +383,6 @@ class OTAUpgrade:
                 """将库内 ModemSocket logger 的 DEBUG/INFO 等转发到 _log，并带上级别与源码位置。"""
 
                 def emit(self, record: logging.LogRecord) -> None:
-                    """? ymodem ?????? OTA ?????"""
                     try:
                         ota = self.ota_instance
                         if ota is None:
@@ -433,7 +425,6 @@ class OTAUpgrade:
             _tx_bytes = [0]
 
             def getc(size, timeout=10):
-                """????? ymodem ??????????"""
                 if not self.serial_comm.serial_port:
                     return b""
                 with self.serial_comm.port_lock:
@@ -450,7 +441,6 @@ class OTAUpgrade:
                 return chunk
 
             def putc(data, timeout=10):
-                """????? ymodem ??????????"""
                 if not self.serial_comm.serial_port:
                     return 0
                 n = len(data)
@@ -506,7 +496,6 @@ class OTAUpgrade:
                             start_time = time.time()  # 重置超时计时器
                         else:
                             self._log(f"解锁失败: {unlock_response}", "ERROR")
-                            self.transfer_in_progress = False
                             return False, f"解锁失败: {unlock_response}"
                         
                     if b'C' in buffer:
@@ -514,7 +503,6 @@ class OTAUpgrade:
                         break
                 time.sleep(0.1)
             else:
-                self.transfer_in_progress = False
                 buf_parsed = parse_fe_fe_payload_strings(buffer)
                 suffix = f"  |  解析: {buf_parsed}" if buf_parsed else ""
                 return False, (
@@ -536,7 +524,6 @@ class OTAUpgrade:
             #   callback(task_index, task.name, task.total, task.sent)
             # 第1个是文件序号(非百分比)，第3个为总字节数，第4个为已发送字节数 —— 勿与参数名 bytes_sent/total 顺序混淆
             def progress_callback(task_index, filename, bytes_total, bytes_sent):
-                """?? ymodem ????????????"""
                 nonlocal transfer_completed
                     
                 pct_f = (
@@ -559,7 +546,6 @@ class OTAUpgrade:
                 last_reported_pct[0] = percent
 
                 # 更新进度
-                self.transfer_progress = percent
                 if self.transfer_callback:
                     self.transfer_callback(percent)
                 if percent == 0 or percent == 100 or percent % 10 == 0:
@@ -574,7 +560,6 @@ class OTAUpgrade:
             transfer_result = [False]
                 
             def transfer_thread():
-                """?????? ymodem ??????????"""
                 nonlocal transfer_result
                 try:
                     transfer_result[0] = modem.send([file_path], callback=progress_callback)
@@ -612,7 +597,6 @@ class OTAUpgrade:
             self._log(f"Ymodem传输失败: {str(e)}")
             return False, f"Ymodem传输失败: {str(e)}"
         finally:
-            self.transfer_in_progress = False
             if ymodem_log_handler is not None:
                 try:
                     lg = logging.getLogger("ModemSocket")

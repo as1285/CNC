@@ -308,18 +308,6 @@ export function summarizeResults(results) {
   };
 }
 
-export function formatSuiteReport(results, elapsedSec = 0) {
-  const summary = summarizeResults(results);
-  const lines = [
-    "点检测试报告",
-    `成功 ${summary.pass}，失败 ${summary.fail}，跳过 ${summary.skip}，耗时 ${Number(elapsedSec).toFixed(1)} 秒`,
-  ];
-  for (const row of results || []) {
-    lines.push(`第${row.round}轮\t${row.name}\t${row.result}`);
-  }
-  return lines.join("\n");
-}
-
 export function defaultParams(spec) {
   const values = {};
   for (const one of spec?.params || []) {

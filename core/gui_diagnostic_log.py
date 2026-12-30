@@ -23,7 +23,6 @@ _prev_threading_excepthook: Callable[..., Any] | None = None
 
 
 def _resolve_db_file(explicit: str | None = None) -> str:
-    """????? GUI ??????????"""
     global _db_path
     import os
 
@@ -68,7 +67,6 @@ def record_gui_incident(kind: str, summary: str, detail: str = "") -> None:
 
 
 def _format_unhandled(exc_type, exc, tb) -> tuple[str, str]:
-    """??????????????????"""
     buf = io.StringIO()
     traceback.print_exception(exc_type, exc, tb, file=buf)
     return f"{getattr(exc_type, '__name__', str(exc_type))}: {exc}", buf.getvalue()
@@ -148,7 +146,6 @@ def install_exception_logging(db_path: str | None = None) -> None:
     _prev_excepthook = sys.excepthook
 
     def _hook(exc_type, exc, tb):
-        """?????????????? excepthook?"""
         try:
             summary, detail = _format_unhandled(exc_type, exc, tb)
             record_gui_incident("unhandled_exception", summary, detail)
@@ -162,7 +159,6 @@ def install_exception_logging(db_path: str | None = None) -> None:
         _prev_threading_excepthook = threading.excepthook
 
         def _th_hook(args: threading.ExceptHookArgs):
-            """?????????????? threading hook?"""
             try:
                 summary, detail = _format_unhandled(
                     args.exc_type, args.exc_value, args.exc_traceback

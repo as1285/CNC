@@ -2,7 +2,7 @@
  * 分中 Z 压测。层1 重复慢探极差；层2 固定位置五面分中，Z 中位数写 G54；
  * 层3 换刀后先离开刀库，再还刀下探针复探 ΔZ。
  */
-import { alarmCode, nowOf, parseMpos, parseProbe, stopped, waitIdle, waitProbe, waitSec } from "./motion.js";
+import { alarmCode, nowOf, parseMpos, parseProbe, stopped, waitIdle, waitProbe } from "./motion.js";
 
 const FAST = 300;
 const SLOW = 30;

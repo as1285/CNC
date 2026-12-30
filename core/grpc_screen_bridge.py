@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 import queue
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -18,7 +17,6 @@ import grpc
 from config.config import FRAME_HEADER, FRAME_TAIL
 from core import grpcdata_pb2, grpcdata_pb2_grpc
 
-_HEX_CHARS = re.compile(r"[0-9A-Fa-f]")
 _CHANNEL_OPTIONS = (
     ("grpc.max_receive_message_length", 104857600),
     ("grpc.max_send_message_length", 104857600),
@@ -1004,4 +1002,3 @@ class GrpcScreenBridge:
                 self._request_queue.get_nowait()
             except queue.Empty:
                 break
-

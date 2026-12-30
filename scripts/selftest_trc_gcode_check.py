@@ -3,17 +3,270 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from utils.trc_gcode_check import (
-    iter_syntax_selftest_cases,
-    trc_test_catalog,
-    validate_trc_gcode,
-)
+from utils.trc_gcode_check import validate_trc_gcode
+
+
+@dataclass(frozen=True)
+class TrcTestCase:
+    """一条可执行/可核对的测试用例描述。"""
+
+    id: str
+    category: str
+    title: str
+    gcode: str | None = None
+    expect_ok: bool | None = None
+    expect_codes: tuple[str, ...] = ()
+    firmware_err: int | None = None
+    notes: str = ""
+
+
+def trc_test_catalog() -> list[TrcTestCase]:
+    """交付文档对齐的测试用例全集（语法 + 外侧/核错误码 + 几何场景提纲）。"""
+    cases: list[TrcTestCase] = [
+        # —— §3 语法：通过 ——
+        TrcTestCase(
+            "SYN-01",
+            "语法",
+            "G41+D 后直线开启，再直线，G40 后直线取消",
+            gcode="G17 G90\nG0 X0 Y0\nG41 D1 X10 Y0\nG1 X20 Y0 F500\nG40 X30 Y0\n",
+            expect_ok=True,
+        ),
+        TrcTestCase(
+            "SYN-02",
+            "语法",
+            "G42+D 开启合法",
+            gcode="G17\nG0 X0 Y0\nG42 D2 X5 Y0\nG1 X15 Y0\nG40 X20 Y0\n",
+            expect_ok=True,
+        ),
+        TrcTestCase(
+            "SYN-03",
+            "语法",
+            "刀补中允许直线后接圆弧（非开启/取消的第一运动）",
+            gcode="G17\nG0 X0 Y0\nG41 D1 X10 Y0\nG1 X20 Y0\nG2 X30 Y10 I0 J10\nG1 X35 Y10\nG40 X40 Y10\n",
+            expect_ok=True,
+        ),
+        # —— §3 语法：失败 ——
+        TrcTestCase(
+            "SYN-10",
+            "语法",
+            "开启后第一运动为 G02 → 拒",
+            gcode="G17\nG0 X0 Y0\nG41 D1\nG2 X10 Y10 I5 J0\n",
+            expect_ok=False,
+            expect_codes=("TRC_FIRST_MOTION_ARC",),
+        ),
+        TrcTestCase(
+            "SYN-11",
+            "语法",
+            "开启后第一运动为 G03 → 拒",
+            gcode="G17\nG0 X0 Y0\nG41 D1\nG3 X10 Y0 I5 J0\n",
+            expect_ok=False,
+            expect_codes=("TRC_FIRST_MOTION_ARC",),
+        ),
+        TrcTestCase(
+            "SYN-12",
+            "语法",
+            "取消后第一运动为圆弧 → 拒",
+            gcode="G17\nG0 X0 Y0\nG41 D1 X10 Y0\nG1 X20 Y0\nG40\nG2 X30 Y10 I0 J10\n",
+            expect_ok=False,
+            expect_codes=("TRC_FIRST_MOTION_ARC",),
+        ),
+        TrcTestCase(
+            "SYN-13",
+            "语法",
+            "刀补中切 G18 平面 → 拒",
+            gcode="G17\nG0 X0 Y0\nG41 D1 X10 Y0\nG18\nG1 X20 Y0\n",
+            expect_ok=False,
+            expect_codes=("TRC_PLANE",),
+        ),
+        TrcTestCase(
+            "SYN-14",
+            "语法",
+            "G41 无 D 字 → 拒",
+            gcode="G17\nG0 X0 Y0\nG41 X10 Y0\n",
+            expect_ok=False,
+            expect_codes=("TRC_NO_D",),
+        ),
+        TrcTestCase(
+            "SYN-15",
+            "语法",
+            "D 超范围（D6）→ 拒",
+            gcode="G17\nG0 X0 Y0\nG41 D6 X10 Y0\n",
+            expect_ok=False,
+            expect_codes=("TRC_BAD_D",),
+        ),
+        TrcTestCase(
+            "SYN-16",
+            "语法",
+            "G41 开启后直接 G42 → 拒",
+            gcode="G17\nG0 X0 Y0\nG41 D1 X10 Y0\nG1 X20 Y0\nG42 D1 X30 Y0\n",
+            expect_ok=False,
+            expect_codes=("TRC_SIDE_SWITCH",),
+        ),
+        TrcTestCase(
+            "SYN-17",
+            "语法",
+            "G41→G40→G42 合法切换",
+            gcode="G17\nG0 X0 Y0\nG41 D1 X10 Y0\nG1 X20 Y0\nG40 X25 Y0\nG42 D2 X30 Y0\nG1 X40 Y0\nG40 X50 Y0\n",
+            expect_ok=True,
+        ),
+        # —— 磨损量 / 参数 ——
+        TrcTestCase(
+            "WEAR-01",
+            "磨损参数",
+            "D1 对应 $246，磨损量取负作半径（联机核对）",
+            notes="写 $246=0.05 后 G41…D1，固件应把 R=-0.05 传入 trc；观察刀心偏置方向与量级",
+        ),
+        TrcTestCase(
+            "WEAR-02",
+            "磨损参数",
+            "D5 对应 $250",
+            notes="写 $250 后 G42…D5，核对刀号与偏置半径映射",
+        ),
+        # —— process_xyz 外侧错误码（文档 §5.1）——
+        TrcTestCase(
+            "PROC-OK",
+            "外侧错误码",
+            "PROCESS_OK=0 全点处理完成",
+            firmware_err=0,
+            notes="预读前后点齐全的直线折线，process_xyz 返回 0",
+        ),
+        TrcTestCase(
+            "PROC-2001",
+            "外侧错误码",
+            "PROCESS_ERR_NO_PREV=2001 刀补首点缺前一编程点",
+            firmware_err=2001,
+            notes="仅 1 点且 G41/G42，无前点",
+        ),
+        TrcTestCase(
+            "PROC-2002",
+            "外侧错误码",
+            "PROCESS_ERR_NO_NEXT=2002 刀补末点缺后一编程点",
+            firmware_err=2002,
+            notes="末点仍为 G41/G42 且无后点（n<=3 预读边界）",
+        ),
+        TrcTestCase(
+            "PROC-3302",
+            "外侧错误码",
+            "PROCESS_ERR_BAD_ARGUMENT=3302 空指针或 count≤0",
+            firmware_err=3302,
+        ),
+        # —— TRC 核错误码（文档 §5.2）——
+        TrcTestCase(
+            "TRC-OK",
+            "核错误码",
+            "TRC_OK=0",
+            firmware_err=0,
+        ),
+        TrcTestCase(
+            "TRC-3001",
+            "核错误码",
+            "TRC_ERR_INVALID_SEG_TYPE=3001 不支持的段类型组合",
+            firmware_err=3001,
+            notes="apply_obtuse_extend / corner_acute 非法 type",
+        ),
+        TrcTestCase(
+            "TRC-3110",
+            "核错误码",
+            "TRC_ERR_INSIDE_PARALLEL=3110 内侧偏置线平行无交点",
+            firmware_err=3110,
+        ),
+        TrcTestCase(
+            "TRC-3111",
+            "核错误码",
+            "TRC_ERR_INSIDE_LINE_CIRCLE=3111 内侧线圆无有效交点",
+            firmware_err=3111,
+        ),
+        TrcTestCase(
+            "TRC-3112",
+            "核错误码",
+            "TRC_ERR_INSIDE_CIRCLE_CIRCLE=3112 内侧圆圆无有效交点",
+            firmware_err=3112,
+        ),
+        TrcTestCase(
+            "TRC-3210",
+            "核错误码",
+            "TRC_ERR_OBTUSE_PARALLEL=3210 钝角切向支撑线平行",
+            firmware_err=3210,
+        ),
+        TrcTestCase(
+            "TRC-3211",
+            "核错误码",
+            "TRC_ERR_OBTUSE_NO_HIT=3211 钝角延长线无交点",
+            firmware_err=3211,
+        ),
+        TrcTestCase(
+            "TRC-3301",
+            "核错误码",
+            "TRC_ERR_OUTPUT_FULL=3301 输出缓冲不足",
+            firmware_err=3301,
+            notes="path 超过 TRC_MAX_OUTPUT_SEGS",
+        ),
+        TrcTestCase(
+            "TRC-3302",
+            "核错误码",
+            "TRC_ERR_BAD_ARGUMENT=3302 空指针或容量非法",
+            firmware_err=3302,
+        ),
+        # —— 几何场景提纲（固件联调）——
+        TrcTestCase(
+            "GEO-L-LINE",
+            "几何",
+            "G41 直线折线钝角：刀心外侧延伸交接",
+            notes="transition_mode=LINE；两侧偏置直线求交；核对 out_xy / path",
+        ),
+        TrcTestCase(
+            "GEO-L-ACUTE",
+            "几何",
+            "G41 锐角：锐折 + acute_factor×|R| 延伸",
+            notes="锐角拐角段数与延伸长度",
+        ),
+        TrcTestCase(
+            "GEO-L-ARC-TRANS",
+            "几何",
+            "G41 钝角 + transition_mode=ARC：过渡弧",
+            notes="刀心路径含 TRC_SEG_ARC 过渡",
+        ),
+        TrcTestCase(
+            "GEO-R-MIRROR",
+            "几何",
+            "同轨迹 G42 与 G41 刀心相对名义路径镜像",
+            notes="左右刀补对称性",
+        ),
+        TrcTestCase(
+            "GEO-ARC-ARC",
+            "几何",
+            "圆弧→圆弧内侧/外侧交接",
+            notes="触发 3112 或成功交接，依半径与夹角",
+        ),
+        TrcTestCase(
+            "GEO-LINE-ARC",
+            "几何",
+            "直线→圆弧交接",
+            notes="可能 3111；合法时 path 连续",
+        ),
+        TrcTestCase(
+            "GEO-R-NEG",
+            "几何",
+            "磨损量为正时半径取负：偏置方向与「加大刀具」相反",
+            notes="文档：磨损量取负作为传入半径",
+        ),
+    ]
+    return cases
+
+
+def iter_syntax_selftest_cases() -> Iterable[TrcTestCase]:
+    """仅含可自动跑的语法用例。"""
+    for c in trc_test_catalog():
+        if c.gcode is not None and c.expect_ok is not None:
+            yield c
 
 
 def _ok(msg: str) -> None:
