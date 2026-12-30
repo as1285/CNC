@@ -30,7 +30,7 @@ main.py → MainWindow
 - 导航：左侧分组侧栏（`ui/nav_sidebar.py`）；新加的页按标题归组，没归到组的落在「其他」
 - 未连接时发令按钮置灰，急停始终可点；连接后参数锁定（`_sync_connection_ui`）
 - 完成判定：看 `machstate`（Ready / Moving / Homing），不是「有回包就算成功」
-- 自动化：点检测试跑外设与刀库套件，原理回归在专项测试 → 回归（项表在 `utils/suite_registry.py`）
+- 自动化：点检测试跑外设套件，原理回归在专项测试 → 回归。两页共用一台机床，同时只能跑一页
 - 两套 CRC：主控 `cnc4_protocol` ≠ 单板 `single_board_protocol`，勿混用
 - 后台线程不改 Qt 控件，走 `run_on_ui` 或 Signal
 - 滚动日志同类只保留最近 3 份（`utils/log_retention.py`）
@@ -77,10 +77,15 @@ core/dispatch.py             # 产测回包分发
 ui/                          # MainWindow + modules/ 各功能页
 common/                      # machstate、发令执行器
 utils/                       # 自动化场景、解析辅助、日志保留等
-utils/suite_registry.py      # 一键自动化项表
+utils/suite_registry.py      # 自动化测试项：分组、参数、预估、超时、场景预设
+utils/suite_item_details.py  # 自动化测试项的说明文字
+ui/modules/suite/            # 自动化套件：调度、接线、设置、日志、报告、列表控件
+ui/modules/auto_test_runner.py  # 点检测试 / 回归页面
 scripts/                     # 离线自测 selftest_*.py、崩溃日志查看、git 钩子安装
 samples/                     # G-code 样例与轮巡老化程序
 ```
+
+新增一个自动化测试项：在 `suite_registry.py` 加一条规格，在 `suite_item_details.py` 写说明，在 `ui/modules/suite/wiring.py` 登记执行它的 Runner。漏了哪一处，`selftest_auto_test_runner.py` 会报错。
 
 产测配套模块（光栅尺、XY 软限位撞击、限位反复触发等）在 `core/` 与 `utils/`。惰性 `import` 的模块要写进 `CNC4TestTool.spec` 的 `hiddenimports`，否则打包后找不到。
 

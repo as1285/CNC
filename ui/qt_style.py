@@ -642,6 +642,7 @@ def _glyph_url(kind: str, color: str) -> str:
         "down": ((3, 4.5), (6, 7.5), (9, 4.5)),
         "up": ((3, 7.5), (6, 4.5), (9, 7.5)),
         "check": ((2.5, 6.2), (5, 8.7), (9.5, 3.5)),
+        "dash": ((3, 6), (9, 6)),
     }
     for scale, suffix in ((1, ""), (2, "@2x")):
         path = f"{base}{suffix}.png"
@@ -669,6 +670,7 @@ def build_qss(p: Palette) -> str:
     arrow_up = _glyph_url("up", p.muted_fg)
     arrow_off = _glyph_url("down", p.disabled_mark)
     check = _glyph_url("check", "#ffffff")
+    dash = _glyph_url("dash", "#ffffff")
     return f"""
     QMainWindow, QWidget {{
         background-color: {p.window_bg};
@@ -864,15 +866,40 @@ def build_qss(p: Palette) -> str:
         font-family: "{FONT_MONO}";
         font-size: {FONT_PT_MONO}pt;
         background-color: {p.surface};
+        color: {p.surface_fg};
         alternate-background-color: {p.surface};
     }}
     QTreeWidget::item {{
         background-color: {p.surface};
-        color: {p.surface_fg};
     }}
     QTreeWidget::item:selected {{
         background-color: {p.selection_bg};
         color: {p.surface_fg};
+    }}
+    QTreeWidget#suiteTree {{
+        font-family: "{FONT_UI}";
+        font-size: {FONT_PT_UI}pt;
+    }}
+    QTreeWidget#suiteTree::item {{
+        padding: 3px 6px;
+        border-bottom: 1px solid {p.border_soft};
+    }}
+    QTreeWidget#suiteTree::indicator {{
+        width: 14px;
+        height: 14px;
+        border: 1px solid {p.border};
+        border-radius: 3px;
+        background-color: {p.surface};
+    }}
+    QTreeWidget#suiteTree::indicator:checked {{
+        image: url("{check}");
+        background-color: {accent};
+        border-color: {accent};
+    }}
+    QTreeWidget#suiteTree::indicator:indeterminate {{
+        image: url("{dash}");
+        background-color: {accent};
+        border-color: {accent};
     }}
     QTableWidget {{
         background-color: {p.surface};
@@ -895,6 +922,9 @@ def build_qss(p: Palette) -> str:
         border-radius: 3px;
         text-align: center;
         min-height: 10px;
+    }}
+    QProgressBar#suiteProgress::chunk {{
+        background-color: {p.selection_bg};
     }}
     QProgressBar::chunk {{
         background-color: {p.mark};

@@ -79,14 +79,11 @@ def test_peripheral_and_runner_wire() -> None:
     assert "result_log" in aux_fn
     assert "quick_debug_ui=False" in aux_fn
 
-    runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    registry = (ROOT / "utils" / "suite_registry.py").read_text(encoding="utf-8")
-    assert 'build_chip_auger_steps("full_suite")' in runner
-    assert '排渣螺杆自动测试", "外设测试", {"cycles": 1}' in registry or (
-        '"cycles": 1' in registry and "排渣螺杆自动测试" in registry
-    )
-    assert "排渣螺杆堵转保护" not in runner and "排渣螺杆堵转保护" not in registry
-    assert "_ChipStallRunner" not in runner
+    from ui.modules.suite.wiring import FACTORIES
+    from utils.suite_registry import SUITE_BY_NAME
+
+    assert SUITE_BY_NAME["排渣螺杆自动测试"].start_kw == {"cycles": 1, "scenario": "full_suite"}
+    assert "排渣螺杆自动测试" in FACTORIES
     _ok("peripheral + runner wiring")
 
 

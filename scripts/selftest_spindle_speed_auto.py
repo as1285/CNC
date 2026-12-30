@@ -203,9 +203,9 @@ def test_ui_wire() -> None:
     assert "xy_sync" in speed_fn
     assert "_spindle_speed_xy_enable" in peri
     assert "_spindle_speed_z_step" in peri
-    runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "主轴转速自动测试" in runner
-    assert "_SpindleSpeedRunner" in runner
+    wiring = (ROOT / "ui" / "modules" / "suite" / "wiring.py").read_text(encoding="utf-8")
+    assert "主轴转速自动测试" in wiring
+    assert "_SpindleSpeedRunner" in wiring
     _ok("ui + runner wire")
 
 

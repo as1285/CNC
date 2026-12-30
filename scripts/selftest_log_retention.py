@@ -70,7 +70,7 @@ def test_main_window_wires_prune() -> None:
     src = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "prune_rotating_logs" in src
     assert "prune_log_files" in src
-    peri = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
+    peri = (ROOT / "ui" / "modules" / "suite" / "suite_log.py").read_text(encoding="utf-8")
     assert "auto_test_suite_*.txt" in peri
     mon = (ROOT / "utils" / "packet_loss_monitor.py").read_text(encoding="utf-8")
     assert "packet_loss_monitor_*.txt" in mon

@@ -5634,7 +5634,7 @@ class MainWindow(QMainWindow):
                 self._send_command_async,
                 self.serial_comm.is_connected,
                 self.log,
-                categories=("刀库", "外设"),
+                categories=("外设",),
             )
         self.auto_test_runner_module.create_tab(page=placeholder)
 

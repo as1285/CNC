@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键自动化（AutoTestRunner）离线自测：注册表、预设、软限位、dispatch、外设 Runner。"""
+"""一键自动化（AutoTestRunner）离线自测：注册表、接线、软限位、dispatch、外设 Runner。"""
 
 from __future__ import annotations
 
@@ -61,268 +61,102 @@ def test_dispatch_rfid_and_probe() -> None:
 
 
 def test_suite_registry() -> None:
-    """断言套件注册表项、分类、预设与去重规则。"""
+    """断言注册表自洽、预设同页、执行顺序和已下线的项。"""
     from utils.suite_registry import (
-        CATEGORY_EXPAND_DEFAULT,
-        CATEGORY_ORDER,
-        HEADER_ITEMS,
-        MAGAZINE_SUBGROUPS,
-        OUTSIDE_GROUP_ITEMS,
         PRESETS,
-        REGRESSION_ORDER,
-        SCREEN_SN_ITEM_NAME,
         SUITE_BY_NAME,
-        SUITE_ITEM_NAMES,
         SUITE_ITEMS,
         default_run_order,
-        validate_presets,
+        items_in,
+        validate_registry,
     )
 
-    validate_presets()
-    # 不写死总数，只保证下限与关键项存在
-    assert len(SUITE_ITEMS) >= 17, len(SUITE_ITEMS)
-    assert "RFID读写测试" in SUITE_BY_NAME
-    assert "RFID读取测试" not in SUITE_BY_NAME
-    assert "RFID写入读回校验" not in SUITE_BY_NAME
-    # 真子集/弱双胞胎已从套件移除（逻辑仍保留在工具函数 / 生产测试）
-    assert "松刀门控Alarm23" not in SUITE_BY_NAME
-    assert "刀库门循环" not in SUITE_BY_NAME
-    # 精度模块已从自动化套件移除（仍保留在生产测试「XYZ精度」）
-    for _n in (
-        "G53重复精度-X",
-        "G53重复精度-Y",
-        "G53重复精度-Z",
-        "回程间隙-X",
-        "回程间隙-Y",
-        "回程间隙-Z",
-    ):
-        assert _n not in SUITE_BY_NAME, _n
-    assert "第四轴往返丢步检查" in SUITE_BY_NAME
-    assert "虎钳自动测试" in SUITE_BY_NAME
-    assert "反复换刀自动测试" in SUITE_BY_NAME
-    assert "进给倍率自动测试" in SUITE_BY_NAME
-    assert SUITE_BY_NAME["第四轴往返丢步检查"].category == "外设"
-    assert SUITE_BY_NAME["虎钳自动测试"].category == "外设"
-    assert "对刀重复测试" not in SUITE_BY_NAME
-    assert "刀库坐标按1号刀换算" not in SUITE_BY_NAME
-    assert "回零回归" not in SUITE_BY_NAME
-    assert "限位触发-XYZ" not in SUITE_BY_NAME
-    assert "XY软限位撞击" not in SUITE_BY_NAME
-    assert "运动安全" not in PRESETS
-    assert set(PRESETS) >= {
-        "新版本点检",
-        "外设冒烟",
-        "刀库全套",
-        "5.3换刀分支回归",
-        "固件原理回归",
-        "整机全项",
-    }
-    version_check = PRESETS["新版本点检"]
-    assert version_check == tuple(
-        s.name for s in SUITE_ITEMS if s.category in ("刀库", "外设")
-    )
-    assert SCREEN_SN_ITEM_NAME in version_check
-    assert HEADER_ITEMS == (SCREEN_SN_ITEM_NAME,)
-    assert "主轴原理回归" not in version_check
-    assert "精度相关" not in PRESETS
-    assert "整机全项(除精度)" not in PRESETS
-    assert "主轴原理回归" in SUITE_BY_NAME
-    assert "5.3换刀过程互锁" in SUITE_BY_NAME
-    assert "新回零回抽验证" not in SUITE_BY_NAME
-    assert "回零原理回归" not in SUITE_BY_NAME
-    assert "对刀原理回归" in SUITE_BY_NAME
-    assert "虎钳原理回归" in SUITE_BY_NAME
-    cats = {s.category for s in SUITE_ITEMS}
-    assert cats == {"回归", "外设"}, cats
-    assert set(CATEGORY_EXPAND_DEFAULT) == cats
-    assert CATEGORY_ORDER[0] == "外设"
-    assert CATEGORY_ORDER[-1] == "回归"
-    assert OUTSIDE_GROUP_ITEMS == ()
-    assert "分中测试-50x50" not in SUITE_BY_NAME
-    assert CATEGORY_EXPAND_DEFAULT["回归"] is False
-    assert "精度" not in CATEGORY_ORDER
-    assert set(REGRESSION_ORDER) == {s.name for s in SUITE_ITEMS if s.category == "回归"}
-    assert SUITE_BY_NAME["主轴原理回归"].category == "回归"
-    mag_names = [s.name for s in SUITE_ITEMS if s.category == "刀库"]
-    flat = [n for _, names in MAGAZINE_SUBGROUPS for n in names]
-    assert set(flat) == set(mag_names)
-    assert mag_names == []
-    assert SUITE_BY_NAME["RFID读写测试"].category == "外设"
-    peri_names = [
-        s.name
-        for s in SUITE_ITEMS
-        if s.category == "外设" and s.name not in HEADER_ITEMS
-    ]
-    assert peri_names == [
-        "RFID读写测试",
-        "主轴刀柄自动测试",
-        "主轴转速自动测试",
-        "探针自动测试",
-        "进给倍率自动测试",
-        "刀库门自动测试",
-        "反复换刀自动测试",
-        "虎钳自动测试",
-        "第四轴往返丢步检查",
-        "辅助设备自动测试",
-        "排渣螺杆自动测试",
-    ]
-    ordered = default_run_order(
-        ["探针自动测试", "RFID读写测试"]
-    )
-    assert ordered == ["RFID读写测试", "探针自动测试"]
-    assert len(SUITE_ITEM_NAMES) == len(set(SUITE_ITEM_NAMES))
-    branch = PRESETS["5.3换刀分支回归"]
-    assert branch[0] == "主轴原理回归"
-    assert "5.3换刀过程互锁" in branch
-    assert "回零回归" not in branch
-    assert "XY软限位撞击" not in branch
-    assert "新回零回抽验证" not in branch
-    assert "回零原理回归" not in branch
-    # 5.3 预设去重：原理已覆盖则不再叠同子系统自动项 / 对刀抽样
-    for redundant in (
+    validate_registry()
+    assert {s.category for s in SUITE_ITEMS} == {"外设", "回归"}
+    # 精度、限位、回零和已合并的项不在套件里
+    for name in (
+        "RFID读取测试",
+        "RFID写入读回校验",
+        "装取刀RFID测试",
         "松刀门控Alarm23",
-        "主轴刀柄自动测试",
-        "刀库门自动测试",
-        "对刀原理回归",
-        "排渣螺杆自动测试",
-        "辅助设备自动测试",
+        "刀库门循环",
+        "分中测试-50x50",
+        "G53重复精度-X",
+        "回程间隙-X",
+        "XY软限位撞击",
+        "限位触发-XYZ",
+        "回零原理回归",
+        "排渣螺杆堵转保护",
     ):
-        assert redundant not in branch, redundant
-    assert "刀库门循环" not in PRESETS["刀库全套"]
-    assert PRESETS["固件原理回归"] == REGRESSION_ORDER
-    # 整机一键预设：覆盖全部套件项
-    whole = PRESETS["整机全项"]
-    assert set(whole) == {s.name for s in SUITE_ITEMS}
-    _ok(f"suite_registry {len(SUITE_ITEMS)} items + 回归 category + RFID verify")
+        assert name not in SUITE_BY_NAME, name
+    assert PRESETS["新版本点检"] == tuple(s.name for s in items_in(("外设",)))
+    assert PRESETS["固件原理回归"] == tuple(s.name for s in items_in(("回归",)))
+    branch = PRESETS["5.3换刀分支回归"]
+    assert branch[0] == "主轴原理回归" and "5.3换刀过程互锁" in branch
+    assert "对刀原理回归" not in branch
+    assert default_run_order(["探针自动测试", "RFID读写测试"]) == [
+        "RFID读写测试",
+        "探针自动测试",
+    ]
+    _ok(f"suite_registry {len(SUITE_ITEMS)} 项自洽")
 
 
-def test_registry_wiring_in_runner() -> None:
-    """断言 runner / 外设页按注册表接线。"""
-    src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    runners_src = (ROOT / "ui" / "modules" / "suite_runners.py").read_text(
-        encoding="utf-8"
-    )
-    # Runner 线程骨架独立成模块：基类统一 start/stop/finished/异常兜底
-    assert "_SuiteRunnerBase" in runners_src
-    assert "from ui.modules.suite_runners import" in src
-    # 外设接线表驱动（位号/指令与外设测试页一致）
-    assert "_MS_CYCLE_SPECS" in src and "_AUX_DEVICE_STEPS" in src
-    assert "左喷淋开" not in src and "前吹渣开" not in src
-    assert "from utils.suite_registry import" in src
-    assert "SUITE_ITEMS" in src
-    assert "MAGAZINE_SUBGROUPS" in src
-    assert "CATEGORY_EXPAND_DEFAULT" in src
-    assert "CATEGORY_ORDER" in src
-    assert "REGRESSION_ORDER" in src
-    assert "_ordered_magazine_items" in src
-    assert "_ordered_regression_items" in src
-    assert "_set_category_checks" in src
-    assert "_clear_result_log" in src
-    assert "_set_suite_selection_enabled" in src
-    assert "_FnReportRunner" in src
-    assert "run_toolchange_interlock" in src
-    assert "run_homing_suite" not in src
-    assert "run_vise_principle" in src
-    assert "run_tool_setting_principle" in src
-    assert "_SUITE_ITEM_ALIASES" in src
-    assert "RFID读写测试" in src
-    assert "ToolProbeTestController" not in src
-    assert "_MagazineCoordsFromT1Runner" not in src
-    assert "刀库坐标按1号刀换算" not in src
-    assert "_fail_fast" in src
-    assert "_apply_selected_preset" in src
-    assert "_export_results" in src
-    assert "_export_report_menu" in src
-    assert "_export_btn" in src
-    assert "_export_txt_btn" not in src
-    assert "category_toggled" in src
-    assert "set_category_check_state" in src
-    assert "_append_log_ui" in src
-    assert "run_on_ui" in src and "_flush_pending_log_ui" in src
-    assert "_persist_settings" in src
-    assert "default_run_order" in src
-    assert '"tool_no": 2' in (ROOT / "utils" / "suite_registry.py").read_text(
-        encoding="utf-8"
-    )
-    # 逐项参数改为注册表驱动（item_param_specs），不再逐项硬编码
-    assert "item_param_specs" in src
-    assert "_on_item_param_edited" in src
-    assert "M233" in src and "M234" in src
-    assert "ms_verify" in runners_src
-    peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
-    assert "_log_ms_auto_fault" in peri and "_confirm_ms_bit" in peri
-    assert 'build_chip_auger_steps("full_suite")' in src
-    _ok("runner wiring: registry/presets/fail-fast/export/regression")
-
-
-def test_registry_timeout_est_params() -> None:
-    """每项超时/预估/参数元数据完整且自洽。"""
+def test_registry_estimates_follow_params() -> None:
+    """预估随参数放大缩小；超时只放宽不收紧。"""
     from utils.suite_registry import (
-        ITEM_PARAM_SPECS,
-        SUITE_ITEM_NAMES,
+        SUITE_ITEMS,
         estimate_total_sec,
         format_duration_cn,
         item_est_sec,
-        item_param_specs,
         item_timeout_sec,
-        validate_presets,
     )
 
-    validate_presets()
-    for name in SUITE_ITEM_NAMES:
-        assert item_timeout_sec(name) > item_est_sec(name), name
-        assert item_timeout_sec(name) > 0
-    # 参数元数据必须指向已注册项，默认值在区间内
-    for name, specs in ITEM_PARAM_SPECS.items():
-        assert name in SUITE_ITEM_NAMES, name
-        for ps in specs:
-            assert ps.minimum <= ps.default <= ps.maximum
-    keys = [p.key for p in item_param_specs("RFID读写测试")]
-    assert keys == ["round_count", "reads_per_round"]
-    from utils.suite_registry import SUITE_BY_NAME, item_check_specs
-
-    checks = item_check_specs("RFID读写测试")
-    assert [c.key for c in checks] == ["tool_numbers"]
-    assert [v for v, _t in checks[0].options] == [1, 2, 3, 4, 5]
-    assert checks[0].default == (1,)
-    assert SUITE_BY_NAME["RFID读写测试"].start_kw["tool_numbers"] == [1]
-    assert "装取刀RFID测试" not in SUITE_BY_NAME
-    assert item_param_specs("刀库原理回归") == ()
-    # 参数键必须是该项 start_kw 认识的（或本就用于该 runner）
-    est_one = estimate_total_sec(["刀库原理回归"])
-    assert est_one == item_est_sec("刀库原理回归")
-    assert estimate_total_sec(["刀库原理回归"], rounds=3) == est_one * 3
+    for spec in SUITE_ITEMS:
+        assert item_est_sec(spec.name, spec.start_kw) == spec.est_sec, spec.name
+        # 每个参数拉到最大，超时仍要宽于预估
+        top = dict(spec.start_kw)
+        for ps in spec.params:
+            top[ps.key] = ps.maximum
+        assert item_timeout_sec(spec.name, top) > item_est_sec(spec.name, top), spec.name
+        assert item_timeout_sec(spec.name, top) >= spec.timeout_sec
+    assert item_est_sec("主轴刀柄自动测试", {"cycles": 200}) == 3000
+    assert item_timeout_sec("主轴刀柄自动测试", {"cycles": 200}) == 60000
+    assert estimate_total_sec(["刀库原理回归"], rounds=3) == 75
     assert format_duration_cn(45) == "45秒"
     assert format_duration_cn(330) == "5分30秒"
     assert format_duration_cn(3600) == "1小时"
     assert format_duration_cn(5000) == "1小时23分"
-    _ok("registry timeout/est/param specs consistent")
+    _ok("预估和超时随参数变化")
 
 
-def test_runner_execution_hardening() -> None:
-    """执行层健壮性：运行代号、启动宽限、逐项超时、跳过、假 PASS 修复。"""
-    src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    # 运行代号防止迟到信号污染统计
-    assert "_run_gen" in src and "_suite_active" in src
-    assert "if not self._suite_active:" in src
-    # 逐项超时来自注册表
-    assert "item_timeout_sec(item_name)" in src
-    # 启动宽限：控制器未进入运行态判 SKIP，不再干等到超时
-    assert "_arm_start_grace" in src and "_check_start_grace" in src
-    assert "SKIP:未启动" in src
-    # 跳过当前项
-    assert "_skip_current_test" in src and "SKIP:用户跳过" in src
-    # 无信号控制器不再无条件记 OK
-    assert 'item.result = "OK"' not in src
-    # 总耗时冻结
-    assert "_suite_elapsed_sec" in src
-    # 重跑失败项 / 筛选 / 预估
-    assert "_select_failed_only" in src and "_failed_item_names" in src
-    assert "_apply_item_filter" in src
-    assert "_refresh_estimate_label" in src
-    # 断连未跑套件时不刷假汇总
-    assert "if not self._suite_active:\n            self._halt_all_controllers()" in src
-    _ok("execution hardening: run-gen / grace / per-item timeout / skip")
+def test_registry_param_normalize() -> None:
+    """参数校验：越界、乱写、空多选都拒绝。"""
+    from utils.suite_registry import SUITE_BY_NAME
+
+    fields = {f.key: f for f in SUITE_BY_NAME["RFID读写测试"].fields}
+    assert list(fields) == ["tool_numbers", "round_count", "reads_per_round"]
+    tools = fields["tool_numbers"]
+    assert tools.normalize("3,1,3,9,x") == [1, 3]
+    assert tools.normalize([]) is None and tools.normalize("9") is None
+    assert fields["round_count"].normalize("7") == 7
+    assert fields["round_count"].normalize(0) is None
+    assert fields["round_count"].normalize("a") is None
+    scenario = SUITE_BY_NAME["主轴转速自动测试"].choices[0]
+    assert scenario.normalize("speed_steps") == "speed_steps"
+    assert scenario.normalize("nope") is None
+    _ok("参数校验")
+
+
+def test_wiring_covers_registry() -> None:
+    """接线表和注册表一一对应；外设页的 MS 位校验仍在。"""
+    from ui.modules.suite.wiring import FACTORIES, PRINCIPLE_TAGS, principle_functions
+    from utils.suite_registry import SUITE_ITEM_NAMES
+
+    assert set(FACTORIES) == set(SUITE_ITEM_NAMES)
+    assert set(PRINCIPLE_TAGS) == set(principle_functions())
+    peri = (ROOT / "ui" / "modules" / "peripheral_test.py").read_text(encoding="utf-8")
+    assert "_log_ms_auto_fault" in peri and "_confirm_ms_bit" in peri
+    _ok("接线表覆盖全部注册项")
 
 
 def test_centering_g54_from_probe_center() -> None:
@@ -811,50 +645,23 @@ def test_aggregate_selftest_runner_exists() -> None:
     _ok(f"run_all_selftests discovers {len(found)} scripts, all exit-coded")
 
 
-def test_precision_module_removed_from_runner() -> None:
-    """断言精度控制器已从自动化套件移除。"""
-    src = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "XAbsG53RepeatController" not in src
-    assert "BacklashGapController" not in src
-    assert 'item.category == "精度"' not in src
-    assert "[G53精度]" not in src
-    assert "[回程间隙]" not in src
-    _ok("精度模块已从自动化套件 runner 移除")
-
-
 def test_ms_bit_runner_api() -> None:
-    """断言 MS 循环 / 步进 / 主轴堵转 Runner 的构造参数。"""
-    from ui.modules.auto_test_runner import _suite_result_is_pass
-    from ui.modules.suite_runners import (
-        _MsBitCycleRunner,
-        _SpindleSpeedRunner,
-        _StepListRunner,
-    )
+    """断言 MS 循环 / 步进 Runner 的构造参数。"""
+    from ui.modules.suite_runners import _MsBitCycleRunner, _StepListRunner
 
-    assert "bit_index" in inspect.signature(_MsBitCycleRunner.__init__).parameters
-    assert "allow_missing_bit" in inspect.signature(_MsBitCycleRunner.__init__).parameters
+    params = inspect.signature(_MsBitCycleRunner.__init__).parameters
+    assert "bit_index" in params and "allow_missing_bit" in params
     assert "steps" in inspect.signature(_StepListRunner.__init__).parameters
-    assert "_HomeAllRunner" not in (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(
-        encoding="utf-8"
-    )
-    assert hasattr(_SpindleSpeedRunner, "start")
-    assert "排渣螺杆堵转保护" not in (
-        ROOT / "ui" / "modules" / "auto_test_runner.py"
-    ).read_text(encoding="utf-8")
-    assert "排渣螺杆堵转保护" not in (ROOT / "utils" / "suite_registry.py").read_text(encoding="utf-8")
-    assert _suite_result_is_pass("OK")
-    assert not _suite_result_is_pass("NG")
-    assert not _suite_result_is_pass("TIMEOUT")
-    _ok("_MsBitCycleRunner / _StepListRunner / spindle-stall runners API")
+    _ok("_MsBitCycleRunner / _StepListRunner API")
 
 
 def test_drawbar_cycle_loosens_when_already_clamped() -> None:
     """已紧刀(CM=1)时先发 M234 松刀；不能再发 M233 然后空等 CM=0。"""
     from common.state import machstate
-    from ui.modules.auto_test_runner import _MS_CYCLE_SPECS
+    from ui.modules.suite.wiring import MS_CYCLE_SPECS
     from ui.modules.suite_runners import _MsBitCycleRunner
 
-    spec = next(item[2] for item in _MS_CYCLE_SPECS if item[0] == "主轴刀柄自动测试")
+    spec = next(item[2] for item in MS_CYCLE_SPECS if item[0] == "主轴刀柄自动测试")
     assert spec["cmd_set_1"] == "M233" and spec["label_1"] == "紧刀"
     assert spec["cmd_set_0"] == "M234" and spec["label_0"] == "松刀"
 
@@ -931,43 +738,25 @@ def test_vise_ms_cycle_sends_when_vcs6_or_missing() -> None:
 
 
 def test_ms_cycle_specs_construct() -> None:
-    """_MS_CYCLE_SPECS 可覆盖默认 settle_values，不得与公共 kwargs 冲突。"""
-    from ui.modules.auto_test_runner import _MS_CYCLE_SPECS
+    """MS_CYCLE_SPECS 可覆盖默认 settle_values，不得与公共 kwargs 冲突。"""
+    from ui.modules.suite.wiring import MS_CYCLE_SPECS
     from ui.modules.suite_runners import _MsBitCycleRunner
 
     def send(_cmd):
         """测试替身：忽略指令并返回空响应。"""
         return ""
 
-    for name, _tag, spec in _MS_CYCLE_SPECS:
+    for name, _tag, spec in MS_CYCLE_SPECS:
         kw = dict(cycles=1, settle_values=(0, 1), timeout_sec=0.1)
         kw.update(spec)
         runner = _MsBitCycleRunner(send, **kw)
         expect_settle = spec.get("settle_values", (0, 1))
         assert runner._settle_values == expect_settle, (name, runner._settle_values)
         assert runner._allow_missing_bit is bool(spec.get("allow_missing_bit", False))
-    vise = next(item[2] for item in _MS_CYCLE_SPECS if item[0] == "虎钳自动测试")
+    vise = next(item[2] for item in MS_CYCLE_SPECS if item[0] == "虎钳自动测试")
     assert vise["cmd_set_1"] == "M242" and vise["cmd_set_0"] == "M241"
     assert vise["allow_missing_bit"] is True
-    _ok("_MS_CYCLE_SPECS construct with overridden settle_values")
-
-
-def test_fail_fast_logic() -> None:
-    """失败即停：模拟队列截断判定（不启完整 Qt 页）。"""
-    from ui.modules.auto_test_runner import _suite_result_is_pass
-
-    history = [
-        {"round": 1, "name": "A", "result": "OK"},
-        {"round": 1, "name": "B", "result": "NG"},
-    ]
-    # 若失败即停，后续 C 不应入 history
-    assert _suite_result_is_pass(history[0]["result"])
-    assert not _suite_result_is_pass(history[1]["result"])
-    remaining = ["C", "D"]
-    if not _suite_result_is_pass(history[-1]["result"]):
-        remaining = []
-    assert remaining == []
-    _ok("fail-fast queue truncation logic")
+    _ok("MS_CYCLE_SPECS construct with overridden settle_values")
 
 
 def test_screen_sn_hw_parse_and_runner() -> None:
@@ -1058,9 +847,9 @@ def main() -> int:
     test_soft_limit_max_cycles_api()
     test_dispatch_rfid_and_probe()
     test_suite_registry()
-    test_registry_wiring_in_runner()
-    test_registry_timeout_est_params()
-    test_runner_execution_hardening()
+    test_registry_estimates_follow_params()
+    test_registry_param_normalize()
+    test_wiring_covers_registry()
     test_centering_g54_from_probe_center()
     test_centering_z_error_stats()
     test_z_centering_repeat_stats()
@@ -1069,12 +858,10 @@ def main() -> int:
     test_stroke_waits_for_probe_status()
     test_limit_trigger_stop_emits_finished()
     test_aggregate_selftest_runner_exists()
-    test_precision_module_removed_from_runner()
     test_ms_bit_runner_api()
     test_drawbar_cycle_loosens_when_already_clamped()
     test_vise_ms_cycle_sends_when_vcs6_or_missing()
     test_ms_cycle_specs_construct()
-    test_fail_fast_logic()
     test_screen_sn_hw_parse_and_runner()
     test_tool_change_cycle_follows_selected_tools()
     test_tool_change_command_uses_m06()

@@ -160,9 +160,8 @@ def test_wires() -> None:
     assert "_sync_rfid_write_line_from_fields" not in send_src
     assert "_selected_rfid_write_tools" in send_src
     assert "_rfid_write_line_for_tool" in send_src
-    runner = (ROOT / "ui" / "modules" / "auto_test_runner.py").read_text(encoding="utf-8")
-    assert "RFIDWriteReadTestController" in runner
-    assert "RFID写入读回校验" not in runner or "_SUITE_ITEM_ALIASES" in runner
+    wiring = (ROOT / "ui" / "modules" / "suite" / "wiring.py").read_text(encoding="utf-8")
+    assert "RFIDWriteReadTestController" in wiring
     _ok("UI + suite wiring")
 
 

@@ -354,9 +354,7 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     app.processEvents()
     runner = window.auto_test_runner_module
     assert runner is not None
-    assert getattr(runner, "_stat_total_label", None) is not None
-    assert getattr(runner, "_export_btn", None) is not None
-    assert "导出报告" in runner._export_btn.text()
+    assert runner.export_btn.text() == "导出报告"
 
     prod = window.production_test_module
     window.ensure_all_test_modules_ready()
@@ -365,10 +363,10 @@ def test_main_window_startup_shutdown_smoke(app: QApplication) -> None:
     spot = window.auto_test_runner_module
     reg = window.regression_test_module
     assert spot is not None and reg is not None
-    assert spot._test_items and all(i.category != "回归" for i in spot._test_items)
-    assert reg._test_items and all(i.category == "回归" for i in reg._test_items)
-    assert "回归" not in spot._category_groups
-    assert set(reg._category_groups) == {"回归"}
+    assert spot.items and all(i.spec.category == "外设" for i in spot.items)
+    assert reg.items and all(i.spec.category == "回归" for i in reg.items)
+    assert set(spot.scheduler.controllers) == set(spot.by_name)
+    assert set(reg.scheduler.controllers) == set(reg.by_name)
     for i in range(prod._sub_tabs.count()):
         prod._ensure_sub_tab_built(i)
         app.processEvents()

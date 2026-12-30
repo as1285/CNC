@@ -118,9 +118,9 @@ def test_stability_continues_after_empty_sample() -> None:
 
 def test_suite_registered() -> None:
     """断言子模块通信丢包率已注册。"""
-    from utils.suite_registry import SUITE_BY_NAME, validate_presets
+    from utils.suite_registry import SUITE_BY_NAME, validate_registry
 
-    validate_presets()
+    validate_registry()
     assert "子模块通信丢包率" in SUITE_BY_NAME
     _ok("suite item registered")
 

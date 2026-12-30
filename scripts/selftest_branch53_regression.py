@@ -51,9 +51,9 @@ def test_interlock_simulate() -> None:
 
 def test_preset_registered() -> None:
     """断言 5.3 换刀分支回归预设已注册且项可解析。"""
-    from utils.suite_registry import PRESETS, SUITE_BY_NAME, validate_presets
+    from utils.suite_registry import PRESETS, SUITE_BY_NAME, validate_registry
 
-    validate_presets()
+    validate_registry()
     assert "5.3换刀分支回归" in PRESETS
     for name in PRESETS["5.3换刀分支回归"]:
         assert name in SUITE_BY_NAME, name
