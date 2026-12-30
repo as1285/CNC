@@ -810,6 +810,7 @@ function jogRow() {
 function jogKey(label, onClick, className) {
   const node = button(label, onClick, className);
   node.title = label;
+  node.dataset.axis = label[0];
   return node;
 }
 
