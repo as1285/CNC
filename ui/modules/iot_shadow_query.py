@@ -271,7 +271,7 @@ class IotShadowQueryModule:
         page.addWidget(
             WrappingLabel(
                 "只查询 SN 以前缀开头的设备，并与下面填写的版本逐项对比。"
-                "留空的版本不参与对比。版本不同的 SN 列在下方，可直接复制。"
+                "留空的版本不参与对比。填写指定版本后，版本一致和版本不同的 SN 分别列在下方，可直接复制。"
             )
         )
 
@@ -314,6 +314,25 @@ class IotShadowQueryModule:
         self.batch_progress.setRange(0, 100)
         self.batch_progress.setValue(0)
         page.addWidget(self.batch_progress)
+
+        match_head = QHBoxLayout()
+        self.match_caption = QLabel("版本一致的 SN")
+        self.match_caption.setStyleSheet("font-weight: 700;")
+        match_head.addWidget(self.match_caption)
+        match_head.addStretch(1)
+        self.copy_match_button = QPushButton("复制一致 SN")
+        tune_push_button(self.copy_match_button, role="compact", min_width=112)
+        self.copy_match_button.clicked.connect(self.copy_matched_sns)
+        match_head.addWidget(self.copy_match_button)
+        page.addLayout(match_head)
+
+        self.match_edit = QPlainTextEdit()
+        self.match_edit.setReadOnly(True)
+        self.match_edit.setFont(mono_font())
+        self.match_edit.setPlaceholderText("版本和输入一致的机器 SN 会显示在这里，每行一个。")
+        self.match_edit.setMinimumHeight(64)
+        self.match_edit.setMaximumHeight(120)
+        page.addWidget(self.match_edit)
 
         mismatch_head = QHBoxLayout()
         self.mismatch_caption = QLabel("版本不同的 SN")
@@ -446,6 +465,10 @@ class IotShadowQueryModule:
         self.batch_progress.setRange(0, 0)
         self.batch_status.setText("正在筛选并查询…")
         self.batch_message.setText(f"正在查询 SN 以 {prefix} 开头的设备。")
+        self.match_edit.clear()
+        self.mismatch_edit.clear()
+        self.match_caption.setText("版本一致的 SN")
+        self.mismatch_caption.setText("版本不同的 SN")
         threading.Thread(
             target=self._batch_worker,
             args=(prefix, expected),
@@ -460,9 +483,16 @@ class IotShadowQueryModule:
         self.stop_batch_button.setEnabled(False)
         self.batch_status.setText("正在停止…")
 
+    def copy_matched_sns(self) -> None:
+        """把版本一致的 SN 复制到剪贴板，每行一个。"""
+        self._copy_sn_list(self.match_edit)
+
     def copy_mismatch_sns(self) -> None:
         """把版本不同的 SN 复制到剪贴板，每行一个。"""
-        text = self.mismatch_edit.toPlainText().strip()
+        self._copy_sn_list(self.mismatch_edit)
+
+    def _copy_sn_list(self, edit: QPlainTextEdit) -> None:
+        text = edit.toPlainText().strip()
         if not text:
             self.batch_message.setText("没有可复制的 SN。")
             return
@@ -492,10 +522,11 @@ class IotShadowQueryModule:
     def _show_batch_result(self, result: BatchCompareResult) -> None:
         self._set_batch_idle()
         self.batch_message.setText(result.message)
+        self.match_edit.setPlainText("\n".join(result.matched_sns))
         self.mismatch_edit.setPlainText("\n".join(result.mismatched_sns))
         self.detail_edit.setPlainText(result.detail_text)
-        count = len(result.mismatched_sns)
-        self.mismatch_caption.setText(f"版本不同的 SN（{count}）")
+        self.match_caption.setText(f"版本一致的 SN（{len(result.matched_sns)}）")
+        self.mismatch_caption.setText(f"版本不同的 SN（{len(result.mismatched_sns)}）")
         if result.total:
             self.batch_progress.setRange(0, result.total)
             self.batch_progress.setValue(result.checked)

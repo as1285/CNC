@@ -414,6 +414,7 @@ def test_prefix_batch_compare() -> None:
         assert result.total == 4, result.total
         assert result.checked == 4
         assert result.matched == 1
+        assert result.matched_sns == ["PA2610000010001"], result.matched_sns
         assert result.mismatched_sns == ["PA2610000010002"], result.mismatched_sns
         assert result.failed_count == 1
         assert result.not_found_count == 1
@@ -516,9 +517,13 @@ def test_use_current_and_copy_mismatch() -> None:
         mod.use_current_as_expected()
         assert mod._expected_edits["boardHwVersion"].text() == "0.5.9"
 
+        mod.match_edit.setPlainText("PA2610000010001\nPA2610000010007\n")
         mod.mismatch_edit.setPlainText("PA2610000010002\nPA2610000010008\n")
         previous = QGuiApplication.clipboard().text()
         try:
+            mod.copy_matched_sns()
+            assert QGuiApplication.clipboard().text() == "PA2610000010001\nPA2610000010007"
+            assert "已复制 2 个 SN" in mod.batch_message.text()
             mod.copy_mismatch_sns()
             assert QGuiApplication.clipboard().text() == "PA2610000010002\nPA2610000010008"
             assert "已复制 2 个 SN" in mod.batch_message.text()
@@ -559,6 +564,7 @@ def test_batch_button_lists_mismatch_sn() -> None:
                 total=2,
                 checked=2,
                 matched=1,
+                matched_sns=["PA2610000010001"],
                 mismatched_sns=["PA2610000010099"],
                 detail_text="PA2610000010099    C500\n  主控版本：期望 1.0.63，实际 1.0.51",
             )
@@ -581,8 +587,10 @@ def test_batch_button_lists_mismatch_sn() -> None:
             if not mod._batch_busy:
                 break
             time.sleep(0.05)
+        assert mod.match_edit.toPlainText() == "PA2610000010001", mod.match_edit.toPlainText()
         assert mod.mismatch_edit.toPlainText() == "PA2610000010099", mod.mismatch_edit.toPlainText()
         assert "PA2610000010099" in mod.detail_edit.toPlainText()
+        assert mod.match_caption.text() == "版本一致的 SN（1）"
         assert mod.mismatch_caption.text() == "版本不同的 SN（1）"
         assert mod.batch_button.text() == "一键查询并对比"
         assert mod.batch_button.isEnabled()
@@ -608,6 +616,7 @@ def test_page_builds() -> None:
     button_text = [button.text() for button in tabs.findChildren(QPushButton)]
     assert "打开文件夹" in button_text, button_text
     assert "一键查询并对比" in button_text, button_text
+    assert "复制一致 SN" in button_text, button_text
     assert "复制不一致 SN" in button_text, button_text
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
     assert "_init_iot_shadow_module" in source

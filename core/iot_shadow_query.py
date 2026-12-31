@@ -174,6 +174,7 @@ class BatchCompareResult:
     total: int = 0
     checked: int = 0
     matched: int = 0
+    matched_sns: list[str] = field(default_factory=list)
     mismatched_sns: list[str] = field(default_factory=list)
     failed_count: int = 0
     not_found_count: int = 0
@@ -751,6 +752,7 @@ class DeviceQueryService:
             total=total,
             checked=len(devices),
             matched=sum(1 for item in devices if item.status == "match"),
+            matched_sns=matched_sns(devices),
             mismatched_sns=mismatched_sns(devices),
             failed_count=sum(1 for item in devices if item.status == "failed"),
             not_found_count=sum(1 for item in devices if item.status == "not_found"),
@@ -988,11 +990,20 @@ def compare_device(record: DeviceRecord, expected: dict[str, str]) -> DeviceComp
     )
 
 
+def matched_sns(devices: list[DeviceCompare]) -> list[str]:
+    """按设备顺序收集版本一致的 SN，同一 SN 只出现一次。"""
+    return _sns_with_status(devices, "match")
+
+
 def mismatched_sns(devices: list[DeviceCompare]) -> list[str]:
     """按设备顺序收集版本不同的 SN，同一 SN 只出现一次。"""
+    return _sns_with_status(devices, "mismatch")
+
+
+def _sns_with_status(devices: list[DeviceCompare], status: str) -> list[str]:
     seen: list[str] = []
     for device in devices:
-        if device.status == "mismatch" and device.sn not in seen:
+        if device.status == status and device.sn not in seen:
             seen.append(device.sn)
     return seen
 

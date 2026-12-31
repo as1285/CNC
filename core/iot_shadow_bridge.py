@@ -79,6 +79,7 @@ def batch_dict(result) -> dict:
         "total": result.total,
         "checked": result.checked,
         "matched": result.matched,
+        "matched_sns": list(result.matched_sns),
         "mismatched_sns": list(result.mismatched_sns),
         "failed_count": result.failed_count,
         "not_found_count": result.not_found_count,

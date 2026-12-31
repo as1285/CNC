@@ -3973,6 +3973,9 @@ function cloudPanel() {
   const progress = document.createElement("progress");
   progress.max = 100;
   progress.value = 0;
+  const matched = document.createElement("textarea");
+  matched.readOnly = true;
+  matched.placeholder = "版本和输入一致的机器 SN，每行一个。";
   const mismatch = document.createElement("textarea");
   mismatch.readOnly = true;
   mismatch.placeholder = "版本不同的 SN，每行一个。";
@@ -3983,7 +3986,7 @@ function cloudPanel() {
   batchRow.className = "actions";
   batchRow.append(
     prefix.label,
-    button("一键查询并对比", () => startCompare(prefix.input, batchMessage, progress, mismatch, detail).catch(showErr)),
+    button("一键查询并对比", () => startCompare(prefix.input, batchMessage, progress, matched, mismatch, detail).catch(showErr)),
     button("停止", () => post("/api/cloud/cancel", {}).catch(showErr), "stop"),
   );
   const actionRow = document.createElement("div");
@@ -4008,6 +4011,12 @@ function cloudPanel() {
   const hardwareBox = document.createElement("div");
   hardwareBox.append(heading("硬件版本"), hardware);
   versions.append(softwareBox, hardwareBox);
+  const matchCopyRow = document.createElement("div");
+  matchCopyRow.className = "actions";
+  matchCopyRow.appendChild(button("复制一致 SN", async () => {
+    await navigator.clipboard.writeText(matched.value);
+    appendLog("已复制一致 SN");
+  }));
   const copyRow = document.createElement("div");
   copyRow.className = "actions";
   copyRow.appendChild(button("复制不一致 SN", async () => {
@@ -4016,16 +4025,18 @@ function cloudPanel() {
   }));
   const results = document.createElement("div");
   results.className = "compare-split";
+  const matchBox = document.createElement("div");
+  matchBox.append(heading("版本一致的 SN"), matchCopyRow, matched);
   const mismatchBox = document.createElement("div");
   mismatchBox.append(heading("版本不同的 SN"), copyRow, mismatch);
   const detailBox = document.createElement("div");
   detailBox.append(heading("差异明细"), detail);
-  results.append(mismatchBox, detailBox);
+  results.append(matchBox, mismatchBox, detailBox);
   const batchSection = document.createElement("section");
   batchSection.className = "cloud-section span";
   batchSection.append(
     heading("批量核对"),
-    hint("只查 SN 以前缀开头的设备。留空的版本不参与对比。"),
+    hint("只查 SN 以前缀开头的设备。填写指定版本后，列出和输入一致的机器 SN。留空的版本不参与对比。"),
     batchRow,
     actionRow,
     versions,
@@ -4201,10 +4212,11 @@ function findPrefix() {
   return label?.querySelector("input")?.value.trim() || "PA";
 }
 
-async function startCompare(prefixInput, batchMessage, progress, mismatch, detail) {
+async function startCompare(prefixInput, batchMessage, progress, matched, mismatch, detail) {
   const prefix = prefixInput.value.trim() || "PA";
   await saveExpected(prefix);
   batchMessage.textContent = "正在核对…";
+  matched.value = "";
   mismatch.value = "";
   detail.value = "";
   const job = await post("/api/cloud/job", { op: "compare", prefix, expected: expectedFromForm() });
@@ -4223,6 +4235,7 @@ async function startCompare(prefixInput, batchMessage, progress, mismatch, detai
   }
   const result = done.result || {};
   batchMessage.textContent = result.message || "核对完成";
+  matched.value = (result.matched_sns || []).join("\n");
   mismatch.value = (result.mismatched_sns || []).join("\n");
   detail.value = result.detail_text || "";
   progress.max = 100;
