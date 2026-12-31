@@ -32,6 +32,7 @@ from core.nes_device_query import (
     NesDevice,
     NesError,
     SnMatch,
+    load_default_account,
     match_sns,
     module_columns,
     parse_sns,
@@ -50,11 +51,12 @@ from ui.qt_style import (
 class NesDeviceQueryModule:
     """NES 版本页：账号、SN 输入、筛选和结果表。"""
 
-    def __init__(self, parent, notebook, *, settings: QSettings | None = None, client_factory=NesClient) -> None:
+    def __init__(self, parent, notebook, *, settings: QSettings | None = None, client_factory=NesClient, account=None) -> None:
         self.parent = parent
         self.notebook = notebook
         self._settings = settings if settings is not None else QSettings("CNC4TestTool", "NesDeviceQuery")
         self._client_factory = client_factory
+        self._account = account if account is not None else load_default_account()
         self._client: NesClient | None = None
         self._busy = False
         self._summary = ""
@@ -73,17 +75,22 @@ class NesDeviceQueryModule:
 
         login = QHBoxLayout()
         login.addWidget(QLabel("NES 账号"))
-        self.user_edit = QLineEdit(str(self._settings.value("username", "") or ""))
+        # 本机保存过的优先，否则用默认账号；默认密码只配默认账号。
+        default_user, default_password = self._account
+        username = str(self._settings.value("username", "") or "") or default_user
+        saved_password = str(self._settings.value("password", "") or "")
+        password = saved_password or (default_password if username == default_user else "")
+        self.user_edit = QLineEdit(username)
         tune_form_control(self.user_edit, chars=12, max_chars=18)
         login.addWidget(self.user_edit)
         login.addWidget(QLabel("密码"))
-        self.password_edit = QLineEdit(str(self._settings.value("password", "") or ""))
+        self.password_edit = QLineEdit(password)
         self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         tune_form_control(self.password_edit, chars=12, max_chars=18)
         login.addWidget(self.password_edit)
         self.remember_check = QCheckBox("记住密码")
         self.remember_check.setToolTip("密码以明文保存在本机当前用户的设置里，公用电脑不要勾选")
-        self.remember_check.setChecked(bool(self.password_edit.text()))
+        self.remember_check.setChecked(bool(saved_password))
         self.remember_check.toggled.connect(self._remember_toggled)
         login.addWidget(self.remember_check)
         login.addStretch(1)

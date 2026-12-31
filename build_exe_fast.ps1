@@ -1,5 +1,5 @@
 # Run from repo root: .\build_exe_fast.ps1
-# 快速增量打包：不 pip、不删 build 缓存；改代码后通常 1~3 分钟。
+# 快速增量打包：不 pip、不删 build 缓存；import 和依赖没变时复用上次的扫描结果，只重新编译并替换 EXE。
 # 首次或依赖/spec 大改后请先跑 .\build_exe.ps1 做全量干净构建。
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot

@@ -1,7 +1,8 @@
 """NES 平台设备查询：列出已入库设备，按 SN 查各模块最近上报的版本。
 
 只调用登录和设备列表两个接口，不修改平台数据。版本是设备最后一次上报的值，
-设备离线时不代表当前实际版本。账号密码由界面传入，不写在代码里。
+设备离线时不代表当前实际版本。默认账号读自不入库的
+``config/nes.json``，不写在代码里。
 """
 from __future__ import annotations
 
@@ -80,6 +81,18 @@ class SnMatch:
     query: str
     device: NesDevice | None
     similar: tuple[str, ...] = ()
+
+
+def load_default_account(path: Path | None = None) -> tuple[str, str]:
+    """默认账号和密码，来自本机 ``config/nes.json``。文件不存在或格式不对时返回空。"""
+    config_path = path or (Path(__file__).resolve().parents[1] / "config" / "nes.json")
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    return str(data.get("username") or ""), str(data.get("password") or "")
 
 
 def parse_sns(text: str) -> list[str]:

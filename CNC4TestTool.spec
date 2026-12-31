@@ -1,7 +1,18 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec：避免 collect_all 扫入无用测试包，缩短 Analysis。"""
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.join(SPECPATH, 'scripts'))
+import pack_cache
 
 datas = []
+# NES 默认账号只在打包机本地，不入库；存在时带进安装包，「NES 版本」页会自动填好。
+if os.path.isfile(os.path.join(SPECPATH, 'config', 'nes.json')):
+    datas.append((os.path.join(SPECPATH, 'config', 'nes.json'), 'config'))
+else:
+    print('NOTE: config/nes.json not found, NES account will not be pre-filled.')
 binaries = []
 hiddenimports = [
     'serial',
@@ -87,7 +98,10 @@ excludes = [
     'test',
     'unittest',
     'sphinx',
-    'setuptools.tests',
+    # 运行时用不到，只是被可选 import 顺带扫进来
+    'setuptools',
+    'distutils',
+    'pkg_resources',
     # esptool 可选依赖，烧录走外部工具时不打进包，可缩短 Analysis
     'cv2',
     'skimage',
@@ -135,6 +149,12 @@ _KEEP_QM = {
 }
 
 
+# boto3 自带全部 AWS 服务的描述文件（约 2000 个），逐个复制和杀毒扫描很慢。
+# 程序只调用 iot / iot-data / s3；其余几个是凭证登录（SSO、AssumeRole）要用的。
+# 新增 AWS 服务时要在这里补上，否则打包后报 UnknownServiceError。
+_KEEP_AWS_SERVICES = {'iot', 'iot-data', 's3', 'sts', 'sso', 'sso-oidc', 'signin'}
+
+
 def _norm(path):
     return str(path).replace('\\', '/').lower()
 
@@ -153,32 +173,50 @@ def _keep_binary(entry):
 
 def _keep_data(entry):
     name = _norm(entry[0])
+    for prefix in ('botocore/data/', 'boto3/data/'):
+        if name.startswith(prefix):
+            service, _, rest = name[len(prefix):].partition('/')
+            # 直接放在 data 下的 endpoints.json 等是公共文件，必须保留。
+            return not rest or service in _KEEP_AWS_SERVICES
     if 'numpy' in name or name.startswith('pil/') or '/pil/' in name or 'grpc_tools' in name:
         return False
     if '/translations/' in name and name.endswith('.qm'):
         return name.rsplit('/', 1)[-1] in _KEEP_QM
     return True
 
-a = Analysis(
-    ['main.py'],
-    pathex=[],
-    binaries=binaries,
-    datas=datas,
-    hiddenimports=hiddenimports,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=excludes,
-    noarchive=False,
-    optimize=0,
-)
-a.binaries = [entry for entry in a.binaries if _keep_binary(entry)]
-a.datas = [entry for entry in a.datas if _keep_data(entry)]
-pyz = PYZ(a.pure)
+
+# 项目里的 import、依赖版本和本文件都没变时，复用上次的依赖扫描结果，只重新编译代码。
+_analysis_path = os.path.join(workpath, 'analysis-cache.json')
+_key = pack_cache.analysis_key(SPECPATH, SPEC)
+_tocs = pack_cache.load_analysis(_analysis_path, _key, workpath)
+if _tocs is not None:
+    print('Imports and dependencies unchanged, reusing the last analysis.')
+else:
+    a = Analysis(
+        ['main.py'],
+        pathex=[],
+        binaries=binaries,
+        datas=datas,
+        hiddenimports=hiddenimports,
+        hookspath=[],
+        hooksconfig={},
+        runtime_hooks=[],
+        excludes=excludes,
+        noarchive=False,
+        optimize=0,
+    )
+    _tocs = {
+        'scripts': list(a.scripts),
+        'pure': list(a.pure),
+        'binaries': [entry for entry in a.binaries if _keep_binary(entry)],
+        'datas': [entry for entry in a.datas if _keep_data(entry)],
+    }
+    pack_cache.save_analysis(_analysis_path, _key, _tocs, workpath)
+pyz = PYZ(_tocs['pure'])
 
 exe = EXE(
     pyz,
-    a.scripts,
+    _tocs['scripts'],
     [],
     exclude_binaries=True,
     name='CNC4TestTool',
@@ -193,12 +231,24 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
 )
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    name='CNC4TestTool',
-)
+
+# COLLECT 每次都清空输出目录再整份复制。依赖文件没变时，变化全在 EXE 里，只替换 EXE。
+_out_dir = os.path.join(DISTPATH, 'CNC4TestTool')
+_stamp_path = os.path.join(workpath, 'collect-stamp.json')
+_rows = pack_cache.signature([*_tocs['binaries'], *_tocs['datas']], workpath)
+if pack_cache.output_is_current(_stamp_path, _rows, os.path.join(_out_dir, '_internal')):
+    print('Dependencies unchanged, replacing the EXE only.')
+    shutil.copy2(exe.name, os.path.join(_out_dir, os.path.basename(exe.name)))
+else:
+    if os.path.exists(_stamp_path):
+        os.remove(_stamp_path)
+    coll = COLLECT(
+        exe,
+        _tocs['binaries'],
+        _tocs['datas'],
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name='CNC4TestTool',
+    )
+    pack_cache.save_output(_stamp_path, _rows)

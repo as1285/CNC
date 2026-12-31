@@ -103,9 +103,11 @@ samples/                     # G-code 样例与轮巡老化程序
 python scripts/run_all_selftests.py            # 全量离线自测
 python scripts/run_all_selftests.py -k alarm   # 按文件名筛选
 python scripts/run_all_selftests.py --list     # 只列出脚本
-.\build_exe.ps1                                # 全量打包
-.\build_exe_fast.ps1                           # 日常增量
+.\build_exe.ps1                                # 全量打包：首次、升级依赖后、正式发布前
+.\build_exe_fast.ps1                           # 日常增量：import 和依赖没变时只替换 EXE（判断在 scripts/pack_cache.py）
 ```
+
+「NES 版本」页的默认账号放在 `config/nes.json`（格式见 `config/nes.example.json`）。仓库是公开的，这个文件不入库；打包机上有它时会带进安装包。
 
 分发整个 `dist\CNC4TestTool` 文件夹（含 `_internal`）。快捷键：`Ctrl+Q` 退出，`Ctrl+7` 连接，`Ctrl+8` 刷新串口，`Ctrl+F` 搜索日志。
 

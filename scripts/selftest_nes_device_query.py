@@ -77,6 +77,20 @@ def test_parse_and_match() -> None:
     _ok("parse and match")
 
 
+def test_default_account() -> None:
+    from core.nes_device_query import load_default_account
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "nes.json"
+        assert load_default_account(path) == ("", "")
+        path.write_text("[1]", encoding="utf-8")
+        assert load_default_account(path) == ("", "")
+        # 记事本和 PowerShell 可能写入 BOM。
+        path.write_text('{"username": "a", "password": "b"}', encoding="utf-8-sig")
+        assert load_default_account(path) == ("a", "b")
+    _ok("default account")
+
+
 def test_client() -> None:
     from core.nes_device_query import NesAuthError, NesClient, NesError
 
@@ -128,7 +142,7 @@ def test_page() -> None:
         settings = QSettings(str(Path(folder) / "s.ini"), QSettings.Format.IniFormat)
         tabs = QTabWidget()
         page = NesDeviceQueryModule(
-            _Host(), tabs, settings=settings, client_factory=lambda u, p: NesClient(u, p, transport=server)
+            _Host(), tabs, settings=settings, client_factory=lambda u, p: NesClient(u, p, transport=server), account=("", "")
         )
         assert tabs.tabText(0) == "NES 版本" and not server.calls, "打开页面不应联网"
         page.query_all()
@@ -163,6 +177,15 @@ def test_page() -> None:
         page.query()
         wait()
         assert "登录失败" in page.message_label.text() and page.table.rowCount() == 0, "失败后不应留着旧结果"
+
+        # 默认账号自动填好；本机保存过别的账号时，不能配上默认密码。
+        empty = QSettings(str(Path(folder) / "empty.ini"), QSettings.Format.IniFormat)
+        filled = NesDeviceQueryModule(_Host(), tabs, settings=empty, account=("admin", "pw"))
+        assert (filled.user_edit.text(), filled.password_edit.text()) == ("admin", "pw")
+        assert not filled.remember_check.isChecked()
+        other = NesDeviceQueryModule(_Host(), tabs, settings=settings, account=("admin", "pw"))
+        assert (other.user_edit.text(), other.password_edit.text()) == ("u", "")
+        del empty
         settings.sync()
         del settings
     source = (ROOT / "ui" / "main_window.py").read_text(encoding="utf-8")
@@ -172,6 +195,7 @@ def test_page() -> None:
 
 def main() -> int:
     test_parse_and_match()
+    test_default_account()
     test_client()
     test_page()
     print("selftest_nes_device_query: OK")

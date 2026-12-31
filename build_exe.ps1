@@ -4,8 +4,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 # Prefer Windows Python Launcher (python.exe may be the Store alias stub).
-py -3 -m pip install -r requirements.txt -q
-py -3 -m pip install "pyinstaller>=6.0" -q
+py -3 -m pip install -r requirements.txt "pyinstaller>=6.0" -q --disable-pip-version-check
 
 # Clean previous outputs so a failed Analysis cannot leave a stale EXE
 foreach ($path in @("build", "dist\CNC4TestTool")) {

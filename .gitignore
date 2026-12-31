@@ -172,6 +172,7 @@ hex/
 jlink_*_burn.txt
 config/auto_test.json
 config/iot_things.csv
+config/nes.json
 
 # 本地生成的老化 / 冲击 G-code（勿提交）
 *限位老化*.txt
