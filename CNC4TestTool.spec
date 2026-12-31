@@ -23,6 +23,7 @@ hiddenimports = [
     'ui.modules.single_board_test',
     'ui.modules.single_board_fields_qt',
     'ui.modules.ota_upgrade',
+    'ui.modules.nes_device_query',
     'ui.modules.production_test',
     'ui.modules.production_test_complete_machine',
     'ui.modules.production_test_auto_burn',

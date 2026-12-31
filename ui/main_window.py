@@ -5497,6 +5497,7 @@ class MainWindow(QMainWindow):
             self._init_ota_module,
             self._init_iot_shadow_module,
             self._init_iot_ota_push_module,
+            self._init_nes_device_query_module,
             self._init_console_module,
             self._init_efficiency_module,
             self._init_production_module,
@@ -5751,6 +5752,12 @@ class MainWindow(QMainWindow):
         self.iot_ota_push_module = IotOtaPushModule(self, self.iot_shadow_query_module.sub_notebook)
         # 第一次进入「推送」子页才加载 boto3 并查询分组，不打开就不访问 AWS。
         self.iot_ota_push_module.start_when_opened()
+
+    def _init_nes_device_query_module(self) -> None:
+        """NES 版本挂在云端版本页里：列出已入库设备，按 SN 查各模块版本。"""
+        from ui.modules.nes_device_query import NesDeviceQueryModule
+
+        self.nes_device_query_module = NesDeviceQueryModule(self, self.iot_shadow_query_module.sub_notebook)
 
     def _init_console_module(self) -> None:
         """延迟创建控制台页（点动 / GCODE / 日志）。"""
