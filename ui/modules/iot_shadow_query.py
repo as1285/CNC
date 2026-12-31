@@ -722,6 +722,10 @@ class IotShadowQueryModule:
         """供「NES 版本」页共用同一份设备列表和 AWS 连接。"""
         return self._get_service()
 
+    def expected_versions(self) -> dict[str, str]:
+        """当前填写的对比版本，供「NES 版本」页核对。"""
+        return self._collect_expected()
+
     def show_synced_inventory(self) -> None:
         """别的子页拉取过设备列表后，更新这里显示的台数。"""
         if not self._refresh_busy:

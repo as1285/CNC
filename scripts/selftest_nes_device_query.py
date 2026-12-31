@@ -171,7 +171,7 @@ def test_page() -> None:
         assert settings.value("password") is None
         target = Path(folder) / "out.csv"
         write_csv(target, page._header(), page._visible_rows())
-        assert target.read_text(encoding="utf-8-sig").splitlines()[0].startswith("SN,状态,主控")
+        assert target.read_text(encoding="utf-8-sig").splitlines()[0].startswith("SN,状态,版本对比,主控")
 
         page.password_edit.setText("bad")
         page.query()
@@ -327,7 +327,7 @@ def test_merged_page() -> None:
         assert page.table.rowCount() == 7 and synced == [1] and not page.stop_button.isEnabled()
         text = page.message_label.text()
         assert "AWS 共 4 台。查到 7 台，其中 NES 已入库 4 台" in text and "1 台 AWS 版本读取失败" in text, text
-        assert page._header()[:5] == ["SN", "状态", "来源", "设备号", "主控"]
+        assert page._header()[:6] == ["SN", "状态", "来源", "设备号", "版本对比", "主控"]
         page.version_edit.setText("1.1.70")
         page.copy_sns()
         assert app.clipboard().text().splitlines() == ["PA2610000010207", "PA2612000B11270"]

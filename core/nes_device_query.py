@@ -1,6 +1,6 @@
 """NES 平台设备查询：列出已入库设备，按 SN 查各模块最近上报的版本。
 
-只调用登录和设备列表两个接口，不修改平台数据。版本是设备最后一次上报的值，
+除登录外只发 GET 请求，不修改平台数据；单台详情见 ``core/nes_device_detail.py``。版本是设备最后一次上报的值，
 设备离线时不代表当前实际版本。默认账号读自不入库的
 ``config/nes.json``，不写在代码里。
 """
@@ -11,6 +11,7 @@ import json
 import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,6 +42,10 @@ class NesError(Exception):
 
 class NesAuthError(NesError):
     """账号密码错误，或登录已失效。"""
+
+
+class NesNotFoundError(NesError):
+    """平台上没有这台设备。"""
 
 
 @dataclass(frozen=True)
@@ -218,6 +223,8 @@ class NesClient:
         message = str(payload.get("message") or f"HTTP {status}")
         if status == 401:
             raise NesAuthError(message)
+        if status == 404:
+            raise NesNotFoundError(message)
         if status >= 400 or str(payload.get("code")) != "0":
             raise NesError(f"NES 平台返回错误：{message}")
         data = payload.get("data")
@@ -230,21 +237,25 @@ class NesClient:
         if not self._token:
             raise NesError("NES 平台登录成功，但没有返回令牌。")
 
-    def list_devices(self) -> list[NesDevice]:
-        """全部已入库设备，按 SN 排序。"""
-        path = "/admin/ota/devices"
+    def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """只读请求。令牌失效时重新登录一次。"""
+        if params:
+            path += "?" + urllib.parse.urlencode(params)
         with self._lock:
             fresh = not self._token
             if fresh:
                 self._login()
             try:
-                data = self._call("GET", path)
+                return self._call("GET", path)
             except NesAuthError:
                 if fresh:
                     raise
                 self._login()
-                data = self._call("GET", path)
-        items = data.get("items")
+                return self._call("GET", path)
+
+    def list_devices(self) -> list[NesDevice]:
+        """全部已入库设备，按 SN 排序。"""
+        items = self.get("/admin/ota/devices").get("items")
         if not isinstance(items, list):
             raise NesError("NES 平台返回的设备列表格式不对。")
         return sorted((parse_device(item) for item in items if isinstance(item, dict)), key=lambda d: d.sn)

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.nes_aws_merge import QueryOutcome, query_devices
+from core.nes_device_detail import DeviceRef, compare_versions
 from core.nes_device_query import (
     MODULE_LABELS,
     NesAuthError,
@@ -40,6 +41,7 @@ from core.nes_device_query import (
     write_csv,
 )
 from ui.modules.iot_shadow_query import WrappingLabel
+from ui.modules.nes_device_dialog import NesDeviceDialog
 from ui.qt_style import (
     PAD_PAGE,
     apply_compact_layout,
@@ -52,7 +54,7 @@ from ui.qt_style import (
 class NesDeviceQueryModule:
     """NES 版本页：账号、SN 输入、筛选和结果表。"""
 
-    def __init__(self, parent, notebook, *, settings: QSettings | None = None, client_factory=NesClient, account=None, aws_service=None, on_aws_synced=None) -> None:
+    def __init__(self, parent, notebook, *, settings: QSettings | None = None, client_factory=NesClient, account=None, aws_service=None, on_aws_synced=None, expected_versions=dict) -> None:
         self.parent = parent
         self.notebook = notebook
         self._settings = settings if settings is not None else QSettings("CNC4TestTool", "NesDeviceQuery")
@@ -61,6 +63,10 @@ class NesDeviceQueryModule:
         # 返回 DeviceQueryService 的函数，与「查询」子页共用；为空时只查 NES。
         self._aws_service = aws_service
         self._on_aws_synced = on_aws_synced
+        # 返回对比版本（影子字段名 → 版本）的函数。
+        self._expected_versions = expected_versions
+        self._matches: list[SnMatch] = []
+        self._dialogs: list[NesDeviceDialog] = []
         self._cancel = threading.Event()
         self._client: NesClient | None = None
         self._busy = False
@@ -144,7 +150,16 @@ class NesDeviceQueryModule:
         tune_form_control(self.version_edit, chars=20, max_chars=26)
         self.version_edit.textChanged.connect(lambda text: self._apply_filter())
         tools.addWidget(self.version_edit)
+        self.mismatch_check = QCheckBox("只看版本不一致")
+        self.mismatch_check.setToolTip("对比版本在「查询」子页的「批量核对」里填写，留空的不对比；硬件版本不在这里核对")
+        self.mismatch_check.toggled.connect(lambda checked: self._apply_filter())
+        tools.addWidget(self.mismatch_check)
         tools.addStretch(1)
+        self.detail_button = QPushButton("设备详情")
+        self.detail_button.setToolTip("也可以直接双击表格里的设备")
+        tune_push_button(self.detail_button, role="compact", min_width=72)
+        self.detail_button.clicked.connect(lambda checked=False: self.open_detail(self.table.currentRow()))
+        tools.addWidget(self.detail_button)
         self.copy_sn_button = QPushButton("复制 SN")
         tune_push_button(self.copy_sn_button, role="compact", min_width=72)
         self.copy_sn_button.clicked.connect(lambda checked=False: self.copy_sns())
@@ -168,7 +183,9 @@ class NesDeviceQueryModule:
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.cellDoubleClicked.connect(lambda row, column: self.open_detail(row))
         layout.addWidget(self.table, 1)
+        self.notebook.currentChanged.connect(self._tab_changed)
         self._fill([])
 
     # ---- 查询 ----
@@ -330,9 +347,10 @@ class NesDeviceQueryModule:
 
     def _fill(self, matches: list[SnMatch], *, merged: bool = False) -> None:
         """填表。``merged`` 时设备是 MergedDevice，多出来源、设备号和 AWS 上报时间三列。"""
+        self._matches = matches
         columns = module_columns(match.device for match in matches if match.device)
         self._module_keys = [key for key, _label in columns]
-        lead = ["SN", "状态", "来源", "设备号"] if merged else ["SN", "状态"]
+        lead = ["SN", "状态", "来源", "设备号", "版本对比"] if merged else ["SN", "状态", "版本对比"]
         self._module_offset = len(lead)
         header = [*lead, *(label for _key, label in columns)]
         header += ["AWS 上报时间", "NES 最后在线", "NES 入库时间"] if merged else ["最后在线", "入库时间"]
@@ -351,6 +369,7 @@ class NesDeviceQueryModule:
                     device.sn,
                     device.status,
                     *((device.source, device.device_id) if merged else ()),
+                    "",
                     *(device.version_text(key) for key in self._module_keys),
                     *((device.aws_time,) if merged else ()),
                     device.last_seen_at,
@@ -360,18 +379,64 @@ class NesDeviceQueryModule:
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
                 self.table.setItem(row, column, item)
+        self._update_compare()
         self.table.resizeColumnsToContents()
+        self.table.setColumnWidth(self._module_offset - 1, min(self.table.columnWidth(self._module_offset - 1), 360))
         self._apply_filter()
 
+    def _update_compare(self) -> None:
+        """按当前填写的对比版本重算「版本对比」列。"""
+        expected = self._expected_versions()
+        for row, match in enumerate(self._matches):
+            text = compare_versions(match.device, expected) if match.device is not None else ""
+            item = self.table.item(row, self._module_offset - 1)
+            item.setText(text)
+            item.setToolTip(text)
+
+    def _tab_changed(self, index: int) -> None:
+        # 对比版本在「查询」子页填写，切回来时重新核对。
+        if self.notebook.widget(index) is self._tab and self._matches:
+            self._update_compare()
+            self._apply_filter()
+
+    def open_detail(self, row: int) -> None:
+        """打开一台设备的详情窗口。"""
+        if not 0 <= row < len(self._matches):
+            self.message_label.setText("请先在表格里选一台设备。")
+            return
+        match = self._matches[row]
+        if match.device is None:
+            self.message_label.setText(f"{match.query} 没有找到对应的设备。")
+            return
+        client = self._current_client()
+        if client is None:
+            self.message_label.setText("设备详情来自 NES，请先填写 NES 账号和密码。")
+            return
+        device = match.device
+        if isinstance(device, NesDevice):
+            ref = DeviceRef(device.sn, device.device_id)
+        else:
+            ref = DeviceRef(device.sn, device.nes.device_id if device.nes is not None else "", device.device_id)
+        dialog = NesDeviceDialog(self.parent, client, ref, self._tab)
+        self._dialogs.append(dialog)
+        dialog.finished.connect(lambda result: self._dialogs.remove(dialog))
+        dialog.show()
+
     def _apply_filter(self) -> None:
-        """只显示所选模块版本包含输入内容的行。"""
+        """只显示所选模块版本包含输入内容的行，可再限定为版本不一致的。"""
+        only_mismatch = self.mismatch_check.isChecked()
         wanted = self.version_edit.text().strip().casefold()
         column = self._module_offset + self._module_keys.index(self.module_combo.currentData())
         for row in range(self.table.rowCount()):
             text = self.table.item(row, column).text().casefold()
-            self.table.setRowHidden(row, bool(wanted) and wanted not in text)
+            hidden = bool(wanted) and wanted not in text
+            if only_mismatch and not self.table.item(row, self._module_offset - 1).text().startswith("不一致"):
+                hidden = True
+            self.table.setRowHidden(row, hidden)
         if self._summary:
-            shown = f" 筛选后显示 {len(self._visible_rows())} 行。" if wanted else ""
+            shown = f" 筛选后显示 {len(self._visible_rows())} 行。" if wanted or only_mismatch else ""
+            if only_mismatch and not any(self._expected_versions().values()):
+                shown += "还没有填写对比版本，请在「查询」子页的「批量核对」里填写。"
             self.message_label.setText(self._summary + shown)
 
     def _visible_rows(self) -> list[list[str]]:

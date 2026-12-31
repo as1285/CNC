@@ -78,6 +78,11 @@ class MergedDevice:
                     result[module] = value
         return result
 
+    @property
+    def present(self) -> dict[str, bool]:
+        """配件是否接着，只有 NES 提供。"""
+        return self.nes.present if self.nes is not None else {}
+
     def version_text(self, module: str) -> str:
         version = self.versions.get(module, "")
         if version and self.nes is not None and self.nes.present.get(module) is False:

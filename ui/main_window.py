@@ -5759,7 +5759,11 @@ class MainWindow(QMainWindow):
 
         aws = self.iot_shadow_query_module
         self.nes_device_query_module = NesDeviceQueryModule(
-            self, aws.sub_notebook, aws_service=aws.get_service, on_aws_synced=aws.show_synced_inventory
+            self,
+            aws.sub_notebook,
+            aws_service=aws.get_service,
+            on_aws_synced=aws.show_synced_inventory,
+            expected_versions=aws.expected_versions,
         )
 
     def _init_console_module(self) -> None:
