@@ -393,6 +393,10 @@ class ThingRepository:
             things.append(thing)
         return things
 
+    def list_all(self) -> list[Thing]:
+        """CSV 里的全部设备，包括缺少 SN 的；设备名为空的行跳过。"""
+        return [thing for _line_num, thing in self._iter_things() if thing.thing_name]
+
     def _iter_things(self) -> Iterator[tuple[int, Thing]]:
         """逐行读出 CSV。文件不存在时抛出 FileNotFoundError。"""
         try:
@@ -760,6 +764,26 @@ class DeviceQueryService:
         )
         result.message = format_batch_message(result)
         return result
+
+    def read_devices(
+        self,
+        things: list[Thing],
+        on_progress: Callable[[int, int], None],
+        cancel_event: threading.Event,
+    ) -> list[DeviceRecord | None]:
+        """并行读影子，顺序与 ``things`` 一致。取消后没读到的位置为 None。"""
+
+        def read(thing: Thing) -> DeviceRecord | None:
+            return None if cancel_event.is_set() else self._query_device(thing)
+
+        total = len(things)
+        records: list[DeviceRecord | None] = []
+        with ThreadPoolExecutor(max_workers=BATCH_QUERY_WORKERS) as executor:
+            for record in executor.map(read, things):
+                records.append(record)
+                if len(records) % 10 == 0 or len(records) == total:
+                    on_progress(len(records), total)
+        return records
 
     def refresh_inventory(
         self,

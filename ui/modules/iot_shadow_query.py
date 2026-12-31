@@ -718,6 +718,15 @@ class IotShadowQueryModule:
         self._set_path_text()
         self._apply_refresh_button()
 
+    def get_service(self) -> DeviceQueryService:
+        """供「NES 版本」页共用同一份设备列表和 AWS 连接。"""
+        return self._get_service()
+
+    def show_synced_inventory(self) -> None:
+        """别的子页拉取过设备列表后，更新这里显示的台数。"""
+        if not self._refresh_busy:
+            self._show_saved_inventory()
+
     def _tick_cooldown(self) -> None:
         self._apply_refresh_button()
 

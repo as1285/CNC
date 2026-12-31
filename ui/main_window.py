@@ -5754,10 +5754,13 @@ class MainWindow(QMainWindow):
         self.iot_ota_push_module.start_when_opened()
 
     def _init_nes_device_query_module(self) -> None:
-        """NES 版本挂在云端版本页里：列出已入库设备，按 SN 查各模块版本。"""
+        """NES 版本挂在云端版本页里：合并 AWS 和 NES 的设备，按 SN 查各模块版本。"""
         from ui.modules.nes_device_query import NesDeviceQueryModule
 
-        self.nes_device_query_module = NesDeviceQueryModule(self, self.iot_shadow_query_module.sub_notebook)
+        aws = self.iot_shadow_query_module
+        self.nes_device_query_module = NesDeviceQueryModule(
+            self, aws.sub_notebook, aws_service=aws.get_service, on_aws_synced=aws.show_synced_inventory
+        )
 
     def _init_console_module(self) -> None:
         """延迟创建控制台页（点动 / GCODE / 日志）。"""

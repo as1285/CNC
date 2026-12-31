@@ -1,6 +1,6 @@
-"""NES 版本：列出 NES 平台已入库的设备，或按 SN 批量查各模块版本。
+"""NES 版本：合并 AWS 和 NES 的设备，列出全部，或按 SN 批量查各模块版本。
 
-挂在「云端版本」里的「NES 版本」子页，不占用串口，对平台只读。请求在后台线程执行，
+挂在「云端版本」里的「NES 版本」子页，不占用串口，对两个平台都只读。请求在后台线程执行，
 结果经 ``parent.run_on_ui`` 回到主线程。
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.nes_aws_merge import QueryOutcome, query_devices
 from core.nes_device_query import (
     MODULE_LABELS,
     NesAuthError,
@@ -51,12 +52,16 @@ from ui.qt_style import (
 class NesDeviceQueryModule:
     """NES 版本页：账号、SN 输入、筛选和结果表。"""
 
-    def __init__(self, parent, notebook, *, settings: QSettings | None = None, client_factory=NesClient, account=None) -> None:
+    def __init__(self, parent, notebook, *, settings: QSettings | None = None, client_factory=NesClient, account=None, aws_service=None, on_aws_synced=None) -> None:
         self.parent = parent
         self.notebook = notebook
         self._settings = settings if settings is not None else QSettings("CNC4TestTool", "NesDeviceQuery")
         self._client_factory = client_factory
         self._account = account if account is not None else load_default_account()
+        # 返回 DeviceQueryService 的函数，与「查询」子页共用；为空时只查 NES。
+        self._aws_service = aws_service
+        self._on_aws_synced = on_aws_synced
+        self._cancel = threading.Event()
         self._client: NesClient | None = None
         self._busy = False
         self._summary = ""
@@ -70,7 +75,7 @@ class NesDeviceQueryModule:
         layout = QVBoxLayout(tab)
         apply_compact_layout(layout, margins=(PAD_PAGE[0], 2, PAD_PAGE[0], 2), spacing=4)
         layout.addWidget(
-            WrappingLabel("从 NES 平台查设备入库情况和各模块版本。版本是设备最后一次上报的值，离线设备不代表当前实际版本。")
+            WrappingLabel("查询时先从 AWS 拉取最新设备列表（最全），再读各模块版本，并合并 NES 的入库和在线状态。版本以 AWS 为准，AWS 没有的用 NES 的；都是设备最后一次上报的值，不代表当前实际版本。")
         )
 
         login = QHBoxLayout()
@@ -93,6 +98,11 @@ class NesDeviceQueryModule:
         self.remember_check.setChecked(bool(saved_password))
         self.remember_check.toggled.connect(self._remember_toggled)
         login.addWidget(self.remember_check)
+        self.aws_check = QCheckBox("同时查 AWS（设备最全）")
+        self.aws_check.setToolTip("取消勾选后只查 NES 已入库的设备，速度更快")
+        self.aws_check.setChecked(self._aws_service is not None)
+        self.aws_check.setVisible(self._aws_service is not None)
+        login.addWidget(self.aws_check)
         login.addStretch(1)
         layout.addLayout(login)
 
@@ -100,7 +110,7 @@ class NesDeviceQueryModule:
         self.sn_edit = QPlainTextEdit()
         self.sn_edit.setFont(mono_font())
         self.sn_edit.setPlaceholderText("粘贴设备 SN，每行一个，也可以用逗号或空格分隔。漏写 PA 前缀也能查到。")
-        self.sn_edit.setFixedHeight(72)
+        self.sn_edit.setFixedHeight(104)
         query.addWidget(self.sn_edit, 1)
         buttons = QVBoxLayout()
         buttons.setSpacing(4)
@@ -108,10 +118,16 @@ class NesDeviceQueryModule:
         tune_push_button(self.query_button, role="primary", min_width=120)
         self.query_button.clicked.connect(lambda checked=False: self.query())
         buttons.addWidget(self.query_button)
-        self.all_button = QPushButton("全部已入库设备")
+        self.all_button = QPushButton("全部设备")
         tune_push_button(self.all_button, role="primary", min_width=120)
         self.all_button.clicked.connect(lambda checked=False: self.query_all())
         buttons.addWidget(self.all_button)
+        self.stop_button = QPushButton("停止")
+        tune_push_button(self.stop_button, role="compact", min_width=120)
+        self.stop_button.setEnabled(False)
+        self.stop_button.setVisible(self._aws_service is not None)
+        self.stop_button.clicked.connect(lambda checked=False: self.stop())
+        buttons.addWidget(self.stop_button)
         buttons.addStretch(1)
         query.addLayout(buttons)
         layout.addLayout(query)
@@ -143,7 +159,7 @@ class NesDeviceQueryModule:
         tools.addWidget(self.export_button)
         layout.addLayout(tools)
 
-        self.message_label = WrappingLabel("填写 NES 账号后，粘贴 SN 查询，或列出全部已入库设备。")
+        self.message_label = WrappingLabel("粘贴 SN 查询，或列出全部设备。")
         self.message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.message_label)
 
@@ -163,23 +179,93 @@ class NesDeviceQueryModule:
         if not sns:
             self.message_label.setText("请先粘贴要查询的 SN。")
             return
-        self._load(lambda devices: self._show_matches(match_sns(sns, devices)))
+        if self.aws_check.isChecked():
+            self._load_merged(sns)
+        else:
+            self._load(lambda devices: self._show_matches(match_sns(sns, devices)))
 
     def query_all(self) -> None:
-        """列出全部已入库设备。"""
-        self._load(self._show_all)
+        """列出全部设备。勾选 AWS 时要逐台读版本，约两千台，可以中途停止。"""
+        if self.aws_check.isChecked():
+            self._load_merged(None)
+        else:
+            self._load(self._show_all)
+
+    def stop(self) -> None:
+        """停止逐台读取 AWS 版本，已读到的照常显示。"""
+        self._cancel.set()
+        self.stop_button.setEnabled(False)
+
+    def _load_merged(self, sns: list[str] | None) -> None:
+        if self._busy:
+            return
+        client = self._current_client()
+        try:
+            service = self._aws_service()
+        except Exception as exc:
+            self.message_label.setText(f"AWS 配置读取失败：{exc}")
+            return
+        cancel = self._cancel = threading.Event()
+        self._set_busy(True)
+        self.stop_button.setEnabled(True)
+
+        def show(text: str) -> None:
+            self.parent.run_on_ui(lambda: self.message_label.setText(text))
+
+        def task() -> None:
+            outcome: QueryOutcome | None = None
+            error: Exception | None = None
+            try:
+                outcome = query_devices(service, client, sns, show, cancel)
+            except Exception as exc:
+                error = exc
+            self.parent.run_on_ui(lambda: self._finish_merged(client, outcome, error))
+
+        threading.Thread(target=task, daemon=True).start()
+
+    def _finish_merged(self, client, outcome: QueryOutcome | None, error: Exception | None) -> None:
+        self._set_busy(False)
+        self._summary = ""
+        if outcome is None or not (outcome.nes_loaded or outcome.aws_loaded):
+            self._fill([])
+            self.message_label.setText(f"查询失败：{error}" if outcome is None else " ".join(outcome.warnings))
+            return
+        if outcome.nes_loaded:
+            self._save_account(client.username, client.password)
+        if outcome.aws_loaded and self._on_aws_synced is not None:
+            self._on_aws_synced()
+        found = [match.device for match in outcome.matches if match.device is not None]
+        missing = len(outcome.matches) - len(found)
+        text = f"AWS 共 {outcome.aws_total} 台。" if outcome.aws_loaded else ""
+        text += f"查到 {len(found)} 台"
+        if outcome.nes_loaded:
+            text += f"，其中 NES 已入库 {sum(1 for device in found if device.nes is not None)} 台"
+        text += f"，未找到 {missing} 个。" if missing else "。"
+        if outcome.cancelled:
+            text += f"已停止，{outcome.unread} 台没有读到 AWS 版本。"
+        elif outcome.unread:
+            text += f"{outcome.unread} 台 AWS 版本读取失败。"
+        self._summary = " ".join([text, *outcome.warnings])
+        self._fill(outcome.matches, merged=True)
+
+    def _current_client(self) -> NesClient | None:
+        """按输入框里的账号取客户端，账号没变时沿用已有登录。没填全时返回 None。"""
+        username = self.user_edit.text().strip()
+        password = self.password_edit.text()
+        if not username or not password:
+            return None
+        client = self._client
+        if client is None or (client.username, client.password) != (username, password):
+            client = self._client = self._client_factory(username, password)
+        return client
 
     def _load(self, done) -> None:
         if self._busy:
             return
-        username = self.user_edit.text().strip()
-        password = self.password_edit.text()
-        if not username or not password:
+        client = self._current_client()
+        if client is None:
             self.message_label.setText("请先填写 NES 账号和密码。")
             return
-        client = self._client
-        if client is None or (client.username, client.password) != (username, password):
-            client = self._client = self._client_factory(username, password)
         self._set_busy(True)
         self.message_label.setText("正在查询 NES 平台…")
 
@@ -215,6 +301,8 @@ class NesDeviceQueryModule:
         self._busy = busy
         self.query_button.setEnabled(not busy)
         self.all_button.setEnabled(not busy)
+        if not busy:
+            self.stop_button.setEnabled(False)
 
     def _save_account(self, username: str, password: str) -> None:
         self._settings.setValue("username", username)
@@ -240,17 +328,21 @@ class NesDeviceQueryModule:
         self._summary = f"查到 {len(matches) - missing} 台" + (f"，未入库 {missing} 个。" if missing else "。")
         self._fill(matches)
 
-    def _fill(self, matches: list[SnMatch]) -> None:
+    def _fill(self, matches: list[SnMatch], *, merged: bool = False) -> None:
+        """填表。``merged`` 时设备是 MergedDevice，多出来源、设备号和 AWS 上报时间三列。"""
         columns = module_columns(match.device for match in matches if match.device)
         self._module_keys = [key for key, _label in columns]
-        header = ["SN", "状态", *(label for _key, label in columns), "最后在线", "入库时间"]
+        lead = ["SN", "状态", "来源", "设备号"] if merged else ["SN", "状态"]
+        self._module_offset = len(lead)
+        header = [*lead, *(label for _key, label in columns)]
+        header += ["AWS 上报时间", "NES 最后在线", "NES 入库时间"] if merged else ["最后在线", "入库时间"]
         self.table.setColumnCount(len(header))
         self.table.setHorizontalHeaderLabels(header)
         self.table.setRowCount(len(matches))
         for row, match in enumerate(matches):
             device = match.device
             if device is None:
-                note = "未入库"
+                note = "未找到" if merged else "未入库"
                 if match.similar:
                     note += "，相近：" + "、".join(match.similar)
                 cells = [match.query, note] + [""] * (len(header) - 2)
@@ -258,7 +350,9 @@ class NesDeviceQueryModule:
                 cells = [
                     device.sn,
                     device.status,
+                    *((device.source, device.device_id) if merged else ()),
                     *(device.version_text(key) for key in self._module_keys),
+                    *((device.aws_time,) if merged else ()),
                     device.last_seen_at,
                     device.created_at,
                 ]
@@ -272,7 +366,7 @@ class NesDeviceQueryModule:
     def _apply_filter(self) -> None:
         """只显示所选模块版本包含输入内容的行。"""
         wanted = self.version_edit.text().strip().casefold()
-        column = 2 + self._module_keys.index(self.module_combo.currentData())
+        column = self._module_offset + self._module_keys.index(self.module_combo.currentData())
         for row in range(self.table.rowCount()):
             text = self.table.item(row, column).text().casefold()
             self.table.setRowHidden(row, bool(wanted) and wanted not in text)
@@ -314,7 +408,7 @@ class NesDeviceQueryModule:
         rows = self._rows_or_hint()
         if not rows:
             return
-        path, _filter = QFileDialog.getSaveFileName(self._tab, "导出 CSV", "NES设备版本.csv", "CSV (*.csv)")
+        path, _filter = QFileDialog.getSaveFileName(self._tab, "导出 CSV", "设备版本.csv", "CSV (*.csv)")
         if not path:
             return
         try:
