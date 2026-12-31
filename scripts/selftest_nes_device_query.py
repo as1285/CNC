@@ -273,6 +273,8 @@ def test_merge() -> None:
         # 冷却时间内直接用刚拉的列表；没有 SN 的设备用设备号显示；NES 独有的也列出。
         out = run(service, None)
         assert gateway.pages == 1 and not out.warnings and out.unread == 1
+        assert out.read_error == "Throttled: slow"
+        assert "读取失败：Throttled: slow" in [m.device.aws_time for m in out.matches]
         assert len(out.matches) == 7 and "C4" in [m.device.sn for m in out.matches]
         out = run(service, None, cancel=True)
         assert out.cancelled and out.unread == 4
@@ -326,7 +328,7 @@ def test_merged_page() -> None:
             time.sleep(0.01)
         assert page.table.rowCount() == 7 and synced == [1] and not page.stop_button.isEnabled()
         text = page.message_label.text()
-        assert "AWS 共 4 台。查到 7 台，其中 NES 已入库 4 台" in text and "1 台 AWS 版本读取失败" in text, text
+        assert "AWS 共 4 台。查到 7 台，其中 NES 已入库 4 台" in text and "1 台 AWS 版本读取失败（Throttled: slow）" in text, text
         assert page._header()[:6] == ["SN", "状态", "来源", "设备号", "版本对比", "主控"]
         page.version_edit.setText("1.1.70")
         page.copy_sns()

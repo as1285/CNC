@@ -261,7 +261,8 @@ class NesDeviceQueryModule:
         if outcome.cancelled:
             text += f"已停止，{outcome.unread} 台没有读到 AWS 版本。"
         elif outcome.unread:
-            text += f"{outcome.unread} 台 AWS 版本读取失败。"
+            text += f"{outcome.unread} 台 AWS 版本读取失败"
+            text += f"（{outcome.read_error}）。" if outcome.read_error else "。"
         self._summary = " ".join([text, *outcome.warnings])
         self._fill(outcome.matches, merged=True)
 

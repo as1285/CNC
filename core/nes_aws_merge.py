@@ -97,7 +97,8 @@ class MergedDevice:
         if self.record is None:
             return "未读取"
         if self.record.shadow_status != "ok":
-            return self.record.status_text
+            reason = self.record.error_text
+            return f"{self.record.status_text}：{reason}" if reason else self.record.status_text
         return self.record.reported_at_text
 
     @property
@@ -119,6 +120,7 @@ class QueryOutcome:
     aws_loaded: bool = False
     aws_total: int = 0
     unread: int = 0
+    read_error: str = ""
     cancelled: bool = False
 
 
@@ -207,6 +209,7 @@ def query_devices(
     outcome.unread = sum(
         1 for thing in wanted if id(thing) not in records or records[id(thing)].shadow_status == "error"
     )
+    outcome.read_error = next((record.error_text for record in records.values() if record.error_text), "")
     outcome.cancelled = cancel.is_set() and len(records) < len(wanted)
     return outcome
 
